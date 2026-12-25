@@ -12,10 +12,10 @@ const REFUSED: SessionError =
 
 /// A repository plus its metadata directory, switched to SQLite by the real
 /// importer from JSON records.
-struct Workspace {
+pub(crate) struct Workspace {
     _repo: tempfile::TempDir,
-    path: PathBuf,
-    root: PathBuf,
+    pub(crate) path: PathBuf,
+    pub(crate) root: PathBuf,
 }
 
 fn session(id: &str, status: &str, workspace: &Path) -> metadata::SessionMetadata {
@@ -33,7 +33,7 @@ fn session(id: &str, status: &str, workspace: &Path) -> metadata::SessionMetadat
     meta
 }
 
-fn activated(home: &Path, sessions: &[(&str, &str)]) -> Workspace {
+pub(crate) fn activated(home: &Path, sessions: &[(&str, &str)]) -> Workspace {
     let repo = tempfile::tempdir().unwrap();
     let path = std::fs::canonicalize(repo.path()).unwrap();
     let root = crate::workspace_runtime::fixture_workspace_metadata_dir(home, &path);
@@ -51,7 +51,7 @@ fn activated(home: &Path, sessions: &[(&str, &str)]) -> Workspace {
     }
 }
 
-fn app() -> (tempfile::TempDir, Arc<AppState>) {
+pub(crate) fn app() -> (tempfile::TempDir, Arc<AppState>) {
     let current = tempfile::tempdir().unwrap();
     let state = crate::test_support::test_app_state_with_workspace(current.path());
     (current, state)
@@ -71,7 +71,7 @@ async fn open(
         .await
 }
 
-fn current_path(state: &AppState) -> PathBuf {
+pub(crate) fn current_path(state: &AppState) -> PathBuf {
     state
         .workspace
         .lock()
@@ -82,7 +82,7 @@ fn current_path(state: &AppState) -> PathBuf {
         .clone()
 }
 
-fn current_store(state: &AppState) -> Arc<SessionStore> {
+pub(crate) fn current_store(state: &AppState) -> Arc<SessionStore> {
     let workspace = state.workspace.lock().unwrap();
     let ws = workspace.as_ref().unwrap();
     assert_eq!(ws.metadata.session_storage(), SessionStorage::ActivatedSql);
@@ -630,6 +630,39 @@ async fn a_held_lease_refuses_the_switch_before_any_session_is_ended() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_handoff_being_delivered_is_not_reported_as_another_owner() {
+    use crate::http::session_handlers::{set_workspace_as, WorkspaceRequest};
+    use crate::http::session_read_protocol::ClientSessionReadCapability::V2Only;
+    let _serial = crate::runtime::peon_runtime::diagnostic_test_guard();
+    let home = tempfile::tempdir().unwrap();
+    let ws = activated(home.path(), &[("done", "ended")]);
+    let (_current, state) = app();
+    let before = current_path(&state);
+    let request = || {
+        let path = ws.path.to_string_lossy().into_owned();
+        let request = WorkspaceRequest {
+            workspace_identity: path.clone(),
+            path,
+        };
+        set_workspace_as(state.clone(), request, V2Only, home.path())
+    };
+    let delivery = crate::session_application::RecommendationDeliveryGuard::new(&ws.path, "r");
+
+    let refused = request().await;
+
+    assert_eq!(refused.status(), 409);
+    let body = axum::body::to_bytes(refused.into_body(), 4096)
+        .await
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(body["reasonCode"], "workspace_busy");
+    assert!(body["message"].as_str().unwrap().contains("recommendation"));
+    assert_eq!(current_path(&state), before);
+    drop(delivery);
+    assert_eq!(request().await.status(), 200);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn without_the_feature_a_switched_workspace_is_still_refused() {
     let home = tempfile::tempdir().unwrap();
     let ws = activated(home.path(), &[("orphan", "running")]);
@@ -733,6 +766,8 @@ async fn an_unavailable_store_never_reads_as_no_sessions() {
     store.close().await.unwrap();
 
     assert!(writes.recover_recommendations().await.is_err());
+    finish_startup(state.clone(), store.clone(), Vec::new()).await;
+    assert_eq!(store.notices().cleanup, Cleanup::Unavailable);
     assert!(record.exists());
     assert!(orphan_candidates(&store).await.is_err());
 }

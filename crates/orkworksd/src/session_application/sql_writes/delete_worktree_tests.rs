@@ -114,9 +114,19 @@ async fn sql_delete_keeps_a_dirty_worktree_and_names_it_after_closing_a_live_ses
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         // The receipt above may never arrive, so completion names the path too.
-        let done = writes.resume_pending_deletions().await;
-        assert_eq!((done.completed, done.pending), (1, 0));
-        assert_eq!(done.preserved_worktrees, [notice]);
+        super::activated::finish_startup(state.clone(), store.clone(), Vec::new()).await;
+        let notices = store.notices();
+        let finished = crate::session_store::Cleanup::Finished {
+            pending_deletions: 0,
+        };
+        assert_eq!(notices.cleanup, finished);
+        assert_eq!(
+            notices.kept_worktrees,
+            [crate::session_store::KeptWorktree {
+                preserved_worktree_path: notice.preserved_worktree_path,
+                reason: notice.reason,
+            }]
+        );
         assert!(unsaved.exists(), "completion must not touch the worktree");
     }
 }

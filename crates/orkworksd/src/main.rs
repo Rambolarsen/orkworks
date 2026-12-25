@@ -81,7 +81,7 @@ use crate::http::provider_handlers::{
 use crate::http::retention_handlers::set_retention;
 use crate::http::session_handlers::{
     apply_debug_attention, attach_session_images, create_session, delete_session, forget_session,
-    get_workspace_git_branches, list_sessions, remove_managed_worktree, report_attention_http,
+    get_workspace_git_branches, remove_managed_worktree, report_attention_http,
     report_harness_session_envelope_with_headers, report_session_plan_path, resume_session,
     select_terminal_plan, session_action, set_active_harnesses, set_active_session, set_workspace,
 };
@@ -525,7 +525,7 @@ pub(crate) fn build_router_with_access(
             "/diagnostics/input-fence",
             get(http::input_fence_diagnostics_handlers::get_input_fence_diagnostics),
         )
-        .route("/workspace/updates", get(workspace_updates::subscribe))
+        .merge(http::session_read_routes::routes())
         .route("/session-image-context", get(image_context::capabilities))
         .route("/providers", get(get_providers))
         .route("/settings/providers", post(set_provider_settings))
@@ -628,7 +628,6 @@ pub(crate) fn build_router_with_access(
             "/sessions",
             post(create_session).layer(DefaultBodyLimit::max(image_context::BODY_LIMIT)),
         )
-        .route("/sessions", get(list_sessions))
         .route(
             "/sessions/worktree-transfer",
             post(http::session_handlers::transfer_worktree).layer(DefaultBodyLimit::max(65536)),

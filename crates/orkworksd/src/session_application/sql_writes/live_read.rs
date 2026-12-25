@@ -11,7 +11,12 @@ use crate::{
     SessionHandle,
 };
 use serde::Serialize;
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
+
+/// Other requests hold the application locks for a moment at a time. One of them must
+/// not end an update stream or read as a store that is down.
+const LOCK_WAIT: Duration = Duration::from_millis(500);
+const LOCK_RETRY: Duration = Duration::from_millis(5);
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -59,31 +64,33 @@ impl SessionWrites {
         previous_ids: impl IntoIterator<Item = &'a str>,
         encode: impl FnOnce(Vec<Summary>, &[LiveSession], i64) -> Result<Vec<u8>, StoreError>,
     ) -> Result<LiveResponseBytes, StoreError> {
-        let captured = self.with_live_handles(|handles, lease| {
-            let ids = handles.live_ids();
-            if ids.len() > LIVE_RESPONSE_MAX_ROWS {
-                return Err(StoreError::TooLarge);
-            }
-            ids.iter()
-                .map(|id| {
-                    let handle = handles
-                        .get(id)
-                        .filter(|handle| {
-                            is_valid_session_id(id)
-                                && &handle.info.id == id
-                                && handle.info.has_live_runtime()
-                                && handle.runtime.matches_workspace_lease(lease)
+        let captured = self
+            .with_live_handles(|handles, lease| {
+                let ids = handles.live_ids();
+                if ids.len() > LIVE_RESPONSE_MAX_ROWS {
+                    return Err(StoreError::TooLarge);
+                }
+                ids.iter()
+                    .map(|id| {
+                        let handle = handles
+                            .get(id)
+                            .filter(|handle| {
+                                is_valid_session_id(id)
+                                    && &handle.info.id == id
+                                    && handle.info.has_live_runtime()
+                                    && handle.runtime.matches_workspace_lease(lease)
+                            })
+                            .ok_or(StoreError::Conflict)?;
+                        Ok(LiveSession {
+                            id: id.clone(),
+                            created_at: handle.info.created_at.clone(),
+                            phase: LivePhase::of(handle).ok_or(StoreError::Conflict)?,
+                            runtime: handle.runtime.identity(),
                         })
-                        .ok_or(StoreError::Conflict)?;
-                    Ok(LiveSession {
-                        id: id.clone(),
-                        created_at: handle.info.created_at.clone(),
-                        phase: LivePhase::of(handle).ok_or(StoreError::Conflict)?,
-                        runtime: handle.runtime.identity(),
                     })
-                })
-                .collect::<Result<Vec<_>, StoreError>>()
-        })?;
+                    .collect::<Result<Vec<_>, StoreError>>()
+            })
+            .await?;
 
         // Capture follows the sorted inventory. Reserve removal bytes only
         // for IDs absent from this very read, after releasing the registry lock.
@@ -114,15 +121,19 @@ impl SessionWrites {
             } else {
                 Err(StoreError::Conflict)
             }
-        })?;
+        })
+        .await?;
         Ok(body)
     }
 
-    pub(crate) fn validate_live_subscription(&self, workspace: &str) -> Result<(), StoreError> {
+    pub(crate) async fn validate_live_subscription(
+        &self,
+        workspace: &str,
+    ) -> Result<(), StoreError> {
         if workspace != self.store.location().1 {
             return Err(StoreError::Conflict);
         }
-        self.with_live_workspace(|_| Ok(()))
+        when_unlocked(|| self.with_live_workspace(|_| Ok(()))).await
     }
 
     fn with_live_workspace<T>(
@@ -142,18 +153,34 @@ impl SessionWrites {
         check(ws)
     }
 
-    fn with_live_handles<T>(
+    async fn with_live_handles<T>(
         &self,
-        check: impl FnOnce(&SessionRegistry, &Arc<WorkspaceLease>) -> Result<T, StoreError>,
+        check: impl Fn(&SessionRegistry, &Arc<WorkspaceLease>) -> Result<T, StoreError>,
     ) -> Result<T, StoreError> {
-        self.with_live_workspace(|ws| {
-            let lease = ws.lease.as_ref().ok_or(StoreError::Conflict)?;
-            let handles = self
-                .state
-                .sessions
-                .try_lock()
-                .map_err(|_| StoreError::Unavailable)?;
-            check(&handles, lease)
+        when_unlocked(|| {
+            self.with_live_workspace(|ws| {
+                let lease = ws.lease.as_ref().ok_or(StoreError::Conflict)?;
+                let handles = self
+                    .state
+                    .sessions
+                    .try_lock()
+                    .map_err(|_| StoreError::Unavailable)?;
+                check(&handles, lease)
+            })
         })
+        .await
+    }
+}
+
+/// Tries again while a lock is taken. Nothing else in `attempt` may be `Unavailable`.
+async fn when_unlocked<T>(attempt: impl Fn() -> Result<T, StoreError>) -> Result<T, StoreError> {
+    let deadline = tokio::time::Instant::now() + LOCK_WAIT;
+    loop {
+        match attempt() {
+            Err(StoreError::Unavailable) if tokio::time::Instant::now() < deadline => {
+                tokio::time::sleep(LOCK_RETRY).await;
+            }
+            settled => return settled,
+        }
     }
 }

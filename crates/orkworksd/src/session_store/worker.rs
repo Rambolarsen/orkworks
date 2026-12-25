@@ -810,8 +810,15 @@ pub(crate) struct SessionStore {
     finished: watch::Receiver<bool>,
     root: PathBuf,
     workspace: String,
+    notices: Mutex<super::OpeningNotices>,
 }
 impl SessionStore {
+    pub(crate) fn notices(&self) -> super::OpeningNotices {
+        self.notices.lock().unwrap().clone()
+    }
+    pub(crate) fn note(&self, change: impl FnOnce(&mut super::OpeningNotices)) {
+        change(&mut self.notices.lock().unwrap());
+    }
     /// Same per-session lane as metadata mutations; no SQL command reservation.
     pub(crate) fn runtime_lane(&self, id: &str) -> Result<Arc<tokio::sync::Mutex<()>>> {
         Self::shared_lane(&self.shared, id)
@@ -956,6 +963,7 @@ impl SessionStore {
             finished: startup.finished.clone(),
             root,
             workspace,
+            notices: Default::default(),
         })
     }
     #[cfg(test)]

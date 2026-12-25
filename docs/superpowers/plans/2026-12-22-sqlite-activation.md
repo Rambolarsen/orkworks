@@ -409,6 +409,32 @@ Owners: `main.rs` router, `App.tsx`, paged Sessions modules.
   list on any failed read, which looks like a session without evidence.
 - Check: real Electron tests for browsing, search, off-page selection, archive,
   restore, delete, resume, reconnect, storage errors and mixed-format switching.
+- First part, the sidecar: every read is routed by the storage of the open workspace.
+  Decisions made while building it:
+  - A SQL workspace serves `/sessions/live`, `/sessions/history`, `/sessions/:id` and
+    the protocol 2 stream to a client that declares protocol 2. Any other client gets
+    426. A JSON workspace answers page requests with 409 and is otherwise unchanged.
+  - The live summaries carry no attention, usage or Git facts, which the app shows for
+    running sessions. A client that declares protocol 2 can therefore still read the
+    complete rows of running sessions from `GET /sessions`, and from the update stream
+    when it also sends `capability=status-enrichment-v1`. That stream also reports
+    changed recommendations. The accepted design refuses only undeclared old requests.
+  - `POST /workspace` answers with `sessionReadProtocol`, 1 or 2. It refuses a SQL
+    workspace to a client that does not declare protocol 2, with the message for an
+    incompatible version. The desktop does not declare it yet, so a feature build
+    cannot open a switched workspace from the desktop until the second part.
+  - A session's detail has an `actions` part with the token that session actions ask
+    for. The token that the desktop now builds from a page row is not accepted, because
+    it does not cover the runtime or worktree cleanup.
+  - `GET /workspace/storage` lists old files changed after the switch, worktrees kept by
+    resumed deletions, and deletions still pending. It lasts as long as the workspace
+    stays open; the log keeps the same facts.
+  - An open refused because a recommendation is being delivered says so, with the reason
+    code `workspace_busy`.
+- Second part, the desktop: declare protocol 2, mount the paged surface, take action
+  tokens from the detail, show unreadable evidence and the storage notices, and read
+  `workspace_busy` instead of reporting another sidecar. The count of sessions that
+  share branch documents covers running sessions only, so its label must say that.
 
 ### 7. Qualify agent reporting
 

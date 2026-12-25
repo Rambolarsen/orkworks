@@ -1,28 +1,13 @@
-//! Staged session read protocol negotiation and upgrade-required rejection gate.
-//!
-//! Format-2 migrated workspaces reject legacy `/sessions` list requests and
-//! non-protocol-2 `/workspace/updates` subscriptions with `426 Upgrade Required`
-//! rather than silently truncating or falling back to legacy payloads.
-//! Production routing remains gated until the qualified storage cutover.
+//! Session read protocol negotiation. A workspace that keeps its sessions in SQLite
+//! answers old list requests and subscriptions with `426 Upgrade Required` instead of
+//! a silently shortened list. `session_read_routes` applies it per request.
 
-use crate::{
-    http::{
-        api_auth::{require_api_access, ApiAccess},
-        session_history_handlers,
-        session_live_handlers::{self, SessionSocket},
-    },
-    session_application::sql_writes::SessionWrites,
-    session_store::SessionStore,
-};
 use axum::{
     http::{header, HeaderMap, HeaderValue, StatusCode, Uri},
-    middleware,
     response::{IntoResponse, Response},
-    routing::get,
-    Extension, Json, Router,
+    Json,
 };
 use serde_json::json;
-use std::sync::Arc;
 
 pub(crate) const SESSION_READ_PROTOCOL_V1: u8 = 1;
 pub(crate) const SESSION_READ_PROTOCOL_V2: u8 = 2;
@@ -137,11 +122,36 @@ pub(crate) fn upgrade_required() -> Response {
         .into_response()
 }
 
-pub(crate) async fn reject_legacy_session_list() -> Response {
-    upgrade_required()
+/// A request for pages in a workspace that has none.
+pub(crate) fn storage_mismatch() -> NegotiationError {
+    NegotiationError::StorageFormatMismatch {
+        storage_format: SESSION_READ_PROTOCOL_V1,
+        supported_protocols: &[SESSION_READ_PROTOCOL_V1],
+    }
+}
+
+impl StorageFormatVersion {
+    pub(crate) fn of(is_sql: bool) -> Self {
+        if is_sql {
+            Self::Format2Sqlite
+        } else {
+            Self::Format1Legacy
+        }
+    }
+
+    pub(crate) fn read_protocol(self) -> u8 {
+        match self {
+            Self::Format1Legacy => SESSION_READ_PROTOCOL_V1,
+            Self::Format2Sqlite => SESSION_READ_PROTOCOL_V2,
+        }
+    }
 }
 
 impl ClientSessionReadCapability {
+    pub(crate) fn reads_pages(self) -> bool {
+        self != Self::LegacyOnly
+    }
+
     pub(crate) fn parse_headers(headers: &HeaderMap) -> Result<Self, NegotiationError> {
         let mut declarations = headers.get_all(SESSION_READ_PROTOCOL_HEADER).iter();
         let Some(value) = declarations.next() else {
@@ -187,10 +197,7 @@ pub(crate) fn negotiate_session_read_protocol(
             ClientSessionReadCapability::LegacyOnly | ClientSessionReadCapability::V1AndV2,
         ) => Ok(NegotiatedSessionReadProtocol::V1Legacy),
         (StorageFormatVersion::Format1Legacy, ClientSessionReadCapability::V2Only) => {
-            Err(NegotiationError::StorageFormatMismatch {
-                storage_format: SESSION_READ_PROTOCOL_V1,
-                supported_protocols: &[SESSION_READ_PROTOCOL_V1],
-            })
+            Err(storage_mismatch())
         }
         (StorageFormatVersion::Format2Sqlite, ClientSessionReadCapability::LegacyOnly) => {
             Err(NegotiationError::UpgradeRequired)
@@ -275,42 +282,39 @@ pub(crate) fn parse_v2_subscription_query(
     }
 }
 
-pub(crate) fn staged_protocol_v2_router(
-    store: Arc<SessionStore>,
-    owner: Arc<SessionWrites>,
-    access: ApiAccess,
-) -> Router {
-    Router::new()
-        .route("/sessions", get(reject_legacy_session_list))
-        .route("/sessions/live", get(session_live_handlers::list_live))
-        .route(
-            "/sessions/history",
-            get(session_history_handlers::list_history),
-        )
-        .route(
-            "/sessions/:id",
-            get(session_history_handlers::get_session_detail),
-        )
-        .route(
-            "/workspace/updates",
-            get(session_live_handlers::subscribe_v2),
-        )
-        .layer(Extension(owner.clone()))
-        .layer(Extension(SessionSocket::new(owner)))
-        .layer(middleware::from_fn_with_state(access, require_api_access))
-        .with_state(store)
+fn subscription_values(uri: &Uri, name: &str) -> Vec<String> {
+    url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
+        .filter(|(key, _)| key == name)
+        .map(|(_, value)| value.into_owned())
+        .collect()
+}
+
+pub(crate) fn subscription_declares_v2(uri: &Uri) -> bool {
+    subscription_values(uri, "sessionReadProtocol") == ["2"]
+}
+
+/// A client that knows ended sessions are paged, asking for complete rows of the
+/// running ones.
+pub(crate) fn subscribes_to_session_rows(uri: &Uri) -> bool {
+    subscription_declares_v2(uri) && !subscription_values(uri, "capability").is_empty()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::http::api_auth::{RENDERER_TOKEN_HEADER, WEBSOCKET_PROTOCOL};
+    use crate::http::api_auth::{ApiAccess, RENDERER_TOKEN_HEADER, WEBSOCKET_PROTOCOL};
+    use crate::http::session_live_handlers::{self, SessionSocket};
+    use crate::metadata::{session_storage::SessionStorage, MetadataStore};
+    use crate::session_application::sql_writes::SessionWrites;
+    use crate::session_store::SessionStore;
     use crate::AppState;
     use axum::body::{to_bytes, Body};
     use axum::http::Request;
+    use axum::{routing::get, Extension, Router};
     use futures_util::StreamExt;
     use serde_json::Value;
     use std::net::SocketAddr;
+    use std::sync::Arc;
     use std::time::Duration;
     use tokio::task::JoinHandle;
     use tokio_tungstenite::{
@@ -374,10 +378,17 @@ mod tests {
                 (metadata_root, workspace.path.to_string_lossy().into_owned())
             };
             let store = Arc::new(
-                SessionStore::initialize(metadata_root, workspace)
+                SessionStore::initialize(metadata_root.clone(), workspace)
                     .await
                     .unwrap(),
             );
+            {
+                let mut guard = state.workspace.lock().unwrap();
+                let metadata = &mut guard.as_mut().unwrap().metadata;
+                *metadata =
+                    MetadataStore::with_storage(&metadata_root, SessionStorage::ActivatedSql);
+                metadata.attach_sql_store(store.clone());
+            }
             let owner = SessionWrites::bind(state.clone(), store.clone()).unwrap();
             Self {
                 root,
@@ -440,11 +451,7 @@ mod tests {
         }
 
         fn router(&self) -> Router {
-            staged_protocol_v2_router(
-                self.store.clone(),
-                self.owner.clone(),
-                ApiAccess::enforced(TOKEN.into()),
-            )
+            crate::build_router_with_access(self.state.clone(), ApiAccess::enforced(TOKEN.into()))
         }
 
         async fn serve(&self) -> (JoinHandle<()>, SocketAddr) {
@@ -658,7 +665,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn staged_protocol_v2_router_rejects_legacy_sessions_list_with_426_after_auth() {
+    async fn production_router_rejects_legacy_sessions_list_with_426_after_auth() {
         let fixture = RouterFixture::open().await;
         fixture.insert_session("live-1", false).await;
         fixture.install_live("live-1");
@@ -715,13 +722,14 @@ mod tests {
             assert_upgrade_required_parts(status, &headers, &body);
         }
 
-        // Protocol-2 HTTP routes on the same staged router succeed with auth.
+        // Protocol-2 HTTP routes on the same router succeed with auth.
         let live_response = fixture
             .router()
             .oneshot(
                 Request::builder()
                     .uri("/sessions/live")
                     .header(RENDERER_TOKEN_HEADER, TOKEN)
+                    .header(SESSION_READ_PROTOCOL_HEADER, "2")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -738,6 +746,7 @@ mod tests {
                 Request::builder()
                     .uri("/sessions/history")
                     .header(RENDERER_TOKEN_HEADER, TOKEN)
+                    .header(SESSION_READ_PROTOCOL_HEADER, "2")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -754,6 +763,7 @@ mod tests {
                 Request::builder()
                     .uri("/sessions/ended-1")
                     .header(RENDERER_TOKEN_HEADER, TOKEN)
+                    .header(SESSION_READ_PROTOCOL_HEADER, "2")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -767,7 +777,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn staged_protocol_v2_websocket_preserves_security_ordering_and_structured_426() {
+    async fn protocol_v2_websocket_preserves_security_ordering_and_structured_426() {
         let fixture = RouterFixture::open().await;
         fixture.insert_session("live-ws", false).await;
         fixture.install_live("live-ws");
@@ -847,7 +857,7 @@ mod tests {
         // 4. Malformed v2 query or mixed legacy params return structured 400.
         for bad_query in [
             format!("workspace={encoded_ws}&sessionReadProtocol=02"),
-            format!("workspace={encoded_ws}&sessionReadProtocol=2&capability=status-enrichment-v1"),
+            format!("workspace={encoded_ws}&sessionReadProtocol=2&snapshot=status-first"),
             "sessionReadProtocol=2".to_string(),
         ] {
             let Err(WsError::Http(resp)) = connect_raw(&bad_query, Some(TOKEN), "file://").await

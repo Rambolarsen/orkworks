@@ -267,6 +267,8 @@ pub(crate) struct WorkspaceSnapshot {
     pub(crate) active_harness_revision: u64,
     pub(crate) integration_cleanup_keys:
         std::collections::BTreeSet<crate::harness::integration::IntegrationKey>,
+    /// Its sessions are in SQLite, so ended ones are read as pages.
+    pub(crate) is_sql: bool,
 }
 
 /// An activated workspace's owners, prepared before the projection fence and
@@ -3929,6 +3931,7 @@ impl SessionApplication {
             active_harness_ids: normalized.active_harness_ids,
             active_harness_revision: normalized.active_harness_revision,
             integration_cleanup_keys: normalized.integration_cleanup_keys,
+            is_sql: activated.is_some(),
         })
     }
 

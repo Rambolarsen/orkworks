@@ -120,7 +120,7 @@ pub(crate) async fn get_session_workflow_observations(
     .await
     .unwrap_or_else(|error| {
         tracing::error!(%error, "workflow-observations metadata task failed");
-        Ok(Vec::new())
+        Err(ReadFailure::Unavailable)
     });
     let Ok(observations) = read else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
