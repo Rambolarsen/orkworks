@@ -57,7 +57,7 @@ mod notices;
 mod worker;
 pub(crate) use notices::OpeningNotices;
 #[cfg(any(test, feature = "sqlite-activation"))]
-pub(crate) use notices::{KeptWorktree, LegacyFiles};
+pub(crate) use notices::{Cleanup, KeptWorktree, LegacyFiles};
 #[allow(unused_imports)] // Query DTOs are consumed by the later format-2 adapter.
 pub(crate) use queries::{
     Cursor, HistoryQuery, Page, RetentionQuery, RetentionRow, RetentionStage, Summary,

@@ -34,6 +34,18 @@ impl LegacyFiles {
     }
 }
 
+/// Resuming the deletions that an earlier process left unfinished.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub(crate) enum Cleanup {
+    #[default]
+    Pending,
+    /// The queue could not be read to its end, so what is left is unknown.
+    Unavailable,
+    #[serde(rename_all = "camelCase")]
+    Finished { pending_deletions: usize },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct KeptWorktree {
@@ -45,9 +57,7 @@ pub(crate) struct KeptWorktree {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct OpeningNotices {
     pub(crate) legacy_files: LegacyFiles,
-    /// Interrupted deletions have been resumed once since this store opened.
-    pub(crate) cleanup_finished: bool,
-    pub(crate) pending_deletions: usize,
+    pub(crate) cleanup: Cleanup,
     /// Worktrees of deleted sessions, which no session record names any more.
     pub(crate) kept_worktrees: Vec<KeptWorktree>,
 }

@@ -10,7 +10,7 @@ use crate::session_application::{
     storage_unavailable, ActivatedStorage, WORKSPACE_OPEN_INTERRUPTED,
 };
 use crate::session_store::{
-    InternalInventoryFilter, InternalInventoryQuery, InternalSessionState, KeptWorktree,
+    Cleanup, InternalInventoryFilter, InternalInventoryQuery, InternalSessionState, KeptWorktree,
     LegacyFiles,
 };
 use crate::workflow_observations::{FileClaim, SqlCandidate, WorkflowObservationStore};
@@ -511,8 +511,12 @@ pub(crate) async fn finish_startup(
         Err(error) => tracing::warn!(%error, "recommendation recovery deferred"),
     }
     store.note(|notices| {
-        notices.cleanup_finished = true;
-        notices.pending_deletions = deletions.pending;
+        notices.cleanup = match deletions.stopped {
+            Some(_) => Cleanup::Unavailable,
+            None => Cleanup::Finished {
+                pending_deletions: deletions.pending,
+            },
+        };
         let kept = deletions.preserved_worktrees.iter();
         notices.kept_worktrees.extend(kept.map(|kept| KeptWorktree {
             preserved_worktree_path: kept.preserved_worktree_path.clone(),

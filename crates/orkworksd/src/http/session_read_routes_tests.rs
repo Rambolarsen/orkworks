@@ -272,7 +272,7 @@ async fn storage_notices_name_old_files_that_changed_after_the_switch() {
         let (status, body) = app.get("/workspace/storage", None).await;
         assert_eq!(status, StatusCode::OK.as_u16());
         last = body["opening"].clone();
-        if last["cleanupFinished"] == true && last["legacyFiles"]["status"] != "pending" {
+        if last["cleanup"]["status"] != "pending" && last["legacyFiles"]["status"] != "pending" {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -286,8 +286,7 @@ async fn storage_notices_name_old_files_that_changed_after_the_switch() {
                 "missing": 1,
                 "examples": ["sessions/done.json", "sessions/kept.json"],
             },
-            "cleanupFinished": true,
-            "pendingDeletions": 0,
+            "cleanup": { "status": "finished", "pendingDeletions": 0 },
             "keptWorktrees": [],
         })
     );

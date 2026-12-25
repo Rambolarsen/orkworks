@@ -116,8 +116,10 @@ async fn sql_delete_keeps_a_dirty_worktree_and_names_it_after_closing_a_live_ses
         // The receipt above may never arrive, so completion names the path too.
         super::activated::finish_startup(state.clone(), store.clone(), Vec::new()).await;
         let notices = store.notices();
-        assert!(notices.cleanup_finished);
-        assert_eq!(notices.pending_deletions, 0);
+        let finished = crate::session_store::Cleanup::Finished {
+            pending_deletions: 0,
+        };
+        assert_eq!(notices.cleanup, finished);
         assert_eq!(
             notices.kept_worktrees,
             [crate::session_store::KeptWorktree {

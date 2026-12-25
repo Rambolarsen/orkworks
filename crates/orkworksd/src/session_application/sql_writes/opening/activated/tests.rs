@@ -766,6 +766,8 @@ async fn an_unavailable_store_never_reads_as_no_sessions() {
     store.close().await.unwrap();
 
     assert!(writes.recover_recommendations().await.is_err());
+    finish_startup(state.clone(), store.clone(), Vec::new()).await;
+    assert_eq!(store.notices().cleanup, Cleanup::Unavailable);
     assert!(record.exists());
     assert!(orphan_candidates(&store).await.is_err());
 }
