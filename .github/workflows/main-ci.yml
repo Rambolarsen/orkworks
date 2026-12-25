@@ -29,12 +29,12 @@ jobs:
       desktop_changed: ${{ github.event_name != 'push' || inputs.source_sha != '' || github.event.before == '0000000000000000000000000000000000000000' || steps.filter.outputs.desktop == 'true' }}
       rust_changed: ${{ github.event_name != 'push' || inputs.source_sha != '' || github.event.before == '0000000000000000000000000000000000000000' || steps.filter.outputs.rust == 'true' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.source_sha || github.sha }}
       - id: filter
         if: github.event_name == 'push' && inputs.source_sha == '' && github.event.before != '0000000000000000000000000000000000000000'
-        uses: dorny/paths-filter@v3
+        uses: dorny/paths-filter@v4
         with:
           # Compare immutable event SHAs, including every commit in the push.
           base: ${{ github.event.before }}
@@ -47,15 +47,15 @@ jobs:
     name: Desktop
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.source_sha || github.sha }}
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: "12.18.0"
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           cache: pnpm
@@ -91,15 +91,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.source_sha || github.sha }}
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: "12.18.0"
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           cache: pnpm

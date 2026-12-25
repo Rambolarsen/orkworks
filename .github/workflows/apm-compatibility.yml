@@ -34,7 +34,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Resolve latest stable APM
@@ -48,13 +48,13 @@ jobs:
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "Testing APM $tag on $RUNNER_OS" >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: microsoft/apm
           ref: ${{ steps.release.outputs.tag }}
           path: .apm-compatibility-source
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
       - run: python -m pip install uv
@@ -64,10 +64,10 @@ jobs:
           set -euo pipefail
           git -C .apm-compatibility-source rev-parse HEAD >> "$GITHUB_STEP_SUMMARY"
           uv run --project .apm-compatibility-source --no-dev python apps/desktop/tests/skillApmQualification.py
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: 12.18.0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
       - name: Qualify repository skill lifecycle and recovery
