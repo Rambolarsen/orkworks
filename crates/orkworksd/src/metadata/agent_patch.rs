@@ -157,6 +157,57 @@ struct WorkFields {
     failed_test: Option<String>,
 }
 
+impl WorkFields {
+    fn failure_report(&self, summary: &FieldUpdate<String>) -> Option<String> {
+        let failed = self.failed_test.is_some() || self.failed_command.is_some();
+        let blocked = self.work_phase == "debugging" && self.blocker_description.is_some();
+        if !failed && !blocked {
+            return None;
+        }
+        let detail = match summary {
+            FieldUpdate::Set(text) if checkpoint_allowed(text) => text.as_str(),
+            FieldUpdate::Omitted if failed => "Failure reported without a summary",
+            _ => return None,
+        };
+        let mut parts = Vec::new();
+        if let Some(command) = self.failed_command.as_deref() {
+            let runners = [
+                "cargo test",
+                "node --test",
+                "pnpm test",
+                "npm test",
+                "pytest",
+                "dotnet test",
+            ];
+            if runners.iter().any(|runner| {
+                command == *runner
+                    || command
+                        .strip_prefix(*runner)
+                        .and_then(|tail| tail.strip_prefix(' '))
+                        .is_some_and(super::provenance::safe_path)
+            }) {
+                parts.push(command);
+            }
+        }
+        if let Some(test) = self.failed_test.as_deref() {
+            if super::provenance::safe_path(test) && !parts.contains(&test) {
+                parts.push(test);
+            }
+        }
+        parts.push(detail);
+        let mut report = parts.join(" | ");
+        if report.len() > 384 {
+            let mut end = 381;
+            while !report.is_char_boundary(end) {
+                end -= 1;
+            }
+            report.truncate(end);
+            report.push('…');
+        }
+        Some(report)
+    }
+}
+
 impl AttentionState {
     fn validate(&self) -> Result<(), &'static str> {
         let status = self.observed_status.as_deref();
@@ -540,6 +591,17 @@ impl AgentPatch {
             if !matches!(agent.worktree_path, FieldUpdate::Omitted) {
                 meta.worktree_binding.clone_from(&paths.binding);
             }
+            let fresh_failure = agent.work_fields.as_ref().is_some_and(|work| {
+                let repeated = matches!(&agent.summary, FieldUpdate::Set(text)
+                    if text.starts_with("Tried/failed: "));
+                let changed =
+                    |new: &Option<String>, old: &Option<String>| new.is_some() && new != old;
+                repeated
+                    || changed(&work.failed_command, &meta.failed_command)
+                    || changed(&work.failed_test, &meta.failed_test)
+                    || (work.work_phase == "debugging"
+                        && changed(&work.blocker_description, &meta.blocker_description))
+            });
             if let Some(work) = &agent.work_fields {
                 meta.task = work.task.clone();
                 meta.next_action = work.next_action.clone();
@@ -576,6 +638,15 @@ impl AgentPatch {
                             checkpoint.changed_paths.clone_from(paths);
                         }
                     }
+                }
+            }
+            if fresh_failure && agent.checkpoint_boundary.is_none() {
+                if let Some(report) = agent
+                    .work_fields
+                    .as_ref()
+                    .and_then(|work| work.failure_report(&agent.summary))
+                {
+                    meta.remember_failure(report);
                 }
             }
             match &agent.plan_path {
@@ -1127,6 +1198,81 @@ mod tests {
         later.patch.observed_head = Some(("/tmp".into(), "abc".into(), vec!["a.rs".into()]));
         later.patch.apply(&mut meta, None).unwrap();
         assert_eq!(meta.provenance.handover_checkpoint, before);
+    }
+
+    #[test]
+    fn failure_history_survives_success_restart_and_explicit_notes() {
+        let mut meta = live_meta("checkpoint", "/tmp");
+        let apply = |meta: &mut SessionMetadata, fields| {
+            parse(json!({"metadataRevision": "0", "patch": {"agentMetadata": fields}}))
+                .unwrap()
+                .patch
+                .apply(meta, None)
+                .unwrap();
+        };
+        let mut fields = json!({"workFields": {
+            "task": "Refresh", "nextAction": null, "workPhase": "debugging",
+            "blockerDescription": null, "failedCommand": "cargo test", "failedTest": "src/a.rs"
+        }});
+        apply(&mut meta, fields.clone());
+        let history = |m: &SessionMetadata| {
+            serde_json::to_value(m).unwrap()["handoverCheckpoint"]["failures"].clone()
+        };
+        assert_eq!(
+            history(&meta)[0],
+            "cargo test | src/a.rs | Failure reported without a summary"
+        );
+        fields["workFields"]["failedCommand"] = json!("deploy --token private");
+        fields["summary"] = json!("Timeout failed");
+        apply(&mut meta, fields.clone());
+        apply(&mut meta, fields.clone());
+        meta.blocker_description = Some("Missing SDK".into());
+        let before = history(&meta);
+        fields["summary"] = json!("SDK installed");
+        apply(&mut meta, fields.clone());
+        assert_eq!(history(&meta), before);
+        fields["workFields"]["nextAction"] = json!("Review");
+        fields.as_object_mut().unwrap().remove("summary");
+        apply(&mut meta, fields.clone());
+        fields["summary"] = json!("Progress update");
+        apply(&mut meta, fields.clone());
+        assert_eq!(history(&meta), before);
+        fields["summary"] = json!("Tried/failed: Bearer\u{a0}private");
+        apply(&mut meta, fields.clone());
+        assert_eq!(history(&meta), before);
+        fields["summary"] = json!("Tried/failed: TOKEN=private");
+        apply(&mut meta, fields.clone());
+        assert_eq!(history(&meta).as_array().unwrap().len(), 2);
+        apply(
+            &mut meta,
+            json!({"checkpointBoundary":"testsPassed","summary":"passed"}),
+        );
+        let note = "Progress: v2 | Decision: x | Tried/failed: y | Verification: z | Next: test";
+        apply(&mut meta, json!({"summary":note}));
+        fields["workFields"]["failedCommand"] = json!(null);
+        fields["workFields"]["failedTest"] = json!(null);
+        fields["workFields"]["blockerDescription"] = json!("stale version");
+        for text in ["Cancellation raced", "Retry reused stale state"] {
+            fields["workFields"]["blockerDescription"] = json!(text);
+            fields["summary"] = json!(text);
+            apply(&mut meta, fields.clone());
+        }
+        let mut meta: SessionMetadata =
+            serde_json::from_value(serde_json::to_value(meta).unwrap()).unwrap();
+        assert_eq!(
+            history(&meta),
+            json!([
+                "Retry reused stale state",
+                "Cancellation raced",
+                "src/a.rs | Timeout failed"
+            ])
+        );
+        assert_eq!(
+            meta.provenance.handover_checkpoint.as_ref().unwrap().text,
+            note
+        );
+        apply(&mut meta, json!({"summary":null}));
+        assert!(meta.provenance.handover_checkpoint.is_none());
     }
 
     #[test]

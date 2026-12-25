@@ -217,6 +217,7 @@ export interface SessionInfo {
     headChanged?: boolean;
     reportedBoundary?: "testsPassed" | "commit";
     changedPaths?: string[];
+    failures?: string[];
     observedAt: string;
     branch?: string | null;
   };

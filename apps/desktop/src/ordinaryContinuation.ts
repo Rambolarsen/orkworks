@@ -177,6 +177,17 @@ export function buildOrdinaryContinuationDraft(session: SessionInfo): OrdinaryCo
     lines.push(`Next: ${field(next || "Review worktree state and continue the task.", checkpoint ? 1024 : 1536)}`);
   }
 
+  // Preserve the next action and the reviewed note before adding history.
+  if (Array.isArray(checkpoint?.failures)) {
+    const seen = new Set([checkpoint.text, summary]);
+    for (const entry of checkpoint.failures.slice(0, 3)) {
+      if (typeof entry !== "string" || !entry.trim() || seen.has(entry) || sensitiveHandover(entry)) continue;
+      seen.add(entry);
+      const line = "Earlier failure (agent report): " + field(entry, 384);
+      if (utf8ByteLength([...lines, line].join("\n")) <= MAX_CONTINUATION_HANDOVER_BYTES) lines.push(line);
+    }
+  }
+
   return {
     lineageId,
     predecessorSessionId: session.id,

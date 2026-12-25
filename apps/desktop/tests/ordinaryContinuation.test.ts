@@ -341,3 +341,22 @@ test("worktree transfer requires a capped Codex session with a stable binding", 
     assert.equal(worktreeTransferSource({ ...session, ...change }), undefined);
   }
 });
+
+test("capped drafts preserve bounded failure history without leaking secrets or repeating notes", () => {
+  const checkpoint = {
+    text: "Decision: compare revisions", kind: "structured" as const, observedAt: "2026-12-22T09:00:00Z",
+    failures: ["Timeout failed | cargo test", "TOKEN=private", "Timeout failed | cargo test", "obsolete"],
+  };
+  const session = makeSession({ atUsageLimit: true, handoverCheckpoint: checkpoint });
+  const draft = buildOrdinaryContinuationDraft(session).handoverText;
+  assert.equal(draft.split("Timeout failed").length, 2);
+  assert.match(draft, /agent report/);
+  assert.doesNotMatch(draft, /private|obsolete/);
+  assert.doesNotMatch(buildOrdinaryContinuationDraft({ ...session, atUsageLimit: false }).handoverText, /Timeout failed/);
+  const long = "🧪".repeat(3000);
+  const full = buildOrdinaryContinuationDraft({
+    ...session, label: long, branch: long, cwd: long, nextAction: long, blockerDescription: long,
+    handoverCheckpoint: { ...checkpoint, text: long, failures: [long, long + "a", long + "b"] },
+  });
+  assert.ok(validateContinuationHandover(full.handoverText).valid);
+});

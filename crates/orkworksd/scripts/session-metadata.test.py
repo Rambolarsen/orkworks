@@ -208,6 +208,7 @@ class ProducerTests(unittest.TestCase):
         context = json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
         self.assertIn("checkpointBoundary", context)
         self.assertIn("testsPassed", context)
+        self.assertIn("what you tried and why it failed", context)
         self.assertIn("ordinary session storage", context)
         self.assertIn("API-only", context)
         self.assertIn("bootstrap", context)

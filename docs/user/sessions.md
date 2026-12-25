@@ -629,6 +629,16 @@ with a fresh summary. These reports refresh automatic checkpoints while preservi
 explicit notes. The draft highlights issue and PR numbers from the note. Test
 success is agent-reported. OrkWorks does not monitor every shell command.
 
+When the agent reports a failed command or test, OrkWorks keeps up to three
+distinct failure reports. A debugging report with a blocker and a fresh summary
+can also record an unsuccessful approach. Only supported test commands and
+filtered file paths are copied from the failure fields. Reports survive later
+successes and explicit notes. Clearing the agent summary clears this history.
+For repeated attempts with unchanged failure fields, start the summary with
+`Tried/failed: ` to distinguish a new attempt from routine progress.
+The capped draft includes recent reports when space permits. Review them before
+Start because an earlier failure may already be fixed.
+
 For these reports and explicit notes at an ordinary Git workspace root,
 OrkWorks records the commit ID and up to three filtered source or Markdown paths.
 Commit reports sample HEAD against its first parent. Other notes sample tracked
