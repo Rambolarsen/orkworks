@@ -26,6 +26,7 @@ use super::org_parity_staging::{
 use super::StoreError;
 use crate::durable_file;
 use crate::session_archive::{decode_organization_record_bytes, is_valid_session_id};
+use crate::taskmaster::brain_analysis_store::BRAIN_ANALYSIS_FILENAME;
 use crate::workspace_runtime::{ensure_single_link_regular_file, WorkspaceLease};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -408,6 +409,19 @@ fn ensure_disjoint_paths(
         )));
     }
     Ok(())
+}
+
+/// Top-level files a complete backup carries. An unknown name stops the capture
+/// instead of being left out.
+fn is_workspace_owned_file(name: &str) -> bool {
+    matches!(
+        name,
+        ACTIVATION_MARKER_FILE
+            | "workspace.json"
+            | CODEX_HOOK_OBSERVATION_FILE
+            | ORIGIN_FILE
+            | BRAIN_ANALYSIS_FILENAME
+    )
 }
 
 fn classify_excluded_name(name: &str, inside_durable_dir: bool) -> Option<ExclusionReason> {
@@ -924,13 +938,7 @@ fn enumerate_workspace_source(
         })?;
 
         let allowed_file = match purpose {
-            BackupPurpose::RecoverableWorkspace => matches!(
-                name_str.as_str(),
-                ACTIVATION_MARKER_FILE
-                    | "workspace.json"
-                    | CODEX_HOOK_OBSERVATION_FILE
-                    | ORIGIN_FILE
-            ),
+            BackupPurpose::RecoverableWorkspace => is_workspace_owned_file(&name_str),
             BackupPurpose::RetainedEvidence => {
                 matches!(name_str.as_str(), "workspace.json" | ORIGIN_FILE)
             }
@@ -949,15 +957,7 @@ fn enumerate_workspace_source(
                 "unexpected file in workspace root for {purpose:?}: {name_str}"
             )));
         }
-        if purpose == BackupPurpose::PreservationOnly
-            && !matches!(
-                name_str.as_str(),
-                ACTIVATION_MARKER_FILE
-                    | "workspace.json"
-                    | CODEX_HOOK_OBSERVATION_FILE
-                    | ORIGIN_FILE
-            )
-        {
+        if purpose == BackupPurpose::PreservationOnly && !is_workspace_owned_file(&name_str) {
             let code = if matches!(
                 name_str.as_str(),
                 ACTIVATION_MARKER_TMP_FILE | RESTORE_FENCE_FILE | RESTORE_FENCE_TMP_FILE
@@ -2239,13 +2239,7 @@ pub(crate) fn validate_workspace_backup(
                 }
             } else {
                 match manifest.purpose {
-                    BackupPurpose::RecoverableWorkspace => matches!(
-                        top,
-                        ACTIVATION_MARKER_FILE
-                            | "workspace.json"
-                            | CODEX_HOOK_OBSERVATION_FILE
-                            | ORIGIN_FILE
-                    ),
+                    BackupPurpose::RecoverableWorkspace => is_workspace_owned_file(top),
                     BackupPurpose::RetainedEvidence => {
                         matches!(top, "workspace.json" | ORIGIN_FILE)
                     }
@@ -3347,6 +3341,33 @@ mod tests {
             .find(|r| r.session_id == "s3-post-cutover")
             .unwrap();
         assert!(s3_org.favorited);
+    }
+
+    #[test]
+    fn a_saved_brain_analysis_is_backed_up_and_restored_with_the_workspace() {
+        let work = tempfile::tempdir().unwrap();
+        let backups = tempfile::tempdir().unwrap();
+        let restores = tempfile::tempdir().unwrap();
+        seed_format1_workspace(work.path(), false);
+        std::fs::write(work.path().join("brain-analysis.json"), "{\"runs\":[]}").unwrap();
+        let lease = WorkspaceLease::acquire(work.path()).unwrap();
+
+        let captured = capture_workspace_backup(
+            work.path(),
+            WORKSPACE,
+            &lease,
+            backups.path(),
+            BackupPurpose::RecoverableWorkspace,
+            BACKUP_AT,
+        )
+        .unwrap();
+        let restored = restores.path().join("restored");
+        restore_workspace_backup_isolated(&captured.bundle_dir, WORKSPACE, &restored).unwrap();
+
+        assert_eq!(
+            std::fs::read(restored.join("brain-analysis.json")).unwrap(),
+            b"{\"runs\":[]}"
+        );
     }
 
     #[test]

@@ -782,7 +782,10 @@ off-by-default `sqlite-activation` feature, in SQLite. `POST /workspace` returns
 workspace `GET /sessions` and the split update stream list running sessions only,
 plus one past session named by `selected`; `GET /sessions/live`,
 `/sessions/history` and `/sessions/:id` serve the paged **All sessions** view.
-`GET /workspace/storage` reports what the last open left behind. The
+`GET /workspace/storage` reports what the last open left behind. In the same
+builds, `orkworksd workspace-storage` is the owner's offline command to inspect,
+switch, recover, back up and restore one workspace. It exits without starting the
+sidecar, and the app never runs it. The
 [activation plan](../superpowers/plans/2026-12-22-sqlite-activation.md) records the
 contract and the remaining rollout steps.
 

@@ -74,6 +74,18 @@ pub(crate) struct StagingImportManifest {
     pub(crate) orphan_organization_records: Vec<OrphanOrganizationEntry>,
 }
 
+/// The disk or database failed, which says nothing about the record.
+fn is_storage_failure(error: &StoreError) -> bool {
+    match error {
+        StoreError::DiskFull | StoreError::Busy | StoreError::Io(_) => true,
+        StoreError::Sql(error) => matches!(
+            error.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::SystemIoFailure | rusqlite::ErrorCode::CannotOpen)
+        ),
+        _ => false,
+    }
+}
+
 #[derive(Debug)]
 pub(crate) enum StagingImportError {
     Rejected { issues: Vec<StagingImportIssue> },
@@ -624,6 +636,9 @@ where
             continue;
         }
         if let Err(err) = store.insert_session(canonical_doc) {
+            if is_storage_failure(&err) {
+                return Err(err.into());
+            }
             issues.push(StagingImportIssue {
                 relative_path: relative_path.clone(),
                 reason: format!("failed to insert session into staging: {err:?}"),
@@ -696,6 +711,9 @@ where
                     &decoded.created_at,
                     &bytes,
                 ) {
+                    if is_storage_failure(&err) {
+                        return Err(err.into());
+                    }
                     issues.push(StagingImportIssue {
                         relative_path: relative_path.clone(),
                         reason: format!("organization row failed schema-3 validation: {err:?}"),

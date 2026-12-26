@@ -306,8 +306,15 @@ async fn a_resume_that_cannot_be_saved_puts_the_ended_session_back() {
     });
     read.entered().await;
     let stalled = test_worker::queue_pause(&f.store);
-    drop(read);
-    let held = tokio::task::spawn_blocking(stalled).await.unwrap();
+    let state = f.state.clone();
+    let held = tokio::task::spawn_blocking(move || {
+        // A queued save overtakes the stall, so nothing may reach the save
+        // before the stall holds the store: installing the new run needs this.
+        let _sessions = state.sessions.lock().unwrap();
+        drop(read);
+        stalled()
+    });
+    let held = held.await.unwrap();
     until("the new run is installed", || f.run() != generation).await;
     let refused = admission.await.unwrap();
     assert!(

@@ -38,6 +38,7 @@ PR CI runs `cargo fmt --check` as a blocking gate, so format before committing.
 - `metadata.rs` — `SessionMetadata` and the on-disk metadata store, the source of truth for session state.
 - `metadata/session_storage.rs` — the per-workspace JSON-or-SQL choice and the only route to the legacy `sessions/` and `session-state/` directories. Obtain record paths through it, including descriptor-based access.
 - `session_store.rs` and `session_store/` — private, source-only ordinary SQLite adapter; no production selection before the qualified migration gates.
+- `session_store/maintenance.rs` — the owner's offline `workspace-storage` command (inspect, switch, recover, backup, restore), compiled only with `sqlite-activation`. It runs before any router or runtime and must keep needing words typed by a person.
 - `session_types.rs`, `session_view.rs` — session-facing types and pure view helpers; `session_projection.rs` owns the stateful session-listing projection and its write-back policy.
 - `harness.rs` and its `definition`, `registry`, and `store` submodules — versioned harness definitions, sparse overrides, resolved immutable capability snapshots, and persistence.
 - `providers.rs` — model provider registry, fallback, and capacity state.
