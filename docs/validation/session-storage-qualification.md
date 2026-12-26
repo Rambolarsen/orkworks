@@ -1,0 +1,109 @@
+---
+type: Validation Record
+title: SQLite session storage on macOS arm64
+description: Measured budgets, recovery and failure evidence for the SQLite session storage in a feature build, and what was not proven.
+tags: [orkworks, sessions, sqlite, performance, recovery, qualification]
+status: stable
+---
+
+# SQLite session storage on macOS arm64
+
+Tracking: [#1247](https://github.com/Rambolarsen/orkworks/issues/1247). This is the
+evidence for steps 8a and 9 of the
+[activation plan](../superpowers/plans/2026-12-22-sqlite-activation.md), against the
+budgets of the [accepted design](../superpowers/specs/2026-11-01-sqlite-session-storage-design.md).
+
+The numbers come from
+[workflow run 51953125004](https://github.com/Rambolarsen/orkworks/actions/runs/51953125004)
+of 2026-12-26 at commit `5b5d3a62`: GitHub's `macos-15` arm64 runners, a release build
+with the `sqlite-activation` feature, and synthetic sessions in temporary folders. No
+personal workspace was read or switched.
+
+## Budgets
+
+Five running sessions that keep printing, and 724, 10,000 or 100,000 past ones. Each
+cell is the worst of three runs, in milliseconds unless it says otherwise.
+
+| Measure | Budget | 724 | 10,000 | 100,000 |
+| --- | ---: | ---: | ---: | ---: |
+| History page, cold, p95 | 250 | 112 | 186 | 125 |
+| History page, warm, p95 | 100 | 2.3 | 2.3 | 4.3 |
+| Selective search, p95 | 250 | 1.7 | 3.9 | 22.5 |
+| Broad search, p95 | 250 | 2.5 | 4.4 | 25.1 |
+| Typed key until shown, p95 | 50 | 1.6 | 1.3 | 1.0 |
+| Typed key until shown, p99 | 100 | 11.0 | 5.1 | 1.7 |
+| The same while searching, p95 | 50 | 2.9 | 2.8 | 1.5 |
+| The same while searching, p99 | 100 | 11.3 | 12.9 | 3.3 |
+
+Growth from 724 to 100,000 past sessions:
+
+| Measure | Budget | Measured |
+| --- | ---: | ---: |
+| Sidecar memory | 32 MiB | 12.1–12.5 MiB |
+| Typed key, p95 and p99 | 5 and 10 ms | None |
+| Renderer: loaded rows and memory | 200 rows, 10 MiB | Asserted by `pagedHistoryMemoryElectron.test.mjs` |
+
+The JSON storage on the same kind of runner, measured once, for comparison:
+
+| Measure | JSON, 724 | JSON, 10,000 | SQLite, 100,000 |
+| --- | ---: | ---: | ---: |
+| Refresh of the session list, p95 | 9.4 s | 125 s | 0.12 s |
+| Size of its response | 1.9 MB | 25.6 MB | 12 KB |
+| Sidecar memory | 37 MiB | 136 MiB | 42 MiB |
+
+Two costs have no budget. Switching a workspace took 5 seconds at 724 sessions, about
+one minute at 10,000 and 21 to 28 minutes at 100,000. Opening a switched workspace took
+0.2 seconds at 724 sessions and up to 8.5 seconds at 100,000.
+
+## Data, recovery and failures
+
+`scripts/prove-session-storage.py` ran on macOS arm64 and Linux against the real
+sidecar. It showed that:
+
+- a switch killed at four different moments can be recovered;
+- all 305 imported sessions, their organization choices and saved output equal their
+  JSON sources;
+- a session of Claude Code, Codex, OpenCode, Antigravity and Copilot can be started, renamed,
+  ended, archived, restored and deleted, and all but Copilot resumed, without a change to
+  any JSON session file;
+- a backup restores after damage, including sessions made after the switch;
+- a busy database, a damaged one and a full disk give a visible error while typing
+  goes on;
+- the text of a deleted session leaves the database file.
+
+## SQLite version
+
+ADR 0158 moved the bundled SQLite to 3.54.0. Databases written by SQLite 3.46.0, with and
+without a leftover `-wal` or journal, kept their data. Codex and OpenCode lookups work. The
+advisory scan of 2026-12-26 no longer reports RUSTSEC-2026-0459. It has one vulnerability,
+RUSTSEC-2026-0620 in `curve25519-dalek`, which concerns nightly AVX-512 builds that
+OrkWorks does not make.
+
+## Problems found on the way
+
+| Problem | Fixed in |
+| --- | --- |
+| The check for later JSON changes held the whole import manifest in memory: 111 to 121 MiB at 100,000 sessions | [#3948](https://github.com/Rambolarsen/orkworks/pull/3948) |
+| Broad searches passed the read limit | [#3944](https://github.com/Rambolarsen/orkworks/pull/3944) |
+| The first page of a cold database failed when the disk was slow | [#3949](https://github.com/Rambolarsen/orkworks/pull/3949) |
+| The text of deleted sessions stayed in free space of the file | [#3946](https://github.com/Rambolarsen/orkworks/pull/3946) |
+
+## Not proven
+
+- **Real coding tools.** Stand-in programs took their place. Copilot's resume needs its
+  installed hook and was not exercised.
+- **A signed package.** The build came from source.
+- **Very slow disks.** One cold page at 10,000 sessions took 1.16 seconds. A read that
+  waits longer than one second is stopped with an error, and the list then has to be
+  loaded again.
+- **An empty terminal on macOS.** In three later runs of the proof on 2026-12-26, a new
+  session showed no output for 30 seconds. At least two of them were in a workspace that
+  still used JSON files. The cause is not known.
+  [#3951](https://github.com/Rambolarsen/orkworks/pull/3951) collects evidence for it.
+- **Three timing tests on macOS.** The full suite had 4,631 passes and three failures there:
+  `admit_publication_serializes_result_publication_with_revocation`,
+  `process_runner_waits_briefly_for_exit_after_prompt_write_fails` and
+  `output_within_startup_grace_is_replayed_without_marking_attention_working`. They are
+  outside the storage code and depend on how fast the runner is.
+- **Windows.** In this run the store's own tests passed there. The switch is refused. The owner accepted a rollout for macOS only on 2026-12-26. Windows
+  follows in [#3950](https://github.com/Rambolarsen/orkworks/issues/3950).

@@ -549,11 +549,11 @@ Contract: [ADR 0158](../../adr/0158-bundled-sqlite-upgrade.md), accepted on
 - Check: the full suite and both feature builds on Linux, macOS and Windows; a
   database written by 3.46.0, with and without a leftover `-wal`, opens and keeps
   its data; Codex and OpenCode lookups still work; the advisory scan is clean.
-- Open: the full suite does not pass on Windows. Its first hosted run, on 2026-12-26,
+- Not met on Windows, where the full suite does not pass. Its first hosted run, on 2026-12-26,
   had 73 failures, mostly files still in use and backslashes in paths. At least 10 are in
   SQLite session code outside the store. The store's own tests passed. The workflow now
-  runs the store, Codex and OpenCode tests there. Whether that is enough for a macOS-only
-  rollout is the owner's decision.
+  runs the store, Codex and OpenCode tests there. The owner accepted that for a macOS-only
+  rollout on 2026-12-26. Windows follows separately.
 
 ### 9. Prove it
 
@@ -570,6 +570,9 @@ arm64 feature build and synthetic or copied data only.
 
 A missed budget stops the rollout. It is not waived by passing unit tests.
 
+Done on 2026-12-26: every budget was met in three macOS arm64 runs. See the
+[evidence and its limits](../../validation/session-storage-qualification.md).
+
 ### 10. Roll out
 
 1. Publish a release containing the format guard, with SQL still off. Tell the
@@ -582,7 +585,8 @@ A missed budget stops the rollout. It is not waived by passing unit tests.
 5. Update canonical guides and public claims to the behavior actually verified,
    then disposition the #1240 child issues.
 
-Windows qualification gets its own issue after step 10.3. JSON code is removed
+Windows qualification is tracked in
+[#3950](https://github.com/Rambolarsen/orkworks/issues/3950). JSON code is removed
 only after no supported platform needs it.
 
 ## Order
