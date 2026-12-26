@@ -192,6 +192,12 @@ pub(super) fn tokens(conn: &Connection, text: &str) -> Result<Option<String>> {
     ))
 }
 type Expired = Box<dyn FnMut() -> bool + Send>;
+/// Computing time that one read may take. Waiting for the disk does not count, or
+/// the first page of a cold database would fail on a slow disk.
+const READ_COMPUTATION: Duration = Duration::from_millis(100);
+/// Time after which a read stops whatever it waited for. A queued save expires after
+/// two seconds, so this leaves it half of that behind a read from a slow disk.
+const READ_ELAPSED: Duration = Duration::from_secs(1);
 /// Interrupts reads on `conn` once its time is up, until it is dropped.
 ///
 /// `Connection::progress_handler` needs `&mut Connection`, which would bar the
@@ -211,16 +217,22 @@ unsafe extern "C" fn read_expired(expired: *mut std::ffi::c_void) -> std::ffi::c
 }
 impl<'a> ReadBudget<'a> {
     pub(super) fn new(conn: &'a Connection) -> Self {
-        Self::with_deadline_and_clock(conn, Duration::from_millis(100), std::time::Instant::now)
+        Self::with_limits(conn, READ_COMPUTATION, READ_ELAPSED)
     }
-    pub(super) fn with_deadline(conn: &'a Connection, limit: Duration) -> Self {
-        Self::with_deadline_and_clock(conn, limit, std::time::Instant::now)
+    fn with_limits(conn: &'a Connection, computation: Duration, elapsed: Duration) -> Self {
+        let started = std::time::Instant::now();
+        let computed = thread_computation();
+        Self::until(conn, move || {
+            started.elapsed() >= elapsed
+                || thread_computation().saturating_sub(computed) >= computation
+        })
     }
+    #[cfg(test)]
     fn with_clock(
         conn: &'a Connection,
         now: impl FnMut() -> std::time::Instant + Send + 'static,
     ) -> Self {
-        Self::with_deadline_and_clock(conn, Duration::from_millis(100), now)
+        Self::with_deadline_and_clock(conn, READ_COMPUTATION, now)
     }
     pub(super) fn with_deadline_and_clock(
         conn: &'a Connection,
@@ -228,7 +240,10 @@ impl<'a> ReadBudget<'a> {
         mut now: impl FnMut() -> std::time::Instant + Send + 'static,
     ) -> Self {
         let deadline = now() + limit;
-        let expired: Expired = Box::new(move || now() >= deadline);
+        Self::until(conn, move || now() >= deadline)
+    }
+    fn until(conn: &'a Connection, expired: impl FnMut() -> bool + Send + 'static) -> Self {
+        let expired: Expired = Box::new(expired);
         let expired = Box::into_raw(Box::new(expired));
         // SAFETY: the handle is open for as long as `conn` is borrowed, and
         // `expired` lives until `drop`. `Connection` is not `Sync`, so no other
@@ -246,7 +261,7 @@ impl<'a> ReadBudget<'a> {
 }
 impl Drop for ReadBudget<'_> {
     fn drop(&mut self) {
-        // SAFETY: as in `with_deadline_and_clock`. The handler goes before its state.
+        // SAFETY: as in `until`. The handler goes before its state.
         unsafe {
             rusqlite::ffi::sqlite3_progress_handler(
                 self.conn.handle(),
@@ -258,14 +273,59 @@ impl Drop for ReadBudget<'_> {
         }
     }
 }
+/// Processor time that the calling thread has used.
+#[cfg(unix)]
+fn thread_computation() -> Duration {
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `time` is a valid place for the result. Linux and macOS have this
+    // clock for every thread, so the call cannot fail.
+    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) };
+    Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+}
+/// Processor time that the calling thread has used.
+#[cfg(windows)]
+fn thread_computation() -> Duration {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
+    const ZERO: FILETIME = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let [mut created, mut ended, mut kernel, mut user] = [ZERO; 4];
+    // SAFETY: the four places are valid for the results, and the handle of the
+    // calling thread needs no closing.
+    unsafe {
+        GetThreadTimes(
+            GetCurrentThread(),
+            &mut created,
+            &mut ended,
+            &mut kernel,
+            &mut user,
+        )
+    };
+    let ticks =
+        |time: FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
+    Duration::from_nanos((ticks(kernel) + ticks(user)) * 100)
+}
 impl Database {
     pub(super) fn history(&self, query: HistoryQuery) -> Result<Page> {
-        self.history_with_clock(query, std::time::Instant::now)
+        self.history_within(query, |conn| ReadBudget::new(conn))
     }
+    #[cfg(test)]
     fn history_with_clock(
         &self,
         query: HistoryQuery,
         now: impl FnMut() -> std::time::Instant + Send + 'static,
+    ) -> Result<Page> {
+        self.history_within(query, |conn| ReadBudget::with_clock(conn, now))
+    }
+    fn history_within(
+        &self,
+        query: HistoryQuery,
+        budget: impl FnOnce(&Connection) -> ReadBudget<'_>,
     ) -> Result<Page> {
         use sha2::{Digest, Sha256};
         let limit = query.limit.unwrap_or(50);
@@ -285,7 +345,7 @@ impl Database {
                 return Err(StoreError::TooLarge);
             }
         }
-        let _budget = ReadBudget::with_clock(&self.conn, now);
+        let _budget = budget(&self.conn);
         let search = tokens(&self.conn, &query.text)?;
         let digest = hex::encode(Sha256::digest(serde_json::to_vec(&(
             &query.state,
@@ -545,6 +605,34 @@ mod tests {
             db.get("missing").unwrap().is_none(),
             "deadline hook is cleared after capture"
         );
+    }
+    /// Waits as a read of a cold page does, then computes enough for SQLite to ask
+    /// whether the time is up.
+    fn read_from_a_slow_disk(conn: &Connection, wait: Duration) -> Result<i64> {
+        std::thread::sleep(wait);
+        Ok(conn.query_row(
+            "WITH RECURSIVE work(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM work WHERE n<2000)
+             SELECT max(n) FROM work",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+    #[test]
+    fn a_slow_disk_does_not_use_up_the_computing_time_of_a_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::create(&dir.path().join("v1.sqlite"), "/workspace").unwrap();
+        let _budget = ReadBudget::new(&db.conn);
+        let read = read_from_a_slow_disk(&db.conn, READ_COMPUTATION * 2);
+        assert_eq!(read.unwrap(), 2000);
+    }
+    #[test]
+    fn a_read_stops_when_the_disk_takes_far_too_long() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::create(&dir.path().join("v1.sqlite"), "/workspace").unwrap();
+        let elapsed = Duration::from_millis(50);
+        let _budget = ReadBudget::with_limits(&db.conn, Duration::MAX, elapsed);
+        let read = read_from_a_slow_disk(&db.conn, elapsed);
+        assert!(matches!(read, Err(StoreError::Expired)));
     }
     #[test]
     fn cursor_binds_long_workspace_identity_without_exceeding_its_byte_cap() {

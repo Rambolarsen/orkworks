@@ -149,7 +149,8 @@ limits require explicit owner repair/export, not automatic data loss.
 
 Serve up to eight mutations then one queued read, retaining FIFO ordering among
 mutations and among reads. Reject queued work after 2 s if it has not begun.
-Reads use cooperative SQL progress cancellation after 100 ms of computation;
+Reads use cooperative SQL progress cancellation after 100 ms of computation, which
+excludes waiting for the disk, or after 1 s in all;
 external calls/network serialization happen after capturing rows and closing the
 read transaction. Filesystem stalls/fsync are not hard bounded by SQLite's
 progress hook or busy timeout. No history/DB operation is on PTY input delivery's
