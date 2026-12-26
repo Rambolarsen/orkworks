@@ -32,11 +32,13 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
+          # Three cores. With more tests at once, some that wait in real time fail.
           - os: macos-15
+            options: -- --test-threads=2
           # The full suite does not pass on Windows yet, where `switch` is refused. This
           # covers the store and the Codex and OpenCode databases. See step 8a of the plan.
           - os: windows-2022
-            filter: session_store codex_native_title opencode
+            options: --bin orkworksd -- session_store codex_native_title opencode
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -64,7 +66,7 @@ jobs:
       - name: Run the tests with the feature
         run: >-
           cargo test --locked --features sqlite-activation --no-fail-fast
-          --manifest-path crates/orkworksd/Cargo.toml ${{ matrix.filter && '--bin orkworksd --' || '' }} ${{ matrix.filter }}
+          --manifest-path crates/orkworksd/Cargo.toml ${{ matrix.options }}
 
   prove:
     name: Data, recovery and failures (${{ matrix.os }})
