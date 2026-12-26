@@ -206,7 +206,7 @@ def resume(sidecar, tool, session):
         require(f"native-{session}" in started, f"{tool}: resumed another session of the tool")
 
 
-def life_of_each_tool(sidecar, home):
+def life_of_each_tool(sidecar, home, database):
     """Start, type, rename, end, search, resume, archive, restore, delete."""
     kept = []
     for tool in TOOLS:
@@ -232,8 +232,12 @@ def life_of_each_tool(sidecar, home):
         gone = sidecar.expect("POST", "/sessions", {"harnessId": tool})[0]["id"]
         sidecar.expect("DELETE", f"/sessions/{gone}")
         until(lambda: gone in past(sidecar), f"{tool}: the second session did not end")
+        require(rename(sidecar, gone, f"quokka{tool[:3]}") == 200, f"{tool}: second rename failed")
+        require(b"quokka" in database.read_bytes(), f"{tool}: the title is not in the database")
         act(sidecar, gone, "delete")
         until(lambda: sidecar.call("GET", f"/sessions/{gone}")[0] == 404, f"{tool}: delete")
+        until(lambda: b"quokka" not in database.read_bytes() and gone.encode() not in database.read_bytes(),
+              f"{tool}: a deleted session is still in the database file")
         kept.append(session)
     return kept
 
@@ -334,7 +338,7 @@ def prove(args, passed):
             opened = sidecar.open(workspace)[0]
             require(opened["sessionReadProtocol"] == 2, "the workspace did not open from SQLite")
             passed("Data: equal to the JSON files", compare_data(sidecar, sources, outputs))
-            kept = life_of_each_tool(sidecar, home)
+            kept = life_of_each_tool(sidecar, home, database)
             passed("Coverage: a full session life", ", ".join(
                 tool if RESUMED_BY[tool] else f"{tool} (without resume)" for tool in TOOLS))
             passed("Failure: busy database", busy_database(sidecar, database, kept[0]))
