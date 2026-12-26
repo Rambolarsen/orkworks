@@ -226,7 +226,8 @@ of Peon.
 The separate [GDPR provider authorization design](../../specs/gdpr-provider-controls.md)
 adds the separate `privacy_authority` store. It binds explicit purpose,
 workspace identity and effective route, with bounded durable publication,
-revision-checked revocation and fail-closed recovery. `ProviderManager` shares
+revision-checked revocation and fail-closed recovery. On every platform a check
+waits up to 100 ms for another owner of the store lock, then refuses. `ProviderManager` shares
 one store across its clones; desktop-main-only `GET/POST /settings/privacy/authority`
 allow stored-grant inspection, exact revision-bound removal, explicit empty
 recovery, and single-use reviewed Peon grant approval. The API does not enforce
