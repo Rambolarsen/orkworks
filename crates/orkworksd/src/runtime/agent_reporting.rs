@@ -48,7 +48,7 @@ pub(crate) fn codex_marker(
     (storage == SessionStorage::ActivatedSql && reporters_match(reporter_dir?)).then_some(MARKER)
 }
 
-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[cfg(test)]
 pub(crate) fn install_current_reporters(dir: &Path) {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts");
     for name in [

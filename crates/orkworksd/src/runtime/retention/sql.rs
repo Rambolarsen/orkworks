@@ -216,6 +216,6 @@ pub(super) fn trim_evidence(writes: &SessionWrites, now: DateTime<Utc>) -> Vec<S
     }
 }
 
-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[cfg(test)]
 #[path = "sql_tests.rs"]
 mod tests;

@@ -26,7 +26,7 @@ fn redundant(mut hits: Hits) -> HashSet<u64> {
 
 /// The sessions with something to trim.
 pub(in crate::workflow_observations) fn redundant_sessions(
-    directory: &File,
+    directory: &HeldDir,
     request: ScanRequest,
     epoch: &str,
     workspace: &str,
@@ -64,7 +64,7 @@ pub(in crate::workflow_observations) fn redundant_sessions(
 /// Trims one session's file and returns the IDs of the removed observations. The
 /// file is replaced as a whole, so an error leaves the old one in place.
 pub(in crate::workflow_observations) fn trim(
-    directory: &File,
+    directory: &HeldDir,
     source: &SqlSource,
     request: ScanRequest,
     protected: &HashSet<String>,

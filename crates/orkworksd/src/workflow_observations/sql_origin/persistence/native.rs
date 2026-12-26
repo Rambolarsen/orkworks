@@ -1,72 +1,27 @@
 use super::*;
+use crate::held_dir::{stamp, Stamp};
 use std::{
-    ffi::{CStr, CString},
     fs::File,
     io::{Read, Seek, SeekFrom, Write},
-    os::{
-        fd::{AsRawFd, FromRawFd},
-        unix::fs::MetadataExt,
-    },
 };
-pub(super) fn stamp(file: &File) -> Result<reader::Stamp> {
-    let m = file.metadata()?;
-    if !m.is_file() || m.nlink() != 1 {
-        return Err(StoreError::Corrupt);
-    }
-    Ok((
-        m.dev(),
-        m.ino(),
-        m.len(),
-        m.mtime(),
-        m.mtime_nsec(),
-        m.ctime(),
-        m.ctime_nsec(),
-    ))
-}
-fn open(directory: &File, name: &CStr, flags: i32) -> Result<File> {
-    // SAFETY: retained directory and single NUL-terminated component; fresh owned FD.
-    let fd = unsafe {
-        libc::openat(
-            directory.as_raw_fd(),
-            name.as_ptr(),
-            flags | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
-            0o600,
-        )
-    };
-    if fd < 0 {
-        return Err(StoreError::Io(std::io::Error::last_os_error()));
-    }
-    // SAFETY: successful openat returned a descriptor owned exactly once.
-    Ok(unsafe { File::from_raw_fd(fd) })
-}
-pub(super) fn component(directory: &File, id: &str) -> Result<CString> {
+pub(super) fn component(directory: &HeldDir, id: &str) -> Result<String> {
     if !valid_id(id) {
         return Err(StoreError::Invalid("invalid observation identity".into()));
     }
-    let name = CString::new(format!("{id}.ndjson")).map_err(|_| StoreError::Corrupt)?;
-    // SAFETY: retained live directory and fixed platform query selector.
-    let limit = unsafe { libc::fpathconf(directory.as_raw_fd(), libc::_PC_NAME_MAX) };
-    let limit = usize::try_from(limit)
-        .ok()
-        .filter(|n| *n > 0)
-        .ok_or(StoreError::Unsupported)?;
-    if name.as_bytes().len() > limit {
+    let name = format!("{id}.ndjson");
+    if name.len() > directory.name_limit()? {
         return Err(StoreError::TooLarge);
     }
     Ok(name)
 }
 pub(super) struct Pin {
-    name: CString,
+    name: String,
     file: Option<File>,
-    pub(super) original: Option<reader::Stamp>,
+    pub(super) original: Option<Stamp>,
 }
 impl Pin {
-    pub(super) fn capture(directory: &File, name: &CStr) -> Result<Self> {
-        let file = match open(directory, name, libc::O_RDONLY) {
-            Ok(file) => Some(file),
-            Err(StoreError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e),
-        };
+    pub(super) fn capture(directory: &HeldDir, name: &str) -> Result<Self> {
+        let file = directory.open_file(name).map_err(reader::refused)?;
         let original = file.as_ref().map(stamp).transpose()?;
         Ok(Self {
             name: name.to_owned(),
@@ -74,7 +29,7 @@ impl Pin {
             original,
         })
     }
-    pub(super) fn verify(&self, directory: &File) -> Result<()> {
+    pub(super) fn verify(&self, directory: &HeldDir) -> Result<()> {
         if self.file.as_ref().map(stamp).transpose()? != self.original {
             return Err(StoreError::Conflict);
         }
@@ -86,7 +41,7 @@ impl Pin {
     }
     pub(super) fn read(
         &mut self,
-        directory: &File,
+        directory: &HeldDir,
         index: &Index,
         budget: &mut ReadBudget,
         deadline: Option<std::time::Instant>,
@@ -108,21 +63,15 @@ impl Pin {
     }
 }
 struct Temporary<'a> {
-    directory: &'a File,
-    name: CString,
+    directory: &'a HeldDir,
+    name: String,
     file: File,
     live: bool,
 }
 impl<'a> Temporary<'a> {
-    fn create(directory: &'a File) -> Result<Self> {
-        let name = CString::new(format!(".observation-{}.tmp", uuid::Uuid::new_v4()))
-            .map_err(|_| StoreError::Corrupt)?;
-        let file = open(
-            directory,
-            &name,
-            libc::O_RDWR | libc::O_CREAT | libc::O_EXCL,
-        )?;
-        stamp(&file)?;
+    fn create(directory: &'a HeldDir) -> Result<Self> {
+        let name = format!(".observation-{}.tmp", uuid::Uuid::new_v4());
+        let file = directory.create(&name)?;
         Ok(Self {
             directory,
             name,
@@ -133,20 +82,10 @@ impl<'a> Temporary<'a> {
     fn publish(mut self, target: &Pin) -> Result<Pin> {
         self.file.sync_all()?;
         target.verify(self.directory)?;
-        // SAFETY: both names are single components relative to the retained directory.
-        if unsafe {
-            libc::renameat(
-                self.directory.as_raw_fd(),
-                self.name.as_ptr(),
-                self.directory.as_raw_fd(),
-                target.name.as_ptr(),
-            )
-        } < 0
-        {
-            return Err(StoreError::Io(std::io::Error::last_os_error()));
-        }
+        self.directory
+            .replace(&self.file, &self.name, &target.name)?;
         self.live = false;
-        self.directory.sync_all()?;
+        self.directory.file().sync_all()?;
         let pin = Pin {
             name: target.name.clone(),
             original: Some(stamp(&self.file)?),
@@ -159,36 +98,23 @@ impl<'a> Temporary<'a> {
 impl Drop for Temporary<'_> {
     fn drop(&mut self) {
         if self.live {
-            // Remove only our retained inode, never a replacement at the temporary name.
-            if let (Ok(current), Ok(own)) = (
-                open(self.directory, &self.name, libc::O_RDONLY),
-                stamp(&self.file),
-            ) {
-                if stamp(&current).is_ok_and(|s| s.0 == own.0 && s.1 == own.1) {
-                    // SAFETY: own single basename and live original directory FD.
-                    unsafe {
-                        libc::unlinkat(self.directory.as_raw_fd(), self.name.as_ptr(), 0);
-                    }
-                }
-            }
+            let _ = self.directory.discard(&self.file, &self.name);
         }
     }
 }
-pub(super) fn counter(directory: &File, pin: &Pin, value: u64) -> Result<Pin> {
+pub(super) fn counter(directory: &HeldDir, pin: &Pin, value: u64) -> Result<Pin> {
     let mut temp = Temporary::create(directory)?;
     temp.file.write_all(value.to_string().as_bytes())?;
     temp.publish(pin)
 }
-pub(super) fn append(directory: &File, pin: &Pin, line: &[u8]) -> Result<Pin> {
+pub(super) fn append(directory: &HeldDir, pin: &Pin, line: &[u8]) -> Result<Pin> {
     pin.verify(directory)?;
-    let flags = libc::O_RDWR
-        | libc::O_APPEND
-        | if pin.original.is_none() {
-            libc::O_CREAT | libc::O_EXCL
-        } else {
-            0
-        };
-    let mut file = open(directory, &pin.name, flags)?;
+    let mut file = match pin.original {
+        Some(_) => directory
+            .open_append(&pin.name)?
+            .ok_or(StoreError::Conflict)?,
+        None => directory.create(&pin.name)?,
+    };
     let before = stamp(&file)?;
     if pin.original.is_some_and(|original| original != before) {
         return Err(StoreError::Conflict);
@@ -202,7 +128,7 @@ pub(super) fn append(directory: &File, pin: &Pin, line: &[u8]) -> Result<Pin> {
     file.write_all(b"\n")?;
     file.sync_all()?;
     let after = stamp(&file)?;
-    if after.2 != before.2 + line.len() as u64 + 1 {
+    if after.len != before.len + line.len() as u64 + 1 {
         return Err(StoreError::Conflict);
     }
     let written = Pin {
@@ -211,11 +137,11 @@ pub(super) fn append(directory: &File, pin: &Pin, line: &[u8]) -> Result<Pin> {
         original: Some(after),
     };
     written.verify(directory)?;
-    directory.sync_all()?;
+    directory.file().sync_all()?;
     Ok(written)
 }
 pub(super) fn rewrite(
-    directory: &File,
+    directory: &HeldDir,
     pin: &mut Pin,
     indices: &[Index],
     line: Option<&[u8]>,

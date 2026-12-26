@@ -12806,7 +12806,7 @@ mod worktree_instruction_startup_tests {
     }
 }
 
-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[cfg(test)]
 #[path = "session_runtime/agent_reporting_tests.rs"]
 mod agent_reporting_tests;
 

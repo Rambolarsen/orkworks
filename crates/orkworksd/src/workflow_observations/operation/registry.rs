@@ -7,20 +7,15 @@ use std::sync::OnceLock;
 #[derive(Default)]
 struct Registry {
     paths: HashMap<PathBuf, Weak<Owner>>,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     physical: HashMap<native::Identity, Weak<native::Claim>>,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fences: native::Fences,
 }
 
 #[derive(Clone)]
 pub(in crate::workflow_observations) struct Registration {
     pub(in crate::workflow_observations) owner: Arc<Owner>,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     native: native::Registration,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     unresolved: bool,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     _fence: Option<Arc<()>>,
 }
 
@@ -30,10 +25,14 @@ fn registry() -> &'static Mutex<Registry> {
 }
 
 pub(in crate::workflow_observations) fn for_root(root: &Path) -> io::Result<Registration> {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let (pins, unresolved) = match native::Pins::open(root) {
         Ok(pins) => (pins, false),
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::PermissionDenied | io::ErrorKind::Unsupported
+            ) =>
+        {
             // The ordinary path has historically accepted a traversable but
             // unreadable root. It is not physical proof. Keep the unknown
             // registration live and refuse bound continuity in either order.
@@ -48,21 +47,14 @@ pub(in crate::workflow_observations) fn for_root(root: &Path) -> io::Result<Regi
     registry.paths.retain(|_, owner| owner.strong_count() > 0);
     let path_owner = registry.paths.get(root).and_then(Weak::upgrade);
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let fence = registry.fences.enroll(false, unresolved)?;
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let (owner, native) = native::register(&mut registry.physical, path_owner, &pins)?;
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    let owner = path_owner.unwrap_or_else(new_owner);
 
     registry.paths.insert(root.into(), Arc::downgrade(&owner));
     Ok(Registration {
         owner,
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         native,
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         unresolved,
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         _fence: fence,
     })
 }
@@ -73,33 +65,22 @@ fn new_owner() -> Arc<Owner> {
     })
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod native {
     use super::*;
-    use std::os::{
-        fd::{AsRawFd, FromRawFd},
-        unix::fs::{MetadataExt, OpenOptionsExt},
-    };
+    use crate::held_dir::HeldDir;
 
-    pub(super) type Identity = (u64, u64);
+    pub(super) use crate::held_dir::Identity;
 
     struct Pin {
         identity: Identity,
-        file: Arc<fs::File>,
+        dir: Arc<HeldDir>,
     }
 
     impl Pin {
-        fn new(file: fs::File) -> io::Result<Self> {
-            let metadata = file.metadata()?;
-            if !metadata.is_dir() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "observation pin is not a directory",
-                ));
-            }
+        fn new(dir: HeldDir) -> io::Result<Self> {
             Ok(Self {
-                identity: (metadata.dev(), metadata.ino()),
-                file: Arc::new(file),
+                identity: crate::held_dir::identity(dir.file())?,
+                dir: Arc::new(dir),
             })
         }
     }
@@ -112,44 +93,15 @@ mod native {
 
     impl Pins {
         pub(super) fn open(root: &Path) -> io::Result<Self> {
-            let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
-            let file = match fs::OpenOptions::new()
-                .read(true)
-                .custom_flags(flags)
-                .open(root)
-            {
-                Ok(file) => file,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    return Ok(Self {
-                        root: None,
-                        child: None,
-                    });
-                }
+            let root = match HeldDir::open(root) {
+                Ok(root) => root,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
                 Err(error) => return Err(error),
             };
-            let root = Pin::new(file)?;
-            // SAFETY: retained root descriptor, fixed NUL-terminated component,
-            // and a fresh owned child descriptor on success.
-            let fd = unsafe {
-                libc::openat(
-                    root.file.as_raw_fd(),
-                    c"workflow-observations".as_ptr(),
-                    libc::O_RDONLY | flags,
-                )
-            };
-            let child = if fd < 0 {
-                let error = io::Error::last_os_error();
-                if error.kind() != io::ErrorKind::NotFound {
-                    return Err(error);
-                }
-                None
-            } else {
-                // SAFETY: successful openat returned an owned descriptor.
-                Some(Pin::new(unsafe { fs::File::from_raw_fd(fd) })?)
-            };
+            let child = root.child("workflow-observations")?;
             Ok(Self {
-                root: Some(root),
-                child,
+                root: Some(Pin::new(root)?),
+                child: child.map(Pin::new).transpose()?,
             })
         }
     }
@@ -213,7 +165,7 @@ mod native {
 
     pub(super) struct Claim {
         owner: Arc<Owner>,
-        _pin: Arc<fs::File>,
+        _pin: Arc<HeldDir>,
     }
 
     #[derive(Clone)]
@@ -286,7 +238,7 @@ mod native {
                 let claim = existing.unwrap_or_else(|| {
                     Arc::new(Claim {
                         owner: owner.clone(),
-                        _pin: pin.file.clone(),
+                        _pin: pin.dir.clone(),
                     })
                 });
                 physical.insert(pin.identity, Arc::downgrade(&claim));
@@ -301,7 +253,6 @@ mod native {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl Registration {
     /// A missing pin is normal before mkdir, but a completed legacy open
     /// without both pins is unresolved for the entire resulting cache lifetime.

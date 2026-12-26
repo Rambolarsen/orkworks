@@ -106,6 +106,6 @@ pub(super) fn record_agent_evidence_sql(
     }
 }
 
-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[cfg(test)]
 #[path = "sql_evidence_tests.rs"]
 mod tests;
