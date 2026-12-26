@@ -110,7 +110,7 @@ class PacketTests(unittest.TestCase):
         with patch.object(owner, "exchange", change_decision):
             self.assertEqual(launcher.execute(self.root, self.digest), "stopped")
         expected = dict(packet=self.digest, outcome="stopped", processes=0,
-                        groupsGone=True, rootsRemoved=True)
+                        stopReason="validation", groupsGone=True, rootsRemoved=True)
         self.assertEqual((self.root / "receipt.json").read_bytes(), launcher.canonical(expected))
 
     def test_supervisor_stop_records_cleanup(self):
@@ -126,7 +126,7 @@ class PacketTests(unittest.TestCase):
              patch.object(owner, "exchange", interrupt):
             self.assertEqual(launcher.execute(self.root, self.digest), "stopped")
         expected = dict(packet=self.digest, outcome="stopped", processes=0,
-                        groupsGone=True, rootsRemoved=True)
+                        stopReason="interrupted", groupsGone=True, rootsRemoved=True)
         self.assertEqual((self.root / "receipt.json").read_bytes(), launcher.canonical(expected))
 
     def test_expired(self):
@@ -228,9 +228,22 @@ class ProcessTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["outcome"], "stopped")
         self.assertTrue(result["rootsRemoved"])
 
+    async def test_cleanup_does_not_replace_unknown_failure(self):
+        cleanup = owner.Owner.cleanup
+        async def late_link(process_owner, joined):
+            (process_owner.work / "private-link").symlink_to(self.exe)
+            return await cleanup(process_owner, joined)
+        async def fail(connect, work, assignment):
+            raise RuntimeError("private detail")
+        with patch.object(owner.Owner, "cleanup", late_link), patch.object(owner, "exchange", fail):
+            result = await owner.qualify(self.root, lambda: None)
+        self.assertEqual(result, dict(outcome="stopped", processes=0,
+                                      stopReason="unknown", groupsGone=True, rootsRemoved=True))
+
     async def test_missing_executable(self):
         self.exe.unlink()
         result = await owner.qualify(self.root, lambda: None)
+        self.assertEqual(result["stopReason"], "spawn")
         self.assertEqual(result["outcome"], "stopped")
         self.assertTrue(result["groupsGone"])
 
@@ -240,12 +253,30 @@ class ProcessTests(unittest.IsolatedAsyncioTestCase):
             self.exe.write_text(PEER.replace("import asyncio, os, sys",
                                              "import asyncio, os, sys; os.write(2, b'x'*256)"))
             result = await owner.qualify(self.root, lambda: None)
+        self.assertEqual(result["stopReason"], "output")
         self.assertEqual(result["outcome"], "stopped")
         self.assertTrue(result["groupsGone"])
+
+    async def test_helper_link_stops_parent_without_disclosing_path(self):
+        self.exe.chmod(0o700)
+        self.exe.write_text(PEER.replace("class Output:", """
+helpers = home / "tmp" / "arg0-macos" / "private-sentinel"
+helpers.mkdir(parents=True)
+(helpers / "apply_patch").symlink_to(Path(sys.argv[0]).resolve())
+sys.stdin.buffer.read()
+sys.exit(0)
+class Output:"""))
+        with patch.object(owner, "TIMEOUT", 4):
+            result = await owner.qualify(self.root, lambda: None)
+        self.assertEqual(result, dict(outcome="stopped", processes=1,
+                                      stopReason="storage-symlink",
+                                      groupsGone=True, rootsRemoved=True))
+        self.assertEqual(list(self.root.iterdir()), [self.exe])
 
     async def test_storage_limit(self):
         with patch.object(owner, "STORAGE", 16):
             result = await owner.qualify(self.root, lambda: None)
+        self.assertEqual(result["stopReason"], "storage")
         self.assertEqual(result["outcome"], "stopped")
         self.assertTrue(result["rootsRemoved"])
 
@@ -256,6 +287,7 @@ class ProcessTests(unittest.IsolatedAsyncioTestCase):
             result = await asyncio.wait_for(owner.qualify(self.root, lambda: None), 5)
             self.assertEqual(result["processes"], 1)
             self.assertEqual(result["outcome"], "stopped")
+            self.assertEqual(result["stopReason"], "timeout")
             self.assertTrue(result["groupsGone"] and result["rootsRemoved"])
             task = asyncio.create_task(owner.qualify(self.root, lambda: None))
             await asyncio.sleep(0.2)
@@ -274,12 +306,13 @@ class ProcessTests(unittest.IsolatedAsyncioTestCase):
         result = await owner.qualify(self.root, validate)
         self.assertEqual(calls, 3)
         self.assertEqual(result, dict(outcome="stopped", processes=1,
-                                      groupsGone=True, rootsRemoved=True))
+                                      stopReason="validation", groupsGone=True, rootsRemoved=True))
 
     async def test_uncertain_group_preserves_root(self):
         with patch.object(owner, "gone", return_value=False), patch.object(owner, "GRACE", 0.01), \
              patch.object(owner.os, "killpg"):
             result = await owner.qualify(self.root, lambda: None)
         self.assertFalse(result["groupsGone"] or result["rootsRemoved"])
+        self.assertEqual(result["stopReason"], "cleanup")
         self.assertEqual(result["outcome"], "stopped")
         self.assertTrue((self.root / "work").is_dir())
