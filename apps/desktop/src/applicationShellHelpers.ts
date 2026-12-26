@@ -56,12 +56,10 @@ export function resolveUtilityReturnLabel(
 export function resolveToolbarTitle(
   showComposer: boolean,
   skillsPage: boolean,
-  recommendationsPage: boolean,
   sessionLabel?: string,
 ): string {
   if (showComposer) return "New agent session";
   if (skillsPage) return "Skills";
-  if (recommendationsPage) return "Recommendations";
   return sessionLabel || "Terminal";
 }
 
@@ -77,11 +75,9 @@ export function resolveToolbarSurface(
 export function resolveToolbarStaticSubtitle(
   showComposer: boolean,
   skillsPage: boolean,
-  recommendationsPage: boolean,
 ): string | null {
   if (showComposer) return "Start a session in this workspace";
   if (skillsPage) return "Workspace and personal skills";
-  if (recommendationsPage) return "Workspace recommendations";
   return null;
 }
 
@@ -171,7 +167,7 @@ export function classifyLayoutEscape(
   showReview: boolean,
 ): "none" | "close-page" | "close-review" {
   if (target.closest("[role=dialog]")) return "none";
-  if (target.closest(".shell-inspector-host, [data-shell-region=utility]")) return "close-page";
+  if (target.closest(".shell-inspector-host, [data-shell-region=utility], .shell-recommendations-context")) return "close-page";
   if (!showSessionsPage && !showReview) return "none";
   // This handler owns document/temporary-page return, never terminal input or modal Escape.
   if (target.closest("[data-shell-region=terminal], .shell-navigation-menu")) return "none";

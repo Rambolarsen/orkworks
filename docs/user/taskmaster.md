@@ -15,8 +15,10 @@ In current source builds, **Recommendations** is workspace-scoped and remains
 reachable from the sidebar and its keyboard shortcut whenever a workspace is
 open—even when no session or only a generic shell session is selected—without
 selecting or starting a session. It opens in the main view at every window
-width. **Back to Terminal** (or **Back to Review** / **Back to New session**)
-returns to the previous view; Escape within Recommendations does the same.
+width. Use the back arrow beside **Recommendations** or press Escape within
+the page to return to Terminal, Review, or New session. The toolbar stays on
+one row. Hover over the heading to see the full workspace path. In narrow
+windows, scroll the toolbar horizontally or press Tab to reach more controls.
 Selecting a session opens its terminal. Sessions keeps its normal responsive
 placement. Published installers may still show Recommendations in the inspector
 or hide it when no coding-tool session is selected.

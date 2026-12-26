@@ -12,7 +12,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { PanelLeft, PanelRight, Plus, ChevronDown, ArrowRight, Lightbulb, BookOpen, Settings, Pin, PinOff, X, Copy, Check, CircleAlert } from "lucide-react";
+import { PanelLeft, PanelRight, Plus, ChevronDown, ArrowLeft, ArrowRight, Lightbulb, BookOpen, Settings, Pin, PinOff, X, Copy, Check, CircleAlert } from "lucide-react";
 import AutoArchiveWarningBanner from "./AutoArchiveWarningBanner";
 import { pushToast } from "../feedback";
 import type {
@@ -851,7 +851,7 @@ function ShellUtilityHeader(props: Readonly<{
       <button type="button" data-shell-mode="details" aria-pressed={inspector === "details"} onClick={() => onRunCommand("details", true)}>Details</button>
       {previewTarget && <button type="button" data-shell-mode="document" aria-pressed={inspector === "document"} onClick={() => onRunCommand("document", true)}>Document</button>}
     </div>}
-    {(inspector === "recommendations" || inspector === "actions") &&
+    {inspector === "actions" &&
       <span className="shell-utility-scope">Workspace: {workspaceInfo?.path ?? "No workspace"}</span>}
     {!temporary && <button type="button" data-shell-pin aria-pressed={!!inspectorPinned}
       aria-label={pinLabel} title={pinLabel} onClick={onTogglePin}>
@@ -923,22 +923,36 @@ function ShellSessionControls(props: Readonly<{
   </div>;
 }
 
+function RecommendationsContext({ path, returnLabel, onClose }: Readonly<{
+  path?: string;
+  returnLabel: string;
+  onClose: () => void;
+}>) {
+  const scope = `Workspace: ${path ?? "No workspace"}`;
+  return <div className="shell-context shell-recommendations-context">
+    <button type="button" data-shell-return aria-label={returnLabel} title={returnLabel} onClick={onClose}>
+      <ArrowLeft size={17} aria-hidden="true" />
+    </button>
+    <h1 data-shell-terminal-focus data-shell-page-heading tabIndex={-1} title={scope} aria-description={scope}>Recommendations</h1>
+    <span className="shell-utility-scope" title={scope}>{scope}</span>
+  </div>;
+}
+
 function ShellToolbarContext(props: Readonly<{
   showComposer: boolean;
   skillsPage: boolean;
-  recommendationsPage: boolean;
   temporaryUtility: boolean;
   inspector: InspectorDestination | null;
   showReview: boolean;
   session: SessionInfo | null;
   harnesses: HarnessConfig[];
 }>) {
-  const { showComposer, skillsPage, recommendationsPage, temporaryUtility, inspector, showReview, session, harnesses } = props;
-  const toolbarTitle = resolveToolbarTitle(showComposer, skillsPage, recommendationsPage, session?.label);
+  const { showComposer, skillsPage, temporaryUtility, inspector, showReview, session, harnesses } = props;
+  const toolbarTitle = resolveToolbarTitle(showComposer, skillsPage, session?.label);
   const toolbarSurface = resolveToolbarSurface(temporaryUtility, inspector, showReview);
   const toolbarToolLabel = session ? harnessDisplayName(harnesses, sessionCodingTool(session)) || "Unknown coding tool" : "No session selected";
   const toolbarScopeLabel = temporaryUtility && inspector === "actions" ? "Workspace" : toolbarToolLabel;
-  const staticSubtitle = resolveToolbarStaticSubtitle(showComposer, skillsPage, recommendationsPage);
+  const staticSubtitle = resolveToolbarStaticSubtitle(showComposer, skillsPage);
   return <div className="shell-context">
     <h1 data-shell-terminal-focus tabIndex={-1} title={toolbarTitle}>{toolbarTitle}</h1>
     <span className="shell-context-scope" title={staticSubtitle ? undefined : toolbarScopeLabel}>
@@ -1281,7 +1295,9 @@ export default function ApplicationShell(props: Readonly<Props>) {
     showSessions, showInspector, showRail, columns, isResuming, canResume,
   } = view;
   const recommendationExpansion = useRecommendationExpansion(actionsScope, recommendationsPage, recommendations.onOpen);
-  useCompactPopover(compact && !showSessions && navigationMenuOpen, navigationMenuRef, navigationPopoverRef, "start");
+  // Menus in a scrolling toolbar need viewport positioning to escape its bounds.
+  const positionToolbarMenus = compact || recommendationsPage;
+  useCompactPopover(positionToolbarMenus && !showSessions && navigationMenuOpen, navigationMenuRef, navigationPopoverRef, "start");
   useEffect(() => setNavigationMenuOpen(false), [workspaceGeneration, showSessions]);
   const roundTrip = useShellRoundTrip(workspaceGeneration, session);
   const bannerAction = useAutoArchiveBannerAction(sessions.onAction);
@@ -1421,13 +1437,16 @@ export default function ApplicationShell(props: Readonly<Props>) {
       {layout.sessionsVisible && <RegionSeparator label="Sessions" minimum={200} maximum={layout.sessionsMaximum} value={layout.sessionsWidth}
         onChange={value => preferences.onChange({ ...preferences.value, sessionsWidth: value })} />}
       {(!showSessionsPage || !!composer.content) && <main className="shell-main" hidden={showSessionsPage}>
-        <nav className="shell-toolbar" aria-label="Content navigation">
+        <nav className={recommendationsPage ? "shell-toolbar shell-toolbar--recommendations" : "shell-toolbar"} aria-label="Content navigation">
           {compact && <button type="button" data-shell-command="sessions" aria-label="Sessions" title="Sessions" aria-expanded={showSessions} onClick={() => runCommand("sessions", false, true)}><PanelLeft size={17} aria-hidden="true" /></button>}
           {!showSessions && <ShellNavigationMenu workspaceGeneration={workspaceGeneration} menuRef={navigationMenuRef} popoverRef={navigationPopoverRef}
             workspaceNavigation={workspaceNavigation} settingsAndStatus={settingsAndStatus} onToggleOpen={setNavigationMenuOpen} />}
-          <ShellToolbarContext showComposer={showComposer} skillsPage={skillsPage} recommendationsPage={recommendationsPage}
-            temporaryUtility={temporaryUtility} inspector={inspector} showReview={showReview} session={session} harnesses={sessions.harnesses} />
-          <ShellSessionControls shell={props} showComposer={showComposer} showTerminal={showTerminal} sourcesReady={sourcesReady} compact={compact}
+          {recommendationsPage
+            ? <RecommendationsContext path={workspace.info?.path} onClose={closePage}
+                returnLabel={resolveUtilityReturnLabel(Boolean(workspace.info), Boolean(composer.content), reviewing)} />
+            : <ShellToolbarContext showComposer={showComposer} skillsPage={skillsPage}
+                temporaryUtility={temporaryUtility} inspector={inspector} showReview={showReview} session={session} harnesses={sessions.harnesses} />}
+          <ShellSessionControls shell={props} showComposer={showComposer} showTerminal={showTerminal} sourcesReady={sourcesReady} compact={positionToolbarMenus}
             actionsScope={actionsScope} session={session} canResume={canResume} isResuming={isResuming} reviewing={reviewing} changesPage={changesPage}
             onResumeWarningOpenChange={setToolbarResumeWarningOpen} onRunCommand={runCommand} />
           <div className="shell-context-controls">
@@ -1457,7 +1476,7 @@ export default function ApplicationShell(props: Readonly<Props>) {
           <ReviewRoundTripContext.Provider value={roundTrip.reviewBridge}>{review.content}</ReviewRoundTripContext.Provider>
         </section>}
         {temporaryUtility && <section className="shell-region shell-region--central" aria-label={centralUtility && inspector ? SHELL_DESTINATION_TITLES[inspector] : "Temporary content page"} data-shell-region="utility">
-          {!skillsPage && !changesPage && <ShellUtilityHeader temporary inspector={inspector} previewTarget={preview.state.target} workspaceInfo={workspace.info}
+          {!centralUtility && <ShellUtilityHeader temporary inspector={inspector} previewTarget={preview.state.target} workspaceInfo={workspace.info}
             hasComposer={Boolean(composer.content)} reviewing={reviewing} inspectorPinned={preferences.value.inspectorPinned}
             onRunCommand={runCommand} onTogglePin={toggleInspectorPin} onClose={closePage} />}
           {utilityContent}
