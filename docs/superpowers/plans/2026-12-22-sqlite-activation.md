@@ -458,6 +458,17 @@ Owner: [#1242](https://github.com/Rambolarsen/orkworks/issues/1242) and the
 - Check: matching, old and missing helpers per tool on macOS, in the real tool
   sandbox. This needs the owner's machine or an equivalent macOS profile.
 
+Decisions made while building it:
+
+- Only Codex gets the marker, because it is the only tool whose hook delivers the
+  general reporting instructions. For every other tool nothing changes: it reports
+  attention and its native ID over HTTP, and never wrote session files.
+- An installed helper matches when its bytes equal those of the running build. A
+  mismatch lets the launch go on without explicit reports. The workspace hook notice
+  that already exists shows it, with a way to Settings.
+- The check in the real Codex sandbox on macOS moves to step 9. A blocked helper stops
+  reporting and loses no data, so it does not hold back the steps before that.
+
 ### 8. The maintenance command
 
 Owner: new thin entry point in `orkworksd` over existing activation and backup

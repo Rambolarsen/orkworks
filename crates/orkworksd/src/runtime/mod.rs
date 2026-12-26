@@ -1,3 +1,4 @@
+pub(crate) mod agent_reporting;
 mod claude_background;
 #[cfg(test)]
 mod claude_clear;
