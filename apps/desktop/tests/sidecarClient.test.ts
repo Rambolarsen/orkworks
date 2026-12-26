@@ -50,14 +50,14 @@ test("sidecarUrl binds the port and optional path", () => {
   assert.equal(sidecarUrl(4321, "sessions"), "http://127.0.0.1:4321/sessions");
 });
 
-test("sidecarSend defaults to GET and adds headers only for supplied values", async () => {
+test("sidecarSend defaults to GET and says which session lists this app reads", async () => {
   const { fetchImpl, calls } = fetchRecorder([new Response("{}")]);
   const response = await sidecarSend(1234, "harnesses", { fetchImpl });
   assert.equal(response.status, 200);
   assert.deepEqual(calls[0], {
     input: "http://127.0.0.1:1234/harnesses",
     method: "GET",
-    headers: {},
+    headers: { "x-orkworks-session-read-protocol": "1,2" },
     body: undefined,
     signal: null,
   });
@@ -76,6 +76,7 @@ test("sidecarSend serializes JSON bodies into typed headers", async () => {
   assert.deepEqual(calls[0]?.headers, {
     "content-type": "application/json",
     "x-orkworks-open-plan-token": "t0k3n",
+    "x-orkworks-session-read-protocol": "1,2",
   });
 });
 

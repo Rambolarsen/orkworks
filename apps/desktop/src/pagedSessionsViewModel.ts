@@ -65,7 +65,9 @@ export type PagedSelectedDetailView =
     id: string;
     createdAt: string;
     status: "ready";
+    title: string;
     organization: SessionDetail["organization"];
+    actions: SessionDetail["actions"];
     recorded: RecordedFacts;
     currentBranch: string | null;
     branchDrifted: boolean;
@@ -372,7 +374,9 @@ export function projectSelectedSessionDetail(snapshot: PagedSessionsSnapshot): P
     id: selection.id,
     createdAt: selection.createdAt,
     status: "ready",
+    title: typeof detail.document.label === "string" && detail.document.label.trim() ? detail.document.label : selection.id,
     organization: detail.organization,
+    actions: detail.actions,
     recorded,
     currentBranch,
     branchDrifted,

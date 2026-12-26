@@ -1,5 +1,5 @@
 import { recoverySource } from "../ordinaryContinuation";
-import { isSessionAlive } from "../sessionRuntimeState";
+import { isHistoricalSession, isSessionAlive } from "../sessionRuntimeState";
 import {
   useCallback,
   useEffect,
@@ -45,6 +45,7 @@ import {
 } from "../reviewRoundTrip";
 import { ReviewRoundTripContext, type ReviewRoundTripBridge } from "./ReviewPanel";
 import SessionListPanel from "./SessionListPanel";
+import PagedWorkspaceSessions from "./PagedWorkspaceSessions";
 import SessionJumpPicker from "./SessionJumpPicker";
 import { formatHotkeyLabel } from "../hotkeyLabel";
 import { orderedAllLoadedSessions, rememberJumpSelection, type SessionListFilter } from "../sessionJump";
@@ -79,6 +80,7 @@ import {
   resolveClosePageFocusIntent,
   resolveInvokerSelector,
   resolveKnownSessionIds,
+  type KnownSessionIds,
   resolveReturnTarget,
   resolveToolbarStaticSubtitle,
   resolveToolbarSurface,
@@ -995,7 +997,7 @@ function ShellSidebarRail(props: Readonly<{
 function ShellUtilityContent(props: Readonly<{
   shell: Readonly<Props>;
   session: SessionInfo | null;
-  knownSessionIds: ReadonlySet<string> | undefined;
+  knownSessionIds: KnownSessionIds | undefined;
   actionsScope: string;
   actionsModel: ReturnType<typeof buildActionsOverview>;
   actionFocusRequest: { scope: string; sequence: number };
@@ -1364,7 +1366,9 @@ export default function ApplicationShell(props: Readonly<Props>) {
     <button type="button" data-shell-settings onClick={() => preferences.onOpenSettings()}><Settings size={16} aria-hidden="true" />Settings</button>
     {backendStatus !== "picker" && <span className={`shell-connection ${backendStatus === "connected" ? "ok" : "warn"}`}><span aria-hidden="true" />{backendStatus}</span>}
   </>;
-  const knownSessionIds = resolveKnownSessionIds(sourcesReady, sessions.sourceStatus, sessions.items);
+  // A SQLite workspace lists running sessions, plus the past one that is open.
+  const isPaged = workspace.info?.sessionReadProtocol === 2;
+  const knownSessionIds = resolveKnownSessionIds(sourcesReady, sessions.sourceStatus, sessions.items, isPaged);
   const utilityContent = <ShellUtilityContent shell={props} session={session} knownSessionIds={knownSessionIds}
     actionsScope={actionsScope} actionsModel={actionsModel} actionFocusRequest={actionFocusRequest} actionInspection={actionInspection}
     recommendationSource={recommendationSource} recommendationExpansion={recommendationExpansion} previewReadingPosition={previewReadingPosition}
@@ -1381,6 +1385,13 @@ export default function ApplicationShell(props: Readonly<Props>) {
     onInspectAction={row => setActionInspection({ scope: actionsScope, row })}
     onActionFocusHandled={() => setActionFocusRequest(old => ({ ...old, scope: "" }))}
     onOpenActionSession={id => openActionSession(commandCtx, id)} />;
+  const listedSessions = useMemo(() => isPaged ? sessions.items.filter(item => !isHistoricalSession(item)) : sessions.items, [isPaged, sessions.items]);
+  const sessionList = <SessionListPanel onAttentionUpdated={sessions.onTitleUpdated} workspaceGeneration={workspaceGeneration} workspace={workspace.info} sessions={listedSessions} runningOnly={isPaged} activeSessionId={sessions.activeId}
+    sourceStatus={sourcesReady ? sessions.sourceStatus ?? "loading" : "unavailable"}
+    unreadIds={sessions.unreadIds} acknowledgedIds={sessions.acknowledgedIds} harnesses={sessions.harnesses}
+    onSelectSession={selectSession} filter={sessionFilter} onFilterChange={setSessionFilter} resumingSessionIds={sessions.resumingIds}
+    actionsEnabled={backendStatus === "connected" && !isSwitchingWorkspace} onSessionAction={sessions.onAction}
+    onResumeSession={sessions.onRowResume ?? sessions.onResume} onActivateSession={activateSelectedSession} onOpenWorkspace={workspace.onOpen} />;
   const toggleInspectorPin = () => preferences.onChange({ ...preferences.value, inspectorPinned: !preferences.value.inspectorPinned });
 
   return <div ref={rootRef} className="shell-layout" inert={props.inert} data-mode={layout.mode} data-density={preferences.value.density}
@@ -1398,12 +1409,13 @@ export default function ApplicationShell(props: Readonly<Props>) {
             aria-description={jumpShortcutLabel?.spoken} onClick={jump.openJump}>Jump to Session</button>
           {showSessionsPage && <button type="button" data-shell-command="sessions" data-shell-return onClick={closePage}>{reviewing ? "Back to Review" : "Back to Terminal"}</button>}
         </header>
-        <SessionListPanel onAttentionUpdated={sessions.onTitleUpdated} workspaceGeneration={workspaceGeneration} workspace={workspace.info} sessions={sessions.items} activeSessionId={sessions.activeId}
-          sourceStatus={sourcesReady ? sessions.sourceStatus ?? "loading" : "unavailable"}
-          unreadIds={sessions.unreadIds} acknowledgedIds={sessions.acknowledgedIds} harnesses={sessions.harnesses}
-          onSelectSession={selectSession} filter={sessionFilter} onFilterChange={setSessionFilter} resumingSessionIds={sessions.resumingIds}
-          actionsEnabled={backendStatus === "connected" && !isSwitchingWorkspace} onSessionAction={sessions.onAction}
-          onResumeSession={sessions.onRowResume ?? sessions.onResume} onActivateSession={activateSelectedSession} onOpenWorkspace={workspace.onOpen} />
+        {isPaged && workspace.info
+          ? <PagedWorkspaceSessions key={workspaceGeneration} workspaceIdentity={workspace.info.workspaceIdentity} activeSessionId={sessions.activeId}
+            actionsEnabled={backendStatus === "connected" && !isSwitchingWorkspace} onOpenSession={selectSession}
+            onSessionAction={sessions.onAction} onResumeSession={id => sessions.onResume(id, "exact")}>
+            {sessionList}
+          </PagedWorkspaceSessions>
+          : sessionList}
         <footer className="shell-sidebar-footer">{settingsAndStatus}</footer>
       </section>}
       {layout.sessionsVisible && <RegionSeparator label="Sessions" minimum={200} maximum={layout.sessionsMaximum} value={layout.sessionsWidth}

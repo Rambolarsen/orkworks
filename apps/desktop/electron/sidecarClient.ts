@@ -39,9 +39,15 @@ export function setSidecarRendererToken(token: string): void {
   rendererToken = token;
 }
 
+/** The session lists this app can read: JSON workspaces speak 1, SQLite ones 2. */
+const SESSION_READ_PROTOCOLS = "1,2";
+
 /** Headers that admit a main-process request through the sidecar access layer. */
 export function sidecarAccessHeaders(): Record<string, string> {
-  return rendererToken === undefined ? {} : { "x-orkworks-renderer-token": rendererToken };
+  return {
+    "x-orkworks-session-read-protocol": SESSION_READ_PROTOCOLS,
+    ...(rendererToken === undefined ? {} : { "x-orkworks-renderer-token": rendererToken }),
+  };
 }
 
 export function sidecarSend(port: number, path: string, options: SidecarSendOptions = {}): Promise<Response> {
@@ -57,7 +63,7 @@ export function sidecarSend(port: number, path: string, options: SidecarSendOpti
   return fetchImpl(sidecarUrl(port, path), {
     ...(method ? { method } : {}),
     ...(jsonBody !== undefined ? { body: JSON.stringify(jsonBody) } : {}),
-    ...(Object.keys(headers).length > 0 ? { headers } : {}),
+    headers,
     ...(composedSignal ? { signal: composedSignal } : {}),
   });
 }

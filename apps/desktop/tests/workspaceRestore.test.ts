@@ -87,8 +87,18 @@ test("a successful /workspace response maps into the lifecycle workspace shape",
       lastActiveSessionId: "s1",
       activeHarnessIds: ["claude"],
       activeHarnessRevision: 7,
+      sessionReadProtocol: 1,
     },
   });
+});
+
+test("a workspace that keeps its sessions in SQLite says so, and an unknown format is refused", async () => {
+  const opened = (sessionReadProtocol: unknown) => parseWorkspaceRestoreResponse(jsonResponse(200, {
+    path: "/repo", workspaceIdentity: "/repo", activeHarnessRevision: 1, sessionReadProtocol,
+  }));
+  const result = await opened(2);
+  assert.equal(result.ok && result.workspace.sessionReadProtocol, 2);
+  for (const unknown of [0, 3, "2"]) await assert.rejects(opened(unknown), /unknown session read protocol/);
 });
 
 test("a missing active harness revision is rejected", async () => {
@@ -122,6 +132,16 @@ test("a lease or accessibility conflict preserves history for a later retry", as
     status: 409,
     removeFromHistory: false,
     failureCode: "destination_conflict",
+  });
+});
+
+test("a workspace that is still busy is told apart from one open elsewhere", async () => {
+  assert.deepEqual(await parseWorkspaceRestoreResponse(jsonResponse(409, { reasonCode: "workspace_busy", message: "later" })), {
+    ok: false,
+    status: 409,
+    removeFromHistory: false,
+    failureCode: "destination_conflict",
+    isBusy: true,
   });
 });
 

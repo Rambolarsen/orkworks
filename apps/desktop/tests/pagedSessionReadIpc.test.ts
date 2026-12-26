@@ -9,7 +9,7 @@ import {
   installPagedSessionReadIpc,
   PAGED_SESSION_READ_FENCE_CHANNEL,
   PAGED_SESSION_READ_GET_BINDING_CHANNEL,
-  STAGED_SESSION_READ_PROTOCOL,
+  SESSION_READ_PROTOCOL,
   subscribePagedSessionReadFence,
   type PagedSessionReadBindingSnapshot,
   type PagedSessionReadIpcEvent,
@@ -20,7 +20,7 @@ import {
   type SessionReadEvent,
 } from "../src/pagedSessionReads.ts";
 
-const workspace = (workspaceIdentity: string): BackendLifecycleWorkspace => ({
+const workspace = (workspaceIdentity: string, sessionReadProtocol: 1 | 2 = 2): BackendLifecycleWorkspace => ({
   path: workspaceIdentity,
   workspaceIdentity,
   repo_root: workspaceIdentity,
@@ -29,6 +29,7 @@ const workspace = (workspaceIdentity: string): BackendLifecycleWorkspace => ({
   lastActiveSessionId: null,
   activeHarnessIds: ["codex"],
   activeHarnessRevision: 1,
+  sessionReadProtocol,
 });
 
 const liveSummary = (id: string) => ({
@@ -85,8 +86,7 @@ function deferred<T>() {
 
 const settle = () => new Promise<void>(resolve => setImmediate(resolve));
 
-function mainProcessHarness(options: { enabled?: boolean; windowDestroyed?: boolean } = {}) {
-  let enabled = options.enabled ?? true;
+function mainProcessHarness(options: { windowDestroyed?: boolean } = {}) {
   let generation = 0;
   let tokenSeq = 0;
   const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
@@ -114,7 +114,6 @@ function mainProcessHarness(options: { enabled?: boolean; windowDestroyed?: bool
       getGeneration: () => generation,
     },
     getWindow: () => window as never,
-    isProtocolEnabled: () => enabled,
     mintFenceToken: (gen, seq) => `fence-${gen}-${seq}-${++tokenSeq}`,
   });
 
@@ -129,7 +128,6 @@ function mainProcessHarness(options: { enabled?: boolean; windowDestroyed?: bool
     sent,
     mainFrame,
     foreignFrame,
-    setEnabled(next: boolean) { enabled = next; },
     setGeneration(next: number) { generation = next; },
     getBinding: () => invokeAs(mainFrame),
     getBindingAsForeign: () => invokeAs(foreignFrame),
@@ -145,7 +143,7 @@ test("canonicalizers accept exact valid protocol-2 bindings/events and reject ma
     generation: 1,
     backendUrl: "http://127.0.0.1:4123",
     workspaceIdentity: "/repo-a",
-    sessionReadProtocol: STAGED_SESSION_READ_PROTOCOL,
+    sessionReadProtocol: SESSION_READ_PROTOCOL,
   };
   assert.deepEqual(canonicalizePagedSessionReadBinding(valid), valid);
   assert.deepEqual(canonicalizePagedSessionReadIpcEvent({ kind: "ready", binding: valid }), {
@@ -202,15 +200,15 @@ test("canonicalizers accept exact valid protocol-2 bindings/events and reject ma
   }
 });
 
-test("installPagedSessionReadIpc keeps production disabled when gated off and rejects foreign frames", () => {
-  const closed = mainProcessHarness({ enabled: false });
+test("installPagedSessionReadIpc binds only a workspace that serves pages and rejects foreign frames", () => {
+  const closed = mainProcessHarness();
   closed.setGeneration(1);
-  closed.emitLifecycle({ state: "ready", port: 4123, workspace: workspace("/repo-a"), historyDiagnostic: null });
+  closed.emitLifecycle({ state: "ready", port: 4123, workspace: workspace("/repo-a", 1), historyDiagnostic: null });
   assert.equal(closed.getBinding(), null);
   assert.equal(closed.owner.getCurrentBinding(), null);
   assert.equal(closed.sent.length, 0);
 
-  const open = mainProcessHarness({ enabled: true });
+  const open = mainProcessHarness();
   open.setGeneration(1);
   open.emitLifecycle({ state: "ready", port: 4123, workspace: workspace("/repo-a"), historyDiagnostic: null });
   assert.notEqual(open.getBinding(), null);
@@ -218,7 +216,7 @@ test("installPagedSessionReadIpc keeps production disabled when gated off and re
 });
 
 test("installPagedSessionReadIpc mints unique fence tokens across switches and same-path reopens", () => {
-  const h = mainProcessHarness({ enabled: true });
+  const h = mainProcessHarness();
   h.setGeneration(1);
   h.emitLifecycle({ state: "ready", port: 4123, workspace: workspace("/repo-a"), historyDiagnostic: null });
   const first = h.getBinding() as PagedSessionReadBindingSnapshot;
@@ -607,7 +605,6 @@ test("staged pagedSessionRead IPC stays gated closed in main.ts and narrow acros
   const windowTypes = readFileSync(new URL("../src/orkworksWindow.d.ts", import.meta.url), "utf8");
 
   assert.match(mainSource, /installPagedSessionReadIpc\(/);
-  assert.match(mainSource, /isProtocolEnabled:\s*\(\)\s*=>\s*false/);
   assert.match(preloadSource, /pagedSessionRead:\s*\{/);
   assert.match(preloadSource, /PAGED_SESSION_READ_GET_BINDING_CHANNEL/);
   assert.match(preloadSource, /PAGED_SESSION_READ_FENCE_CHANNEL/);

@@ -54,7 +54,7 @@ const ACTION_PENDING_LABELS: Record<PagedSessionAction, string> = {
 const DEFAULT_VIEWPORT_HEIGHT = 320;
 
 type PagedController = NonNullable<ReturnType<typeof createPagedSessionsController>>;
-type ReadyDetailView = Extract<PagedSelectedDetailView, { status: "ready" }>;
+export type ReadyDetailView = Extract<PagedSelectedDetailView, { status: "ready" }>;
 
 function pendingBadgeText(row: PagedSessionRowItem): string | null {
   if (row.pendingAction) return ACTION_PENDING_LABELS[row.pendingAction.action];
@@ -104,7 +104,7 @@ function resolveDetailActionState(
 ) {
   const orgState = detailView.organization.state;
   const idle = !detailView.pendingAction && !detailView.pendingResume;
-  const actionReady = canRunAction && idle;
+  const actionReady = canRunAction && idle && detailView.actions.sessionActionToken !== null;
   return {
     orgState,
     canArchive: actionReady && orgState === "closed",
@@ -377,6 +377,7 @@ function PagedDetailReady({
       data-off-page={detailView.isOffPage ? "true" : "false"}
       data-org-state={detailView.organization.state}
     >
+      <h3 data-testid="paged-detail-title">{detailView.title}</h3>
       {detailView.isOffPage ? (
         <p data-testid="paged-detail-off-page">Outside loaded history window — record retained</p>
       ) : null}
@@ -659,9 +660,13 @@ export interface PagedSessionsSurfaceProps {
   viewportHeight?: number;
   overscan?: number;
   executeAction?: (request: PagedSessionActionRequest) => Promise<unknown>;
+  /** Asked before an action is sent. `false` drops it. */
+  confirmAction?: (detail: ReadyDetailView, action: PagedSessionAction) => boolean;
   executeResume?: (request: PagedSessionResumeRequest) => Promise<unknown>;
   onTerminalDispose?: (id: string) => void;
   onSelectionChange?: (selection: PagedSelectedDetailView | null) => void;
+  /** The user chose a row. */
+  onOpenSession?: (id: string) => void;
 }
 
 function keyToDirection(key: string): "next" | "prev" | "first" | "last" | null {
@@ -940,13 +945,15 @@ export function PagedSessionsSurface({
   viewportHeight = DEFAULT_VIEWPORT_HEIGHT,
   overscan = DEFAULT_PAGED_OVERSCAN,
   executeAction,
+  confirmAction,
   executeResume,
   onTerminalDispose,
   onSelectionChange,
+  onOpenSession,
 }: Readonly<PagedSessionsSurfaceProps>) {
   const bindingKey = bindingKeyFor(binding);
-  const callbacksRef = useRef({ executeAction, executeResume, onTerminalDispose, onSelectionChange });
-  callbacksRef.current = { executeAction, executeResume, onTerminalDispose, onSelectionChange };
+  const callbacksRef = useRef({ executeAction, confirmAction, executeResume, onTerminalDispose, onSelectionChange, onOpenSession });
+  callbacksRef.current = { executeAction, confirmAction, executeResume, onTerminalDispose, onSelectionChange, onOpenSession };
 
   const [searchText, setSearchText] = useState(initialQuery?.q ?? "");
   const resetNavRef = useRef<() => void>(() => {});
@@ -975,6 +982,7 @@ export function PagedSessionsSurface({
 
   const selectSession = useCallback((id: string, createdAt: string) => {
     void controllerRef.current?.selectSession({ id, createdAt });
+    callbacksRef.current.onOpenSession?.(id);
   }, [controllerRef]);
 
   const {
@@ -1040,6 +1048,8 @@ export function PagedSessionsSurface({
 
   const handleAction = useCallback((precondition: PagedSessionActionPrecondition, action: PagedSessionAction) => {
     if (!callbacksRef.current.executeAction || latestSnapshotRef.current?.pendingActions[precondition.id]) return;
+    const { confirmAction } = callbacksRef.current;
+    if (confirmAction && detailView?.status === "ready" && !confirmAction(detailView, action)) return;
     runGuardedMutation(
       controllerRef,
       latestSnapshotRef,
@@ -1047,7 +1057,7 @@ export function PagedSessionsSurface({
       { id: precondition.id, createdAt: precondition.createdAt, operation: action },
       controller => controller.runSessionAction(precondition, action),
     );
-  }, [controllerRef, latestSnapshotRef, setLocalError]);
+  }, [controllerRef, latestSnapshotRef, setLocalError, detailView]);
 
   const handleResume = useCallback((id: string, createdAt: string) => {
     if (!callbacksRef.current.executeResume || latestSnapshotRef.current?.pendingResumes[id]) return;

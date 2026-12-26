@@ -1,5 +1,6 @@
 //! The live sessions' records in a workspace that keeps its sessions in SQLite. Such
-//! a workspace lists its live sessions only; ended ones are read as bounded pages.
+//! a workspace lists its live sessions, and one past session if a client asks for it;
+//! the others are read as bounded pages.
 use super::ProjectionError;
 use crate::metadata::SessionMetadata;
 use crate::session_application::session_actions::runtime_closed;
@@ -15,6 +16,8 @@ use std::sync::Arc;
 pub(super) struct SavedSessions {
     writes: Arc<SessionWrites>,
     asked: HashSet<String>,
+    /// The session to list even if it has ended.
+    selected: Option<String>,
     records: HashMap<String, SessionMetadata>,
     organizations: HashMap<String, EffectiveOrganizationView>,
 }
@@ -22,11 +25,11 @@ pub(super) struct SavedSessions {
 impl SavedSessions {
     /// `None` when the open workspace keeps its sessions in JSON files. Only for a
     /// blocking thread that holds no application guard.
-    pub(super) fn read(state: &Arc<AppState>) -> io::Result<Option<Self>> {
+    pub(super) fn read(state: &Arc<AppState>, selected: Option<&str>) -> io::Result<Option<Self>> {
         let Some(writes) = SessionApplication::new(state.clone()).sql_writes() else {
             return Ok(None);
         };
-        let live: Vec<(String, bool)> = {
+        let mut asked: Vec<(String, bool)> = {
             let sessions = state.sessions.lock().unwrap();
             let pids = state.session_pids.lock().unwrap();
             sessions
@@ -40,27 +43,31 @@ impl SavedSessions {
         };
         let observed: Vec<String> = {
             let diagnostics = state.peon.diagnostics.read().unwrap();
-            let ids = live.iter().map(|(id, _)| id);
+            let ids = asked.iter().map(|(id, _)| id);
             ids.filter(|id| diagnostics.contains_key(*id))
                 .cloned()
                 .collect()
         };
+        if let Some(id) = selected.filter(|id| asked.iter().all(|(live, _)| live != id)) {
+            asked.push((id.to_owned(), false));
+        }
         let mut saved = Self {
             writes,
-            asked: live.iter().map(|(id, _)| id.clone()).collect(),
+            selected: selected.map(str::to_owned),
+            asked: asked.iter().map(|(id, _)| id.clone()).collect(),
             records: HashMap::new(),
             organizations: HashMap::new(),
         };
         let runtime = tokio::runtime::Handle::try_current().map_err(io::Error::other)?;
         runtime
-            .block_on(saved.load(&live))
+            .block_on(saved.load(&asked))
             .map_err(io::Error::other)?;
         saved.writes.refresh_evidence_counts(&observed);
         Ok(Some(saved))
     }
 
-    async fn load(&mut self, live: &[(String, bool)]) -> Result<(), StoreError> {
-        for (id, is_active) in live {
+    async fn load(&mut self, asked: &[(String, bool)]) -> Result<(), StoreError> {
+        for (id, is_active) in asked {
             // A session that is not saved is shown from its runtime, as in JSON.
             let metadata = match self.writes.read_record(id).await {
                 Err(StoreError::Missing) => continue,
@@ -95,13 +102,23 @@ impl SavedSessions {
         self.records.get(id)
     }
 
+    pub(super) fn is_selected(&self, id: &str) -> bool {
+        self.selected_record().is_some_and(|record| record.id == id)
+    }
+
+    /// `None` also when the session is no longer saved.
+    pub(super) fn selected_record(&self) -> Option<&SessionMetadata> {
+        self.record(self.selected.as_deref()?)
+    }
+
     /// Refused if a session started after the read: showing it without its record
     /// would look like damage.
     pub(super) fn records_of(
         &self,
         sessions: &[SessionInfo],
     ) -> Result<HashMap<String, SessionMetadata>, ProjectionError> {
-        let live = sessions.iter().filter(|info| info.has_live_runtime());
+        let shown = |info: &&SessionInfo| info.has_live_runtime() || self.is_selected(&info.id);
+        let live = sessions.iter().filter(shown);
         let mut records = HashMap::new();
         for info in live {
             if !self.asked.contains(&info.id) {

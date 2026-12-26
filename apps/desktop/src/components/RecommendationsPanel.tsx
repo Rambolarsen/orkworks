@@ -1,3 +1,4 @@
+import type { KnownSessionIds } from "../applicationShellHelpers.ts";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Settings } from "lucide-react";
 import { getAdviceRecommendationInbox } from "../adviceApi.ts";
@@ -40,7 +41,7 @@ export interface RecommendationsPanelProps {
   taskmasterReady: boolean;
   canFixWithAi: boolean;
   onSelectSession?: (id: string) => void;
-  knownSessionIds?: ReadonlySet<string>;
+  knownSessionIds?: KnownSessionIds;
   onFixWithAi?: (recommendation: WorkflowRecommendation) => void;
   onDraftInNewSession?: (recommendation: WorkflowRecommendation) => void;
   onRunCleanup?: (recommendation: WorkflowRecommendation) => void | PromiseLike<unknown>;

@@ -172,6 +172,8 @@ export function createStreamState(workspacePath: string) {
 
 interface Options {
   workspacePath: string;
+  /** A SQLite workspace sends rows of running sessions only, to clients that say they know. */
+  isPaged?: boolean;
   getBackendUrl(): Promise<string>;
   onSessions(rows: SessionInfo[]): void;
   onHealthy(healthy: boolean): void;
@@ -212,6 +214,7 @@ export function startWorkspaceUpdates(options: Options): { dispose(): void; resy
       url.searchParams.set("workspace", options.workspacePath);
       url.searchParams.set("capability", capability);
       url.searchParams.set("snapshot", "status-first");
+      if (options.isPaged) url.searchParams.set("sessionReadProtocol", "2");
       const candidate = (options.createSocket ?? openBackendSocket)(url.toString());
       socket = candidate;
       const state = createStreamState(options.workspacePath);

@@ -364,3 +364,23 @@ test("workspace updates only arms an expiry timer while ready rows exist and dis
     Date.now = originalNow;
   }
 });
+
+test("only a SQLite workspace is asked for its stream as paged sessions", async () => {
+  const declared: Array<string | null> = [];
+  for (const isPaged of [undefined, false, true]) {
+    const stream = startWorkspaceUpdates({
+      workspacePath: "/workspace", isPaged, getBackendUrl: async () => "http://localhost:1234",
+      createSocket: address => {
+        const parameters = new URL(address).searchParams;
+        assert.equal(parameters.get("capability"), "status-enrichment-v1");
+        declared.push(parameters.get("sessionReadProtocol"));
+        return { onmessage: null, onclose: null, onerror: null, close() {}, send() {} } as unknown as WebSocket;
+      },
+      scheduler: { set: () => 0, clear: () => {} },
+      onHealthy: () => {}, onSessions: () => {}, onRecommendationsInvalidated: () => {},
+    });
+    await Promise.resolve(); await Promise.resolve();
+    stream.dispose();
+  }
+  assert.deepEqual(declared, [null, null, "2"]);
+});

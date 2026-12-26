@@ -374,6 +374,7 @@ test("selected detail surfaces typed storage errors and falls back to document f
           resume: { harnessSessionId: "codex-native-1" },
         },
         organization: { state: "closed", revision: "2" },
+        actions: { sessionActionToken: "sidecar-token", favorited: false },
         availability: {
           worktree: "not_checked",
           plan: "not_checked",

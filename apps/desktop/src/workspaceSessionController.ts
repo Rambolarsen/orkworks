@@ -77,6 +77,10 @@ export interface WorkspaceSessionController {
   submitActiveSession(id: string, admissionToken?: number | null): Promise<boolean>;
   rememberActiveSession(id: string): Promise<boolean>;
   selectSession(id: string): boolean;
+  /** Selects a session that may be missing from the live list of a SQLite workspace. */
+  openPastSession(id: string): Promise<boolean>;
+  /** The session must be read before it can be shown: use `openPastSession`. */
+  isUnlistedPastSession(id: string): boolean;
   sessionAction(id: string, action: SessionAction, token: string): Promise<PreservedWorktreeNotice | void>;
   removeManagedWorktree(id: string, token: string): Promise<ManagedWorktreeRemoveResult | void>;
   dispose(): void;
@@ -142,6 +146,11 @@ export function createWorkspaceSessionController(
   let lastResortAt = new Date(0);
   let pendingCreateIds: ReadonlySet<string> = new Set();
   const reportedErrors = new Set<string>();
+  // The selected session when the last live list of a SQLite workspace left it out.
+  // Its row is read separately, again whenever it may have changed.
+  let pastRow: { id: string; isStale: boolean } | null = null;
+  let pastRowRead: object | null = null;
+  let pastRowChanges = 0;
 
   const publishError = (key: string, message: string): void => {
     if (disposed || reportedErrors.has(key)) return;
@@ -176,7 +185,64 @@ export function createWorkspaceSessionController(
     }
   }
 
-  function acceptSessionList(list: readonly SessionInfo[]): SessionInfo[] {
+  const isPaged = (): boolean => selectedWorkspace?.sessionReadProtocol === 2;
+
+  function readSessions(baseUrl: string, selected: string | null): Promise<SessionInfo[]> {
+    return selected !== null && isPaged() ? deps.listSessions(baseUrl, selected) : deps.listSessions(baseUrl);
+  }
+
+  /** Keeps the selected past session in a list that did not ask for it. */
+  function withPastRow(list: readonly SessionInfo[], asked: string | null): readonly SessionInfo[] {
+    const id = activeSessionId;
+    const wasStale = pastRow?.id === id && pastRow.isStale;
+    pastRow = null;
+    const listed = list.find(session => session.id === id);
+    if (!isPaged() || id === null || (listed && !isHistoricalSession(listed))) return list;
+    if (asked === id) {
+      if (listed) pastRow = { id, isStale: false };
+      return list;
+    }
+    const row = sessions.find(session => session.id === id);
+    if (!row) return list;
+    pastRow = { id, isStale: wasStale || !isHistoricalSession(row) };
+    if (pastRow.isStale) void refreshPastRow();
+    return [...list, row];
+  }
+
+  /** An action changed the session, so its row must be read again. */
+  function markPastRowStale(id: string): void {
+    if (pastRow?.id !== id) return;
+    pastRow.isStale = true;
+    pastRowChanges++;
+  }
+
+  async function refreshPastRow(): Promise<void> {
+    if (pastRowRead || !pastRow) return;
+    const { id } = pastRow;
+    const workspace = workspaceGeneration;
+    const changes = pastRowChanges;
+    const read = pastRowRead = {};
+    let list: readonly SessionInfo[] | null = null;
+    try {
+      list = await deps.listSessions(await deps.getBackendUrl(), id);
+    } catch { /* The next list tries again. */ }
+    if (pastRowRead !== read) return;
+    pastRowRead = null;
+    if (!list || disposed || workspace !== workspaceGeneration || !pastRow) return;
+    // Another session was chosen, or an action settled, while this read was under way.
+    if (pastRow.id !== id || changes !== pastRowChanges) {
+      if (pastRow.isStale) await refreshPastRow();
+      return;
+    }
+    const row = list.find(session => session.id === id);
+    pastRow = { id, isStale: !!row && !isHistoricalSession(row) };
+    if (row) reconcileCreateStartup([row]);
+    const others = sessions.filter(session => session.id !== id);
+    publishSessions(row ? [...others, row] : others);
+  }
+
+  function acceptSessionList(received: readonly SessionInfo[], asked: string | null = null): SessionInfo[] {
+    const list = withPastRow(received, asked);
     deps.pruneTerminals(new Set(list.filter((session) => !isHistoricalSession(session)).map((session) => session.id)));
     reconcileCreateStartup(list);
 
@@ -262,10 +328,11 @@ export function createWorkspaceSessionController(
       const baseUrl = await deps.getBackendUrl();
       if (allowDuringTransition && !canPublish()) return null;
       if (import.meta.env?.DEV) console.debug("[session-list] GET /sessions", source);
-      const list = await deps.listSessions(baseUrl);
+      const selected = activeSessionId;
+      const list = await readSessions(baseUrl, selected);
       if (!canPublish()) return null;
 
-      return acceptSessionList(list);
+      return acceptSessionList(list, selected);
     } catch {
       if (canPublish()) options.onSessionSourceStatus?.("unavailable");
       return null;
@@ -330,7 +397,7 @@ export function createWorkspaceSessionController(
       const selected = selectedWorkspace, epoch = synchronizationEpoch;
       const current = () => !disposed && synchronizationEnabled && epoch === synchronizationEpoch && selectedWorkspace === selected;
       stream = deps.startUpdates({
-        workspacePath: selected.workspaceIdentity, getBackendUrl: deps.getBackendUrl,
+        workspacePath: selected.workspaceIdentity, isPaged: isPaged(), getBackendUrl: deps.getBackendUrl,
         onHealthy(healthy) {
           if (!current()) return;
           const reconnectingWithRows = streamHealthy && sessions.length > 0;
@@ -495,7 +562,10 @@ export function createWorkspaceSessionController(
       // Reads begun during resume can still carry the previous runtime.
       sourceGeneration++;
       stream?.resync();
-      publishSessions(sessions.map((session) => session.id === id ? resumed : session));
+      if (pastRow?.id === id) pastRow = null;
+      publishSessions(sessions.some((session) => session.id === id)
+        ? sessions.map((session) => session.id === id ? resumed : session)
+        : [...sessions, resumed]);
       if (isCurrent(token) && selection === selectionGeneration) {
         activeSessionId = resumed.id;
         options.onActiveSession?.(resumed.id);
@@ -550,6 +620,21 @@ export function createWorkspaceSessionController(
     return true;
   }
 
+  async function openPastSession(id: string): Promise<boolean> {
+    if (sessions.some(session => session.id === id && !isHistoricalSession(session)) || !isPaged()) return selectSession(id);
+    const admissionToken = requireAdmission();
+    const workspaceToken = workspaceGeneration;
+    const selection = ++selectionGeneration;
+    const list = await deps.listSessions(await deps.getBackendUrl(), id);
+    // A later choice, or another workspace, supersedes this one.
+    if (selection !== selectionGeneration || workspaceToken !== workspaceGeneration || !isCurrentAdmission(admissionToken)) return false;
+    const row = list.find(session => session.id === id);
+    if (!row) throw new Error("This session is no longer saved.");
+    pastRow = isHistoricalSession(row) ? { id, isStale: false } : null;
+    publishSessions([...sessions.filter(session => session.id !== id), row]);
+    return selectSession(id);
+  }
+
   async function sessionAction(id: string, action: SessionAction, actionToken: string): Promise<PreservedWorktreeNotice | void> {
     const admissionToken = requireAdmission();
     const workspaceToken = workspaceGeneration;
@@ -572,6 +657,8 @@ export function createWorkspaceSessionController(
       }
     };
     const reconcileMissingRow = (list: readonly SessionInfo[] | null) => {
+      // The live list of a SQLite workspace says nothing about a session that ended.
+      if (isPaged() && activeSessionId !== id) return;
       if (current() && list !== null && !list.some(session => session.id === id)) disposeDeletedRow();
     };
     const refreshAfterAction = () => {
@@ -581,6 +668,7 @@ export function createWorkspaceSessionController(
       // The stream may replace the REST refresh. Complete cleanup from the first
       // post-action authoritative list, including after a failed/partial mutation.
       pendingSnapshotActions.set(pendingKey, reconcileMissingRow);
+      markPastRowStale(id);
       return refreshSessions({ resyncConnecting: true });
     };
     try {
@@ -618,6 +706,7 @@ export function createWorkspaceSessionController(
     const current = () => isCurrentAdmission(admissionToken) && workspaceToken === workspaceGeneration;
     const refreshAfterRemove = () => {
       sourceGeneration++;
+      markPastRowStale(id);
       return refreshSessions({ resyncConnecting: true });
     };
     try {
@@ -661,6 +750,8 @@ export function createWorkspaceSessionController(
     submitActiveSession,
     rememberActiveSession,
     selectSession,
+    openPastSession,
+    isUnlistedPastSession: id => isPaged() && !sessions.some(session => session.id === id),
     sessionAction,
     removeManagedWorktree,
     dispose,

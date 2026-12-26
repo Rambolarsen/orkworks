@@ -1295,6 +1295,9 @@ pub(crate) enum ArchivedFilter {
 pub(crate) struct ListSessionsQuery {
     #[serde(default)]
     archived: Option<ArchivedFilter>,
+    /// In a SQLite workspace: also list this session if it has ended.
+    #[serde(default)]
+    selected: Option<String>,
 }
 
 pub(crate) async fn list_sessions(
@@ -1302,7 +1305,10 @@ pub(crate) async fn list_sessions(
     Query(query): Query<ListSessionsQuery>,
 ) -> impl IntoResponse {
     let result = tokio::task::spawn_blocking(move || {
-        let projection = SessionProjection::new(state);
+        let selected = query
+            .selected
+            .filter(|id| crate::session_archive::is_valid_session_id(id));
+        let projection = SessionProjection::new(state).with_selected(selected);
         match query.archived {
             Some(ArchivedFilter::Exclude) => projection.list_excluding_archived(),
             None => projection.list_with_transient_retries(),

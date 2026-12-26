@@ -775,6 +775,17 @@ The panel refreshes authenticated analysis status independently of list failures
 
 Key endpoints: `POST /workspace`, `POST /workspace/active-session`, `PUT /workspace/active-harnesses`, `GET/POST /sessions`, `DELETE /sessions/:id`, `DELETE /sessions/:id/forget`, `POST /sessions/:id/title`, `POST /sessions/:id/attention-override`, `POST /sessions/:id/resume`, `POST /sessions/:id/harness-session`, `POST /sessions/:id/attention`, `POST /sessions/:id/plan-path`, `POST /sessions/:id/debug-injection`, `GET /sessions/:id/plan-content`, `POST /sessions/:id/request-plan-review`, `POST /taskmaster/analyze`, `POST /taskmaster/recommendations/:id/accept`, `POST /taskmaster/recommendations/:id/complete`, `POST /taskmaster/recommendations/:id/completion-packet`, `GET /workspace/integrations/:harness_id/status`, `POST /workspace/integrations/:harness_id/install`, `POST /workspace/integrations/:harness_id/uninstall`, `GET /sessions/:id/terminal-output`, `GET /sessions/:id/summary-log`, `GET/POST /sessions/:id/workflow-observations`, `GET /providers`, `GET /providers/:id/models`, `POST /settings/providers`, `POST /settings/providers/ollama/verify`, `POST /settings/retention`, `GET/POST /harnesses`, `POST /harnesses/:id/duplicate`, `POST /harnesses/:id/remove-profile`, `PUT/DELETE /harnesses/:id`, and `WS /sessions/:id/terminal`.
 
+A workspace keeps its sessions either in JSON files or, only in a build with the
+off-by-default `sqlite-activation` feature, in SQLite. `POST /workspace` returns
+`sessionReadProtocol` (1 for JSON, 2 for SQLite), and the desktop sends
+`x-orkworks-session-read-protocol: 1,2` on every sidecar request. In a SQLite
+workspace `GET /sessions` and the split update stream list running sessions only,
+plus one past session named by `selected`; `GET /sessions/live`,
+`/sessions/history` and `/sessions/:id` serve the paged **All sessions** view.
+`GET /workspace/storage` reports what the last open left behind. The
+[activation plan](../superpowers/plans/2026-12-22-sqlite-activation.md) records the
+contract and the remaining rollout steps.
+
 An authenticated harness list advertises the optional terminal launch-color
 protocol. Create and resume can request a mode. The sidecar binds an accepted
 mode to the live runtime and sends it on its initial replay marker. The

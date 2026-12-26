@@ -98,6 +98,7 @@ function SessionDetailPanel({ sessions, visibleSessionId, captureSelectionId, ha
     sessionId: string | null;
   }>({ entries: [], status: "loading", sessionId: null });
   const [workflowObservations, setWorkflowObservations] = useState<WorkflowObservationEntry[]>([]);
+  const [workflowObservationsUnavailable, setWorkflowObservationsUnavailable] = useState(false);
   const [workflowObservationsSessionId, setWorkflowObservationsSessionId] = useState<string | null>(null);
   const [activitySessionId, setActivitySessionId] = useState<string | null>(null);
   const [documentStepsSessionId, setDocumentStepsSessionId] = useState<string | null>(null);
@@ -150,6 +151,7 @@ function SessionDetailPanel({ sessions, visibleSessionId, captureSelectionId, ha
   if (active && active.id !== workflowObservationsSessionId) {
     setWorkflowObservationsSessionId(active.id);
     setWorkflowObservations([]);
+    setWorkflowObservationsUnavailable(false);
   }
 
   const summaryLogPollerRef = useRef<AbortablePoller | null>(null);
@@ -201,9 +203,12 @@ function SessionDetailPanel({ sessions, visibleSessionId, captureSelectionId, ha
         const baseUrl = await window.orkworks.getBackendUrl();
         if (!current || signal.aborted) return;
         const observations = await getSessionWorkflowObservations(baseUrl, sessionId, { signal });
-        if (current && !signal.aborted) setWorkflowObservations(observations);
+        if (!current || signal.aborted) return;
+        setWorkflowObservations(observations);
+        setWorkflowObservationsUnavailable(false);
       } catch {
-        if (current && !signal.aborted) setWorkflowObservations([]);
+        // What was read before stays; an unreadable list must not look empty.
+        if (current) setWorkflowObservationsUnavailable(true);
       }
     }, 5_000, 10_000);
     workflowObservationsPollerRef.current = poller;
@@ -639,6 +644,7 @@ function SessionDetailPanel({ sessions, visibleSessionId, captureSelectionId, ha
                   <PeonCaptureInspector key={JSON.stringify([workspaceIdentity, active.id, active.created_at])}
                     subject={{ workspaceIdentity, sessionId: active.id, createdAt: active.created_at }} />
               )}
+              {workflowObservationsUnavailable && <p role="status" className="detail-muted">Workflow observations are unavailable right now.</p>}
               {workflowObservations.length > 0 && <WorkflowObservationsList entries={workflowObservations} now={now} />}
             </>
           )}

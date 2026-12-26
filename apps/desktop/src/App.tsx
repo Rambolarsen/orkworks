@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncE
 import ApplicationShell, { type InspectorDestination, type ShellCommand } from "./components/ApplicationShell";
 import ShellPreferencesNotice from "./components/ShellPreferencesNotice";
 import WorkspaceHookNotice from "./components/WorkspaceHookNotice";
+import { useSessionsWithPredecessor } from "./useSessionsWithPredecessor";
 import { useShellPreferences } from "./useShellPreferences";
 import NewSessionDialog from "./components/NewSessionDialog";
 import FixWithAiDialog from "./components/FixWithAiDialog";
@@ -447,6 +448,9 @@ function App() {
 
   const filteredHarnesses = activeNewSessionHarnesses(harnesses, activeHarnessIds);
   const activeSession = sessions.find((session) => session.id === activeSessionId);
+  const shownSessions = useSessionsWithPredecessor(
+    sessions, activeSessionId, workspace?.sessionReadProtocol === 2, shellNavigation.workspaceGeneration,
+  );
   const fixTargetSessions = useMemo(() => eligibleFixTargetSessions(sessions), [sessions]);
   const fixTargetOptions = useMemo(
     () => fixTargetSessions.map((session) => ({
@@ -704,10 +708,18 @@ function App() {
   const fixRecommendation = fixRequest?.recommendation ?? null;
 
   const handleSelectSession = useCallback((id: string) => {
-    if (!workspaceSessionController.selectSession(id)) return;
-    cancelNewSession();
-    shellNavigationController.selectSession(id);
-    setUnreadState((prev) => acknowledgeSession(clearUnread(prev, id), id));
+    const show = () => {
+      cancelNewSession();
+      shellNavigationController.selectSession(id);
+      setUnreadState((prev) => acknowledgeSession(clearUnread(prev, id), id));
+    };
+    if (!workspaceSessionController.isUnlistedPastSession(id)) {
+      if (workspaceSessionController.selectSession(id)) show();
+      return;
+    }
+    void workspaceSessionController.openPastSession(id).then(isShown => { if (isShown) show(); }, (cause: unknown) => {
+      pushToast("error", cause instanceof Error ? cause.message : "Couldn't open this session.");
+    });
   }, [workspaceSessionController, cancelNewSession, shellNavigationController]);
 
   const handleFixWithAi = useCallback((recommendation: WorkflowRecommendation) => {
@@ -1058,7 +1070,7 @@ function App() {
           onRetryBackend: handleRetryBackend,
         }}
         sessions={{
-          items: sessions,
+          items: shownSessions,
           sourceStatus: sessionsSourceStatus,
           alertNavigationBlocked: settingsOpen || fixRequest !== null || noProvidersPrompt,
           activeId: activeSessionId,
@@ -1111,7 +1123,7 @@ function App() {
         composer={{
           content: showNewSession && continuationSeed?.transferSource ? <WorktreeTransfer
             key={`${shellNavigation.workspaceGeneration}:${continuationSeed.predecessorSessionId}`}
-            seed={continuationSeed} source={continuationSeed.transferSource} sessions={sessions}
+            seed={continuationSeed} source={continuationSeed.transferSource} sessions={shownSessions}
             workspace={workspace?.workspaceIdentity ?? ""} harnesses={filteredHarnesses} runtime={providerRuntime}
             stop={handleSessionAction} start={handleConfirmNewSession} cancel={() => requestShellCommand("cancel-new-session")} />
             : showNewSession ? <NewSessionDialog
@@ -1120,7 +1132,7 @@ function App() {
             key={`${shellNavigation.workspaceGeneration}:${continuationSeed?.predecessorSessionId ?? recommendationSeed?.key ?? "new"}`}
             harnesses={filteredHarnesses} providerRuntime={providerRuntime}
             continuationSeed={continuationSeed}
-            capacitySessions={sessions}
+            capacitySessions={shownSessions}
             recommendationSeed={recommendationSeed}
             recovery={buildComposerRecoveryProps(Boolean(continuationSeed || recommendationSeed), draftRecovery, creationScope)}
             onOpenUsage={trigger => void openSettings("tools", trigger)}
