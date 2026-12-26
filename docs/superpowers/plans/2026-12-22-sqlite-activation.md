@@ -503,6 +503,10 @@ Decisions made while building it:
   `brain-analysis.json`. It now includes that file.
 - A full disk during the import was reported as damaged records. It is now reported as a
   database that could not be written.
+- A backup that stops halfway leaves an incomplete copy. The command names it and leaves
+  deleting it to the owner, as the backup contract requires.
+- When a switch fails without being killed, the command removes its own unfinished
+  database, and the workspace goes on with its JSON files.
 - A kill while the import is still writing, before its record list is saved, leaves
   files that only a restore of the backup clears. The JSON files are unchanged then.
 

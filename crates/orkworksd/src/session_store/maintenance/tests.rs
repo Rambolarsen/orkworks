@@ -456,8 +456,18 @@ fn a_record_changed_during_the_switch_stops_it() {
         change_record_at(&mut fixture, step);
         let refusal = fixture.switch("switch\n").0.unwrap_err();
         assert!(refusal.contains("sessions/a.json"), "{step:?}: {refusal}");
-        assert!(!fixture.uses_sqlite(), "{step:?}");
+        // JSON is still current, so the newer record must stay in use.
+        assert!(fixture.uses_json(), "{step:?}");
         assert_eq!(!fixture.backups().is_empty(), made_backup, "{step:?}");
+        assert_eq!(refusal.contains("incomplete"), !made_backup, "{step:?}");
+        let (outcome, said) = fixture.run(Request::Inspect(fixture.path.clone()), "");
+        outcome.unwrap();
+        assert_eq!(
+            said.contains("incomplete"),
+            !made_backup,
+            "{step:?}: {said}"
+        );
+        fixture.switch("switch\n").0.unwrap();
     }
 }
 
@@ -756,4 +766,29 @@ fn an_import_cut_off_midway_is_cleared_by_its_backup() {
 
     assert_eq!(tree(&fixture.root), before);
     fixture.switch("switch\n").0.unwrap();
+}
+
+#[test]
+fn an_archived_session_that_ended_needs_no_answer_about_agents() {
+    let fixture = Fixture::new(&[("a", "ended"), ("b", "running")]);
+    fixture.switch("agents stopped\nswitch\n").0.unwrap();
+    let database = fixture.root.join("session-store/v1.sqlite");
+    let connection = rusqlite::Connection::open(&database).unwrap();
+    connection
+        .execute("UPDATE sessions SET state='archived' WHERE id='a'", [])
+        .unwrap();
+    drop(connection);
+    assert_eq!(sql_unfinished(&fixture.target()).unwrap(), ["b"]);
+}
+
+#[test]
+fn inspect_does_not_count_json_files_that_are_out_of_date() {
+    let fixture = Fixture::new(&[("a", "ended")]);
+    fixture.switch("switch\n").0.unwrap();
+    std::fs::write(fixture.root.join("session-store/v1.sqlite"), "damaged").unwrap();
+    let (outcome, said) = fixture.run(Request::Inspect(fixture.path.clone()), "");
+    outcome.unwrap();
+    assert!(said.contains("needs a restore"), "{said}");
+    assert!(said.contains("not known until"), "{said}");
+    assert!(!said.contains("JSON records"), "{said}");
 }

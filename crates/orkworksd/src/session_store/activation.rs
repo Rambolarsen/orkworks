@@ -1109,6 +1109,31 @@ fn cleanup_uncommitted_pre_manifest_staging(
     }
 }
 
+/// Removes what this process's own publication left when it failed before its
+/// marker was published. Only for the caller that still holds the lease it
+/// published under: until the marker exists the JSON files are current, even if
+/// they changed meanwhile. After a crash nobody has that certainty, so
+/// `assess_maintenance_recovery` decides instead.
+pub(super) fn discard_failed_publication(lease: &WorkspaceLease, workspace_root: &Path) {
+    let Ok(identity) = verify_lease_and_root(lease, workspace_root) else {
+        return;
+    };
+    let marker = probe_no_follow(&workspace_root.join(ACTIVATION_MARKER_FILE));
+    if !matches!(marker, PathPresence::Absent) {
+        return;
+    }
+    let store_dir = workspace_root.join(SESSION_STORE_DIR);
+    for owned in [
+        workspace_root.join(ACTIVATION_MARKER_TMP_FILE),
+        store_dir.join(FINAL_DATABASE_FILE),
+    ] {
+        if ensure_single_link_regular_file(&owned).is_ok() {
+            let _ = std::fs::remove_file(&owned);
+        }
+    }
+    cleanup_uncommitted_pre_manifest_staging(lease, &identity, workspace_root);
+}
+
 fn stage_and_persist_retained_manifest(
     workspace_root: &Path,
     store_dir: &Path,

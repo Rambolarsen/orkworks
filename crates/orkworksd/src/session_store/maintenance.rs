@@ -7,10 +7,10 @@
 //! run, and words typed by a person at a terminal.
 use super::activation::{
     assess_maintenance_recovery, complete_interrupted_activation, detect_unexpected_legacy_writes,
-    discard_owned_staging, discard_unpublished_restore_fence, inspect_workspace_storage_format,
-    publish_staged_activation_with_faults, read_retained_import_record, ActivationError,
-    MaintenanceRecoveryAssessment, PublishBoundary, RetainedImportRecord,
-    WorkspaceStorageInspection,
+    discard_failed_publication, discard_owned_staging, discard_unpublished_restore_fence,
+    inspect_workspace_storage_format, publish_staged_activation_with_faults,
+    read_retained_import_record, ActivationError, MaintenanceRecoveryAssessment, PublishBoundary,
+    RetainedImportRecord, WorkspaceStorageInspection,
 };
 use super::backup::{
     capture_workspace_backup_with_hook, read_restore_fence,
@@ -360,7 +360,9 @@ fn inspect(host: &Host, console: &mut Console, folder: &Path) -> Outcome<()> {
                 ))?;
             }
         }
-        _ => {
+        MaintenanceRecoveryAssessment::NoRecoveryNeededLegacy
+        | MaintenanceRecoveryAssessment::DiscardableOwnedStaging { .. }
+        | MaintenanceRecoveryAssessment::ImportOnlyRecoverable { .. } => {
             let records = legacy_records(&target.root)?;
             console.say(format!("Sessions:   {} JSON records", records.ids.len()))?;
             if !records.unfinished.is_empty() {
@@ -370,6 +372,8 @@ fn inspect(host: &Host, console: &mut Console, folder: &Path) -> Outcome<()> {
                 ))?;
             }
         }
+        // The JSON files may be out of date here, so counting them would mislead.
+        _ => console.say("Sessions:   not known until this is repaired")?,
     }
     let leftovers = leftovers(&target)?;
     if !leftovers.ids.is_empty() {
@@ -382,6 +386,12 @@ fn inspect(host: &Host, console: &mut Console, folder: &Path) -> Outcome<()> {
     }
     for (path, sealed_at) in saved_backups(&target) {
         console.say(format!("Backup:     {} ({sealed_at})", path.display()))?;
+    }
+    for purpose in ["backups", "replaced"] {
+        let copies = unfinished_copies(&target.backups.join(purpose));
+        if !copies.is_empty() {
+            console.say(copies.trim_start_matches('\n'))?;
+        }
     }
     let agents = (host.agents)();
     if !agents.is_empty() {
@@ -493,20 +503,26 @@ fn publish(
         read_retained_import_record(&target.root, &target.workspace)
             .map_err(ActivationError::InvalidMarker)
     };
-    publish_staged_activation_with_faults(
+    // Set once the staged files are this run's own.
+    let mut staged = false;
+    let published = publish_staged_activation_with_faults(
         lease,
         &target.root,
         &target.workspace,
         &iso_now(),
         |boundary| {
+            staged = true;
             if boundary == PublishBoundary::BeforePublishDatabase {
                 require_backup_of(&retained()?, saved)?;
             }
             (host.at)(Step::Publish(boundary));
             Ok(())
         },
-    )
-    .map_err(activation_failure)?;
+    );
+    if published.is_err() && staged {
+        discard_failed_publication(lease, &target.root);
+    }
+    published.map_err(activation_failure)?;
     retained().map_err(activation_failure)
 }
 
@@ -761,9 +777,10 @@ fn restore(
     )
     .map_err(|error| {
         format!(
-            "The restore did not finish: {}\n\n{}",
+            "The restore did not finish: {}\n\n{}{}",
             backup_failure(error),
-            next_step(&target, &target.assess())
+            next_step(&target, &target.assess()),
+            unfinished_copies(&kept)
         )
     })?;
     console.say(format!(
@@ -793,8 +810,9 @@ fn capture(
     )
     .map_err(|error| {
         format!(
-            "The backup was not made, and the workspace was not changed.\n{}",
-            backup_failure(error)
+            "The backup was not made, and the workspace was not changed.\n{}{}",
+            backup_failure(error),
+            unfinished_copies(backups)
         )
     })
 }
@@ -874,15 +892,18 @@ fn legacy_records(root: &Path) -> Outcome<LegacyRecords> {
     let mut records = LegacyRecords::default();
     for (id, path) in session_files(&root.join("sessions"))? {
         let bytes = std::fs::read(&path).map_err(|error| unreadable(&path, &error))?;
-        // A damaged record is reported by the backup; here it proves nothing ended.
-        let ended = serde_json::from_slice::<crate::metadata::SessionMetadata>(&bytes)
-            .is_ok_and(|record| record.lifecycle == "dead" && record.lifecycle_phase == "ended");
-        if !ended {
+        if !recorded_as_ended(&bytes) {
             records.unfinished.push(id.clone());
         }
         records.ids.insert(id);
     }
     Ok(records)
+}
+
+/// A damaged record is reported by the backup; here it proves nothing ended.
+fn recorded_as_ended(record: &[u8]) -> bool {
+    serde_json::from_slice::<crate::metadata::SessionMetadata>(record)
+        .is_ok_and(|record| record.lifecycle == "dead" && record.lifecycle_phase == "ended")
 }
 
 struct Leftovers {
@@ -969,11 +990,18 @@ fn sql_sessions(target: &Target) -> Outcome<i64> {
 
 fn sql_unfinished(target: &Target) -> Outcome<Vec<String>> {
     with_database(target, |store| {
-        let mut rows = store
-            .conn()
-            .prepare("SELECT id FROM sessions WHERE deleted=0 AND state<>'closed' ORDER BY id")?;
-        let ids = rows.query_map([], |row| row.get(0))?;
-        Ok(ids.collect::<Result<_, _>>()?)
+        let mut rows = store.conn().prepare(
+            "SELECT id, metadata FROM sessions WHERE deleted=0 AND state<>'closed' ORDER BY id",
+        )?;
+        let mut rows = rows.query([])?;
+        let mut unfinished = Vec::new();
+        while let Some(row) = rows.next()? {
+            // An archived session keeps its own lifecycle, usually ended.
+            if !recorded_as_ended(row.get_ref(1)?.as_bytes().unwrap_or_default()) {
+                unfinished.push(row.get(0)?);
+            }
+        }
+        Ok(unfinished)
     })
 }
 
@@ -991,6 +1019,31 @@ fn saved_backups(target: &Target) -> Vec<(PathBuf, String)> {
         .collect();
     found.sort_by(|a, b| a.1.cmp(&b.1));
     found
+}
+
+/// Copies that stopped before they were complete. They hold private text and
+/// take space, but only the owner may decide to delete one.
+fn unfinished_copies(folder: &Path) -> String {
+    let mut found: Vec<_> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("backup-"))
+                && !path.join(BUNDLE_SEAL_FILE).exists()
+        })
+        .map(|path| path.display().to_string())
+        .collect();
+    if found.is_empty() {
+        return String::new();
+    }
+    found.sort();
+    format!(
+        "\n\nThese copies are incomplete and cannot be restored. You can delete them:\n{}",
+        list(found)
+    )
 }
 
 fn storage_name(state: &MaintenanceRecoveryAssessment) -> &'static str {
