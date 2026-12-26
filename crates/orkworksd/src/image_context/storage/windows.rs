@@ -50,6 +50,16 @@ struct Manifest {
     session: String,
 }
 
+/// Windows reports a lock that someone else holds as an error without a kind.
+fn try_lock(lock: &File) -> io::Result<()> {
+    fs2::FileExt::try_lock_exclusive(lock).map_err(|error| {
+        match error.raw_os_error() == fs2::lock_contended_error().raw_os_error() {
+            true => io::ErrorKind::WouldBlock.into(),
+            false => error,
+        }
+    })
+}
+
 struct Root {
     directory: File,
     metadata: Anchor,
@@ -109,7 +119,7 @@ impl Root {
             }
             result => result?,
         };
-        fs2::FileExt::try_lock_exclusive(&lock)?;
+        try_lock(&lock)?;
         Ok(lock)
     }
 
@@ -123,11 +133,10 @@ impl Root {
         };
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
         loop {
-            match fs2::FileExt::try_lock_exclusive(&lock) {
+            match try_lock(&lock) {
                 Ok(()) => return Ok(lock),
                 Err(error)
-                    if (error.kind() == io::ErrorKind::WouldBlock
-                        || error.raw_os_error() == Some(33))
+                    if error.kind() == io::ErrorKind::WouldBlock
                         && std::time::Instant::now() < deadline =>
                 {
                     std::thread::sleep(std::time::Duration::from_millis(5));
