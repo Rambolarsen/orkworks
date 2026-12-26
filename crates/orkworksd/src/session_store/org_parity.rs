@@ -70,10 +70,10 @@ CREATE TABLE sessions (
  favorited INTEGER NOT NULL DEFAULT 0 CHECK(favorited IN (0,1)),
  deleted INTEGER NOT NULL DEFAULT 0 CHECK(deleted IN (0,1)), UNIQUE(id,created_at)
 ) STRICT;
-CREATE INDEX history_state ON sessions(deleted,state,recency DESC,id DESC);
-CREATE INDEX history_all ON sessions(deleted,recency DESC,id DESC);
+CREATE INDEX history_state ON sessions(deleted,state,recency DESC,id DESC,search_rowid);
+CREATE INDEX history_all ON sessions(deleted,recency DESC,id DESC,state,search_rowid);
 CREATE INDEX history_favorites ON sessions(deleted,favorited,recency DESC,id DESC);
-CREATE INDEX history_harness ON sessions(deleted,state,harness,recency DESC,id DESC);
+CREATE INDEX history_harness ON sessions(deleted,state,harness,recency DESC,id DESC,search_rowid);
 CREATE INDEX session_native ON sessions(harness,native_id);
 CREATE INDEX retention_candidates ON sessions(deleted,state,retention_at,id);
 CREATE TABLE organization (
