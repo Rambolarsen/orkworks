@@ -5,37 +5,30 @@
 mod retention_preview;
 
 use super::{operation, RecommendationStore, StoreError};
-use crate::workspace_runtime::WorkspaceLease;
+use crate::{
+    held_dir::{identity, HeldDir, Identity},
+    workspace_runtime::WorkspaceLease,
+};
 use std::{path::PathBuf, sync::Arc};
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 use super::{
     deletion_graph_ids, hash_bytes, recommendation_filename, references_session, sql_codec,
     transaction_backup_path, validate_graph_records, validate_manifest_entries,
     validate_recommendation, Recommendation, RollupTransactionEntry, RollupTransactionManifest,
 };
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-use std::io;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::{
     collections::{BTreeMap, BTreeSet},
-    ffi::{CStr, CString},
-    fs, io,
-    io::{Read, Write},
-    os::{
-        fd::{AsRawFd, FromRawFd, IntoRawFd},
-        unix::fs::{MetadataExt, OpenOptionsExt},
-    },
+    fs,
+    io::{self, Read, Write},
 };
 
 // Existing anchored enumeration budget: 1,024 leaves plus one known scaffold.
 pub(super) const MAX_DIRECTORY_ENTRIES: usize = 1025;
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+const RECORDS: &str = "recommendations";
+const JOURNAL: &str = ".rollup-transactions";
 const ENTRIES: usize = 1024;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 const RECORD_BYTES: usize = 1024 * 1024;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 const TOTAL_BYTES: usize = 32 * RECORD_BYTES;
 
 pub(crate) struct CleanupIntent {
@@ -48,13 +41,10 @@ pub(crate) struct BoundCleanup(Arc<Binding>);
 struct Binding {
     store: RecommendationStore,
     _lease: Arc<WorkspaceLease>,
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    root: fs::File,
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    records: Option<fs::File>,
+    root: Arc<HeldDir>,
+    records: Option<HeldDir>,
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[must_use]
 pub(crate) struct CleanupInventory {
     records: Vec<Recommendation>,
@@ -63,13 +53,11 @@ pub(crate) struct CleanupInventory {
     _binding: BoundCleanup,
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 struct CapturedLeaf {
     bytes: Vec<u8>,
-    identity: (u64, u64),
+    identity: Identity,
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) struct PreparedRemoval {
     inventory: CleanupInventory,
     entries: Vec<RollupTransactionEntry>,
@@ -78,13 +66,13 @@ pub(crate) struct PreparedRemoval {
 }
 
 /// Borrowed observations; copying these values does not copy the owner's authority.
-#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+#[cfg(test)]
 pub(crate) struct RemovalTarget<'a> {
     pub(crate) id: &'a str,
     pub(crate) filename: &'a str,
     pub(crate) backup: &'a str,
     pub(crate) bytes: &'a [u8],
-    pub(crate) identity: (u64, u64),
+    pub(crate) identity: Identity,
 }
 
 #[must_use]
@@ -112,55 +100,43 @@ pub(crate) struct SqlCleanupClaim {
 /// every operation. It must not keep the workspace leased: a run that outlives the
 /// workspace is refused instead.
 pub(super) struct SqlAccess {
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    root: fs::File,
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    records: (u64, u64),
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    root: Arc<HeldDir>,
+    records: Identity,
     lease: std::sync::Weak<WorkspaceLease>,
 }
 
 impl SqlAccess {
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn capture(binding: &Binding) -> io::Result<Option<Arc<Self>>> {
         let Some(records) = &binding.records else {
             return Ok(None);
         };
         Ok(Some(Arc::new(Self {
-            root: binding.root.try_clone()?,
-            records: unix::identity(records)?,
+            root: binding.root.clone(),
+            records: identity(records.file())?,
             lease: Arc::downgrade(&binding._lease),
         })))
     }
 
     pub(super) fn check(&self, dir: &std::path::Path) -> Result<(), StoreError> {
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let lease = self
+            .lease
+            .upgrade()
+            .ok_or(StoreError::SqlAuthorityRequired)?;
+        lease
+            .validate_directory(self.root.file())
+            .map_err(StoreError::Io)?;
+        // The files are used by path, so the path must still lead to them.
+        let found = HeldDir::open(dir)
+            .and_then(|found| identity(found.file()))
+            .map_err(StoreError::Io)?;
+        if found != self.records
+            || self.root.entry(RECORDS).map_err(StoreError::Io)? != Some(self.records)
         {
-            use std::os::unix::fs::MetadataExt;
-            let lease = self
-                .lease
-                .upgrade()
-                .ok_or(StoreError::SqlAuthorityRequired)?;
-            lease
-                .validate_directory(&self.root)
-                .map_err(StoreError::Io)?;
-            // The files are used by path, so the path must still lead to them.
-            let found = fs::symlink_metadata(dir).map_err(StoreError::Io)?;
-            if (found.dev(), found.ino()) != self.records
-                || unix::entry(&self.root, c"recommendations").map_err(StoreError::Io)?
-                    != Some(self.records)
-            {
-                return Err(StoreError::Recovery(
-                    "recommendation directory changed after open".into(),
-                ));
-            }
-            Ok(())
+            return Err(StoreError::Recovery(
+                "recommendation directory changed after open".into(),
+            ));
         }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        {
-            let _ = dir;
-            Err(unsupported())
-        }
+        Ok(())
     }
 }
 
@@ -185,59 +161,40 @@ impl RecommendationStore {
         root: PathBuf,
         lease: Arc<WorkspaceLease>,
     ) -> Result<BoundCleanup, StoreError> {
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        {
-            let root = fs::canonicalize(root).map_err(StoreError::Io)?;
-            let store = Self {
-                owner: operation::for_root(&root)?,
-                dir: root.join("recommendations"),
-                sql: None,
-            };
-            store.capture_cleanup().bind(lease)
-        }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        {
-            let _ = (root, lease);
-            Err(unsupported())
-        }
+        let root = fs::canonicalize(root).map_err(StoreError::Io)?;
+        let store = Self {
+            owner: operation::for_root(&root)?,
+            dir: root.join("recommendations"),
+            sql: None,
+        };
+        store.capture_cleanup().bind(lease)
     }
 }
 
 impl CleanupIntent {
     pub(crate) fn bind(self, lease: Arc<WorkspaceLease>) -> Result<BoundCleanup, StoreError> {
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        {
-            unix::bind(self.store, lease).map_err(StoreError::Io)
-        }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        {
-            let _ = (self.store, lease);
-            Err(StoreError::Io(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "recommendation cleanup preflight is not qualified on this platform",
-            )))
-        }
+        files::bind(self.store, lease).map_err(StoreError::Io)
     }
 }
 
 impl BoundCleanup {
     // Blocking-only. Caller releases application guards before inspection.
-    #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+    #[cfg(test)]
     pub(crate) fn inspect(&self) -> Result<CleanupInventory, StoreError> {
         self.inspect_mode(false)
     }
 
     // Legacy successful graph transactions retain an empty journal parent.
     // Permit only that scaffold; pending journals still need separate authority.
-    #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+    #[cfg(test)]
     pub(crate) fn prepare_removal(&self, session_id: &str) -> Result<PreparedRemoval, StoreError> {
         self.inspect_mode(true)?.prepare_session_removal(session_id)
     }
 
-    #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+    #[cfg(test)]
     fn inspect_mode(&self, allow_empty_journal: bool) -> Result<CleanupInventory, StoreError> {
         let operation = self.0.store.try_operation()?;
-        let (records, leaves) = unix::inspect(&self.0, allow_empty_journal)?;
+        let (records, leaves) = files::inspect(&self.0, allow_empty_journal)?;
         Ok(CleanupInventory {
             records,
             leaves,
@@ -249,33 +206,23 @@ impl BoundCleanup {
     /// Memory-only, nonblocking. Current application authority must be checked
     /// before admit; no recovery/inspection occurs while holding app guards.
     pub(crate) fn claim_sql_cleanup(&self) -> Result<SqlCleanupClaim, StoreError> {
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        {
-            Ok(SqlCleanupClaim {
-                operation: Arc::new(self.0.store.owner.claim_sql()?),
-                binding: self.clone(),
-                access: None,
-            })
-        }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        Err(unsupported())
+        Ok(SqlCleanupClaim {
+            operation: Arc::new(self.0.store.owner.claim_sql()?),
+            binding: self.clone(),
+            access: None,
+        })
     }
 
     /// Read-only original binding validation under the retained operation.
     pub(crate) fn claim_sql_open(&self) -> Result<SqlCleanupClaim, StoreError> {
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        {
-            let mut claim = self.claim_sql_cleanup()?;
-            unix::current(&self.0).map_err(StoreError::Io)?;
-            claim.access = SqlAccess::capture(&self.0).map_err(StoreError::Io)?;
-            Ok(claim)
-        }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        self.claim_sql_cleanup()
+        let mut claim = self.claim_sql_cleanup()?;
+        files::current(&self.0).map_err(StoreError::Io)?;
+        claim.access = SqlAccess::capture(&self.0).map_err(StoreError::Io)?;
+        Ok(claim)
     }
 
     // Trusted store-layer fixture only; production must hand off checked admission.
-    #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+    #[cfg(test)]
     fn remove_for_sql(
         &self,
         identity: &crate::session_store::SqlDeletionIdentity,
@@ -286,7 +233,7 @@ impl BoundCleanup {
         Ok(admitted.remove(identity))
     }
 
-    #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+    #[cfg(test)]
     pub(crate) fn recover_removals(&self) -> Result<JournalReceipt, StoreError> {
         let operation = self.0.store.try_operation()?;
         let result = protocol::recover(&self.0).map_err(StoreError::Io);
@@ -302,13 +249,8 @@ impl SqlCleanupClaim {
     /// Final-completion gate. A deletion job must outlive its journal, so any
     /// published transaction refuses. The held claim keeps the answer current.
     pub(crate) fn require_no_pending_journal(&self) -> Result<(), StoreError> {
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        {
-            unix::current(&self.binding.0).map_err(StoreError::Io)?;
-            unix::require_no_pending_journal(&self.binding.0)
-        }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        Err(unsupported())
+        files::current(&self.binding.0).map_err(StoreError::Io)?;
+        files::require_no_pending_journal(&self.binding.0)
     }
 
     /// Opening grants no exact-job cleanup authority and performs no file I/O.
@@ -335,30 +277,17 @@ impl SqlCleanupClaim {
         recovered_at: String,
         missing: impl FnOnce(Vec<String>) -> Result<std::collections::HashSet<String>, StoreError>,
     ) -> Result<usize, StoreError> {
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        {
-            self.operation.revoke_legacy();
-            unix::current(&self.binding.0).map_err(StoreError::Io)?;
-            if self.binding.0.records.is_none() {
-                return Ok(0);
-            }
-            self.binding.0.store.recover_after_restart(
-                live_session_ids,
-                protected_recommendation_ids,
-                recovered_at,
-                missing,
-            )
+        self.operation.revoke_legacy();
+        files::current(&self.binding.0).map_err(StoreError::Io)?;
+        if self.binding.0.records.is_none() {
+            return Ok(0);
         }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        {
-            let _ = (
-                live_session_ids,
-                protected_recommendation_ids,
-                recovered_at,
-                missing,
-            );
-            Err(unsupported())
-        }
+        self.binding.0.store.recover_after_restart(
+            live_session_ids,
+            protected_recommendation_ids,
+            recovered_at,
+            missing,
+        )
     }
 
     /// Consume the opaque proof minted by checked application admission; callers
@@ -380,7 +309,6 @@ impl SqlCleanup {
         let SqlCleanupClaim {
             operation, binding, ..
         } = self.0;
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
         let result = (|| {
             protocol::recover_sql(&binding.0, identity).map_err(StoreError::Io)?;
             #[cfg(test)]
@@ -388,7 +316,7 @@ impl SqlCleanup {
                 sql_tests::after_recovery();
                 crate::taskmaster::store::sql_cleanup_test_gate::recovered(&binding.0.store.dir);
             }
-            let (records, leaves) = unix::inspect(&binding.0, true)?;
+            let (records, leaves) = files::inspect(&binding.0, true)?;
             let inventory = CleanupInventory {
                 records,
                 leaves,
@@ -399,11 +327,6 @@ impl SqlCleanup {
                 inventory.prepare_removal_for(identity.session_id(), Kind::Sql(identity))?;
             protocol::publish_sql(&removal, identity).map_err(StoreError::Io)
         })();
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        let result = {
-            let _ = identity;
-            Err(unsupported())
-        };
         JournalReceipt {
             result,
             _operation: operation,
@@ -412,7 +335,6 @@ impl SqlCleanup {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 impl CleanupInventory {
     // Copies remain snapshots, never a deletion or source-freshness capability.
     #[cfg(test)]
@@ -473,7 +395,6 @@ impl CleanupInventory {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 impl PreparedRemoval {
     pub(crate) fn manifest_bytes(&self, committed: bool) -> &[u8] {
         if committed {
@@ -517,7 +438,7 @@ impl PreparedRemoval {
     }
 }
 
-#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+#[cfg(test)]
 fn bounded_manifest(manifest: &RollupTransactionManifest) -> Result<Vec<u8>, StoreError> {
     let bytes = serde_json::to_vec_pretty(manifest).map_err(StoreError::Json)?;
     if bytes.len() > RECORD_BYTES {
@@ -529,15 +450,6 @@ fn bounded_manifest(manifest: &RollupTransactionManifest) -> Result<Vec<u8>, Sto
     Ok(bytes)
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn unsupported() -> StoreError {
-    StoreError::Io(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "recommendation deletion journal is not qualified on this platform",
-    ))
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[derive(Clone, Copy)]
 enum Kind<'a> {
     #[cfg(test)]
@@ -545,7 +457,6 @@ enum Kind<'a> {
     Sql(&'a crate::session_store::SqlDeletionIdentity),
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 impl Kind<'_> {
     fn encode_pair(
         self,
@@ -582,21 +493,21 @@ impl Kind<'_> {
     fn check_name(self, text: &str) -> io::Result<()> {
         match self {
             Self::Sql(identity) if text == identity.journal_name() => Ok(()),
-            Self::Sql(_) => Err(unix::invalid(
+            Self::Sql(_) => Err(files::invalid(
                 "pending journal belongs to another SQL deletion",
             )),
             #[cfg(test)]
             Self::Legacy => {
                 let id = text
                     .strip_prefix("tx-")
-                    .ok_or_else(|| unix::invalid("invalid transaction name"))?;
+                    .ok_or_else(|| files::invalid("invalid transaction name"))?;
                 if uuid::Uuid::parse_str(id)
                     .map(|u| u.to_string())
                     .ok()
                     .as_deref()
                     != Some(id)
                 {
-                    return Err(unix::invalid("noncanonical transaction identity"));
+                    return Err(files::invalid("noncanonical transaction identity"));
                 }
                 Ok(())
             }
@@ -607,7 +518,7 @@ impl Kind<'_> {
         match self {
             Self::Sql(identity) => {
                 let decoded = sql_codec::decode(bytes, identity, name)
-                    .map_err(|e| unix::invalid(&e.to_string()))?;
+                    .map_err(|e| files::invalid(&e.to_string()))?;
                 Ok(RollupTransactionManifest {
                     version: 3,
                     committed: decoded.committed,
@@ -618,7 +529,7 @@ impl Kind<'_> {
             Self::Legacy => {
                 let m: RollupTransactionManifest =
                     crate::harness::definition::parse_strict_json(bytes, RECORD_BYTES)
-                        .map_err(|_| unix::invalid("invalid deletion manifest"))?;
+                        .map_err(|_| files::invalid("invalid deletion manifest"))?;
                 if m.version != 2
                     || m.entries.len() > ENTRIES
                     || m.entries.iter().any(|e| {
@@ -628,9 +539,10 @@ impl Kind<'_> {
                             || e.new_sha256.is_some()
                     })
                 {
-                    return Err(unix::invalid("unsupported deletion manifest"));
+                    return Err(files::invalid("unsupported deletion manifest"));
                 }
-                validate_manifest_entries(&m.entries).map_err(|e| unix::invalid(&e.to_string()))?;
+                validate_manifest_entries(&m.entries)
+                    .map_err(|e| files::invalid(&e.to_string()))?;
                 Ok(m)
             }
         }
@@ -644,7 +556,7 @@ impl Kind<'_> {
                 sql_codec::encode(identity, &manifest.entries, manifest.committed)
             }
         }
-        .map_err(|e| unix::invalid(&e.to_string()))
+        .map_err(|e| files::invalid(&e.to_string()))
     }
 
     fn selection(
@@ -665,7 +577,7 @@ impl Kind<'_> {
                 // Committed recovery may observe extra independent references from
                 // before producer fencing; the retained fresh pass removes them.
                 if !selected.is_subset(&expected) || (require_complete && expected != selected) {
-                    return Err(unix::invalid(
+                    return Err(files::invalid(
                         "SQL journal targets do not match the session graph",
                     ));
                 }
@@ -677,83 +589,24 @@ impl Kind<'_> {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-mod unix {
+mod files {
     use super::*;
 
     pub(super) fn invalid(message: &str) -> io::Error {
         io::Error::new(io::ErrorKind::InvalidData, message)
     }
 
-    pub(super) fn open(parent: &fs::File, name: &CStr, directory: bool) -> io::Result<fs::File> {
-        // SAFETY: live parent FD and a fixed or enumerated single C basename.
-        // No-follow rejects aliases; nonblocking avoids waiting on a FIFO.
-        let fd = unsafe {
-            libc::openat(
-                parent.as_raw_fd(),
-                name.as_ptr(),
-                libc::O_RDONLY
-                    | libc::O_NOFOLLOW
-                    | libc::O_NONBLOCK
-                    | libc::O_CLOEXEC
-                    | if directory { libc::O_DIRECTORY } else { 0 },
-            )
-        };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: successful openat returned one new owned descriptor.
-        Ok(unsafe { fs::File::from_raw_fd(fd) })
-    }
-
-    pub(super) fn identity(file: &fs::File) -> io::Result<(u64, u64)> {
-        let m = file.metadata()?;
-        Ok((m.dev(), m.ino()))
-    }
-
-    pub(super) fn entry(parent: &fs::File, name: &CStr) -> io::Result<Option<(u64, u64)>> {
-        let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
-        // SAFETY: live FD, valid basename and writable stat output; never follows aliases.
-        if unsafe {
-            libc::fstatat(
-                parent.as_raw_fd(),
-                name.as_ptr(),
-                stat.as_mut_ptr(),
-                libc::AT_SYMLINK_NOFOLLOW,
-            )
-        } < 0
-        {
-            let e = io::Error::last_os_error();
-            return if e.kind() == io::ErrorKind::NotFound {
-                Ok(None)
-            } else {
-                Err(e)
-            };
-        }
-        // SAFETY: fstatat succeeded and initialized stat.
-        let stat = unsafe { stat.assume_init() };
-        Ok(Some((stat.st_dev as u64, stat.st_ino as u64)))
-    }
-
     pub(super) fn bind(
         store: RecommendationStore,
         lease: Arc<WorkspaceLease>,
     ) -> io::Result<BoundCleanup> {
-        let root = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-            .open(
-                store
-                    .dir
-                    .parent()
-                    .ok_or_else(|| invalid("recommendation root unavailable"))?,
-            )?;
-        lease.validate_directory(&root)?;
-        let records = match open(&root, c"recommendations", true) {
-            Ok(file) => Some(file),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e),
-        };
+        let path = store
+            .dir
+            .parent()
+            .ok_or_else(|| invalid("recommendation root unavailable"))?;
+        let root = Arc::new(HeldDir::open(path)?);
+        lease.validate_directory(root.file())?;
+        let records = root.child(RECORDS)?;
         Ok(BoundCleanup(Arc::new(Binding {
             store,
             _lease: lease,
@@ -763,9 +616,12 @@ mod unix {
     }
 
     pub(super) fn current(binding: &Binding) -> io::Result<()> {
-        binding._lease.validate_directory(&binding.root)?;
-        let expected = binding.records.as_ref().map(identity).transpose()?;
-        if entry(&binding.root, c"recommendations")? != expected {
+        binding._lease.validate_directory(binding.root.file())?;
+        let expected = match &binding.records {
+            Some(records) => Some(identity(records.file())?),
+            None => None,
+        };
+        if binding.root.entry(RECORDS)? != expected {
             return Err(invalid("recommendation directory changed after binding"));
         }
         Ok(())
@@ -788,21 +644,18 @@ mod unix {
         let Some(directory) = &binding.records else {
             return Ok(());
         };
-        match open(directory, c".rollup-transactions", true) {
-            Ok(journal) => {
-                if !names(&journal).map_err(StoreError::Io)?.is_empty()
-                    || entry(directory, c".rollup-transactions").map_err(StoreError::Io)?
-                        != Some(identity(&journal).map_err(StoreError::Io)?)
-                {
-                    return Err(StoreError::Recovery(
-                        "pending recommendation journal requires identity-bound recovery".into(),
-                    ));
-                }
-                Ok(())
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(StoreError::Io(e)),
+        let Some(journal) = directory.child(JOURNAL).map_err(StoreError::Io)? else {
+            return Ok(());
+        };
+        if !names(&journal).map_err(StoreError::Io)?.is_empty()
+            || directory.entry(JOURNAL).map_err(StoreError::Io)?
+                != Some(identity(journal.file()).map_err(StoreError::Io)?)
+        {
+            return Err(StoreError::Recovery(
+                "pending recommendation journal requires identity-bound recovery".into(),
+            ));
         }
+        Ok(())
     }
 
     pub(super) fn read_records(
@@ -814,7 +667,7 @@ mod unix {
             return Ok((Vec::new(), BTreeMap::new()));
         };
         let names = names(directory).map_err(StoreError::Io)?;
-        let journal = names.iter().any(|n| n == c".rollup-transactions");
+        let journal = names.iter().any(|name| name == JOURNAL);
         if names.len() > ENTRIES + usize::from(allow_journal && journal) {
             return Err(StoreError::Io(invalid(
                 "recommendations exceed entry bound",
@@ -824,21 +677,16 @@ mod unix {
         let mut leaves = BTreeMap::new();
         let mut total = 0usize;
         for name in names {
-            if allow_journal && name == c".rollup-transactions" {
+            if allow_journal && name == JOURNAL {
                 continue;
             }
-            if !name.to_bytes().ends_with(b".json") {
+            if !name.ends_with(".json") {
                 return Err(StoreError::Recovery(
                     "recommendation preflight requires recovered canonical record entries".into(),
                 ));
             }
-            let file = open(directory, &name, false).map_err(StoreError::Io)?;
+            let file = open(directory, &name).map_err(StoreError::Io)?;
             let metadata = file.metadata().map_err(StoreError::Io)?;
-            if !metadata.is_file() || metadata.nlink() != 1 {
-                return Err(StoreError::Io(invalid(
-                    "recommendation is not an unaliased regular file",
-                )));
-            }
             if metadata.len() > RECORD_BYTES as u64 {
                 return Err(StoreError::Io(invalid(
                     "recommendation exceeds record byte bound",
@@ -860,9 +708,8 @@ mod unix {
                 .ok_or_else(|| {
                     StoreError::Io(invalid("recommendations exceed aggregate byte bound"))
                 })?;
-            if entry(directory, &name).map_err(StoreError::Io)?
-                != Some((metadata.dev(), metadata.ino()))
-            {
+            let identity = identity(&file).map_err(StoreError::Io)?;
+            if directory.entry(&name).map_err(StoreError::Io)? != Some(identity) {
                 return Err(StoreError::Io(invalid(
                     "recommendation entry changed during preflight",
                 )));
@@ -872,118 +719,51 @@ mod unix {
                     |_| StoreError::Io(invalid("invalid or ambiguous recommendation JSON")),
                 )?;
             validate_recommendation(&record)?;
-            if name.to_bytes() != recommendation_filename(&record.id).as_bytes() {
+            if name != recommendation_filename(&record.id) {
                 return Err(StoreError::Io(invalid(
                     "recommendation filename does not match its identity",
                 )));
             }
-            leaves.insert(
-                record.id.clone(),
-                CapturedLeaf {
-                    bytes,
-                    identity: (metadata.dev(), metadata.ino()),
-                },
-            );
+            leaves.insert(record.id.clone(), CapturedLeaf { bytes, identity });
             records.push(record);
         }
         current(binding).map_err(StoreError::Io)?;
         Ok((records, leaves))
     }
 
-    pub(super) fn names(directory: &fs::File) -> io::Result<Vec<CString>> {
-        names_bounded(directory, MAX_DIRECTORY_ENTRIES, || Ok(()))
+    pub(super) fn names(directory: &HeldDir) -> io::Result<Vec<String>> {
+        directory.names(MAX_DIRECTORY_ENTRIES, || Ok(()))
     }
 
-    pub(super) fn names_bounded(
-        directory: &fs::File,
-        limit: usize,
-        mut check: impl FnMut() -> io::Result<()>,
-    ) -> io::Result<Vec<CString>> {
-        // A fresh open description avoids sharing directory offsets across inspections.
-        let file = open(directory, c".", true)?;
-        let fd = file.into_raw_fd();
-        // SAFETY: newly owned directory FD; fdopendir takes ownership on success.
-        let raw = unsafe { libc::fdopendir(fd) };
-        if raw.is_null() {
-            let e = io::Error::last_os_error();
-            // SAFETY: fdopendir failed and did not take ownership of fd.
-            unsafe { libc::close(fd) };
-            return Err(e);
-        }
-        struct Stream(*mut libc::DIR);
-        impl Drop for Stream {
-            fn drop(&mut self) {
-                // SAFETY: this stream uniquely owns a successful fdopendir result.
-                unsafe { libc::closedir(self.0) };
-            }
-        }
-        let stream = Stream(raw);
-        let mut names = Vec::new();
-        loop {
-            check()?;
-            // SAFETY: errno is thread-local; reset to distinguish EOF from error.
-            #[cfg(target_os = "macos")]
-            unsafe {
-                *libc::__error() = 0
-            };
-            #[cfg(target_os = "linux")]
-            unsafe {
-                *libc::__errno_location() = 0
-            };
-            // SAFETY: stream remains live, and each name is copied before the next call.
-            let raw = unsafe { libc::readdir(stream.0) };
-            if raw.is_null() {
-                let e = io::Error::last_os_error();
-                if e.raw_os_error() != Some(0) {
-                    return Err(e);
-                }
-                break;
-            }
-            // SAFETY: successful readdir provides a NUL-terminated name in this dirent.
-            let name = unsafe { CStr::from_ptr((*raw).d_name.as_ptr()) };
-            if name == c"." || name == c".." {
-                continue;
-            }
-            if names.len() == limit {
-                return Err(invalid("recommendations exceed entry bound"));
-            }
-            names.push(name.to_owned());
-        }
-        Ok(names)
+    pub(super) fn open(directory: &HeldDir, name: &str) -> io::Result<fs::File> {
+        directory
+            .open_file(name)?
+            .ok_or_else(|| io::ErrorKind::NotFound.into())
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod protocol {
-    use super::unix::{self, entry, identity, invalid, names, open};
+    use super::files::{self, invalid, names, open};
     use super::*;
 
-    const JOURNAL: &CStr = c".rollup-transactions";
-    const MANIFEST: &CStr = c"manifest.json";
-    const TEMP: &CStr = c"manifest.json.tmp";
+    const MANIFEST: &str = "manifest.json";
+    const TEMP: &str = "manifest.json.tmp";
 
-    fn basename(text: &str) -> io::Result<CString> {
-        if text.is_empty() || text == "." || text == ".." || text.contains('/') {
-            return Err(invalid("invalid journal basename"));
-        }
-        CString::new(text).map_err(|_| invalid("invalid journal basename"))
-    }
-
-    fn check(parent: &fs::File, name: &CStr, file: &fs::File) -> io::Result<()> {
-        if entry(parent, name)? != Some(identity(file)?) {
+    fn check(parent: &HeldDir, name: &str, file: &fs::File) -> io::Result<()> {
+        if parent.entry(name)? != Some(identity(file)?) {
             return Err(invalid("journal entry identity changed"));
         }
         Ok(())
     }
 
     struct Leaf {
-        name: CString,
+        name: String,
         bytes: Vec<u8>,
         file: fs::File,
     }
 
     impl Leaf {
-        fn verify(&self, parent: &fs::File) -> io::Result<()> {
+        fn verify(&self, parent: &HeldDir) -> io::Result<()> {
             let current = read(parent, &self.name)?;
             if identity(&current.file)? != identity(&self.file)? || current.bytes != self.bytes {
                 return Err(invalid("journal leaf changed"));
@@ -992,11 +772,11 @@ mod protocol {
         }
     }
 
-    fn read(parent: &fs::File, name: &CStr) -> io::Result<Leaf> {
-        let file = open(parent, name, false)?;
+    fn read(parent: &HeldDir, name: &str) -> io::Result<Leaf> {
+        let file = open(parent, name)?;
         let metadata = file.metadata()?;
-        if !metadata.is_file() || metadata.nlink() != 1 || metadata.len() > RECORD_BYTES as u64 {
-            return Err(invalid("journal leaf is aliased, nonregular or oversized"));
+        if metadata.len() > RECORD_BYTES as u64 {
+            return Err(invalid("journal leaf is oversized"));
         }
         let mut bytes = Vec::new();
         (&file)
@@ -1013,7 +793,7 @@ mod protocol {
         })
     }
 
-    fn optional_read(parent: &fs::File, name: &CStr) -> io::Result<Option<Leaf>> {
+    fn optional_read(parent: &HeldDir, name: &str) -> io::Result<Option<Leaf>> {
         match read(parent, name) {
             Ok(leaf) => Ok(Some(leaf)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -1021,37 +801,14 @@ mod protocol {
         }
     }
 
-    fn mkdir(parent: &fs::File, name: &CStr) -> io::Result<fs::File> {
-        // SAFETY: live parent descriptor and a validated single basename; private mode.
-        if unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o700) } < 0 {
-            return Err(io::Error::last_os_error());
-        }
+    fn mkdir(parent: &HeldDir, name: &str) -> io::Result<HeldDir> {
+        parent.create_dir(name)?;
         checkpoint()?;
-        let file = open(parent, name, true)?;
-        check(parent, name, &file)?;
-        Ok(file)
+        optional_directory(parent, name)?.ok_or_else(|| io::ErrorKind::NotFound.into())
     }
 
-    fn write(parent: &fs::File, name: &CStr, bytes: &[u8]) -> io::Result<Leaf> {
-        // SAFETY: live parent and validated basename; O_EXCL prevents overwriting an entry.
-        let fd = unsafe {
-            libc::openat(
-                parent.as_raw_fd(),
-                name.as_ptr(),
-                libc::O_WRONLY
-                    | libc::O_CREAT
-                    | libc::O_EXCL
-                    | libc::O_NOFOLLOW
-                    | libc::O_NONBLOCK
-                    | libc::O_CLOEXEC,
-                0o600,
-            )
-        };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: successful openat returned a new uniquely owned descriptor.
-        let mut file = unsafe { fs::File::from_raw_fd(fd) };
+    fn write(parent: &HeldDir, name: &str, bytes: &[u8]) -> io::Result<Leaf> {
+        let mut file = parent.create(name)?;
         checkpoint()?;
         file.write_all(bytes)?;
         checkpoint()?;
@@ -1064,20 +821,19 @@ mod protocol {
         Ok(leaf)
     }
 
-    fn remove(parent: &fs::File, name: &CStr, file: &fs::File, directory: bool) -> io::Result<()> {
-        check(parent, name, file)?;
-        // SAFETY: live descriptors, validated basename; directories must be empty.
-        if unsafe {
-            libc::unlinkat(
-                parent.as_raw_fd(),
-                name.as_ptr(),
-                if directory { libc::AT_REMOVEDIR } else { 0 },
-            )
-        } < 0
-        {
-            return Err(io::Error::last_os_error());
-        }
+    fn remove(parent: &HeldDir, leaf: &Leaf) -> io::Result<()> {
+        check(parent, &leaf.name, &leaf.file)?;
+        parent.remove(&leaf.name)?;
         checkpoint()
+    }
+
+    fn remove_dir(parent: &HeldDir, name: &str, dir: &HeldDir) -> io::Result<()> {
+        parent.remove_dir(name, dir)?;
+        checkpoint()
+    }
+
+    fn sync_dir(dir: &HeldDir) -> io::Result<()> {
+        sync(dir.file())
     }
 
     fn sync(file: &fs::File) -> io::Result<()> {
@@ -1108,11 +864,11 @@ mod protocol {
     fn records(
         binding: &Binding,
     ) -> io::Result<(Vec<Recommendation>, BTreeMap<String, CapturedLeaf>)> {
-        unix::read_records(binding, true).map_err(|e| invalid(&e.to_string()))
+        files::read_records(binding, true).map_err(|e| invalid(&e.to_string()))
     }
 
     fn current(binding: &Binding) -> io::Result<()> {
-        unix::current(binding)?;
+        files::current(binding)?;
         let root_path = binding
             .store
             .dir
@@ -1123,11 +879,8 @@ mod protocol {
         if fs::canonicalize(root_path)?.as_path() != root_path {
             return Err(invalid("canonical metadata root changed after binding"));
         }
-        let root = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-            .open(root_path)?;
-        if identity(&root)? != identity(&binding.root)? {
+        let root = HeldDir::open(root_path)?;
+        if identity(root.file())? != identity(binding.root.file())? {
             return Err(invalid("metadata root changed after binding"));
         }
         Ok(())
@@ -1136,17 +889,17 @@ mod protocol {
     fn sync_records(binding: &Binding) -> io::Result<()> {
         current(binding)?;
         if let Some(dir) = &binding.records {
-            sync(dir)?;
+            sync_dir(dir)?;
         }
-        sync(&binding.root)
+        sync_dir(&binding.root)
     }
 
     struct Transaction {
-        parent: fs::File,
-        name: CString,
-        directory: fs::File,
-        backups: Option<fs::File>,
-        staged: Option<fs::File>,
+        parent: HeldDir,
+        name: String,
+        directory: HeldDir,
+        backups: Option<HeldDir>,
+        staged: Option<HeldDir>,
     }
 
     impl Transaction {
@@ -1156,12 +909,12 @@ mod protocol {
                 .records
                 .as_ref()
                 .ok_or_else(|| invalid("missing records directory"))?;
-            check(dir, JOURNAL, &self.parent)?;
-            check(&self.parent, &self.name, &self.directory)?;
-            for (name, child) in [(c"backups", &self.backups), (c"staged", &self.staged)] {
+            check(dir, JOURNAL, self.parent.file())?;
+            check(&self.parent, &self.name, self.directory.file())?;
+            for (name, child) in [("backups", &self.backups), ("staged", &self.staged)] {
                 match child {
-                    Some(file) => check(&self.directory, name, file)?,
-                    None if entry(&self.directory, name)?.is_some() => {
+                    Some(child) => check(&self.directory, name, child.file())?,
+                    None if self.directory.entry(name)?.is_some() => {
                         return Err(invalid("journal directory appeared"))
                     }
                     None => (),
@@ -1172,21 +925,18 @@ mod protocol {
 
         fn sync(&self, binding: &Binding) -> io::Result<()> {
             self.current(binding)?;
-            sync(&self.directory)?;
-            sync(&self.parent)?;
+            sync_dir(&self.directory)?;
+            sync_dir(&self.parent)?;
             sync_records(binding)
         }
     }
 
-    fn optional_directory(parent: &fs::File, name: &CStr) -> io::Result<Option<fs::File>> {
-        match open(parent, name, true) {
-            Ok(file) => {
-                check(parent, name, &file)?;
-                Ok(Some(file))
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e),
+    fn optional_directory(parent: &HeldDir, name: &str) -> io::Result<Option<HeldDir>> {
+        let child = parent.child(name)?;
+        if let Some(child) = &child {
+            check(parent, name, child.file())?;
         }
+        Ok(child)
     }
 
     fn manifest(
@@ -1201,23 +951,12 @@ mod protocol {
         temp.verify(&tx.directory)?;
         match previous {
             Some(leaf) => leaf.verify(&tx.directory)?,
-            None if entry(&tx.directory, MANIFEST)?.is_some() => {
+            None if tx.directory.entry(MANIFEST)?.is_some() => {
                 return Err(invalid("manifest appeared"))
             }
             None => (),
         }
-        // SAFETY: live pinned directory descriptor and fixed, single basenames.
-        if unsafe {
-            libc::renameat(
-                tx.directory.as_raw_fd(),
-                TEMP.as_ptr(),
-                tx.directory.as_raw_fd(),
-                MANIFEST.as_ptr(),
-            )
-        } < 0
-        {
-            return Err(io::Error::last_os_error());
-        }
+        tx.directory.replace(&temp.file, TEMP, MANIFEST)?;
         checkpoint()?;
         tx.sync(binding)?;
         read(&tx.directory, MANIFEST)
@@ -1274,16 +1013,16 @@ mod protocol {
             Some(parent) => parent,
             None => mkdir(dir, JOURNAL)?,
         };
-        let name = basename(&kind.name())?;
+        let name = kind.name();
         let directory = mkdir(&parent, &name)?;
         if matches!(kind, Kind::Sql(_)) {
             // Establish the bound transaction name durably before any backup write.
-            sync(&directory)?;
-            sync(&parent)?;
+            sync_dir(&directory)?;
+            sync_dir(&parent)?;
             sync_records(binding)?;
         }
-        let backups = Some(mkdir(&directory, c"backups")?);
-        let staged = Some(mkdir(&directory, c"staged")?);
+        let backups = Some(mkdir(&directory, "backups")?);
+        let staged = Some(mkdir(&directory, "staged")?);
         let tx = Transaction {
             parent,
             name,
@@ -1300,12 +1039,12 @@ mod protocol {
             tx.current(binding)?;
             write(
                 tx.backups.as_ref().expect("new backups directory"),
-                &basename(&entry.target)?,
+                &&entry.target,
                 &leaf.bytes,
             )?;
         }
-        sync(tx.backups.as_ref().expect("new backups directory"))?;
-        sync(tx.staged.as_ref().expect("new staged directory"))?;
+        sync_dir(tx.backups.as_ref().expect("new backups directory"))?;
+        sync_dir(tx.staged.as_ref().expect("new staged directory"))?;
         tx.sync(binding)?;
         let uncommitted = manifest(&tx, removal.manifest_bytes(false), None, binding)?;
         manifest(
@@ -1362,21 +1101,20 @@ mod protocol {
         if pending.is_empty() {
             graph(&live)?;
             current(binding)?;
-            remove(dir, JOURNAL, &parent, true)?;
+            remove_dir(dir, JOURNAL, &parent)?;
             return sync_records(binding);
         }
         if pending.len() != 1 {
             return Err(invalid("multiple pending recommendation journals"));
         }
         let name = pending.into_iter().next().expect("one transaction");
-        let text = name
-            .to_str()
-            .map_err(|_| invalid("invalid transaction name"))?;
-        kind.check_name(text)?;
-        let directory = open(&parent, &name, true)?;
+        kind.check_name(&name)?;
+        let directory = parent
+            .child(&name)?
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
         let mut tx = Transaction {
-            backups: optional_directory(&directory, c"backups")?,
-            staged: optional_directory(&directory, c"staged")?,
+            backups: optional_directory(&directory, "backups")?,
+            staged: optional_directory(&directory, "staged")?,
             parent,
             name,
             directory,
@@ -1385,7 +1123,7 @@ mod protocol {
         let entries = names(&tx.directory)?;
         if entries
             .iter()
-            .any(|n| ![MANIFEST, TEMP, c"backups", c"staged"].contains(&n.as_c_str()))
+            .any(|n| ![MANIFEST, TEMP, "backups", "staged"].contains(&n.as_str()))
         {
             return Err(invalid("unknown journal entry"));
         }
@@ -1396,13 +1134,9 @@ mod protocol {
         }
         let manifest_leaf = optional_read(&tx.directory, MANIFEST)?;
         let temp = optional_read(&tx.directory, TEMP)?;
-        let text = tx
-            .name
-            .to_str()
-            .map_err(|_| invalid("invalid transaction name"))?;
         let parsed: Option<RollupTransactionManifest> = manifest_leaf
             .as_ref()
-            .map(|leaf| kind.parse(&leaf.bytes, text))
+            .map(|leaf| kind.parse(&leaf.bytes, &tx.name))
             .transpose()?;
         let committed = parsed.as_ref().is_some_and(|m| m.committed);
         let selected: BTreeMap<&str, &RollupTransactionEntry> = parsed
@@ -1419,9 +1153,7 @@ mod protocol {
                     .checked_add(leaf.bytes.len())
                     .filter(|n| *n <= TOTAL_BYTES)
                     .ok_or_else(|| invalid("backup aggregate bound exceeded"))?;
-                let filename = name
-                    .to_str()
-                    .map_err(|_| invalid("invalid backup filename"))?;
+                let filename = name.as_str();
                 if committed {
                     let e = selected
                         .get(filename)
@@ -1571,7 +1303,7 @@ mod protocol {
                     let leaf = reopen_backup(directory, id, captured)?;
                     sync(&leaf.file)?;
                 }
-                sync(directory)?;
+                sync_dir(directory)?;
             }
             tx.sync(binding)?;
             for e in selected.values() {
@@ -1580,12 +1312,12 @@ mod protocol {
                     if let Some(manifest) = &manifest_leaf {
                         manifest.verify(&tx.directory)?;
                     }
-                    let leaf = read(dir, &basename(&e.target)?)?;
+                    let leaf = read(dir, &&e.target)?;
                     if identity(&leaf.file)? != captured.identity || leaf.bytes != captured.bytes {
                         return Err(invalid("target changed during recovery"));
                     }
                     leaf.verify(dir)?;
-                    remove(dir, &leaf.name, &leaf.file, false)?;
+                    remove(dir, &leaf)?;
                 }
             }
         }
@@ -1596,8 +1328,8 @@ mod protocol {
         if let Some(temp) = temp {
             tx.current(binding)?;
             temp.verify(&tx.directory)?;
-            remove(&tx.directory, TEMP, &temp.file, false)?;
-            sync(&tx.directory)?;
+            remove(&tx.directory, &temp)?;
+            sync_dir(&tx.directory)?;
         }
         // Known leaf removals only. Manifest remains until all backup cleanup is durable.
         if let Some(directory) = &tx.backups {
@@ -1605,32 +1337,32 @@ mod protocol {
                 tx.current(binding)?;
                 let leaf = reopen_backup(directory, id, captured)?;
                 leaf.verify(directory)?;
-                remove(directory, &leaf.name, &leaf.file, false)?;
+                remove(directory, &leaf)?;
             }
-            sync(directory)?;
+            sync_dir(directory)?;
         }
-        for name in [c"backups", c"staged"] {
+        for name in ["backups", "staged"] {
             tx.current(binding)?;
-            let child = if name == c"backups" {
+            let child = if name == "backups" {
                 tx.backups.take()
             } else {
                 tx.staged.take()
             };
-            if let Some(file) = child {
-                remove(&tx.directory, name, &file, true)?;
-                sync(&tx.directory)?;
+            if let Some(child) = child {
+                remove_dir(&tx.directory, name, &child)?;
+                sync_dir(&tx.directory)?;
             }
         }
         if let Some(manifest) = manifest_leaf {
             tx.current(binding)?;
             manifest.verify(&tx.directory)?;
-            remove(&tx.directory, MANIFEST, &manifest.file, false)?;
+            remove(&tx.directory, &manifest)?;
         }
         tx.sync(binding)?;
-        remove(&tx.parent, &tx.name, &tx.directory, true)?;
-        sync(&tx.parent)?;
+        remove_dir(&tx.parent, &tx.name, &tx.directory)?;
+        sync_dir(&tx.parent)?;
         current(binding)?;
-        remove(dir, JOURNAL, &tx.parent, true)?;
+        remove_dir(dir, JOURNAL, &tx.parent)?;
         sync_records(binding)
     }
 
@@ -1654,8 +1386,8 @@ mod protocol {
         })
     }
 
-    fn reopen_backup(directory: &fs::File, id: &str, captured: &CapturedLeaf) -> io::Result<Leaf> {
-        let leaf = read(directory, &basename(&recommendation_filename(id))?)?;
+    fn reopen_backup(directory: &HeldDir, id: &str, captured: &CapturedLeaf) -> io::Result<Leaf> {
+        let leaf = read(directory, &&recommendation_filename(id))?;
         if identity(&leaf.file)? != captured.identity || leaf.bytes != captured.bytes {
             return Err(invalid("backup changed during recovery"));
         }
@@ -1663,12 +1395,12 @@ mod protocol {
     }
 }
 
-#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+#[cfg(test)]
 thread_local! {
     pub(super) static JOURNAL_FAILURE: std::cell::Cell<Option<usize>> =
         const { std::cell::Cell::new(None) };
 }
 
-#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+#[cfg(test)]
 #[path = "sql_journal_tests.rs"]
 mod sql_tests;

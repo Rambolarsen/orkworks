@@ -396,10 +396,14 @@ pub(crate) fn entry(parent: &File, name: &OsStr) -> io::Result<File> {
     open_entry(parent, name, FILE_READ_ATTRIBUTES | SYNCHRONIZE)
 }
 
+/// The entry itself, for a rename or a removal.
+pub(crate) fn entry_for_change(parent: &File, name: &OsStr) -> io::Result<File> {
+    open_entry(parent, name, DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE)
+}
+
 /// Remove a file or a link, never an ordinary directory.
 pub(crate) fn remove_entry(parent: &File, name: &OsStr) -> io::Result<()> {
-    let access = DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
-    let file = open_entry(parent, name, access)?;
+    let file = entry_for_change(parent, name)?;
     let flags = file_info(&file)?.dwFileAttributes;
     if flags & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) == FILE_ATTRIBUTE_DIRECTORY
     {
@@ -645,7 +649,7 @@ pub(crate) fn names_up_to(directory: &File, limit: usize) -> io::Result<Vec<OsSt
             };
             if name != "." && name != ".." {
                 if entries.len() == limit {
-                    return Err(invalid("Too many entries in private storage directory"));
+                    return Err(invalid("Too many entries in directory"));
                 }
                 entries.push(name);
             }

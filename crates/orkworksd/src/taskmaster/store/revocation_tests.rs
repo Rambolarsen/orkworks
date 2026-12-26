@@ -118,6 +118,7 @@ fn sql_revocation_refuses_missing_root_and_directory_without_creating_them() {
         }
     }
 }
+#[cfg(unix)]
 #[test]
 fn sql_revocation_is_shared_by_aliases_but_not_other_roots_or_future_owners() {
     let (outer, store, bound) = fixture();

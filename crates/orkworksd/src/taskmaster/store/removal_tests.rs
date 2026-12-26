@@ -1,7 +1,6 @@
-#![cfg(any(target_os = "macos", target_os = "linux"))]
 use super::*;
 use crate::workspace_runtime::WorkspaceLease;
-use std::{os::unix::fs::MetadataExt, sync::Arc};
+use std::sync::Arc;
 
 fn fixture() -> (tempfile::TempDir, RecommendationStore, Arc<WorkspaceLease>) {
     let root = tempfile::tempdir().unwrap();
@@ -19,7 +18,8 @@ fn recommendation_removal_preserves_original_bytes_identity_and_v2_manifest() {
         .insert("unknown".into(), serde_json::json!({"note":"retain me"}));
     let bytes = format!("  {}\n", serde_json::to_string(&raw).unwrap()).into_bytes();
     fs::write(store.path_for("r"), &bytes).unwrap();
-    let identity = fs::metadata(store.path_for("r")).unwrap();
+    let file = fs::File::open(store.path_for("r")).unwrap();
+    let identity = crate::held_dir::identity(&file).unwrap();
     let inventory = store
         .capture_cleanup()
         .bind(lease)
@@ -33,7 +33,7 @@ fn recommendation_removal_preserves_original_bytes_identity_and_v2_manifest() {
     assert_eq!(targets[0].filename, "r.json");
     assert_eq!(targets[0].backup, "backups/r.json");
     assert_eq!(targets[0].bytes, bytes);
-    assert_eq!(targets[0].identity, (identity.dev(), identity.ino()));
+    assert_eq!(targets[0].identity, identity);
     for committed in [false, true] {
         let manifest: RollupTransactionManifest =
             serde_json::from_slice(removal.manifest_bytes(committed)).unwrap();
@@ -163,12 +163,16 @@ fn recommendation_removal_retains_shared_permit_and_original_lease() {
     WorkspaceLease::acquire(root.path()).unwrap();
 }
 
+// Windows keeps the directory while its lock file is open.
+#[cfg(unix)]
 #[test]
 fn recommendation_removal_preparation_does_no_io_and_keeps_captured_proofs() {
     let (root, store, lease) = fixture();
     store.put(&tests::recommendation("r", "s")).unwrap();
     let original = fs::read(store.path_for("r")).unwrap();
-    let metadata = fs::metadata(store.path_for("r")).unwrap();
+    let file = fs::File::open(store.path_for("r")).unwrap();
+    let identity = crate::held_dir::identity(&file).unwrap();
+    drop(file);
     let inventory = store
         .capture_cleanup()
         .bind(lease)
@@ -179,7 +183,7 @@ fn recommendation_removal_preparation_does_no_io_and_keeps_captured_proofs() {
     let removal = inventory.prepare_session_removal("s").unwrap();
     let target = removal.targets().next().unwrap();
     assert_eq!(target.bytes, original);
-    assert_eq!(target.identity, (metadata.dev(), metadata.ino()));
+    assert_eq!(target.identity, identity);
     assert!(!root.path().exists());
 }
 

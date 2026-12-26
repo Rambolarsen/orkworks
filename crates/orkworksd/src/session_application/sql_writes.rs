@@ -451,7 +451,7 @@ mod delete_image_tests;
 #[cfg(test)]
 mod delete_settings_tests;
 
-#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+#[cfg(test)]
 mod delete_recommendation_tests;
 
 #[cfg(test)]

@@ -392,6 +392,7 @@ async fn sql_recommendation_cleanup_rejects_changed_store_and_physical_directory
         store.close().await.unwrap();
     }
 }
+#[cfg(unix)]
 #[tokio::test]
 async fn sql_recommendation_cleanup_binding_error_isolated_from_other_stages() {
     use std::os::unix::fs::symlink;
