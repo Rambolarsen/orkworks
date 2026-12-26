@@ -8,6 +8,7 @@ import { load as yamlLoad } from "js-yaml";
 import {
   createReleaseBuildPlan,
   electronBuilderInvocation,
+  sidecarFeatures,
 } from "../scripts/packageReleaseConfig.mjs";
 
 const desktopRoot = resolve(import.meta.dirname, "..");
@@ -191,6 +192,18 @@ test("macOS arm64 release plan uses the arm64 Rust target", () => {
       sidecarBinaryName: "orkworksd",
     },
   ]);
+});
+
+test("only signed macOS arm64 packages can store sessions in SQLite", () => {
+  const features = (platform, arch, channel) =>
+    createReleaseBuildPlan(platform, arch).map((step) => sidecarFeatures(step, channel));
+
+  assert.deepEqual(features("darwin", "arm64", "latest"), [["vendored-git", "sqlite-activation"]]);
+  assert.deepEqual(features("darwin", "arm64", "nightly"), [["vendored-git", "sqlite-activation"]]);
+  assert.deepEqual(features("darwin", "arm64", "unsigned-alpha"), [["vendored-git"]]);
+  assert.deepEqual(features("darwin", "x64", "latest"), [["vendored-git"]]);
+  assert.deepEqual(features("win32", "x64", "latest"), [[]]);
+  assert.deepEqual(features("linux", "x64", "latest"), [[]]);
 });
 
 test("Windows release plan uses the .exe sidecar", () => {

@@ -1144,7 +1144,7 @@ writer integration and activation remain pending. The paths and source behavior
 below still describe format 1.
 
 An already switched workspace opens only in a build with the `sqlite-activation`
-Cargo feature, which no packaged build enables. Its owners are prepared before
+Cargo feature. Of the packaged builds, only signed macOS arm64 ones enable it. Its owners are prepared before
 the projection fence and adopted under it; every blocked state keeps the current
 workspace. The [activation plan](../superpowers/plans/2026-12-22-sqlite-activation.md)
 lists what is still missing before such a workspace is usable. Its session list
