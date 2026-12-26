@@ -155,10 +155,11 @@ def measure(args, storage, count, home):
     if storage == "sqlite":
         cold, emptied = [], True
         for _ in range(COLD_READS):
-            emptied = drop_file_cache() and emptied
             sidecar = Sidecar(args.binary, home, protocol)
             try:
+                # Opening checks the whole database, which fills the file cache.
                 sidecar.open(workspace)
+                emptied = drop_file_cache() and emptied
                 cold.append(page(sidecar)[1])
             finally:
                 sidecar.stop()
