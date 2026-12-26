@@ -12,6 +12,7 @@ removes. It needs a build with the `sqlite-activation` feature:
 """
 
 import argparse
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -22,8 +23,8 @@ import sys
 import time
 
 from session_storage_driver import (
-    ROOT, TOOLS, Sidecar, Terminal, create_project, record_template, storage_command, switch,
-    temporary_home, write_history)
+    RESUMED_BY, ROOT, TOOLS, Sidecar, Terminal, create_project, record_template, storage_command,
+    switch, temporary_home, write_history)
 
 HISTORY = 300
 KILLED_HISTORY = 3000
@@ -175,7 +176,37 @@ def compare_data(sidecar, sources, outputs):
     return f"{len(sources)} sessions match"
 
 
-def life_of_each_tool(sidecar):
+def codex_remembers(home, native):
+    """The list of sessions that Codex keeps, without which OrkWorks refuses a resume."""
+    rollout = home / ".codex" / f"{native}.jsonl"
+    rollout.parent.mkdir(exist_ok=True)
+    rollout.touch()
+    with contextlib.closing(sqlite3.connect(home / ".codex" / "state_5.sqlite")) as database:
+        database.execute("CREATE TABLE threads (id TEXT, rollout_path TEXT, name TEXT, title TEXT)")
+        database.execute("INSERT INTO threads VALUES (?, ?, NULL, '')", (native, str(rollout)))
+        database.commit()
+
+
+def resume(sidecar, tool, session):
+    """Go on with an ended session, type in it, and end it again."""
+    strategy = RESUMED_BY[tool]
+    resumed = sidecar.expect("POST", f"/sessions/{session}/resume", {"strategy": strategy})[0]
+    require(resumed["id"] == session, f"{tool}: the resumed session has another ID")
+    terminal = Terminal(sidecar, session)
+    typing_works(terminal, "again")
+    terminal.close()
+    sidecar.expect("DELETE", f"/sessions/{session}")
+    until(lambda: session in past(sidecar), f"{tool}: the resumed session did not end")
+    require(detail(sidecar, session)["document"]["label"] == f"Life of {tool}",
+            f"{tool}: the title was lost by a resume")
+    require("~again" in output(sidecar, session), f"{tool}: the resumed output was not saved")
+    if strategy == "exact":
+        lines = [line["text"] for line in json.loads(output(sidecar, session))]
+        started = [line for line in lines if line.startswith("started with:")][-1]
+        require(f"native-{session}" in started, f"{tool}: resumed another session of the tool")
+
+
+def life_of_each_tool(sidecar, home):
     """Start, type, rename, end, search, resume, archive, restore, delete."""
     kept = []
     for tool in TOOLS:
@@ -183,12 +214,18 @@ def life_of_each_tool(sidecar):
         terminal = Terminal(sidecar, session)
         typing_works(terminal, "life")
         require(rename(sidecar, session, f"Life of {tool}") == 200, f"{tool}: rename failed")
+        if RESUMED_BY[tool] == "exact":
+            terminal.type("name yourself\r")
+            until(lambda: detail(sidecar, session)["recorded"]["nativeId"], f"{tool}: no native ID")
+            codex_remembers(home, f"native-{session}")
         terminal.close()
         sidecar.expect("DELETE", f"/sessions/{session}")
         until(lambda: session in past(sidecar), f"{tool}: the ended session is not in the list")
         found = detail(sidecar, session)["document"]
         require(found["label"] == f"Life of {tool}", f"{tool}: the title was not saved")
         require("~life" in output(sidecar, session), f"{tool}: the output was not saved")
+        if RESUMED_BY[tool]:
+            resume(sidecar, tool, session)
         act(sidecar, session, "archive")
         require(detail(sidecar, session)["organization"]["state"] == "archived", f"{tool}: archive")
         act(sidecar, session, "restore")
@@ -297,8 +334,9 @@ def prove(args, passed):
             opened = sidecar.open(workspace)[0]
             require(opened["sessionReadProtocol"] == 2, "the workspace did not open from SQLite")
             passed("Data: equal to the JSON files", compare_data(sidecar, sources, outputs))
-            kept = life_of_each_tool(sidecar)
-            passed("Coverage: a full session life", ", ".join(TOOLS))
+            kept = life_of_each_tool(sidecar, home)
+            passed("Coverage: a full session life", ", ".join(
+                tool if RESUMED_BY[tool] else f"{tool} (without resume)" for tool in TOOLS))
             passed("Failure: busy database", busy_database(sidecar, database, kept[0]))
         finally:
             sidecar.stop()

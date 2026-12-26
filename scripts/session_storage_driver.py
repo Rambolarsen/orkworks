@@ -29,18 +29,32 @@ TOOLS = {
     "claude-code": "claude", "codex": "codex", "opencode": "opencode",
     "antigravity": "agy", "copilot": "copilot"}
 
+# How each tool goes on with an ended session: by the name it gave the session, or
+# in the same folder. Copilot names its sessions only through its installed hook,
+# which a stand-in does not have.
+RESUMED_BY = {
+    "claude-code": "latest_cwd", "codex": "exact", "opencode": "latest_cwd",
+    "antigravity": "latest_cwd", "copilot": None}
+
 # A coding tool that keeps printing, as an agent does, and echoes what is typed.
 FAKE_TOOL = """#!/bin/sh
+echo "started with: $*"
 (while :; do echo "working on the next step $(date +%s)"; sleep 0.2; done) &
 trap 'kill $!' EXIT
-while read -r line; do :; done
+while read -r line; do case "$line" in *"name yourself"*)
+    printf '{"harnessSessionId":"native-%s","source":"codex_hook","confidence":0.98}' "$ORKWORKS_SESSION_ID" |
+        curl -sS -o /dev/null -X POST -d @- -H "Content-Type: application/json" \\
+            -H "Authorization: Bearer $ORKWORKS_REPORT_TOKEN" \\
+            "http://127.0.0.1:$ORKWORKS_PORT/sessions/$ORKWORKS_SESSION_ID/harness-session";;
+esac; done
 """
 
 
 class Sidecar:
     def __init__(self, binary, home, protocol):
         self.protocol = protocol
-        env = {k: v for k, v in os.environ.items() if not k.startswith("ORKWORKS_")}
+        self.connections = threading.local()
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("ORKWORKS_", "CODEX_"))}
         env.update(
             HOME=str(home), PATH=f"{home}/bin:{env['PATH']}", PEON_ENABLED="0", RUST_LOG="warn",
             ORKWORKS_RENDERER_TOKEN=TOKEN, ORKWORKS_OPEN_PLAN_TOKEN=TOKEN,
@@ -58,7 +72,12 @@ class Sidecar:
 
     def call(self, method, path, body=None, timeout=600):
         """Returns status, body bytes and the milliseconds until the last byte."""
-        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
+        # One connection per thread, as the desktop does. A new one for each of the
+        # thousands of requests would use up the ports of a Mac.
+        connection = getattr(self.connections, "open", None)
+        if connection is None:
+            connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
+            self.connections.open = connection
         headers = {
             "content-type": "application/json",
             "x-orkworks-renderer-token": TOKEN,
@@ -66,11 +85,15 @@ class Sidecar:
             "x-orkworks-session-read-protocol": self.protocol,
         }
         started = time.perf_counter()
-        connection.request(method, path, None if body is None else json.dumps(body), headers)
-        response = connection.getresponse()
-        raw = response.read()
+        try:
+            connection.request(method, path, None if body is None else json.dumps(body), headers)
+            response = connection.getresponse()
+            raw = response.read()
+        except BaseException:
+            self.connections.open = None
+            connection.close()
+            raise
         elapsed = (time.perf_counter() - started) * 1000
-        connection.close()
         return response.status, raw, elapsed
 
     def expect(self, method, path, body=None):
@@ -226,7 +249,7 @@ def storage_command(binary, home, *arguments, kill=None):
     process is killed. Returns the exit code and the text."""
     child, terminal = pty.fork()
     if child == 0:
-        env = {k: v for k, v in os.environ.items() if not k.startswith("ORKWORKS_")}
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("ORKWORKS_", "CODEX_"))}
         env["HOME"] = str(home)
         os.execve(binary, ["orkworksd", "workspace-storage", *map(str, arguments)], env)
     shown, seen = b"", 0
