@@ -47,6 +47,7 @@ const MARGIN: u64 = 32 * 1024 * 1024;
 const IMPORT_GROWTH: u64 = 8;
 const SESSION_VARIABLE: &str = "ORKWORKS_SESSION_ID";
 const LISTED: usize = 20;
+const UNSUPPORTED: &str = "Switching to SQLite is not supported on this kind of computer yet.";
 
 /// A refusal or failure, in words for the owner.
 type Outcome<T> = Result<T, String>;
@@ -115,7 +116,7 @@ pub(crate) fn run(args: impl Iterator<Item = std::ffi::OsString>) -> i32 {
         home: home.join(".orkworks"),
         agents: Box::new(running_agents),
         free_space: Box::new(|path| fs2::available_space(path)),
-        switch_supported: cfg!(not(windows)),
+        switch_supported: cfg!(any(unix, all(windows, target_arch = "x86_64"))),
         at: Box::new(|_| {}),
     };
     let interactive = io::stdin().is_terminal()
@@ -129,7 +130,7 @@ pub(crate) fn run(args: impl Iterator<Item = std::ffi::OsString>) -> i32 {
     match execute(&host, &mut console, request) {
         Ok(()) => 0,
         Err(reason) => {
-            eprintln!("\n{reason}");
+            eprintln!("\n{}", readable(&reason));
             1
         }
     }
@@ -202,7 +203,7 @@ fn execute(host: &Host, console: &mut Console, request: Request) -> Outcome<()> 
 
 impl Console<'_> {
     fn say(&mut self, text: impl AsRef<str>) -> Outcome<()> {
-        writeln!(self.out, "{}", text.as_ref())
+        writeln!(self.out, "{}", readable(text.as_ref()))
             .and_then(|()| self.out.flush())
             .map_err(|error| format!("The terminal could not be written to: {error}"))
     }
@@ -228,6 +229,15 @@ impl Console<'_> {
         }
         Err("Nothing was changed.".into())
     }
+}
+
+/// Windows gives a resolved path a prefix that few other programs accept.
+fn readable(text: &str) -> std::borrow::Cow<'_, str> {
+    if cfg!(windows) {
+        let text = text.replace(r"\\?\UNC\", r"\\");
+        return text.replace(r"\\?\", "").into();
+    }
+    text.into()
 }
 
 /// One workspace and where OrkWorks keeps its data.
@@ -409,7 +419,7 @@ fn switch(
     backups: Option<PathBuf>,
 ) -> Outcome<()> {
     if !host.switch_supported {
-        return Err("Switching to SQLite is not supported on Windows yet.".into());
+        return Err(UNSUPPORTED.into());
     }
     let target = Target::find(host, folder)?;
     target.require_data()?;
@@ -609,7 +619,7 @@ fn recover(
         (State::ImportOnlyRecoverable { .. }, None) => return Err(next_step(&target, &state)),
         (State::ImportOnlyRecoverable { retained }, Some(Resolution::Finish)) => {
             if !host.switch_supported {
-                return Err("Switching to SQLite is not supported on Windows yet.".into());
+                return Err(UNSUPPORTED.into());
             }
             require_no_agents(host)?;
             console.say(format!(
@@ -1106,7 +1116,7 @@ fn backup_contents(format: &BackupFormatSummary) -> String {
 
 /// Needs on the same disk add up. Where disks cannot be told apart, assume one.
 fn require_space(host: &Host, needs: &[(&Path, u64)]) -> Outcome<()> {
-    let mut disks: Vec<(Option<u64>, PathBuf, u64)> = Vec::new();
+    let mut disks: Vec<(_, PathBuf, u64)> = Vec::new();
     for (path, needed) in needs {
         let folder = nearest_existing(path);
         let disk = disk_of(&folder);
@@ -1136,9 +1146,13 @@ fn disk_of(folder: &Path) -> Option<u64> {
     std::fs::metadata(folder).ok().map(|meta| meta.dev())
 }
 
+/// The drive or network share that the path is on.
 #[cfg(not(unix))]
-fn disk_of(_: &Path) -> Option<u64> {
-    None
+fn disk_of(folder: &Path) -> Option<std::ffi::OsString> {
+    match std::fs::canonicalize(folder).ok()?.components().next()? {
+        std::path::Component::Prefix(disk) => Some(disk.as_os_str().to_owned()),
+        _ => None,
+    }
 }
 
 /// An absolute path without `..`, which the backup operations refuse. What

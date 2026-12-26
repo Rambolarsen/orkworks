@@ -36,7 +36,6 @@ jobs:
           # Three cores. With more tests at once, some that wait in real time fail.
           - os: macos-15
             options: -- --test-threads=2
-          # `switch` is refused on Windows. Its tests with SQLite run all the same.
           - os: windows-2022
     steps:
       - uses: actions/checkout@v4

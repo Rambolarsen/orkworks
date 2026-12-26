@@ -333,11 +333,15 @@ fn a_running_agent_stops_every_change() {
     assert_eq!(tree(fixture._dirs[0].path()), before);
 }
 
-#[cfg(unix)]
 #[test]
 fn a_real_process_from_a_session_is_found() {
-    let mut child = Command::new("sleep")
-        .arg("30")
+    let (program, arguments): (_, &[_]) = match cfg!(windows) {
+        true => ("ping", &["-n", "30", "127.0.0.1"]),
+        false => ("sleep", &["30"]),
+    };
+    let mut child = Command::new(program)
+        .args(arguments)
+        .stdout(std::process::Stdio::null())
         .env(SESSION_VARIABLE, "maintenance-fixture")
         .spawn()
         .unwrap();
@@ -378,6 +382,25 @@ fn too_little_space_is_refused_before_anything_is_written() {
     assert_eq!(tree(fixture._dirs[0].path()), before);
 }
 
+#[cfg(windows)]
+#[test]
+fn a_drive_is_recognized_however_its_path_is_written() {
+    let folder = tempfile::tempdir().unwrap();
+    let resolved = std::fs::canonicalize(folder.path()).unwrap();
+    assert!(disk_of(folder.path()).is_some());
+    assert_eq!(disk_of(folder.path()), disk_of(&resolved));
+}
+
+#[cfg(windows)]
+#[test]
+fn shown_paths_have_no_prefix() {
+    let fixture = Fixture::new(&[("a", "ended")]);
+    let (outcome, said) = fixture.run(Request::Inspect(fixture.path.clone()), "");
+    outcome.unwrap();
+    assert!(!said.contains(r"\\?\"), "{said}");
+    assert_eq!(readable(r"\\?\UNC\server\share"), r"\\server\share");
+}
+
 #[test]
 fn a_backup_never_goes_inside_the_workspace() {
     let fixture = Fixture::new(&[("a", "ended")]);
@@ -414,11 +437,11 @@ fn a_damaged_record_leaves_the_json_files_in_use() {
 }
 
 #[test]
-fn windows_can_inspect_but_not_switch() {
+fn an_unsupported_computer_can_inspect_but_not_switch() {
     let mut fixture = Fixture::new(&[("a", "ended")]);
     fixture.host.switch_supported = false;
     let refusal = fixture.switch("switch\n").0.unwrap_err();
-    assert!(refusal.contains("not supported on Windows"));
+    assert!(refusal.contains("not supported"), "{refusal}");
     let (outcome, _) = fixture.run(Request::Inspect(fixture.path.clone()), "");
     outcome.unwrap();
 }
@@ -577,6 +600,9 @@ fn kill_at(fixture: &Fixture, command: &str, step: Step, backup: &Path) {
     // A finished child or a failed assertion would both exit with a code.
     #[cfg(unix)]
     assert_eq!(output.status.code(), None, "{step:?}: {output:?}");
+    // Windows reports an abort as a code too, but not as that of a failed assertion.
+    #[cfg(windows)]
+    assert_ne!(output.status.code(), Some(101), "{step:?}: {output:?}");
     assert!(!output.status.success(), "{step:?}: {output:?}");
 }
 
