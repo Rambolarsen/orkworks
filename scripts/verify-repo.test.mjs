@@ -278,7 +278,7 @@ function ciFilters() {
 }
 
 test('SQLite qualification runs feature tests for storage and its activation callers', async t => {
-  const yaml = readFileSync(join(scripts, '../.github/workflows/session-storage-qualification.yml'), 'utf8');
+  const yaml = readFileSync(join(scripts, '../.github/workflows/session-storage-qualification.yml'), 'utf8').replaceAll('\r\n', '\n');
   const paths = yaml.match(/^  pull_request:\n    paths:\n((?:      - .+\n)+)/m)?.[1];
   assert.ok(paths, 'expected pull_request.paths');
   const patterns = paths.trimEnd().split('\n').map(line => {
