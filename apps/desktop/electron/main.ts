@@ -413,6 +413,7 @@ async function startDesktopApp(): Promise<void> {
   const workspaceNavigationMemory = createWorkspaceNavigationMemory(app.getPath("userData"));
 
   let appliedPeonState: PeonAppliedState | null = null;
+  let peonRestore: { signal: AbortSignal; done: Promise<void> } | undefined;
   const knowledgeResources = app.isPackaged
     ? path.join(process.resourcesPath, "knowledge")
     : path.join(__dirname, "../resources/knowledge");
@@ -499,7 +500,8 @@ async function startDesktopApp(): Promise<void> {
       );
     },
     onProviderSettingsRestored: ({ port, signal, isCurrent }) => {
-      restorePersistedPeonSelection(port, signal, isCurrent);
+      // Keep workspace readiness independent of provider verification.
+      peonRestore = { signal, done: restorePersistedPeonSelection(port, signal, isCurrent) };
     },
     clearProviderModelsCache: () => {
       providerModels.clear();
@@ -669,19 +671,17 @@ async function startDesktopApp(): Promise<void> {
     }
   }
 
-  function restorePersistedPeonSelection(port: number, signal: AbortSignal, isCurrent: () => boolean): void {
+  async function restorePersistedPeonSelection(port: number, signal: AbortSignal, isCurrent: () => boolean): Promise<void> {
     if (!isCurrent() || settingsOwner.pending()) return;
     const selection = currentSettings?.providers.peonSelection;
     if (!selection) return;
-    void peonTransaction.syncPersistedSelection(selection, signal, port)
-      .then((applied) => {
-        if (!isCurrent()) return;
-        appliedPeonState = applied;
-      })
-      .catch((error: unknown) => {
-        if (!isCurrent()) return;
-        console.warn(`[main] failed to restore Peon selection: ${error instanceof Error ? error.message : "unknown error"}`);
-      });
+    try {
+      const applied = await peonTransaction.syncPersistedSelection(selection, signal, port);
+      if (isCurrent()) appliedPeonState = applied;
+    } catch (error) {
+      if (!isCurrent()) return;
+      console.warn(`[main] failed to restore Peon selection: ${error instanceof Error ? error.message : "unknown error"}`);
+    }
   }
 
   function runPeonOperation<T>(
@@ -1013,6 +1013,7 @@ async function startDesktopApp(): Promise<void> {
     withReady: operation => runtime.runReady(operation),
     enqueueSettingsWrite,
     assertPeonSettingsRestored,
+    pendingPeonRestore: () => peonRestore?.signal.aborted ? undefined : peonRestore?.done,
     duringPeonAuthorityChange,
   });
 
