@@ -115,12 +115,20 @@ def page(sidecar, **query):
 
 
 def browse(sidecar, reads):
-    times, cursor = [], None
-    for _ in range(reads):
-        value, elapsed = page(sidecar, **({"cursor": cursor} if cursor else {}))
+    """Reads on from page to page, and from the top when the list has changed."""
+    times, cursor, restarts = [], None, 0
+    while len(times) < reads:
+        path = "/sessions/history?" + urllib.parse.urlencode(
+            {"limit": PAGE_LIMIT, **({"cursor": cursor} if cursor else {})})
+        status, raw, elapsed = sidecar.call("GET", path)
+        if status == 409 and b"history_changed" in raw and restarts < reads:
+            restarts, cursor = restarts + 1, None
+            continue
+        if status != 200:
+            raise RuntimeError(f"a page answered {status}: {raw[:300]!r}")
         times.append(elapsed)
-        cursor = value["cursor"]
-    return summary(times)
+        cursor = json.loads(raw)["cursor"]
+    return {**summary(times), "restarts": restarts}
 
 
 def search(sidecar, queries, reads):

@@ -84,16 +84,27 @@ def act(sidecar, session, action):
     sidecar.expect("POST", f"/sessions/{session}/state", {"action": action, "token": token})
 
 
+def ended(sidecar, state):
+    """One list, page by page, or `None` if it changed in between."""
+    found, cursor = [], ""
+    while cursor is not None:
+        query = f"&cursor={cursor}" if cursor else ""
+        status, raw, _ = sidecar.call("GET", f"/sessions/history?limit=100&state={state}{query}")
+        if status == 409 and b"history_changed" in raw:
+            return None
+        require(status == 200, f"the list answered {status}: {raw[:300]!r}")
+        page = json.loads(raw)
+        found += [row["id"] for row in page["rows"]]
+        cursor = page["cursor"]
+    return found
+
+
 def past(sidecar):
-    """The ended sessions, page by page. The archived ones have a list of their own."""
+    """The ended sessions. The archived ones have a list of their own."""
     found = []
     for state in ("closed", "archived"):
-        cursor = ""
-        while cursor is not None:
-            query = f"&cursor={cursor}" if cursor else ""
-            page = sidecar.expect("GET", f"/sessions/history?limit=100&state={state}{query}")[0]
-            found += [row["id"] for row in page["rows"]]
-            cursor = page["cursor"]
+        lists = (ended(sidecar, state) for _ in range(20))
+        found += next(found for found in lists if found is not None)
     return found
 
 
