@@ -134,11 +134,47 @@ def fetch_compare(repo, base_sha, head_sha):
     return {"state": "ok", "status": status, "files": files, "truncated": len(raw_files) >= COMPARE_FILE_CAP}
 
 
+DISPOSITION_LABELS = {
+    "findings", "disposition", "findings disposition", "findings & disposition",
+    "findings and disposition", "findings/disposition",
+}
+INCOMPLETE = re.compile(
+    r"\b(pending|unresolved|unaddressed|tbd|todo|not (?:yet )?(?:fixed|resolved|addressed))\b",
+    re.IGNORECASE,
+)
+
+
 def extract_review_fields(text):
+    text = re.sub(r"<!--.*?-->", "", text or "", flags=re.DOTALL)
+    method = disposition = None
+    outstanding = False
+    for line in text.splitlines():
+        line = line.strip().lstrip("-*+ ").replace("*", "").replace("`", "").strip()
+        label, _, value = line.partition(":")
+        label, value = label.strip().lower(), value.strip()
+        if label in ("method", "review method"):
+            if re.search(r"\w", value) and not re.search(r"(?i)\b(none|n/a|unavailable|not run)\b", value):
+                method = None if INCOMPLETE.search(value) else value
+        elif label == "effort" and not method:
+            route = re.fullmatch(r"(?i)(?:low|medium|high)\s+\((requesting-code-review) subagent\)", value)
+            if route:
+                method = route.group(1)
+        elif re.fullmatch(r"(?i)no findings[.!]?", line):
+            disposition = line
+        elif label in DISPOSITION_LABELS:
+            if INCOMPLETE.search(value):
+                outstanding = True
+            elif re.fullmatch(r"(?i)(none|no findings)[.!]?", value) or re.search(
+                r"(?i)\b(fixed|resolved|addressed|intentional|intentionally left)\b", value
+            ):
+                disposition = value
+
     sha_match = re.search(r"(?i)reviewed\b[^:\n]*\bsha\b[^0-9a-f\n]*([0-9a-f]{7,40})\b", text or "")
     effort_match = re.search(r"(?i)\beffort\b[^a-z\n]*(low|medium|high)\b", text or "")
     return {
         "reviewedSha": sha_match.group(1).lower() if sha_match else None,
+        "method": method,
+        "findingsDisposition": None if outstanding else disposition,
         "effort": effort_match.group(1).lower() if effort_match else None,
     }
 
@@ -147,7 +183,7 @@ def parse_code_review(body):
     cleaned = re.sub(r"<!--.*?-->", "", body or "", flags=re.DOTALL)
     match = re.search(r"(?im)^##\s+code\s+review\s*$(.*?)(?=^##\s+|\Z)", cleaned, flags=re.DOTALL)
     if not match:
-        return {"sectionPresent": False, "reviewedSha": None, "effort": None, "artifactLinks": []}
+        return {"sectionPresent": False, **extract_review_fields(""), "artifactLinks": []}
     section = match.group(1)
     fields = extract_review_fields(section)
     links = []
@@ -162,8 +198,7 @@ def parse_code_review(body):
             links.append(url)
     return {
         "sectionPresent": True,
-        "reviewedSha": fields["reviewedSha"],
-        "effort": fields["effort"],
+        **fields,
         "artifactLinks": links,
     }
 
@@ -292,81 +327,48 @@ def _evaluate_code_review(repo, pr, head_sha, pr_body, files_result, unresolved)
             "effort": None,
         }
     parsed = parse_code_review(pr_body)
-    reviewed_sha = parsed["reviewedSha"]
-    effort = parsed["effort"]
+    fields = {key: parsed[key] for key in ("reviewedSha", "method", "findingsDisposition", "effort")}
+    missing = [key for key, value in fields.items() if not value]
     artifact_error = None
-    if (not reviewed_sha or not effort) and parsed["artifactLinks"]:
-        for link in parsed["artifactLinks"]:
-            artifact = fetch_review_artifact(repo, pr, head_sha, link)
-            if artifact["state"] == "ok":
-                fields = extract_review_fields(artifact["content"])
-                if fields["reviewedSha"] and fields["effort"]:
-                    reviewed_sha = fields["reviewedSha"]
-                    effort = fields["effort"]
-                    break
-            elif artifact["state"] == "unavailable" and artifact_error is None:
-                artifact_error = artifact.get("error")
-    if not reviewed_sha or not effort:
+    for link in parsed["artifactLinks"]:
+        if not missing:
+            break
+        artifact = fetch_review_artifact(repo, pr, head_sha, link)
+        if artifact["state"] == "ok":
+            # Keep one record intact, even when reporting partial evidence.
+            candidate = extract_review_fields(artifact["content"])
+            gaps = [key for key, value in candidate.items() if not value]
+            if len(gaps) < len(missing):
+                fields, missing = candidate, gaps
+        elif artifact["state"] == "unavailable" and artifact_error is None:
+            artifact_error = artifact.get("error")
+
+    result = {
+        "required": True,
+        "codeFilesCount": len(code_files),
+        **fields,
+        "missingFields": missing,
+        "satisfied": False,
+    }
+    if missing:
         if artifact_error is not None:
             unresolved.append("code-review-artifact-unavailable")
-            return {
-                "required": True,
-                "state": "artifact-unavailable",
-                "satisfied": False,
-                "error": artifact_error,
-                "codeFilesCount": len(code_files),
-                "reviewedSha": reviewed_sha,
-                "effort": effort,
-            }
+            return {**result, "state": "artifact-unavailable", "error": artifact_error}
         unresolved.append("missing-code-review")
-        return {
-            "required": True,
-            "state": "missing",
-            "satisfied": False,
-            "codeFilesCount": len(code_files),
-            "reviewedSha": reviewed_sha,
-            "effort": effort,
-        }
+        return {**result, "state": "missing"}
+
+    reviewed_sha = fields["reviewedSha"]
     if head_sha.lower().startswith(reviewed_sha):
-        return {
-            "required": True,
-            "state": "current",
-            "satisfied": True,
-            "codeFilesCount": len(code_files),
-            "reviewedSha": reviewed_sha,
-            "effort": effort,
-        }
+        return {**result, "state": "current", "satisfied": True}
     compare = fetch_compare(repo, reviewed_sha, head_sha)
     if compare["state"] != "ok":
         unresolved.append("code-review-compare-unavailable")
-        return {
-            "required": True,
-            "state": "unverified",
-            "satisfied": False,
-            "error": compare.get("error"),
-            "codeFilesCount": len(code_files),
-            "reviewedSha": reviewed_sha,
-            "effort": effort,
-        }
+        return {**result, "state": "unverified", "error": compare.get("error")}
     code_changed_since_review = any(is_reviewable_code_path(path) for path in compare["files"])
     if compare["status"] == "ahead" and not compare["truncated"] and not code_changed_since_review:
-        return {
-            "required": True,
-            "state": "current-code-diff",
-            "satisfied": True,
-            "codeFilesCount": len(code_files),
-            "reviewedSha": reviewed_sha,
-            "effort": effort,
-        }
+        return {**result, "state": "current-code-diff", "satisfied": True}
     unresolved.append("stale-code-review")
-    return {
-        "required": True,
-        "state": "stale",
-        "satisfied": False,
-        "codeFilesCount": len(code_files),
-        "reviewedSha": reviewed_sha,
-        "effort": effort,
-    }
+    return {**result, "state": "stale"}
 
 
 def run_preflight(repo, pr):
