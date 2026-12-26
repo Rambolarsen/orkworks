@@ -361,6 +361,9 @@ class MaintainerOverridePreflightTests(unittest.TestCase):
 
     def test_explicit_review_outcomes(self):
         for outcome in ["No findings.", "**Findings:** Fixed a race in cleanup.",
+                        "Findings & disposition: All findings addressed; no unresolved findings.",
+                        "Findings: Fixed the pending-request cleanup race.",
+                        "Findings: Fixed the pending request cleanup race.",
                         "Disposition: intentional because the caller retries."]:
             with self.subTest(outcome=outcome):
                 body = VALID_BODY.replace("Findings & disposition: None.", outcome)

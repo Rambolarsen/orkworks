@@ -138,10 +138,20 @@ DISPOSITION_LABELS = {
     "findings", "disposition", "findings disposition", "findings & disposition",
     "findings and disposition", "findings/disposition",
 }
-INCOMPLETE = re.compile(
+INCOMPLETE_METHOD = re.compile(
     r"\b(pending|unresolved|unaddressed|tbd|todo|not (?:yet )?(?:fixed|resolved|addressed))\b",
     re.IGNORECASE,
 )
+
+
+def has_outstanding_findings(value):
+    # Status words can also describe the bug that was fixed.
+    status = re.sub(r"\b(?:no|zero|0)\s+(?:pending|unresolved|unaddressed)\b", "", value.lower())
+    return bool(re.search(
+        r"\bnot (?:yet )?(?:fixed|resolved|addressed)\b|"
+        r"\b(?:pending|unresolved|unaddressed|tbd|todo)(?=$|[.,;:!]|\s+(?:findings?|issues?|review)\b)",
+        status,
+    ))
 
 
 def extract_review_fields(text):
@@ -154,7 +164,7 @@ def extract_review_fields(text):
         label, value = label.strip().lower(), value.strip()
         if label in ("method", "review method"):
             if re.search(r"\w", value) and not re.search(r"(?i)\b(none|n/a|unavailable|not run)\b", value):
-                method = None if INCOMPLETE.search(value) else value
+                method = None if INCOMPLETE_METHOD.search(value) else value
         elif label == "effort" and not method:
             route = re.fullmatch(r"(?i)(?:low|medium|high)\s+\((requesting-code-review) subagent\)", value)
             if route:
@@ -162,7 +172,7 @@ def extract_review_fields(text):
         elif re.fullmatch(r"(?i)no findings[.!]?", line):
             disposition = line
         elif label in DISPOSITION_LABELS:
-            if INCOMPLETE.search(value):
+            if has_outstanding_findings(value):
                 outstanding = True
             elif re.fullmatch(r"(?i)(none|no findings)[.!]?", value) or re.search(
                 r"(?i)\b(fixed|resolved|addressed|intentional|intentionally left)\b", value
