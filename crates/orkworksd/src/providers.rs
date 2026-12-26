@@ -1145,10 +1145,16 @@ fn remaining_until(deadline: std::time::Instant) -> Duration {
     deadline.saturating_duration_since(std::time::Instant::now())
 }
 
-// Keep the group leader unreaped while output pipes remain open. Its PID cannot
-// be reused during cancellation, so group termination still targets this child.
+/// A finished child, seen before the runner is done with its process tree.
+struct ObservedExit {
+    /// `None` when a signal ended the child.
+    code: Option<i32>,
+}
+
+// Keep the group leader unreaped until cleanup is over. Its PID cannot be
+// reused before then, so group termination still targets this child.
 #[cfg(unix)]
-fn child_exited_unreaped(child: &std::process::Child) -> std::io::Result<bool> {
+fn observe_exit(child: &mut std::process::Child) -> std::io::Result<Option<ObservedExit>> {
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
     let rc = unsafe {
         libc::waitid(
@@ -1159,10 +1165,34 @@ fn child_exited_unreaped(child: &std::process::Child) -> std::io::Result<bool> {
         )
     };
     if rc == -1 {
-        Err(std::io::Error::last_os_error())
-    } else {
-        Ok(unsafe { info.si_pid() } != 0)
+        return Err(std::io::Error::last_os_error());
     }
+    if unsafe { info.si_pid() } == 0 {
+        return Ok(None);
+    }
+    // macOS can report more than the low eight bits that `ExitStatus` keeps.
+    let code = (info.si_code == libc::CLD_EXITED).then(|| unsafe { info.si_status() } & 0xff);
+    Ok(Some(ObservedExit { code }))
+}
+
+// Reaping is harmless here: Windows cleanup goes through the Job object.
+#[cfg(not(unix))]
+fn observe_exit(child: &mut std::process::Child) -> std::io::Result<Option<ObservedExit>> {
+    child.try_wait().map(|status| {
+        status.map(|status| ObservedExit {
+            code: status.code(),
+        })
+    })
+}
+
+/// Kills the child's process group unless something else already reaped the
+/// child. Its number may then belong to an unrelated group.
+#[cfg(unix)]
+fn kill_owned_process_group(child: &mut std::process::Child) {
+    if observe_exit(child).is_err_and(|error| error.raw_os_error() == Some(libc::ECHILD)) {
+        return;
+    }
+    let _ = unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
 }
 
 fn join_until(thread: std::thread::JoinHandle<()>, deadline: std::time::Instant) -> bool {
@@ -1794,14 +1824,9 @@ impl ProcessRunner {
         control: Option<&InferenceControl>,
         #[cfg(windows)] job: windows_process::ProcessJob,
     ) -> ProcessOutcome {
-        #[cfg(unix)]
-        let pid = child.id();
         let terminate_child = |child: &mut std::process::Child| {
             #[cfg(unix)]
-            // Controlled calls keep the group leader unreaped through pipe
-            // collection, reserving its identity until this tree is terminated.
-            // Legacy calls retain their existing process-group cleanup behavior.
-            let _ = unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) };
+            kill_owned_process_group(child);
             #[cfg(windows)]
             {
                 if let Err(error) = job.terminate() {
@@ -1826,7 +1851,7 @@ impl ProcessRunner {
         }
         let mut threads = spawn_capture_threads(&mut child);
 
-        let status = match wait_for_exit(
+        let exit = match wait_for_exit(
             id,
             &mut child,
             deadline,
@@ -1834,13 +1859,9 @@ impl ProcessRunner {
             &terminate_child,
             &mut threads,
         ) {
-            Ok(status) => status,
+            Ok(exit) => exit,
             Err(outcome) => return outcome,
         };
-        let exit_code = status
-            .as_ref()
-            .and_then(|status| status.code())
-            .filter(|code| *code != 0);
         let (stdout, stderr) = match collect_output(
             id,
             &mut child,
@@ -1848,19 +1869,16 @@ impl ProcessRunner {
             control,
             &terminate_child,
             &mut threads,
-            exit_code,
+            exit.code.filter(|code| *code != 0),
         ) {
             Ok(output) => output,
             Err(outcome) => return outcome,
         };
 
         threads.join(control);
-        let status = match status {
-            Some(status) => status,
-            None => match child.wait() {
-                Ok(status) => status,
-                Err(error) => return failed_outcome(error.to_string(), None),
-            },
+        let status = match child.wait() {
+            Ok(status) => status,
+            Err(error) => return failed_outcome(error.to_string(), None),
         };
 
         let stdout = match decode_process_stdout(stdout.unwrap_or_default(), strict_stdout) {
@@ -1992,7 +2010,7 @@ fn write_prompt(
 }
 
 // Legacy calls briefly look for the exit status that explains a failed prompt
-// write; controlled calls must not reap the leader here.
+// write; controlled calls go straight to cleanup.
 fn exit_code_after_write_failure(
     child: &mut std::process::Child,
     deadline: std::time::Instant,
@@ -2004,8 +2022,8 @@ fn exit_code_after_write_failure(
     let exit_status_deadline =
         std::time::Instant::now() + PROMPT_WRITE_EXIT_GRACE.min(remaining_until(deadline));
     loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return status.code().filter(|code| *code != 0),
+        match observe_exit(child) {
+            Ok(Some(exit)) => return exit.code.filter(|code| *code != 0),
             Ok(None) => {
                 let remaining = remaining_until(exit_status_deadline);
                 if remaining.is_zero() {
@@ -2018,20 +2036,6 @@ fn exit_code_after_write_failure(
     }
 }
 
-// `Some(None)` means a controlled call saw the child exit without reaping it.
-fn observe_exit(
-    child: &mut std::process::Child,
-    control: Option<&InferenceControl>,
-) -> std::io::Result<Option<Option<std::process::ExitStatus>>> {
-    #[cfg(unix)]
-    if control.is_some() {
-        return child_exited_unreaped(child).map(|exited| if exited { Some(None) } else { None });
-    }
-    #[cfg(not(unix))]
-    let _ = control;
-    child.try_wait().map(|status| status.map(Some))
-}
-
 fn wait_for_exit(
     id: &str,
     child: &mut std::process::Child,
@@ -2039,10 +2043,10 @@ fn wait_for_exit(
     control: Option<&InferenceControl>,
     terminate_child: TerminateChild<'_>,
     threads: &mut CaptureThreads,
-) -> Result<Option<std::process::ExitStatus>, ProcessOutcome> {
+) -> Result<ObservedExit, ProcessOutcome> {
     loop {
-        match observe_exit(child, control) {
-            Ok(Some(status)) => return Ok(status),
+        match observe_exit(child) {
+            Ok(Some(exit)) => return Ok(exit),
             Ok(None) => {
                 let remaining = remaining_until(deadline);
                 if remaining.is_zero() || stopped(control) {
@@ -2054,15 +2058,7 @@ fn wait_for_exit(
                 std::thread::sleep(remaining.min(Duration::from_millis(10)));
             }
             Err(e) => {
-                // If another owner has reaped the child, its process-group
-                // identity is no longer reserved and must not be signalled.
-                #[cfg(unix)]
-                let still_owned = !(control.is_some() && e.raw_os_error() == Some(libc::ECHILD));
-                #[cfg(not(unix))]
-                let still_owned = true;
-                if still_owned {
-                    terminate_child(child);
-                }
+                terminate_child(child);
                 threads.join(control);
                 return Err(failed_outcome(e.to_string(), None));
             }
@@ -6095,6 +6091,166 @@ exit 17
         }
         let _ = unsafe { libc::kill(descendant_pid, libc::SIGKILL) };
         panic!("provider descendant {descendant_pid} survived timeout cleanup");
+    }
+
+    // True while the kernel still reserves this child's PID, and so its process
+    // group number, for the runner.
+    #[cfg(unix)]
+    fn child_identity_is_reserved(child: &std::process::Child) -> bool {
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+        unsafe { libc::waitid(libc::P_PID, child.id() as libc::id_t, &mut info, flags) == 0 }
+    }
+
+    #[cfg(unix)]
+    fn spawn_piped_group_leader(script: &str) -> std::process::Child {
+        Command::new("sh")
+            .args(["-c", script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap()
+    }
+
+    #[cfg(unix)]
+    fn wait_until_gone(pid: i32) -> bool {
+        // An orphan stays signalable until init reaps it, which can take seconds
+        // in a container.
+        for _ in 0..200 {
+            if unsafe { libc::kill(pid, 0) } != 0 {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn uncontrolled_prompt_write_failure_reserves_exited_leader_until_cleanup() {
+        let mut child = spawn_piped_group_leader("exit 17");
+        let reserved = std::cell::Cell::new(None);
+        let terminate = |child: &mut std::process::Child| {
+            reserved.set(Some(child_identity_is_reserved(child)));
+            let _ = child.wait();
+        };
+
+        let outcome = write_prompt(
+            "test",
+            &mut child,
+            &"x".repeat(1024 * 1024),
+            Instant::now() + Duration::from_secs(10),
+            None,
+            &terminate,
+        );
+
+        let Some(ProcessOutcome::Finished(result)) = outcome else {
+            panic!("expected a failed prompt write");
+        };
+        assert_eq!(result.exit_code, Some(17));
+        assert_eq!(reserved.get(), Some(true));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn uncontrolled_output_deadline_reserves_exited_leader_until_cleanup() {
+        // The test keeps its own copy of the output pipe open, standing in for
+        // a descendant that left the provider's process group.
+        let (reader, writer) = std::io::pipe().unwrap();
+        let mut child = Command::new("true")
+            .stdout(writer.try_clone().unwrap())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        child.stdout = Some(std::os::fd::OwnedFd::from(reader).into());
+        let reserved = std::cell::Cell::new(None);
+        let terminate = |child: &mut std::process::Child| {
+            reserved.set(Some(child_identity_is_reserved(child)));
+            let _ = child.wait();
+        };
+
+        let mut threads = spawn_capture_threads(&mut child);
+        let exit_deadline = Instant::now() + Duration::from_secs(10);
+        let exited = wait_for_exit(
+            "test",
+            &mut child,
+            exit_deadline,
+            None,
+            &terminate,
+            &mut threads,
+        );
+        assert!(exited.is_ok());
+        assert_eq!(reserved.get(), None);
+        let output = collect_output(
+            "test",
+            &mut child,
+            Instant::now() + Duration::from_millis(50),
+            None,
+            &terminate,
+            &mut threads,
+            None,
+        );
+        drop(writer);
+
+        assert!(matches!(output, Err(ProcessOutcome::TimedOut)));
+        assert_eq!(reserved.get(), Some(true));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn process_runner_does_not_signal_a_group_after_losing_the_leader() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("descendant-survived");
+        let child = spawn_piped_group_leader(&format!(
+            "(sleep 1; : > '{}') >/dev/null 2>&1 &",
+            marker.display()
+        ));
+        // Reap behind the runner's back. The descendant still in the group
+        // writes its marker only if the group was not signalled.
+        let leader = child.id() as libc::pid_t;
+        assert_eq!(
+            unsafe { libc::waitpid(leader, std::ptr::null_mut(), 0) },
+            leader
+        );
+
+        let outcome = ProcessRunner.finish_child("test", child, "", 5, false, None);
+
+        assert!(matches!(
+            outcome,
+            ProcessOutcome::Finished(InvocationResult { success: false, .. })
+        ));
+        let limit = Instant::now() + Duration::from_secs(5);
+        while !marker.exists() && Instant::now() < limit {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            marker.exists(),
+            "signalled a group whose leader was already reaped"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn process_runner_timeout_terminates_group_after_leader_exits() {
+        let dir = tempfile::tempdir().unwrap();
+        let pidfile = dir.path().join("descendant.pid");
+        let script = format!("sleep 30 & echo $! > '{}'", pidfile.display());
+
+        let result = ProcessRunner.run("test", "sh", &["-c".into(), script], "", 2, None);
+
+        assert_eq!(result.stderr, "timed out");
+        let descendant: i32 = std::fs::read_to_string(&pidfile)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        if !wait_until_gone(descendant) {
+            let _ = unsafe { libc::kill(descendant, libc::SIGKILL) };
+            panic!("provider descendant {descendant} survived timeout cleanup");
+        }
     }
 
     #[cfg(target_os = "macos")]
