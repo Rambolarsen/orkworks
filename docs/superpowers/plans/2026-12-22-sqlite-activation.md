@@ -525,6 +525,10 @@ Decisions made while building it:
   file, because SQLite does not clear freed space by itself. The store now does. The
   JSON files from before the switch and the backups still hold sessions deleted later;
   the owner removes those copies.
+- After opening, the sidecar compares the old JSON files with the import manifest. It held
+  the whole manifest in memory, which missed the memory budget at 100,000 sessions: 111
+  and 121 MiB of growth on macOS arm64, where 32 is allowed. It now reads the manifest
+  entry by entry.
 - A backup that stops halfway leaves an incomplete copy. The command names it and leaves
   deleting it to the owner, as the backup contract requires.
 - When a switch fails without being killed, the command removes its own unfinished

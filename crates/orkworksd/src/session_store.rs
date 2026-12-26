@@ -28,6 +28,7 @@ mod backup;
 mod deletion_recovery;
 mod detail;
 mod legacy_admission;
+mod legacy_drift;
 #[cfg(any(test, feature = "sqlite-activation"))]
 pub(crate) mod maintenance;
 mod org_parity;
