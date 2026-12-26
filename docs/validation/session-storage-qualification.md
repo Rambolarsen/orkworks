@@ -107,8 +107,10 @@ OrkWorks does not make.
   without #3951. About half of twelve runs ended that way. To build and test the main
   program first did not prevent it: one of six such runs was lost too, the last in
   [run 51999568676](https://github.com/Rambolarsen/orkworks/actions/runs/51999568676). The
-  cause is not known. No place in the code that sends a signal to a process was found to
-  target anything but OrkWorks' own children. That does not rule OrkWorks out.
+  cause is not known. OrkWorks is not ruled out. One place in the code can in theory
+  signal a stranger: `finish_child` in `providers.rs` can end a process group by its number
+  after its leader was reaped, when the system may have given the number to another group.
+  Nothing shows that this happened here.
 - **Typing during a search.** In that same run, one of three measurement jobs was over a
   budget: with 10,000 sessions the p99 delay of a key during a search grew by 11.86 ms,
   where 10 ms is allowed. The other two jobs met every budget.
