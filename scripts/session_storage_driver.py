@@ -37,8 +37,10 @@ RESUMED_BY = {
     "antigravity": "latest_cwd", "copilot": None}
 
 # A coding tool that keeps printing, as an agent does, and echoes what is typed.
+# OrkWorks also runs a tool to ask for its options, and expects it to end.
 FAKE_TOOL = """#!/bin/sh
 echo "started with: $*"
+case " $* " in *" --help "*|*" --version "*) exit;; esac
 (while :; do echo "working on the next step $(date +%s)"; sleep 0.2; done) &
 trap 'kill $!' EXIT
 while read -r line; do case "$line" in *"name yourself"*)

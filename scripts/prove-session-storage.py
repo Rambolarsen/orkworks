@@ -154,7 +154,7 @@ def killed_switches(binary):
                 code, shown = storage_command(binary, home, "recover", workspace, "--discard")
             else:
                 require(state == "JSON files", f"a killed switch left: {state}")
-                code = 0
+                code, shown = 0, ""
             require(code == 0, f"recovery after a killed switch failed:\n{shown}")
             require(legacy_tree(data) == before, "recovery changed a JSON file")
         switch(binary, home, workspace)
