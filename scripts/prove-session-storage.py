@@ -22,7 +22,7 @@ import sys
 import time
 
 from session_storage_driver import (
-    RESUMED_BY, ROOT, TOOLS, WINDOWS, OwnerTerminal, Sidecar, Terminal, create_project,
+    DRAWING, RESUMED_BY, ROOT, TOOLS, WINDOWS, OwnerTerminal, Sidecar, Terminal, create_project,
     identity, record_template, storage_command, switch, temporary_home, write_history)
 
 HISTORY = 300
@@ -108,6 +108,14 @@ def past(sidecar):
     return found
 
 
+def all_ended(data):
+    try:
+        records = [json.loads(path.read_text()) for path in (data / "sessions").glob("*.json")]
+    except (OSError, ValueError):
+        return False  # A record is being replaced.
+    return all(record["lifecyclePhase"] == "ended" for record in records)
+
+
 def create_json_workspace(binary, home, count):
     """Synthetic history, and one finished session of every tool as this build records it."""
     workspace = create_project(home)
@@ -122,6 +130,8 @@ def create_json_workspace(binary, home, count):
             typing_works(terminal, "json", 3)
             terminal.close()
             sidecar.expect("DELETE", f"/sessions/{session}")
+        # Without this the next start would finish the ending and change the record.
+        until(lambda: all_ended(data), "the finished sessions did not end")
         time.sleep(1)
     finally:
         sidecar.stop()
@@ -200,8 +210,8 @@ def resume(sidecar, tool, session):
             f"{tool}: the title was lost by a resume")
     require("~again" in output(sidecar, session), f"{tool}: the resumed output was not saved")
     if strategy == "exact":
-        lines = [line["text"] for line in json.loads(output(sidecar, session))]
-        started = [line for line in lines if line.startswith("started with:")][-1]
+        shown = "".join(line["text"] for line in json.loads(output(sidecar, session)))
+        started = DRAWING.sub(b"", shown.encode()).decode().rpartition("started with:")[2]
         require(f"native-{session}" in started, f"{tool}: resumed another session of the tool")
 
 
