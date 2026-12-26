@@ -428,7 +428,7 @@ pub(super) fn validate_retained_import_record(
     Ok(())
 }
 
-fn read_retained_import_record(
+pub(super) fn read_retained_import_record(
     workspace_root: &Path,
     expected_workspace: &str,
 ) -> std::result::Result<RetainedImportRecord, String> {

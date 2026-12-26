@@ -301,6 +301,9 @@ fn main() {
     if taskmaster::brain_analysis::run_packaged_child() {
         return;
     }
+    if let Some(code) = run_workspace_storage_command() {
+        std::process::exit(code);
+    }
     if peon_evaluation_capture::export_worker::run_if_requested() {
         return;
     }
@@ -315,6 +318,22 @@ fn main() {
     run_sidecar_runtime(run_sidecar());
     #[cfg(all(target_os = "macos", feature = "pinned-git-scanner", not(test)))]
     git::shutdown_scanner();
+}
+
+/// The owner's offline storage command. A build that cannot open a switched
+/// workspace says so instead of starting a sidecar.
+fn run_workspace_storage_command() -> Option<i32> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next()? != "workspace-storage" {
+        return None;
+    }
+    #[cfg(any(test, feature = "sqlite-activation"))]
+    return Some(session_store::maintenance::run(args));
+    #[cfg(not(any(test, feature = "sqlite-activation")))]
+    {
+        eprintln!("This build of OrkWorks cannot manage workspace storage.");
+        Some(2)
+    }
 }
 
 fn run_sidecar_runtime(main: impl std::future::Future<Output = ()>) {

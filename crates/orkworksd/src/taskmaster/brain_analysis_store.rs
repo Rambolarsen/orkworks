@@ -16,7 +16,7 @@ pub(crate) const MAX_BRAIN_ANALYSIS_SNAPSHOTS: usize = 50;
 pub(crate) const DEFAULT_MAX_BACKGROUND_RUNS_PER_DAY: u32 = 4;
 
 const BRAIN_ANALYSIS_FORMAT_VERSION: u8 = 1;
-const BRAIN_ANALYSIS_FILENAME: &str = "brain-analysis.json";
+pub(crate) const BRAIN_ANALYSIS_FILENAME: &str = "brain-analysis.json";
 const BACKGROUND_USAGE_FILENAME: &str = "brain-analysis-usage.json";
 const BACKGROUND_USAGE_LOCK_FILENAME: &str = "brain-analysis-usage.lock";
 

@@ -479,6 +479,33 @@ modules. It exits before any router, runtime or background task starts.
 The live sample in #1240 had about 1 GiB of replay files, so the backup needs at
 least the workspace's own size in free space.
 
+Decisions made while building it:
+
+- The command is `orkworksd workspace-storage <command> <workspace folder>`. It exists
+  only in builds with the `sqlite-activation` feature. Any other build says that it
+  cannot manage workspace storage and exits without starting a sidecar.
+- Confirmation is words typed at a terminal. No option, variable or file can replace
+  it, and it is refused inside a terminal that belongs to an OrkWorks session. A
+  program that drives a terminal can still type the words.
+- Any process that carries `ORKWORKS_SESSION_ID` stops every changing command, except
+  undoing an interrupted switch or restore. A process can hide its environment, so
+  when a session was never recorded as ended, the owner must also confirm that its
+  agents have stopped.
+- `switch` compares the imported records with the backup before it publishes. A record
+  that changed between the two stops the switch.
+- When OrkWorks would still import the old `.orkworks/` folder by itself, `switch` asks
+  the owner to open the workspace once first.
+- Backups go to `~/.orkworks/backups/<workspace id>/` unless `--backup-dir` names a
+  place outside the workspace folder. Nothing deletes them.
+- Importing needs up to 6 times the size of the session records while it runs, measured
+  with 1,000 and 3,000 records. The space check asks for 8 times, plus the backup.
+- The backup refused a workspace with a saved Brain analysis, because it did not know
+  `brain-analysis.json`. It now includes that file.
+- A full disk during the import was reported as damaged records. It is now reported as a
+  database that could not be written.
+- A kill while the import is still writing, before its record list is saved, leaves
+  files that only a restore of the backup clears. The JSON files are unchanged then.
+
 ### 8a. Upgrade the bundled SQLite
 
 Contract: [ADR 0158](../../adr/0158-bundled-sqlite-upgrade.md), accepted on
