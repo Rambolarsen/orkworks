@@ -159,12 +159,15 @@ def has_outstanding_findings(value):
 
 def extract_review_fields(text):
     text = re.sub(r"<!--.*?-->", "", text or "", flags=re.DOTALL)
-    method = disposition = None
-    outstanding = False
+    method = None
+    findings = []
+    in_findings = False
     for line in text.splitlines():
         line = line.strip().lstrip("-*+ ").replace("*", "").replace("`", "").strip()
         label, _, value = line.partition(":")
         label, value = label.strip().lower(), value.strip()
+        if label in ("method", "review method", "effort") or label.startswith("reviewed ") or line.startswith("#"):
+            in_findings = False
         if label in ("method", "review method"):
             if re.search(r"\w", value) and not re.search(r"(?i)\b(none|n/a|unavailable|not run)\b", value):
                 method = None if INCOMPLETE.search(value) else value
@@ -173,21 +176,29 @@ def extract_review_fields(text):
             if route:
                 method = route.group(1)
         elif re.fullmatch(r"(?i)no findings[.!]?", line):
-            disposition = line
+            in_findings = True
+            findings.append(line)
         elif label in DISPOSITION_LABELS:
-            if has_outstanding_findings(value):
-                outstanding = True
-            elif re.fullmatch(r"(?i)(none|no findings)[.!]?", value) or re.search(
-                r"(?i)\b(fixed|resolved|addressed|intentional|intentionally left)\b", value
-            ):
-                disposition = value
+            in_findings = True
+            findings.append(value)
+        elif in_findings:
+            findings.append(line)
+
+    # Check all bullets together, including status phrases split across lines.
+    disposition = " ".join(part for part in findings if part)
+    no_findings = any(re.fullmatch(r"(?i)(none|no findings)[.!]?", part) for part in findings)
+    complete = no_findings or re.search(
+        r"(?i)\b(fixed|resolved|addressed|intentional|intentionally left)\b", disposition
+    )
+    if not complete or has_outstanding_findings(disposition):
+        disposition = None
 
     sha_match = re.search(r"(?i)reviewed\b[^:\n]*\bsha\b[^0-9a-f\n]*([0-9a-f]{7,40})\b", text or "")
     effort_match = re.search(r"(?i)\beffort\b[^a-z\n]*(low|medium|high)\b", text or "")
     return {
         "reviewedSha": sha_match.group(1).lower() if sha_match else None,
         "method": method,
-        "findingsDisposition": None if outstanding else disposition,
+        "findingsDisposition": disposition,
         "effort": effort_match.group(1).lower() if effort_match else None,
     }
 

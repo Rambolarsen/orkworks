@@ -354,6 +354,8 @@ class MaintainerOverridePreflightTests(unittest.TestCase):
             (pair + "Method: native review\nFindings: fixed one\nDisposition: pending", ["findingsDisposition"]),
             (pair + "Method: native review\nDisposition: Fixed the race; the crash is still unresolved and needs a follow-up.", ["findingsDisposition"]),
             (pair + "Method: native review\nDisposition: Fixed one, another pending owner review", ["findingsDisposition"]),
+            (pair + "Method: native review\nFindings & disposition: Fixed the race.\n- Crash still unresolved.", ["findingsDisposition"]),
+            (pair + "Method: native review\nFindings: Fixed one.\n- Crash not\n  fixed.", ["findingsDisposition"]),
             ("Method: native review\nNo findings.", ["reviewedSha", "effort"]),
         ]:
             with self.subTest(record=record):
@@ -366,6 +368,8 @@ class MaintainerOverridePreflightTests(unittest.TestCase):
                         "Findings & disposition: All findings addressed; no unresolved findings.",
                         "Findings: Fixed the pending-request cleanup race.",
                         "Findings: Fixed the pending request cleanup race.",
+                        "Findings & disposition:\n- Fixed the race.\n- Addressed the crash.",
+                        "No findings.\n[Review notes](review.md)",
                         "Disposition: intentional because the caller retries."]:
             with self.subTest(outcome=outcome):
                 body = VALID_BODY.replace("Findings & disposition: None.", outcome)
