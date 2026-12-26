@@ -295,6 +295,10 @@ async fn restart_releases_dead_handoffs_and_renames_old_rollup_files() {
     drop(begin_opening(&ws.path).await);
     assert_eq!(read().status, RecommendationStatus::Proposed);
     assert_eq!(read().target_session_id, None);
+    // Windows cannot have such a file: a colon in its name means something else.
+    if cfg!(windows) {
+        return;
+    }
     assert!(!records.join(format!("{rollup}.json")).exists());
     assert_eq!(
         std::fs::read_dir(&records)
