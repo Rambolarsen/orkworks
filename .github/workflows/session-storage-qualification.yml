@@ -34,7 +34,7 @@ jobs:
           - os: ubuntu-latest
           # Three cores. With more tests at once, some that wait in real time fail.
           - os: macos-15
-            options: -- --test-threads=2
+            options: --test '*' -- --test-threads=2
           # `switch` is refused on Windows. Its tests with SQLite run all the same.
           - os: windows-2022
     steps:
@@ -61,6 +61,13 @@ jobs:
       - name: Use the real path of the temporary folder
         if: runner.os == 'macOS'
         run: echo "TMPDIR=$(realpath "$TMPDIR")/" >> "$GITHUB_ENV"
+      # On macOS the runner often died when the tests started after all the test
+      # programs were built. It never did when only the main one was.
+      - name: Run the main tests with the feature first
+        if: runner.os == 'macOS'
+        run: >-
+          cargo test --locked --features sqlite-activation --bin orkworksd
+          --manifest-path crates/orkworksd/Cargo.toml -- --test-threads=2
       - name: Run the tests with the feature
         run: >-
           cargo test --locked --features sqlite-activation --no-fail-fast

@@ -95,15 +95,23 @@ OrkWorks does not make.
 - **A signed package.** The build came from source.
 - **Very slow disks.** One cold page at 10,000 sessions took 1.16 seconds. A read that
   waits longer than one second is stopped with an error, and the list then has to be
-  loaded again.
+  loaded again. That happened in one of three later measurement runs of the same storage
+  code, [run 51972665741](https://github.com/Rambolarsen/orkworks/actions/runs/51972665741).
+  The other two met every budget.
 - **An empty terminal on macOS.** In three later runs of the proof on 2026-12-26, a new
   session showed no output for 30 seconds. At least two of them were in a workspace that
-  still used JSON files. The cause is not known.
-  [#3951](https://github.com/Rambolarsen/orkworks/pull/3951) collects evidence for it.
-- **Three timing tests on macOS.** The full suite had 4,631 passes and three failures there:
+  still used JSON files. The cause is not known. It did not come back in the six runs
+  that completed after [#3951](https://github.com/Rambolarsen/orkworks/pull/3951) made the
+  test driver read the sidecar's log.
+- **A macOS runner that stops.** The full suite stopped several GitHub runners within
+  seconds of the start of the tests, also on `main` without #3951. That only happened
+  when all test programs had just been built. The workflow now builds and tests the main
+  program first. The cause is not known.
+- **Three timing tests on macOS.** #3951 corrected them, and the full suite then passed
+  twice. In the run above it had 4,631 passes and three failures:
   `admit_publication_serializes_result_publication_with_revocation`,
   `process_runner_waits_briefly_for_exit_after_prompt_write_fails` and
   `output_within_startup_grace_is_replayed_without_marking_attention_working`. They are
   outside the storage code and depend on how fast the runner is.
-- **Windows.** In this run the store's own tests passed there. The switch is refused. The owner accepted a rollout for macOS only on 2026-12-26. Windows
-  follows in [#3950](https://github.com/Rambolarsen/orkworks/issues/3950).
+- **Windows.** The full suite passes there since #3951. The switch is refused. The owner
+  accepted a rollout for macOS only on 2026-12-26. Windows follows in [#3950](https://github.com/Rambolarsen/orkworks/issues/3950).
