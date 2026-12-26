@@ -17,11 +17,14 @@ use std::time::Duration;
 pub(crate) const PLAN: &str = "docs/superpowers/plans/first.md";
 #[cfg(not(windows))]
 pub(crate) const OTHER_PLAN: &str = "docs/superpowers/plans/second.md";
+#[cfg(not(windows))]
+const SPEC: &str = "specs/design.md";
 #[cfg(windows)]
 pub(crate) const PLAN: &str = r"docs\superpowers\plans\first.md";
 #[cfg(windows)]
 pub(crate) const OTHER_PLAN: &str = r"docs\superpowers\plans\second.md";
-const SPEC: &str = "specs/design.md";
+#[cfg(windows)]
+const SPEC: &str = r"specs\design.md";
 
 pub(crate) async fn in_repository(id: &'static str) -> Fixture {
     let f = Fixture::new(id, "generic", None).await;

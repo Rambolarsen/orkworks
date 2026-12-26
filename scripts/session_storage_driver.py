@@ -144,11 +144,19 @@ class Terminal:
         self.output = bytearray()
         self.ready = threading.Event()
         self.closed = None
+        self.messages = []
         threading.Thread(target=self.read, daemon=True).start()
+        started = time.monotonic()
         if not self.ready.wait(30) or self.closed:
             state = sidecar.call("GET", "/sessions")[1].decode(errors="replace")[:2000]
+            running = subprocess.run(["ps", "-axo", "pid,ppid,stat,etime,args"],
+                                     capture_output=True, text=True).stdout
+            running = "\n".join(line for line in running.splitlines() if "orkworks" in line)
+            late = "" if self.closed or not self.ready.wait(90) else (
+                f", but did after {time.monotonic() - started:.0f} seconds")
             raise RuntimeError(
-                f"the terminal {self.closed or 'showed no output'}; the sidecar lists: {state}")
+                f"the terminal {self.closed or 'showed no output in 30 seconds'}{late}\n"
+                f"messages: {self.messages}\nsessions: {state}\nprocesses:\n{running}")
         self.send({"type": "resize", "rows": 40, "cols": 120})
 
     def read(self):
@@ -165,6 +173,8 @@ class Terminal:
                     self.frame(10, payload)
                     continue
                 if payload.startswith(b"{"):
+                    if not self.ready.is_set():
+                        self.messages.append(payload.decode(errors="replace")[:300])
                     continue
                 with self.condition:
                     self.output += payload
