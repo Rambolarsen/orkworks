@@ -319,7 +319,8 @@ impl Database {
                 sql.push_str(" AND s.state=?");
                 values.push(query.state.clone().unwrap_or_default().into());
             }
-            _ => sql.push_str(" AND s.state IN ('closed','unknown')"),
+            // Without the plus, SQLite may read by state and then sort every match.
+            _ => sql.push_str(" AND +s.state IN ('closed','unknown')"),
         }
         for (column, value) in [
             ("harness", &query.harness),
@@ -332,8 +333,10 @@ impl Database {
             }
         }
         if let Some(search) = search {
+            // The history indexes hold `search_rowid` and the text index holds `rowid`,
+            // so only the rows of the page are opened.
             sql.push_str(
-                " AND s.id IN (SELECT id FROM metadata_search WHERE metadata_search MATCH ?)",
+                " AND s.search_rowid IN (SELECT rowid FROM metadata_search WHERE metadata_search MATCH ?)",
             );
             values.push(search.into());
         }
@@ -835,6 +838,76 @@ mod tests {
         assert_eq!(db.exists(&["a".into(), "missing".into()]).unwrap(), ["a"]);
         let plan:String=db.conn.query_row("EXPLAIN QUERY PLAN SELECT id FROM sessions WHERE deleted=0 AND state='closed' ORDER BY recency DESC,id DESC LIMIT 100",[],|r|r.get(3)).unwrap();
         assert!(plan.contains("history_state"), "{plan}");
+    }
+    /// Pages that a read asks for, in memory or on disk.
+    fn pages_read(db: &Database, read: impl FnOnce(&Database)) -> i32 {
+        let status = || {
+            [
+                rusqlite::ffi::SQLITE_DBSTATUS_CACHE_HIT,
+                rusqlite::ffi::SQLITE_DBSTATUS_CACHE_MISS,
+            ]
+            .map(|counter| {
+                let (mut current, mut highest) = (0, 0);
+                // SAFETY: the connection is open and the two counters outlive the call.
+                let result = unsafe {
+                    rusqlite::ffi::sqlite3_db_status(
+                        db.conn.handle(),
+                        counter,
+                        &mut current,
+                        &mut highest,
+                        0,
+                    )
+                };
+                assert_eq!(result, rusqlite::ffi::SQLITE_OK);
+                current
+            })
+            .iter()
+            .sum::<i32>()
+        };
+        let before = status();
+        read(db);
+        status() - before
+    }
+    /// A search that opens every session's record misses the time limit at 100,000.
+    #[test]
+    fn a_search_does_not_open_the_record_of_every_session() {
+        const SESSIONS: i32 = 3_000;
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Database::create(&dir.path().join("v1.sqlite"), "/workspace").unwrap();
+        let mut document = closed_document("first");
+        document["label"] = "common needle".into();
+        document["harnessId"] = "codex".into();
+        db.insert(document).unwrap();
+        db.conn
+            .execute_batch(&format!(
+                "WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i+1 FROM n WHERE i<{SESSIONS})
+                 INSERT INTO sessions SELECT 'copy-'||i, created_at, revision, i, retention_at,
+                   json_set(metadata,'$.task',hex(zeroblob(1500))), state, harness, model,
+                   repository, branch, native_id, outcome, recency+i, 'common', summary,
+                   favorited, deleted FROM n, sessions WHERE id='first';
+                 INSERT INTO metadata_search(rowid,id,title,summary)
+                   SELECT search_rowid,id,title,hex(zeroblob(1500)) FROM sessions WHERE id!='first';"
+            ))
+            .unwrap();
+        for state in [None, Some("closed")] {
+            for harness in [None, Some("codex")] {
+                for (text, found) in [("needle", 1), ("common", 50)] {
+                    let query = HistoryQuery {
+                        state: state.map(Into::into),
+                        harness: harness.map(Into::into),
+                        text: text.into(),
+                        ..Default::default()
+                    };
+                    let pages = pages_read(&db, |db| {
+                        assert_eq!(db.history(query).unwrap().rows.len(), found);
+                    });
+                    assert!(
+                        pages < SESSIONS / 2,
+                        "{state:?} {harness:?} {text}: {pages} pages"
+                    );
+                }
+            }
+        }
     }
     #[test]
     fn history_cursor_expires_after_reopening_database() {

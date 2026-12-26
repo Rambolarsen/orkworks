@@ -482,7 +482,9 @@ async fn a_report_follows_the_agents_worktree_until_orkworks_removes_it() {
     f.store.apply_organization_mutation(attach).await.unwrap();
     f.report_plan(SPEC).await.unwrap();
     let plan = f.record().await.plan_path.unwrap();
-    assert_eq!(plan.worktree_root, Some(f.path()));
+    // macOS reaches its temporary folder through a link.
+    let root = Path::new(&plan.worktree_root.unwrap()).canonicalize();
+    assert_eq!(root.unwrap(), Path::new(&f.path()));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -514,6 +514,13 @@ Decisions made while building it:
   `brain-analysis.json`. It now includes that file.
 - A full disk during the import was reported as damaged records. It is now reported as a
   database that could not be written.
+- Import, backup and restore read the whole store without the 100 ms limit of
+  interactive reads. With that limit a workspace of 100,000 sessions could not be
+  switched. Its JSON files stayed intact.
+- A search opens only the rows it shows. It used to read the stored text of every match,
+  which passed the 100 ms limit at 10,000 sessions on a busy macOS runner. The history
+  indexes now hold the search key. No workspace had been switched yet, so the schema
+  version did not change.
 - A backup that stops halfway leaves an incomplete copy. The command names it and leaves
   deleting it to the owner, as the backup contract requires.
 - When a switch fails without being killed, the command removes its own unfinished

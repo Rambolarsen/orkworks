@@ -70,10 +70,10 @@ CREATE TABLE sessions (
  favorited INTEGER NOT NULL DEFAULT 0 CHECK(favorited IN (0,1)),
  deleted INTEGER NOT NULL DEFAULT 0 CHECK(deleted IN (0,1)), UNIQUE(id,created_at)
 ) STRICT;
-CREATE INDEX history_state ON sessions(deleted,state,recency DESC,id DESC);
-CREATE INDEX history_all ON sessions(deleted,recency DESC,id DESC);
+CREATE INDEX history_state ON sessions(deleted,state,recency DESC,id DESC,search_rowid);
+CREATE INDEX history_all ON sessions(deleted,recency DESC,id DESC,state,search_rowid);
 CREATE INDEX history_favorites ON sessions(deleted,favorited,recency DESC,id DESC);
-CREATE INDEX history_harness ON sessions(deleted,state,harness,recency DESC,id DESC);
+CREATE INDEX history_harness ON sessions(deleted,state,harness,recency DESC,id DESC,search_rowid);
 CREATE INDEX session_native ON sessions(harness,native_id);
 CREATE INDEX retention_candidates ON sessions(deleted,state,retention_at,id);
 CREATE TABLE organization (
@@ -734,8 +734,8 @@ impl SchemaV3ParityStore {
         Ok(())
     }
 
+    /// Reads every row, so only import, backup and restore may call it.
     pub(super) fn session_identities(&self) -> Result<Vec<(String, String)>> {
-        let _budget = super::queries::ReadBudget::new(&self.conn);
         let tx = self.conn.unchecked_transaction()?;
         let mut stmt =
             tx.prepare("SELECT id, created_at FROM sessions WHERE deleted=0 ORDER BY id ASC")?;
@@ -747,8 +747,8 @@ impl SchemaV3ParityStore {
         Ok(rows)
     }
 
+    /// Reads every row, so only import, backup and restore may call it.
     pub(super) fn total_session_and_deletion_job_counts(&self) -> Result<(usize, usize)> {
-        let _budget = super::queries::ReadBudget::new(&self.conn);
         let tx = self.conn.unchecked_transaction()?;
         let total_sessions: i64 =
             tx.query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))?;
@@ -847,8 +847,8 @@ impl SchemaV3ParityStore {
         Ok(())
     }
 
+    /// Reads every row, so only import, backup and restore may call it.
     pub(super) fn export_all_organization_rows(&self) -> Result<Vec<OrganizationRecord>> {
-        let _budget = super::queries::ReadBudget::new(&self.conn);
         let tx = self.conn.unchecked_transaction()?;
         let drifted_favs: i64 = tx.query_row(
             "SELECT COUNT(*) FROM sessions s
@@ -1692,6 +1692,40 @@ mod tests {
         let mut doc = serde_json::to_value(meta).unwrap();
         doc["metadataRevision"] = serde_json::json!("1");
         doc
+    }
+
+    /// Import, backup and restore read every row. They may take longer than the
+    /// interactive limit, which once made a workspace of 100,000 sessions fail.
+    #[test]
+    fn whole_store_reads_have_no_interactive_time_limit() {
+        const ROWS: usize = 150_000;
+        let dir = tempfile::tempdir().unwrap();
+        let mut store =
+            SchemaV3ParityStore::create(&dir.path().join("large.sqlite"), WORKSPACE).unwrap();
+        store
+            .insert_session(session_doc("first", CREATED, "ended"))
+            .unwrap();
+        store
+            .conn
+            .execute_batch(&format!(
+                "WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i+1 FROM n WHERE i<{ROWS})
+                 INSERT INTO sessions
+                 SELECT 'copy-'||i, created_at, revision, i, retention_at, '{{}}', state, harness,
+                        model, repository, branch, native_id, outcome, recency, title, summary,
+                        favorited, deleted
+                 FROM n, sessions WHERE id='first';
+                 INSERT INTO organization
+                 SELECT id, created_at, 'closed', '1', '{CHANGED}', 0, NULL, NULL, NULL
+                 FROM sessions;
+                 INSERT INTO deletion_jobs SELECT id, created_at, 0 FROM sessions;"
+            ))
+            .unwrap();
+        assert_eq!(store.session_identities().unwrap().len(), ROWS);
+        assert_eq!(store.export_all_organization_rows().unwrap().len(), ROWS);
+        assert_eq!(
+            store.total_session_and_deletion_job_counts().unwrap(),
+            (ROWS, ROWS)
+        );
     }
 
     #[test]
