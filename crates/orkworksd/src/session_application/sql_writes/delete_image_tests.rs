@@ -456,6 +456,8 @@ async fn sql_image_cleanup_non_uuid_identity_never_touches_unowned_paths() {
     store.close().await.unwrap();
 }
 
+// Also removes workflow evidence, which has no Windows version yet.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test]
 async fn sql_image_cleanup_binding_failure_does_not_block_other_stages() {
     if isolated_case("sql_image_cleanup_binding_failure_does_not_block_other_stages").await {
