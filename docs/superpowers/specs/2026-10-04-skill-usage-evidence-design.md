@@ -826,6 +826,30 @@ dependent rates before release. Clear and deletion revoke access immediately.
 Missing finalization leaves observation unknown and never blocks ordinary
 runtime termination.
 
+### Offline replay checks
+
+Run `node --test docs/validation/fixtures/usage-finalization/replay.test.mjs`
+from the repository root with Node 22.13 or later. The docs suite discovers
+the same tests. [Fixture #3868](https://github.com/Rambolarsen/orkworks/issues/3868)
+starts with two accepted events on one synthetic stream in a temporary SQLite
+database. It stops a writer immediately before and after each of the three
+commits, reopens the database and checks integrity, phase, stream closure,
+slot count, high-water mark and receipt bytes.
+
+- Given a writer stops before commit, when the reader reopens the database,
+  then it sees the preceding state and can retry the transition.
+- Given a committed transition with a lost response, when the same authorized
+  caller retries, then the revision stays fixed and any nonce or receipt
+  stays identical. Changed control bytes conflict.
+- Given a revoked or mismatched binding, when a caller retries with the
+  original payload, then the fixture refuses replay.
+
+The writer process models storage failure within the same authority generation.
+Observer restart is a separate case that revokes the stream. The control array,
+source flags and commit digests are test inputs. These checks leave production
+authentication, commit proofs, quota accounting across assignments, expiry,
+power loss and failures inside SQLite commit unqualified.
+
 ### Record size and physical comparison
 
 The three state maxima are 29, 155 and 226 bytes. The four columns total
