@@ -232,9 +232,12 @@ def storage_command(binary, home, *arguments, kill=None):
     shown, seen = b"", 0
     while True:
         try:
-            shown += os.read(terminal, 65536)
-        except OSError:
+            part = os.read(terminal, 65536)
+        except OSError:  # Linux reports the end this way, macOS with an empty read.
             break
+        if not part:
+            break
+        shown += part
         if kill and kill[0].encode() in shown:
             time.sleep(kill[1])
             with contextlib.suppress(ProcessLookupError):

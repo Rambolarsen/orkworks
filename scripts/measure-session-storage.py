@@ -219,6 +219,9 @@ def check(results):
     for run in sql:
         limit(run, "warm page p95", run["pageWarm"]["p95Ms"], 100)
         limit(run, "cold page p95", run["pageCold"]["p95Ms"], 250)
+        if not run["pageCold"]["fileCacheEmptied"]:
+            failures.append(f"{run['records']} records, run {run['run']}: no cold page was measured, "
+                            "because the file cache could not be emptied")
         limit(run, "selective search p95", run["searchSelective"]["p95Ms"], 250)
         limit(run, "broad search p95", run["searchBroad"]["p95Ms"], 250)
         for typing in ("typing", "typingDuringSearch"):

@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import sqlite3
 import sys
 import time
@@ -25,6 +26,7 @@ from session_storage_driver import (
     temporary_home, write_history)
 
 HISTORY = 300
+KILLED_HISTORY = 3000
 PROTOCOL = "1,2"
 SLOWEST_KEY_MS = 100
 MIB = 1024 * 1024
@@ -115,25 +117,37 @@ def create_json_workspace(binary, home, count):
     return workspace, data
 
 
-def interrupted_switch(binary, home, workspace, data):
+def storage_of(binary, home, workspace):
+    shown = storage_command(binary, home, "inspect", workspace)[1]
+    return next(line for line in shown.splitlines() if line.startswith("Storage:"))[8:].strip()
+
+
+def killed_switches(binary):
     """Kills the switch at different moments. The JSON files must stay as they were."""
-    before = legacy_tree(data)
-    for delay in (0, 0.02, 0.1, 0.3):
-        storage_command(binary, home, "switch", workspace, kill=("Importing the sessions...", delay))
-        require(legacy_tree(data) == before, "a killed switch changed a JSON file")
-        shown = storage_command(binary, home, "inspect", workspace)[1]
-        if "Storage: SQLite" in shown:
-            return "a later kill came after the switch was complete"
-        if "restore" in shown.split("Storage:")[1].split("\n")[0]:
-            backup = max((home / ".orkworks/backups").glob("*/backups/*"), key=os.path.getmtime)
-            code, shown = storage_command(binary, home, "restore", workspace, backup)
-        elif "interrupted" in shown:
-            code, shown = storage_command(binary, home, "recover", workspace, "--discard")
-        else:
-            code = 0
-        require(code == 0, f"recovery after a killed switch failed:\n{shown}")
-        require(legacy_tree(data) == before, "recovery changed a JSON file")
-    return "4 kills recovered"
+    with temporary_home() as home:
+        workspace, data = create_json_workspace(binary, home, KILLED_HISTORY)
+        before = legacy_tree(data)
+        found = []
+        for delay in (0, 0.02, 0.1, 0.3):
+            code = storage_command(
+                binary, home, "switch", workspace, kill=("Importing the sessions...", delay))[0]
+            require(code == -signal.SIGKILL, "the switch ended before it could be killed")
+            require(legacy_tree(data) == before, "a killed switch changed a JSON file")
+            state = storage_of(binary, home, workspace)
+            found.append(state)
+            if state == "needs a restore":
+                backup = max((home / ".orkworks/backups").glob("*/backups/*"), key=os.path.getmtime)
+                code, shown = storage_command(binary, home, "restore", workspace, backup)
+            elif state == "JSON files, switch interrupted":
+                code, shown = storage_command(binary, home, "recover", workspace, "--discard")
+            else:
+                require(state == "JSON files", f"a killed switch left: {state}")
+                code = 0
+            require(code == 0, f"recovery after a killed switch failed:\n{shown}")
+            require(legacy_tree(data) == before, "recovery changed a JSON file")
+        switch(binary, home, workspace)
+        require(storage_of(binary, home, workspace) == "SQLite", "the switch after them failed")
+    return f"{len(found)} kills recovered, which left: {'; '.join(sorted(set(found)))}"
 
 
 def compare_data(sidecar, sources, outputs):
@@ -248,9 +262,9 @@ def full_disk(binary, volume):
 
 def prove(args, passed):
     binary = args.binary
+    passed("Recovery: a killed switch", killed_switches(binary))
     with temporary_home() as home:
         workspace, data = create_json_workspace(binary, home, HISTORY)
-        passed("Recovery: a killed switch", interrupted_switch(binary, home, workspace, data))
         sources = {}
         for path in (data / "sessions").glob("*.json"):
             state = data / "session-state" / path.name
