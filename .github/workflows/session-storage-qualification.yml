@@ -105,7 +105,7 @@ jobs:
   measure:
     name: Measurements, ${{ matrix.format }} run ${{ matrix.run }} (${{ matrix.system || 'macOS arm64' }})
     runs-on: ${{ matrix.os || 'macos-15' }}
-    timeout-minutes: 90
+    timeout-minutes: ${{ matrix.minutes || 90 }}
     strategy:
       fail-fast: false
       matrix:
@@ -114,7 +114,9 @@ jobs:
           - { format: sqlite, records: "724,10000,100000", run: 2 }
           - { format: sqlite, records: "724,10000,100000", run: 3 }
           - { format: json, records: "724,10000", run: 1 }
-          - { format: sqlite, records: "724,10000,100000", run: 1, os: windows-2022, system: Windows }
+          - { format: sqlite, records: "724,10000", run: 1, os: windows-2022, system: Windows }
+          # Switching this many sessions takes hours on a hosted Windows runner.
+          - { format: sqlite, records: "724,100000", run: 2, os: windows-2022, system: "Windows, 100,000 sessions", minutes: 350 }
           - { format: json, records: "724,10000", run: 1, os: windows-2022, system: Windows }
     steps:
       - uses: actions/checkout@v4
