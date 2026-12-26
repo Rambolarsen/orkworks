@@ -45,6 +45,17 @@ export function createReleaseBuildPlan(platform, arch) {
   throw new Error(`Unsupported release platform/arch: ${platform}/${arch}`);
 }
 
+/** Cargo features of the packaged sidecar. */
+export function sidecarFeatures({ builderTarget, electronArch }, channel) {
+  if (builderTarget !== "mac") return [];
+  // The packaged sidecar cannot depend on the signing machine's Homebrew libraries.
+  const features = ["vendored-git"];
+  // Sessions stay in JSON files until the owner moves a workspace to SQLite. Only
+  // macOS arm64 is qualified for that, and the alpha leaves it out.
+  if (electronArch === "arm64" && channel !== "unsigned-alpha") features.push("sqlite-activation");
+  return features;
+}
+
 export function electronBuilderInvocation(
   nodeExecutable,
   cliPath,

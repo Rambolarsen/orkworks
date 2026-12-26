@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
-import { createReleaseBuildPlan, electronBuilderInvocation } from "./packageReleaseConfig.mjs";
+import { createReleaseBuildPlan, electronBuilderInvocation, sidecarFeatures } from "./packageReleaseConfig.mjs";
 import { assertUnsignedAlphaVersion } from "./unsignedAlpha.mjs";
 
 const appRoot = resolve(import.meta.dirname, "..");
@@ -29,10 +29,8 @@ if (channel === "unsigned-alpha") {
 
 for (const step of createReleaseBuildPlan(process.platform, process.arch)) {
   const cargoArgs = ["build", "--release", "--manifest-path", sidecarManifestPath, "--target", step.rustTarget];
-  if (step.builderTarget === "mac") {
-    // The packaged sidecar cannot depend on the signing machine's Homebrew libraries.
-    cargoArgs.push("--locked", "--features", "vendored-git");
-  }
+  const features = sidecarFeatures(step, channel);
+  if (features.length > 0) cargoArgs.push("--locked", "--features", features.join(","));
   run("cargo", cargoArgs, repoRoot);
   stageSidecarBinary(step);
   const { command, args } = electronBuilderInvocation(process.execPath, electronBuilderCliPath, step, {

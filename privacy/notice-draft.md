@@ -45,7 +45,8 @@ timers. Favorites and dirty managed worktrees have additional protections.
 Closing a session keeps its history. **Delete / Forget** removes eligible
 session records, saved replay and owned attachments. Check for incomplete
 cleanup. Independent reports, Git history, backups, exports and coding-tool
-copies can remain. These timers do not describe every copy.
+copies can remain. In a workspace you moved to SQLite, the older JSON session
+files remain too. These timers do not describe every copy.
 
 ## What can leave your device?
 
