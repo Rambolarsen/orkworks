@@ -92,6 +92,8 @@ async fn changed_sql_scope_before_file_admission_leaves_legacy_available() {
     store.close().await.unwrap();
 }
 
+// Windows does not rename a folder that holds the lease's open lock file.
+#[cfg(unix)]
 #[tokio::test]
 async fn replaced_root_before_origin_capture_cannot_be_adopted() {
     let _guard = diagnostic_test_guard();
@@ -262,6 +264,10 @@ async fn replacements_during_last_open_wait_refuse_before_admission() {
         "application-lease",
         "worker-close",
     ] {
+        // Windows keeps an open lock file, and the folder that it is in, in place.
+        if cfg!(windows) && matches!(change, "root" | "lease-inode") {
+            continue;
+        }
         let (_dir, state, store, writes, _, _, _, _) = fixture().await;
         let legacy = state
             .workspace

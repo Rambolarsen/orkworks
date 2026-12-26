@@ -506,7 +506,15 @@ fn open_named(
             0,
         )
     };
-    nt_result(status)?;
+    nt_result(status).map_err(|error| {
+        // Nothing has a name in a directory that was itself removed.
+        let removed = error.kind() == io::ErrorKind::PermissionDenied
+            && file_info(parent).is_ok_and(|info| info.nNumberOfLinks == 0);
+        match removed {
+            true => io::ErrorKind::NotFound.into(),
+            false => error,
+        }
+    })?;
     // SAFETY: a synchronous success transfers the uniquely owned file handle.
     Ok(unsafe { File::from_raw_handle(handle) })
 }

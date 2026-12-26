@@ -151,6 +151,10 @@ async fn sql_open_rejects_foreign_workspace_lease_and_missing_database_without_r
 #[tokio::test]
 async fn sql_open_detects_epoch_and_workspace_replacement_before_admission() {
     for change in ["epoch", "workspace", "root", "recommendations"] {
+        // Windows does not rename a folder that holds the lease's open lock file.
+        if cfg!(windows) && change == "root" {
+            continue;
+        }
         let (dir, state, legacy, lease, root, workspace) = fixture().await;
         let gates = Arc::new(Gates::default());
         let mut held = super::super::delete_replay_tests::hold(&gates.before_admit);
