@@ -541,6 +541,11 @@ Contract: [ADR 0158](../../adr/0158-bundled-sqlite-upgrade.md), accepted on
 - Check: the full suite and both feature builds on Linux, macOS and Windows; a
   database written by 3.46.0, with and without a leftover `-wal`, opens and keeps
   its data; Codex and OpenCode lookups still work; the advisory scan is clean.
+- Open: the full suite does not pass on Windows. Its first hosted run, on 2026-12-26,
+  had 73 failures, mostly files still in use and backslashes in paths. At least 10 are in
+  SQLite session code outside the store. The store's own tests passed. The workflow now
+  runs the store, Codex and OpenCode tests there. Whether that is enough for a macOS-only
+  rollout is the owner's decision.
 
 ### 9. Prove it
 

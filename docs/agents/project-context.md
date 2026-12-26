@@ -264,7 +264,7 @@ GitHub Actions separates validation, releases, documentation and audits into wor
   documents the `macos-15` arm64 label.
 - `.github/workflows/session-storage-qualification.yml` gathers evidence for the
   [SQLite activation plan](../superpowers/plans/2026-12-22-sqlite-activation.md) in builds
-  with the `sqlite-activation` feature: the full suite on Linux, macOS and Windows,
+  with the `sqlite-activation` feature: the full suite on Linux and macOS, the store on Windows,
   `scripts/prove-session-storage.py` (data, recovery, failures) and
   `scripts/measure-session-storage.py` (the accepted budgets on macOS arm64). It runs on
   pull requests to any branch that change the store, those scripts or the workflow, and by
