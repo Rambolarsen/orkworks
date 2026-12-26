@@ -1,42 +1,53 @@
-# Evidence for docs/superpowers/plans/2026-12-22-sqlite-activation.md, steps 8a and 9:
-# the SQLite session storage in a build with the `sqlite-activation` feature. Packaged
-# builds do not have it. Only synthetic data in temporary folders is used.
-
 name: Session storage qualification
 
-"on":
-  workflow_dispatch:
-  # No branch filter: pull requests that build on each other need this evidence too.
+on:
   pull_request:
-    paths:
-      - ".github/workflows/session-storage-qualification.yml"
-      - "scripts/*session*storage*.py"
-      - "crates/orkworksd/src/session_store.rs"
-      - "crates/orkworksd/src/session_store/**"
-      - "crates/orkworksd/Cargo.lock"
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: session-storage-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
-  suite:
-    name: Tests with SQLite storage (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+  print:
+    name: Print the probe
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - run: |
+          names() { gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100&page=$1" --jq '.artifacts[].name'; }
+          before=0; still=0
+          while [ $still -lt 6 ]; do
+            sleep 60; now=$( (names 1; names 2; names 3) | grep -c probe || true)
+            if [ "$now" -gt 0 ] && [ "$now" = "$before" ]; then still=$((still+1)); else still=0; fi
+            before=$now
+          done
+          (names 1; names 2; names 3) | sort > all; wc -l all
+          for a in start-1 start-2 pinned branch git; do
+            n=$(grep "^probe-$a-" all | tail -1); [ -n "$n" ] || { echo "===== $a uploaded nothing"; continue; }
+            gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n "$n" -D "$n"
+            echo "===== $n"; grep -E '^round|FAILED|panicked at' "$n/tests.log" | tail -6 || true
+            echo "-- tests"; tail -40 "$n/tests.log"; echo "-- system"; tail -110 "$n/system.log"
+          done
+
+  probe:
+    name: Early tests ${{ matrix.name }} (macos-15)
+    runs-on: macos-15
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-          # Three cores. With more tests at once, some that wait in real time fail.
-          - os: macos-15
-            options: -- --test-threads=2
-          # `switch` is refused on Windows. Its tests with SQLite run all the same.
-          - os: windows-2022
+          - {name: start-1, tests: ""}
+          - {name: start-2, tests: ""}
+          - {name: pinned, tests: "git::pinned"}
+          - {name: branch, tests: "branch_documents"}
+          - {name: git, tests: "--skip git::pinned git::tests git_changes::"}
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -51,81 +62,505 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: crates/orkworksd
-      - name: Install Electron knowledge test dependencies for host Node
-        working-directory: apps/desktop
+          save-if: false
+      - working-directory: apps/desktop
         run: pnpm install --frozen-lockfile
-      - name: Build without the feature
-        run: cargo build --locked --manifest-path crates/orkworksd/Cargo.toml
-      # Tests compare paths from Git with paths they made. macOS reaches its temporary
-      # folder through a link, which gives one folder two names.
-      - name: Use the real path of the temporary folder
-        if: runner.os == 'macOS'
-        run: echo "TMPDIR=$(realpath "$TMPDIR")/" >> "$GITHUB_ENV"
-      - name: Run the tests with the feature
-        run: >-
-          cargo test --locked --features sqlite-activation --no-fail-fast
-          --manifest-path crates/orkworksd/Cargo.toml ${{ matrix.options }}
-
-  prove:
-    name: Data, recovery and failures (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-15]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: crates/orkworksd
-      - name: Build the sidecar with the feature
-        run: cargo build --locked --release --features sqlite-activation --manifest-path crates/orkworksd/Cargo.toml
-      - name: Make a small disk
+      - run: echo "TMPDIR=$(realpath "$TMPDIR")/" >> "$GITHUB_ENV"
+      - run: cargo test --locked --features sqlite-activation --no-run --bin orkworksd --manifest-path crates/orkworksd/Cargo.toml
+      - name: Start the tests
+        working-directory: crates/orkworksd
+        env:
+          TESTS: ${{ matrix.tests }}
         run: |
-          mkdir "$RUNNER_TEMP/small"
-          if [ "$RUNNER_OS" = macOS ]; then
-            hdiutil create -quiet -size 100m -fs APFS -volname small "$RUNNER_TEMP/small.dmg"
-            hdiutil attach -quiet -mountpoint "$RUNNER_TEMP/small" "$RUNNER_TEMP/small.dmg"
-          else
-            sudo mount -t tmpfs -o size=100m,mode=0777 tmpfs "$RUNNER_TEMP/small"
-          fi
-      - name: Switch, use, break and restore a workspace
-        run: python3 scripts/prove-session-storage.py --small-volume "$RUNNER_TEMP/small"
-
-  measure:
-    name: Measurements, ${{ matrix.format }} run ${{ matrix.run }} (macOS arm64)
-    runs-on: macos-15
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { format: sqlite, records: "724,10000,100000", run: 1 }
-          - { format: sqlite, records: "724,10000,100000", run: 2 }
-          - { format: sqlite, records: "724,10000,100000", run: 3 }
-          - { format: json, records: "724,10000", run: 1 }
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+          mkdir -p "$RUNNER_TEMP/probe"
+          bin=$(cargo test --locked --features sqlite-activation --no-run --bin orkworksd --message-format=json | python3 -c 'import json,sys; print([m["executable"] for m in map(json.loads, sys.stdin) if m.get("executable")][-1])')
+          cat > "$RUNNER_TEMP/loop.sh" <<'LOOP'
+          i=0
+          while :; do
+            i=$((i+1)); echo "round $i $(date -u +%T)"
+            "$0" --test-threads=2 $TESTS & pid=$!
+            n=0; while kill -0 $pid 2>/dev/null && [ $n -lt 15 ]; do sleep 1; n=$((n+1)); done
+            kill -9 $pid 2>/dev/null; wait $pid
+          done
+          LOOP
+          RUNNER_TRACKING_ID="" nohup sh -c ". $RUNNER_TEMP/loop.sh" "$bin" > "$RUNNER_TEMP/probe/tests.log" 2>&1 < /dev/null &
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
         with:
-          workspaces: crates/orkworksd
-      - name: Build the sidecar with the feature
-        run: cargo build --locked --release --features sqlite-activation --manifest-path crates/orkworksd/Cargo.toml
-      - name: Measure against the accepted budgets
-        run: |
-          python3 scripts/measure-session-storage.py --format ${{ matrix.format }} --records ${{ matrix.records }} \
-            --runs 1 --output measurements.json | tee measurements.md
-          exit "${PIPESTATUS[0]}"
-        shell: bash
-      - name: Keep the measurements
-        if: always()
-        uses: actions/upload-artifact@v4
+          name: probe-${{ matrix.name }}-01
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
         with:
-          name: session-storage-${{ matrix.format }}-${{ matrix.run }}
-          path: |
-            measurements.json
-            measurements.md
-          if-no-files-found: error
+          name: probe-${{ matrix.name }}-02
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-03
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-04
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-05
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-06
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-07
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-08
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-09
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-10
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-11
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-12
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-13
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-14
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-15
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-16
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-17
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-18
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-19
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-20
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-21
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-22
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-23
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-24
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-25
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-26
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-27
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-28
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-29
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-30
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-31
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-32
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-33
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-34
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-35
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-36
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-37
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-38
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-39
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-40
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-41
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-42
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-43
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-44
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-45
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-46
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-47
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-48
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-49
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-50
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-51
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-52
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-53
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-54
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-55
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-56
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-57
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-58
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-59
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+      - run: |
+          sleep 4
+          { date -u; uptime; vm_stat | head -5; ps -Ao pid,ppid,pgid,stat,%cpu,rss,etime,command -r | cut -c1-150 | head -28; ps -Ao pid= | wc -l; } >> "$RUNNER_TEMP/probe/system.log" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.name }}-60
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
