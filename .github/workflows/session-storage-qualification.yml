@@ -35,10 +35,8 @@ jobs:
           # Three cores. With more tests at once, some that wait in real time fail.
           - os: macos-15
             options: -- --test-threads=2
-          # The full suite does not pass on Windows yet, where `switch` is refused. This
-          # covers the store and the Codex and OpenCode databases. See step 8a of the plan.
+          # `switch` is refused on Windows. Its tests with SQLite run all the same.
           - os: windows-2022
-            options: --bin orkworksd -- session_store codex_native_title opencode
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4

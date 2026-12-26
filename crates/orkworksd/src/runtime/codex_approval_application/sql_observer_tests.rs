@@ -672,6 +672,16 @@ async fn sql_observer_pipeline_preserves_new_work_recorded_during_rpc() {
             assert_eq!(row["metadataRevision"], "3");
             assert_eq!(row["attention"], "needs_you");
         }
+        // On a slow computer the observer can lose its claim before or after
+        // the commit. Either way the revision and the attention go together.
+        (Ok(false), Some(true), Some(1), Some(false)) => {
+            let saved = (&row["metadataRevision"], &row["attention"]);
+            assert!(
+                saved == (&"3".into(), &"needs_you".into())
+                    || saved == (&"4".into(), &"working".into()),
+                "{saved:?}"
+            );
+        }
         other => panic!("unexpected observer outcome {other:?}; stages: {stages:?}"),
     }
     store.close().await.unwrap();

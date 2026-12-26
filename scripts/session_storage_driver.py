@@ -37,8 +37,10 @@ RESUMED_BY = {
     "antigravity": "latest_cwd", "copilot": None}
 
 # A coding tool that keeps printing, as an agent does, and echoes what is typed.
+# OrkWorks also runs a tool to ask for its options, and expects it to end.
 FAKE_TOOL = """#!/bin/sh
 echo "started with: $*"
+case " $* " in *" --help "*|*" --version "*) exit;; esac
 (while :; do echo "working on the next step $(date +%s)"; sleep 0.2; done) &
 trap 'kill $!' EXIT
 while read -r line; do case "$line" in *"name yourself"*)
@@ -68,7 +70,11 @@ class Sidecar:
             found = re.search(r"ORKWORKSD_PORT=(\d+)", line)
             if found:
                 self.port = int(found[1])
-                return
+                break
+        # The sidecar logs to its output, and waits when nobody reads it.
+        self.drain = threading.Thread(
+            target=shutil.copyfileobj, args=(self.process.stdout, self.log), daemon=True)
+        self.drain.start()
 
     def call(self, method, path, body=None, timeout=600):
         """Returns status, body bytes and the milliseconds until the last byte."""
@@ -115,6 +121,7 @@ class Sidecar:
     def stop(self):
         self.process.terminate()
         self.process.wait(60)
+        self.drain.join(10)
         self.log.close()
 
 
@@ -138,9 +145,20 @@ class Terminal:
         self.condition = threading.Condition()
         self.output = bytearray()
         self.ready = threading.Event()
+        self.closed = None
+        self.messages = []
         threading.Thread(target=self.read, daemon=True).start()
-        if not self.ready.wait(30):
-            raise RuntimeError("the terminal showed no output")
+        started = time.monotonic()
+        if not self.ready.wait(30) or self.closed:
+            state = sidecar.call("GET", "/sessions")[1].decode(errors="replace")[:2000]
+            running = subprocess.run(["ps", "-axo", "pid,ppid,stat,etime,args"],
+                                     capture_output=True, text=True).stdout
+            running = "\n".join(line for line in running.splitlines() if "orkworks" in line)
+            late = "" if self.closed or not self.ready.wait(90) else (
+                f", but did after {time.monotonic() - started:.0f} seconds")
+            raise RuntimeError(
+                f"the terminal {self.closed or 'showed no output in 30 seconds'}{late}\n"
+                f"messages: {self.messages}\nsessions: {state}\nprocesses:\n{running}")
         self.send({"type": "resize", "rows": 40, "cols": 120})
 
     def read(self):
@@ -157,13 +175,17 @@ class Terminal:
                     self.frame(10, payload)
                     continue
                 if payload.startswith(b"{"):
+                    if not self.ready.is_set():
+                        self.messages.append(payload.decode(errors="replace")[:300])
                     continue
                 with self.condition:
                     self.output += payload
                     self.condition.notify_all()
                 self.ready.set()
-        except (OSError, ValueError):
-            return
+        except (OSError, ValueError) as error:
+            if not self.ready.is_set():
+                self.closed = f"closed before any output ({error})"
+                self.ready.set()
 
     def frame(self, opcode, payload):
         mask = os.urandom(4)

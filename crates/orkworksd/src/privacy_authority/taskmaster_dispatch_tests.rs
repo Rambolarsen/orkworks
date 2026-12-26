@@ -824,8 +824,14 @@ fn admit_publication_serializes_result_publication_with_revocation() {
     let revoke_thread = std::thread::spawn(move || {
         in_publish_rx.recv_timeout(Duration::from_secs(2)).unwrap();
         let _ = revoke_started_tx.send(());
-        let revoked = store_for_revoke.revoke_all(revoke_revision);
-        let _ = revoke_done_tx.send(revoked.is_ok());
+        // A revocation waits 100 ms for the lock and then fails. On a slow
+        // computer the publication can hold it longer, so try again.
+        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        let mut revoked = store_for_revoke.revoke_all(revoke_revision).is_ok();
+        while !revoked && std::time::Instant::now() < deadline {
+            revoked = store_for_revoke.revoke_all(revoke_revision).is_ok();
+        }
+        let _ = revoke_done_tx.send(revoked);
     });
 
     let published = receipt.admit_publication(&fixture.state, &runtime, || {

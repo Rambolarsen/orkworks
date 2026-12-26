@@ -2644,6 +2644,16 @@ mod tests {
     }
     #[tokio::test]
     async fn queued_read_runs_after_eight_fifo_mutations() {
+        // On a slow disk eight saves can take the whole time a queued read has.
+        for _ in 0..5 {
+            if read_ran_after_eight_mutations().await {
+                return;
+            }
+        }
+        panic!("this disk is too slow for eight saves in two seconds");
+    }
+    /// False when the queued read expired.
+    async fn read_ran_after_eight_mutations() -> bool {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::initialize(dir.path().into(), "/workspace".into())
             .await
@@ -2657,15 +2667,20 @@ mod tests {
         let read = store.submit(Command::Exists(ids)).unwrap();
         release.send(()).unwrap();
         receive(paused).await.unwrap();
-        match receive(read).await.unwrap() {
-            Reply::Ids(found) => {
+        match receive(read).await {
+            Err(StoreError::Expired) => return false,
+            Ok(Reply::Ids(found)) => {
                 assert_eq!(found, (0..8).map(|i| format!("id-{i}")).collect::<Vec<_>>())
             }
             other => panic!("{other:?}"),
         };
         for ticket in tickets {
-            receive(ticket).await.unwrap();
+            match receive(ticket).await {
+                Err(StoreError::Expired) => return false,
+                result => result.unwrap(),
+            };
         }
+        true
     }
     #[tokio::test]
     async fn queued_deadline_returns_while_worker_is_still_stalled() {

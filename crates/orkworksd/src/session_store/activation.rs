@@ -2331,7 +2331,7 @@ mod tests {
         // One that is too large is not read at all.
         std::fs::write(&manifest_path, &intact).unwrap();
         let manifest = std::fs::File::options()
-            .append(true)
+            .write(true)
             .open(&manifest_path)
             .unwrap();
         manifest.set_len(MAX_RETAINED_MANIFEST_BYTES + 1).unwrap();

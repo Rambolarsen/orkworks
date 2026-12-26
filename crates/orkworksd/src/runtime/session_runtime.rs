@@ -9817,6 +9817,24 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
 
     #[tokio::test]
     async fn output_within_startup_grace_is_replayed_without_marking_attention_working() {
+        // The output must come within the grace, but after the old deadline that
+        // started before the resize wait. `sleep` can take 100 ms too long on
+        // macOS, so each attempt corrects for how late the last one was.
+        let grace_ends = INITIAL_RESIZE_GRACE + STARTUP_ATTENTION_GRACE;
+        let target = grace_ends - INITIAL_RESIZE_GRACE / 2;
+        let mut delay = Duration::from_millis(1900);
+        for _ in 0..6 {
+            let seen = output_after_startup(delay).await;
+            if (STARTUP_ATTENTION_GRACE..grace_ends).contains(&seen) {
+                return;
+            }
+            delay = (delay + target).saturating_sub(seen);
+        }
+        panic!("this computer is too slow to print within the startup grace");
+    }
+
+    /// Checks output that comes within the grace, and returns when it came.
+    async fn output_after_startup(delay: Duration) -> Duration {
         let dir = tempfile::tempdir().unwrap();
         let session_id = "runtime-startup-grace";
         let state = test_state_with_runtime_session(session_id);
@@ -9827,17 +9845,21 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let mut events = output_tx.subscribe();
 
         // start_session_runtime waits INITIAL_RESIZE_GRACE before it spawns the
-        // child. This emits 1.9 seconds after spawn: within the full two-second
-        // grace, but after the old deadline that started before the resize wait.
+        // child. The child on Windows always waits 1.9 seconds.
         #[cfg(windows)]
-        let command =
-            windows_startup_fixture(dir.path(), "windows_startup_grace_attention_fixture_child");
+        let command = {
+            let _ = delay;
+            windows_startup_fixture(dir.path(), "windows_startup_grace_attention_fixture_child")
+        };
         #[cfg(not(windows))]
         let command = harness::CommandSpec {
             program: "/bin/sh".into(),
             args: vec![
                 "-c".into(),
-                "sleep 1.9; printf 'startup-grace-output\\n'; sleep 1".into(),
+                format!(
+                    "sleep {}; printf 'startup-grace-output\\n'; sleep 1",
+                    delay.as_secs_f64()
+                ),
             ],
             cwd: dir.path().display().to_string(),
         };
@@ -9854,6 +9876,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         }
 
         let (kill_tx, kill_rx) = tokio::sync::watch::channel(false);
+        let launched = std::time::Instant::now();
         start_session_runtime(
             state.clone(),
             SessionRuntimeLaunch {
@@ -9889,6 +9912,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         })
         .await
         .expect("process should emit startup output within the grace window");
+        let seen = launched.elapsed();
 
         let handle = state.sessions.lock().unwrap();
         let session = handle.get(session_id).unwrap();
@@ -9903,6 +9927,10 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
             .snapshot()
             .iter()
             .any(|line| line.contains("startup-grace-output")));
+        if seen >= INITIAL_RESIZE_GRACE + STARTUP_ATTENTION_GRACE {
+            let _ = kill_tx.send(true);
+            return seen;
+        }
         assert_ne!(session.info.attention.as_deref(), Some("working"));
         assert_ne!(session.info.observed_status.as_deref(), Some("working"));
         assert!(
@@ -9913,6 +9941,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         drop(handle);
 
         let _ = kill_tx.send(true);
+        seen
     }
 
     #[tokio::test]

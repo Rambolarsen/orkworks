@@ -12,9 +12,19 @@ use crate::session_store::test_worker;
 use serde_json::{json, Value};
 use std::time::Duration;
 
+// Saved with the separators of the platform.
+#[cfg(not(windows))]
 pub(crate) const PLAN: &str = "docs/superpowers/plans/first.md";
+#[cfg(not(windows))]
 pub(crate) const OTHER_PLAN: &str = "docs/superpowers/plans/second.md";
+#[cfg(not(windows))]
 const SPEC: &str = "specs/design.md";
+#[cfg(windows)]
+pub(crate) const PLAN: &str = r"docs\superpowers\plans\first.md";
+#[cfg(windows)]
+pub(crate) const OTHER_PLAN: &str = r"docs\superpowers\plans\second.md";
+#[cfg(windows)]
+const SPEC: &str = r"specs\design.md";
 
 pub(crate) async fn in_repository(id: &'static str) -> Fixture {
     let f = Fixture::new(id, "generic", None).await;
@@ -472,7 +482,9 @@ async fn a_report_follows_the_agents_worktree_until_orkworks_removes_it() {
 
     f.report_plan(SPEC).await.unwrap();
     let plan = f.record().await.plan_path.unwrap();
-    assert_eq!(plan.worktree_root, Some(cwd));
+    // Windows can give the folder a short name.
+    let root = Path::new(&plan.worktree_root.unwrap()).canonicalize();
+    assert_eq!(root.unwrap(), feature);
 
     let mut attach = crate::session_store::testing_managed_worktree_mutation(f.id, CREATED);
     let AttachManagedWorktree { worktree } = &mut attach.intent else {
