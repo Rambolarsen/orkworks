@@ -352,6 +352,8 @@ class MaintainerOverridePreflightTests(unittest.TestCase):
             (pair + "Method: native review\nDisposition: not fixed", ["findingsDisposition"]),
             (pair + "Method: native review\nFindings: fixed one, one pending", ["findingsDisposition"]),
             (pair + "Method: native review\nFindings: fixed one\nDisposition: pending", ["findingsDisposition"]),
+            (pair + "Method: native review\nDisposition: Fixed the race; the crash is still unresolved and needs a follow-up.", ["findingsDisposition"]),
+            (pair + "Method: native review\nDisposition: Fixed one, another pending owner review", ["findingsDisposition"]),
             ("Method: native review\nNo findings.", ["reviewedSha", "effort"]),
         ]:
             with self.subTest(record=record):

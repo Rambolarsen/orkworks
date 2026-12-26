@@ -138,20 +138,23 @@ DISPOSITION_LABELS = {
     "findings", "disposition", "findings disposition", "findings & disposition",
     "findings and disposition", "findings/disposition",
 }
-INCOMPLETE_METHOD = re.compile(
+INCOMPLETE = re.compile(
     r"\b(pending|unresolved|unaddressed|tbd|todo|not (?:yet )?(?:fixed|resolved|addressed))\b",
     re.IGNORECASE,
 )
 
 
 def has_outstanding_findings(value):
-    # Status words can also describe the bug that was fixed.
+    # Ignore negated states and adjectives describing the object of a fix.
+    # A separate outstanding state still blocks, regardless of what follows it.
     status = re.sub(r"\b(?:no|zero|0)\s+(?:pending|unresolved|unaddressed)\b", "", value.lower())
-    return bool(re.search(
-        r"\bnot (?:yet )?(?:fixed|resolved|addressed)\b|"
-        r"\b(?:pending|unresolved|unaddressed|tbd|todo)(?=$|[.,;:!]|\s+(?:findings?|issues?|review)\b)",
+    status = re.sub(
+        r"\b(?:fixed|resolved|addressed)\s+(?:(?:a|an|the)\s+)?"
+        r"(?:pending|unresolved|unaddressed)(?=[- ]\w)",
+        "",
         status,
-    ))
+    )
+    return bool(INCOMPLETE.search(status))
 
 
 def extract_review_fields(text):
@@ -164,7 +167,7 @@ def extract_review_fields(text):
         label, value = label.strip().lower(), value.strip()
         if label in ("method", "review method"):
             if re.search(r"\w", value) and not re.search(r"(?i)\b(none|n/a|unavailable|not run)\b", value):
-                method = None if INCOMPLETE_METHOD.search(value) else value
+                method = None if INCOMPLETE.search(value) else value
         elif label == "effort" and not method:
             route = re.fullmatch(r"(?i)(?:low|medium|high)\s+\((requesting-code-review) subagent\)", value)
             if route:
