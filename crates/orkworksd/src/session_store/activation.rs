@@ -299,10 +299,11 @@ pub(super) fn open_regular_read_no_follow(path: &Path) -> io::Result<std::fs::Fi
     }
 }
 
-pub(super) fn read_regular_bounded_file(
+/// Opens a file that is no larger than the bound, and gives its size.
+pub(super) fn open_regular_bounded_file(
     path: &Path,
     max_bytes: u64,
-) -> std::result::Result<Vec<u8>, String> {
+) -> std::result::Result<(std::fs::File, u64), String> {
     let file = open_regular_read_no_follow(path).map_err(|err| format!("open failed: {err}"))?;
     let meta = file
         .metadata()
@@ -313,7 +314,15 @@ pub(super) fn read_regular_bounded_file(
     if meta.len() > max_bytes {
         return Err(format!("file exceeds {max_bytes}-byte bound"));
     }
-    let cap = usize::try_from(meta.len().min(max_bytes)).unwrap_or(0);
+    Ok((file, meta.len()))
+}
+
+pub(super) fn read_regular_bounded_file(
+    path: &Path,
+    max_bytes: u64,
+) -> std::result::Result<Vec<u8>, String> {
+    let (file, byte_len) = open_regular_bounded_file(path, max_bytes)?;
+    let cap = usize::try_from(byte_len).unwrap_or(0);
     let mut bytes = Vec::with_capacity(cap);
     file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut bytes)
@@ -323,7 +332,7 @@ pub(super) fn read_regular_bounded_file(
             "file exceeded {max_bytes}-byte bound while reading"
         ));
     }
-    if bytes.len() as u64 != meta.len() {
+    if bytes.len() as u64 != byte_len {
         return Err("file length changed while reading".into());
     }
     Ok(bytes)
@@ -2318,6 +2327,19 @@ mod tests {
                 Err(ActivationError::InvalidMarker(_))
             ));
         }
+
+        // One that is too large is not read at all.
+        std::fs::write(&manifest_path, &intact).unwrap();
+        let manifest = std::fs::File::options()
+            .append(true)
+            .open(&manifest_path)
+            .unwrap();
+        manifest.set_len(MAX_RETAINED_MANIFEST_BYTES + 1).unwrap();
+        let oversized = detect_unexpected_legacy_writes_while_open(root, WORKSPACE).unwrap_err();
+        assert!(
+            format!("{oversized:?}").contains("exceeds"),
+            "{oversized:?}"
+        );
 
         // Additional startup guard edge cases: wrong workspace, leftover format.json.tmp,
         // v1.sqlite-journal sidecar, and symlinked format.json.

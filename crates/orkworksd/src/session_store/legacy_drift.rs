@@ -2,13 +2,15 @@
 //!
 //! The manifest names every file. With 100,000 sessions, holding it in memory cost
 //! more than everything else the sidecar does, so its entries are read one by one.
-use super::activation::{open_regular_read_no_follow, validate_inventory_entry};
+use super::activation::MAX_RETAINED_MANIFEST_BYTES;
+use super::activation::{open_regular_bounded_file, validate_inventory_entry};
 use super::activation::{FormatActivationMarker, LegacyWriteDiagnostic, SOURCE_PREFIXES};
 use super::activation::{EXTERNAL_PREFIXES, IMPORT_MANIFEST_FILE, SESSION_STORE_DIR};
 use super::org_parity_staging::{hash_regular_file_entry, ImportDigest, InventoryFileEntry};
 use serde::de::{DeserializeSeed, Deserializer, Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
+use std::io::Read;
 use std::path::Path;
 
 /// Stands in for a path, so that all of them fit in a few MiB.
@@ -25,8 +27,10 @@ pub(super) fn compare_with_import(
     marker: &FormatActivationMarker,
 ) -> Result<LegacyWriteDiagnostic, String> {
     let manifest = root.join(SESSION_STORE_DIR).join(IMPORT_MANIFEST_FILE);
-    let file =
-        open_regular_read_no_follow(&manifest).map_err(|error| format!("open failed: {error}"))?;
+    let (file, byte_len) = open_regular_bounded_file(&manifest, MAX_RETAINED_MANIFEST_BYTES)
+        .map_err(|error| format!("retained import manifest: {error}"))?;
+    // It may grow while it is read.
+    let file = file.take(byte_len);
     let mut check = Check {
         root,
         marker,
