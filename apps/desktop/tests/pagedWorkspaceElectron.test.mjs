@@ -156,82 +156,14 @@ if (process.versions.electron) {
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
   const { fileURLToPath } = await import("node:url");
-  const { build } = await import("esbuild");
   const { runShellSubprocess } = await import("./fixtures/shellSubprocess.mjs");
+  const { buildPagedWorkspacePage } = await import("./fixtures/pagedWorkspacePage.mjs");
   const { savedSession, startPagedSidecar } = await import("./fixtures/pagedSidecar.mjs");
-
-  const renderer = `
-    import { createRoot } from "react-dom/client";
-    import App from "./src/App";
-    import "./src/styles/tokens.css";
-    import "./src/App.css";
-
-    const lifecycle = new Set(), fences = new Set();
-    let binding = null;
-    const workspace = (path, sessionReadProtocol) => ({
-      path, workspaceIdentity: path, repo_root: path, branch: "main", dirty: false,
-      lastActiveSessionId: null, activeHarnessIds: ["codex"], activeHarnessRevision: 0, sessionReadProtocol,
-    });
-    const advice = async () => ({ protocolVersion: 3, recommendations: [], diagnostics: [] });
-    const known = {
-      platform: "linux",
-      getBackendUrl: async () => location.origin,
-      onBackendLifecycle: callback => { lifecycle.add(callback); return () => lifecycle.delete(callback); },
-      pagedSessionRead: { onFenceEvent: callback => {
-        fences.add(callback);
-        if (binding) queueMicrotask(() => callback({ kind: "ready", binding }));
-        return () => fences.delete(callback);
-      } },
-      getInitialWorkspace: async () => ({ workspace: null, historyDiagnostic: null }),
-      getSettings: async () => ({ hotkeys: {}, defaultHotkeys: {}, debug: { showSessionIds: true, rendererHealthLogMs: 0 } }),
-      getShellLayout: async () => ({ preferences: { sessionsWidth: 320, inspectorWidth: 320, sessionsVisible: true, density: "low" }, revision: 0, diagnostic: null }),
-      saveShellLayout: async () => ({ ok: true }),
-      getLayout: async () => "{}",
-      getWorkspaceNavigation: async () => ({ lastCentralSurface: "terminal", revision: 0, diagnostic: null }),
-      completeWorkspaceNavigation: async () => ({ ok: true }),
-      getWorkspaceHistory: async () => ({ entries: [], recent: [], pinned: [] }),
-      getProviderModels: async () => ({ models: [] }),
-      getAdviceRecommendations: advice,
-      getAdviceRecommendationInbox: async (_path, _url, view) => ({ ...await advice(), view, totals: { toReview: 0, inProgress: 0, needsAttention: 0, history: 0 }, historyWindow: null }),
-    };
-    window.orkworks = new Proxy(known, {
-      get: (target, name) => name in target ? target[name]
-        : String(name).startsWith("on") ? () => () => {}
-        : ["getBackendToken", "getInitialAppearance", "getPathForFile"].includes(name) ? undefined
-        : async () => null,
-    });
-
-    let opening = 0;
-    window.openWorkspace = async path => {
-      for (const callback of lifecycle) callback({ state: "opening" });
-      if (binding) for (const callback of fences) callback({ kind: "fenced", fenceToken: binding.fenceToken, reason: "workspace-switched" });
-      binding = null;
-      const { sessionReadProtocol } = await (await fetch("/fixture/open?workspace=" + path)).json();
-      if (sessionReadProtocol === 2) {
-        binding = { fenceToken: "opening-" + ++opening, generation: opening, backendUrl: location.origin, workspaceIdentity: path, sessionReadProtocol };
-        for (const callback of fences) callback({ kind: "ready", binding });
-      }
-      for (const callback of lifecycle) callback({ state: "ready", port: Number(location.port), workspace: workspace(path, sessionReadProtocol), historyDiagnostic: null });
-    };
-    createRoot(document.getElementById("root")).render(<App />);
-    const started = setInterval(() => {
-      if (lifecycle.size === 0) return;
-      clearInterval(started);
-      void window.openWorkspace("/json");
-    }, 10);
-  `;
 
   test("Electron opens a SQLite workspace: browse, search, open, archive, restore, delete, resume, reconnect, storage errors and back to JSON", async () => {
     const directory = await mkdtemp(join(tmpdir(), "orkworks-paged-workspace-"));
     let sidecar;
     try {
-      const bundle = await build({
-        stdin: { contents: renderer, resolveDir: fileURLToPath(new URL("../", import.meta.url)), loader: "tsx" },
-        bundle: true, write: false, outdir: "/", format: "iife", jsx: "automatic", platform: "browser", logLevel: "silent",
-        loader: { ".woff2": "dataurl", ".ttf": "dataurl", ".svg": "dataurl", ".png": "dataurl" },
-        define: { "process.env.NODE_ENV": '"production"', "import.meta.env": "{}" },
-      });
-      const output = extension => bundle.outputFiles.find(file => file.path.endsWith(extension)).text;
       const past = Array.from({ length: 60 }, (_, index) => savedSession(`past-${index}`, "closed", index === 55 ? "Needle task" : `Past task ${index}`));
       sidecar = await startPagedSidecar({
         json: [savedSession("json-live", "active"), savedSession("json-past", "closed")],
@@ -244,7 +176,7 @@ if (process.versions.electron) {
           cleanup: { status: "finished", pendingDeletions: 1 },
           keptWorktrees: [{ preservedWorktreePath: "/fixture/kept", reason: "it has uncommitted changes" }],
         },
-        page: { "/fixture.js": output(".js"), "/fixture.css": output(".css") },
+        page: await buildPagedWorkspacePage(),
       });
       const electron = createRequire(import.meta.url)("electron");
       const linux = process.platform === "linux";

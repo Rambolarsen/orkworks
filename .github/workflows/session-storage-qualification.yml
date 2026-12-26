@@ -1,0 +1,133 @@
+# Evidence for docs/superpowers/plans/2026-12-22-sqlite-activation.md, steps 8a and 9:
+# the SQLite session storage in a build with the `sqlite-activation` feature. Packaged
+# builds do not have it. Only synthetic data in temporary folders is used.
+
+name: Session storage qualification
+
+"on":
+  workflow_dispatch:
+  # No branch filter: pull requests that build on each other need this evidence too.
+  pull_request:
+    paths:
+      - ".github/workflows/session-storage-qualification.yml"
+      - "scripts/*session*storage*.py"
+      - "crates/orkworksd/src/session_store.rs"
+      - "crates/orkworksd/src/session_store/**"
+      - "crates/orkworksd/Cargo.lock"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: session-storage-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  suite:
+    name: Tests with SQLite storage (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+          # Three cores. With more tests at once, some that wait in real time fail.
+          - os: macos-15
+            options: -- --test-threads=2
+          # The full suite does not pass on Windows yet, where `switch` is refused. This
+          # covers the store and the Codex and OpenCode databases. See step 8a of the plan.
+          - os: windows-2022
+            options: --bin orkworksd -- session_store codex_native_title opencode
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "12.18.0"
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/orkworksd
+      - name: Install Electron knowledge test dependencies for host Node
+        working-directory: apps/desktop
+        run: pnpm install --frozen-lockfile
+      - name: Build without the feature
+        run: cargo build --locked --manifest-path crates/orkworksd/Cargo.toml
+      # Tests compare paths from Git with paths they made. macOS reaches its temporary
+      # folder through a link, which gives one folder two names.
+      - name: Use the real path of the temporary folder
+        if: runner.os == 'macOS'
+        run: echo "TMPDIR=$(realpath "$TMPDIR")/" >> "$GITHUB_ENV"
+      - name: Run the tests with the feature
+        run: >-
+          cargo test --locked --features sqlite-activation --no-fail-fast
+          --manifest-path crates/orkworksd/Cargo.toml ${{ matrix.options }}
+
+  prove:
+    name: Data, recovery and failures (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/orkworksd
+      - name: Build the sidecar with the feature
+        run: cargo build --locked --release --features sqlite-activation --manifest-path crates/orkworksd/Cargo.toml
+      - name: Make a small disk
+        run: |
+          mkdir "$RUNNER_TEMP/small"
+          if [ "$RUNNER_OS" = macOS ]; then
+            hdiutil create -quiet -size 100m -fs APFS -volname small "$RUNNER_TEMP/small.dmg"
+            hdiutil attach -quiet -mountpoint "$RUNNER_TEMP/small" "$RUNNER_TEMP/small.dmg"
+          else
+            sudo mount -t tmpfs -o size=100m,mode=0777 tmpfs "$RUNNER_TEMP/small"
+          fi
+      - name: Switch, use, break and restore a workspace
+        run: python3 scripts/prove-session-storage.py --small-volume "$RUNNER_TEMP/small"
+
+  measure:
+    name: Measurements, ${{ matrix.format }} run ${{ matrix.run }} (macOS arm64)
+    runs-on: macos-15
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { format: sqlite, records: "724,10000,100000", run: 1 }
+          - { format: sqlite, records: "724,10000,100000", run: 2 }
+          - { format: sqlite, records: "724,10000,100000", run: 3 }
+          - { format: json, records: "724,10000", run: 1 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/orkworksd
+      - name: Build the sidecar with the feature
+        run: cargo build --locked --release --features sqlite-activation --manifest-path crates/orkworksd/Cargo.toml
+      - name: Measure against the accepted budgets
+        run: |
+          python3 scripts/measure-session-storage.py --format ${{ matrix.format }} --records ${{ matrix.records }} \
+            --runs 1 --output measurements.json | tee measurements.md
+          exit "${PIPESTATUS[0]}"
+        shell: bash
+      - name: Keep the measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: session-storage-${{ matrix.format }}-${{ matrix.run }}
+          path: |
+            measurements.json
+            measurements.md
+          if-no-files-found: error

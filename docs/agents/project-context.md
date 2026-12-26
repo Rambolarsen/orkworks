@@ -262,6 +262,13 @@ GitHub Actions separates validation, releases, documentation and audits into wor
   before execution; this does not qualify an installed Codex binary or enable
   native startup. [GitHub's runner reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
   documents the `macos-15` arm64 label.
+- `.github/workflows/session-storage-qualification.yml` gathers evidence for the
+  [SQLite activation plan](../superpowers/plans/2026-12-22-sqlite-activation.md) in builds
+  with the `sqlite-activation` feature: the full suite on Linux and macOS, the store on Windows,
+  `scripts/prove-session-storage.py` (data, recovery, failures) and
+  `scripts/measure-session-storage.py` (the accepted budgets on macOS arm64). It runs on
+  pull requests to any branch that change the store, those scripts or the workflow, and by
+  manual dispatch. It uses synthetic data only and is not a required check.
 - `.github/workflows/main-ci.yml` validates affected desktop and Rust surfaces
   on pushes to `main`, using the same `.github/ci-paths.yml` dependency filters
   as PR CI. Push comparisons cover all commits since the pre-push SHA. Changes
