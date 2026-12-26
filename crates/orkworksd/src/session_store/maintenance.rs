@@ -1030,9 +1030,10 @@ fn unfinished_copies(folder: &Path) -> String {
         .flatten()
         .map(|entry| entry.path())
         .filter(|path| {
-            path.file_name()
-                .is_some_and(|name| name.to_string_lossy().starts_with("backup-"))
-                && !path.join(BUNDLE_SEAL_FILE).exists()
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            // A killed restore leaves its working copy, which no later run reuses.
+            name.starts_with("restore-staging-")
+                || name.starts_with("backup-") && !path.join(BUNDLE_SEAL_FILE).exists()
         })
         .map(|path| path.display().to_string())
         .collect();

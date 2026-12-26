@@ -684,6 +684,9 @@ fn a_restore_killed_at_any_step_can_be_run_again() {
         let backup = fixture.backups().pop().unwrap();
         let before = tree(&fixture.root);
         kill_at(&fixture, "restore", Step::Replace(boundary), &backup);
+        let (outcome, said) = fixture.run(Request::Inspect(fixture.path.clone()), "");
+        outcome.unwrap();
+        assert!(said.contains("restore-staging-"), "{boundary:?}: {said}");
 
         if boundary == ReplaceBoundary::AfterFenceTempBeforePublish {
             let request = Request::Recover(fixture.path.clone(), None);
