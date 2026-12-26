@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex, RwLock as StdRwLock};
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
-use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
+use tracing_subscriber::{fmt::MakeWriter, layer::SubscriberExt, util::SubscriberInitExt};
 
 mod branch_documents;
 mod branch_documents_store;
@@ -347,13 +347,30 @@ fn run_sidecar_runtime(main: impl std::future::Future<Output = ()>) {
     runtime.shutdown_timeout(std::time::Duration::ZERO);
 }
 
+fn sidecar_log_writer(
+    stdout: impl for<'a> MakeWriter<'a>,
+    stderr: impl for<'a> MakeWriter<'a>,
+) -> impl for<'a> MakeWriter<'a> {
+    use tracing_subscriber::fmt::writer::MakeWriterExt;
+
+    // Electron consumes stdout for readiness and settlement only.
+    stderr
+        .with_filter(|meta| {
+            meta.target() == session_application::harness_reporting::CLAUDE_JOBS_TARGET
+        })
+        .or_else(stdout)
+}
+
 async fn run_sidecar() {
     tracing_subscriber::registry()
         .with(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| "orkworksd=debug,tower_http=debug".into()),
         )
-        .with(tracing_subscriber::fmt::layer())
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_writer(sidecar_log_writer(std::io::stdout, std::io::stderr)),
+        )
         .init();
 
     let (harness_catalog, harness_store, providers) = {

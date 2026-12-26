@@ -259,7 +259,7 @@ pub(crate) async fn report_harness_session(
                 (
                     handle.info.lifecycle.clone(),
                     handle.info.lifecycle_phase.clone(),
-                    handle.info.attention.as_deref() == Some("idle"),
+                    displays_idle(handle.info.attention.as_deref()),
                 )
             });
         match live_phase
@@ -284,7 +284,7 @@ pub(crate) async fn report_harness_session(
                 return HarnessReportOutcome::BadRequest;
             };
             let idle_conflict = active && live_phase.is_some_and(|(_, _, idle)| idle);
-            tracing::debug!(active, idle_conflict, "observed Claude delegated work");
+            log_claude_jobs(active, idle_conflict);
             return HarnessReportOutcome::Accepted;
         }
         if clear_end {
@@ -585,4 +585,55 @@ fn schedule_codex_label_refresh(
             }
         }
     });
+}
+
+fn displays_idle(attention: Option<&str>) -> bool {
+    // Mirror sessionAttentionStatus for alive sessions, without inferring readiness.
+    matches!(attention, None | Some("idle"))
+}
+
+pub(crate) const CLAUDE_JOBS_TARGET: &str = "orkworksd::claude_jobs";
+
+fn log_claude_jobs(active: bool, idle_conflict: bool) {
+    tracing::debug!(target: CLAUDE_JOBS_TARGET, parent: None, active, idle_conflict, "observed Claude delegated work");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn claude_jobs_compare_against_the_live_desktop_idle_fallback() {
+        assert!(displays_idle(None));
+        assert!(displays_idle(Some("idle")));
+        for status in ["working", "needs_input", "capped", "unknown"] {
+            assert!(!displays_idle(Some(status)));
+        }
+    }
+
+    #[test]
+    fn claude_jobs_only_forward_comparison_flags_to_desktop_diagnostics() {
+        let out = tempfile::NamedTempFile::new().unwrap();
+        let err = tempfile::NamedTempFile::new().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_target(false)
+            .with_level(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(crate::sidecar_log_writer(
+                Arc::new(out.reopen().unwrap()),
+                Arc::new(err.reopen().unwrap()),
+            ))
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::debug!("unrelated");
+            let _span = tracing::debug_span!("report", private = "must stay out").entered();
+            log_claude_jobs(true, true);
+            log_claude_jobs(false, false);
+        });
+        assert_eq!(std::fs::read_to_string(err.path()).unwrap(),
+            "observed Claude delegated work active=true idle_conflict=true\nobserved Claude delegated work active=false idle_conflict=false\n");
+        assert_eq!(std::fs::read_to_string(out.path()).unwrap(), "unrelated\n");
+    }
 }
