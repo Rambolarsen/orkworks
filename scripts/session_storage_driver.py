@@ -68,7 +68,11 @@ class Sidecar:
             found = re.search(r"ORKWORKSD_PORT=(\d+)", line)
             if found:
                 self.port = int(found[1])
-                return
+                break
+        # The sidecar logs to its output, and waits when nobody reads it.
+        self.drain = threading.Thread(
+            target=shutil.copyfileobj, args=(self.process.stdout, self.log), daemon=True)
+        self.drain.start()
 
     def call(self, method, path, body=None, timeout=600):
         """Returns status, body bytes and the milliseconds until the last byte."""
@@ -115,6 +119,7 @@ class Sidecar:
     def stop(self):
         self.process.terminate()
         self.process.wait(60)
+        self.drain.join(10)
         self.log.close()
 
 
@@ -138,9 +143,12 @@ class Terminal:
         self.condition = threading.Condition()
         self.output = bytearray()
         self.ready = threading.Event()
+        self.closed = None
         threading.Thread(target=self.read, daemon=True).start()
-        if not self.ready.wait(30):
-            raise RuntimeError("the terminal showed no output")
+        if not self.ready.wait(30) or self.closed:
+            state = sidecar.call("GET", "/sessions")[1].decode(errors="replace")[:2000]
+            raise RuntimeError(
+                f"the terminal {self.closed or 'showed no output'}; the sidecar lists: {state}")
         self.send({"type": "resize", "rows": 40, "cols": 120})
 
     def read(self):
@@ -162,8 +170,10 @@ class Terminal:
                     self.output += payload
                     self.condition.notify_all()
                 self.ready.set()
-        except (OSError, ValueError):
-            return
+        except (OSError, ValueError) as error:
+            if not self.ready.is_set():
+                self.closed = f"closed before any output ({error})"
+                self.ready.set()
 
     def frame(self, opcode, payload):
         mask = os.urandom(4)
