@@ -108,6 +108,14 @@ def past(sidecar):
     return found
 
 
+def all_ended(data):
+    try:
+        records = [json.loads(path.read_text()) for path in (data / "sessions").glob("*.json")]
+    except (OSError, ValueError):
+        return False  # A record is being replaced.
+    return all(record["lifecyclePhase"] == "ended" for record in records)
+
+
 def create_json_workspace(binary, home, count):
     """Synthetic history, and one finished session of every tool as this build records it."""
     workspace = create_project(home)
@@ -122,6 +130,8 @@ def create_json_workspace(binary, home, count):
             typing_works(terminal, "json", 3)
             terminal.close()
             sidecar.expect("DELETE", f"/sessions/{session}")
+        # Without this the next start would finish the ending and change the record.
+        until(lambda: all_ended(data), "the finished sessions did not end")
         time.sleep(1)
     finally:
         sidecar.stop()
