@@ -305,8 +305,6 @@ pub(super) fn pause_after_recovery(
 
 /// Any journal holds up every completion, so its owner must be able to clear it
 /// although one of the owner's other stages fails and another job sorts first.
-// Windows cannot finish a whole deletion until workflow evidence works there too.
-#[cfg(unix)]
 #[tokio::test]
 async fn sql_resume_finishes_a_job_that_sorts_before_the_pending_journal_owner() {
     let _serial = crate::runtime::peon_runtime::diagnostic_test_guard();
