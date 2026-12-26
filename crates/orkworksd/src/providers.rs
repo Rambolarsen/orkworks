@@ -5890,7 +5890,8 @@ exit 17
             if !closed_stdin_for_monitor.exists() {
                 return false;
             }
-            std::thread::sleep(Duration::from_millis(100));
+            // Well inside PROMPT_WRITE_EXIT_GRACE, also on a slow computer.
+            std::thread::sleep(Duration::from_millis(20));
             std::fs::write(release_child_for_monitor, b"release").is_ok()
         });
 

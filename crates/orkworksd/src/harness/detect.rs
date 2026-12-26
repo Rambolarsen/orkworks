@@ -1130,6 +1130,8 @@ mod tests {
             command.args(["-NoProfile", "-NonInteractive", "-Command", script]);
             command
         };
+        // The first start of PowerShell can take longer than a probe may.
+        command("exit 0").status().unwrap();
         let output = run_image_probe(&mut command("Write-Output '1.5.23'"))
             .await
             .expect("successful probe");

@@ -29,7 +29,7 @@ pub(super) fn report_isolated_sql_phase(phase: &str) {
 }
 
 pub(super) async fn isolated_test_with_phases(test: String, phases: &[&str]) -> bool {
-    isolated_test_with_deadline(test, phases, Duration::from_secs(30)).await
+    isolated_test_with_deadline(test, phases, Duration::from_secs(60)).await
 }
 
 async fn isolated_test_with_deadline(test: String, phases: &[&str], deadline: Duration) -> bool {

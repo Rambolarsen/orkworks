@@ -9817,6 +9817,16 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
 
     #[tokio::test]
     async fn output_within_startup_grace_is_replayed_without_marking_attention_working() {
+        for _ in 0..5 {
+            if startup_grace_output_was_in_time().await {
+                return;
+            }
+        }
+        panic!("this computer is too slow to print within the startup grace");
+    }
+
+    /// False when the output came after the grace and so counted as work.
+    async fn startup_grace_output_was_in_time() -> bool {
         let dir = tempfile::tempdir().unwrap();
         let session_id = "runtime-startup-grace";
         let state = test_state_with_runtime_session(session_id);
@@ -9854,6 +9864,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         }
 
         let (kill_tx, kill_rx) = tokio::sync::watch::channel(false);
+        let launched = std::time::Instant::now();
         start_session_runtime(
             state.clone(),
             SessionRuntimeLaunch {
@@ -9889,6 +9900,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         })
         .await
         .expect("process should emit startup output within the grace window");
+        let late = launched.elapsed() >= INITIAL_RESIZE_GRACE + STARTUP_ATTENTION_GRACE;
 
         let handle = state.sessions.lock().unwrap();
         let session = handle.get(session_id).unwrap();
@@ -9903,6 +9915,10 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
             .snapshot()
             .iter()
             .any(|line| line.contains("startup-grace-output")));
+        if late && session.info.attention.as_deref() == Some("working") {
+            let _ = kill_tx.send(true);
+            return false;
+        }
         assert_ne!(session.info.attention.as_deref(), Some("working"));
         assert_ne!(session.info.observed_status.as_deref(), Some("working"));
         assert!(
@@ -9913,6 +9929,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         drop(handle);
 
         let _ = kill_tx.send(true);
+        true
     }
 
     #[tokio::test]

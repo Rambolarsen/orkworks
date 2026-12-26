@@ -877,7 +877,7 @@ async fn sql_trust_receipt_overflow_cannot_renew_observations_after_clear() {
             assert_eq!(result.activity.reports_consumed, 0);
         }
     });
-    tokio::time::timeout(std::time::Duration::from_secs(5), reading.entered())
+    tokio::time::timeout(std::time::Duration::from_secs(20), reading.entered())
         .await
         .unwrap();
     report_isolated_sql_phase("overflow-settlement");

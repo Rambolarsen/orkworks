@@ -17,7 +17,11 @@ pub(super) struct Directory {
     file: File,
 }
 
-pub(super) struct Leaf(File);
+pub(super) struct Leaf {
+    file: File,
+    /// Identity of the directory that holds the file.
+    parent: (u32, u64),
+}
 
 impl Directory {
     pub(super) fn open(path: &Path) -> io::Result<Self> {
@@ -94,7 +98,8 @@ impl Directory {
     }
 
     pub(super) fn movable(&self, name: &OsStr) -> io::Result<Leaf> {
-        self.leaf(name, FILE_GENERIC_READ | DELETE, false).map(Leaf)
+        let file = self.leaf(name, FILE_GENERIC_READ | DELETE, false)?;
+        self.owned_leaf(file)
     }
 
     pub(super) fn write(&self, name: &OsStr, bytes: &[u8]) -> io::Result<Leaf> {
@@ -103,7 +108,12 @@ impl Directory {
             discard_scratch(&file);
             return Err(error);
         }
-        Ok(Leaf(file))
+        self.owned_leaf(file)
+    }
+
+    fn owned_leaf(&self, file: File) -> io::Result<Leaf> {
+        let parent = native::file_identity(&self.file)?;
+        Ok(Leaf { file, parent })
     }
 
     pub(super) fn remove_file(&self, name: &OsStr) -> io::Result<()> {
@@ -129,7 +139,7 @@ impl Directory {
 impl Leaf {
     pub(super) fn read(&self) -> io::Result<Vec<u8>> {
         let mut bytes = Vec::new();
-        (&self.0).read_to_end(&mut bytes)?;
+        (&self.file).read_to_end(&mut bytes)?;
         Ok(bytes)
     }
 
@@ -145,7 +155,7 @@ impl Leaf {
     ) -> io::Result<()> {
         let result = self.rename(target, name, replace);
         if result.is_err() {
-            discard_scratch(&self.0);
+            discard_scratch(&self.file);
         }
         result
     }
@@ -153,7 +163,11 @@ impl Leaf {
     fn rename(&self, target: &Directory, name: &OsStr, replace: bool) -> io::Result<()> {
         // Rename the verified source handle. The destination is a single
         // namespace entry under the pinned directory, never a followed link.
-        native::rename_entry(&self.0, Some(&target.file), name, replace)
+        // Windows opens a named destination directory again without sharing
+        // deletion, which fails for a transaction directory: its own handle can
+        // delete it. A rename inside one directory needs no destination.
+        let moves = native::file_identity(&target.file)? != self.parent;
+        native::rename_entry(&self.file, moves.then_some(&target.file), name, replace)
     }
 }
 
@@ -166,6 +180,21 @@ fn discard_scratch(file: &File) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_is_renamed_inside_a_directory_that_can_be_removed() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = Directory::open(root.path())
+            .unwrap()
+            .create_dir(OsStr::new("transaction"))
+            .unwrap();
+        for (bytes, replace) in [(b"first".as_slice(), false), (b"second", true)] {
+            let leaf = directory.write(OsStr::new("scratch"), bytes).unwrap();
+            leaf.publish(&directory, OsStr::new("manifest"), replace)
+                .unwrap();
+            assert_eq!(directory.read(OsStr::new("manifest")).unwrap(), bytes);
+        }
+    }
 
     #[test]
     fn replacement_never_follows_a_late_destination_link() {

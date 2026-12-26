@@ -298,7 +298,7 @@ mod tests {
                                 json!({"experimentalApi":false})
                             );
                         }
-                        json!({"userAgent":"fixture/0.160.0","codexHome":"/fixture","platformFamily":"unix","platformOs":std::env::consts::OS})
+                        json!({"userAgent":"fixture/0.160.0","codexHome":if cfg!(windows) { r"C:\fixture" } else { "/fixture" },"platformFamily":"unix","platformOs":std::env::consts::OS})
                     }
                     "thread/loaded/list" => {
                         assert_eq!(request["params"], json!({"limit":64,"cursor":null}));
