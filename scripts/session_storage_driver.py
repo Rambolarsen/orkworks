@@ -93,6 +93,11 @@ def install_tool(folder, name):
         (folder / name).chmod(0o755)
 
 
+def identity(workspace):
+    """The resolved path as Rust writes it, which is how OrkWorks names a workspace."""
+    return "\\\\?\\" * WINDOWS + str(workspace)
+
+
 class Sidecar:
     def __init__(self, binary, home, protocol):
         self.protocol = protocol
@@ -151,8 +156,8 @@ class Sidecar:
         return json.loads(raw) if raw else None, raw, elapsed
 
     def open(self, workspace):
-        self.workspace = str(workspace)
-        body = {"path": self.workspace, "workspaceIdentity": self.workspace}
+        self.workspace = identity(workspace)
+        body = {"path": str(workspace), "workspaceIdentity": self.workspace}
         return self.expect("POST", "/workspace", body)
 
     def rss(self):

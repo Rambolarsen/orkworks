@@ -23,7 +23,7 @@ import time
 
 from session_storage_driver import (
     RESUMED_BY, ROOT, TOOLS, WINDOWS, OwnerTerminal, Sidecar, Terminal, create_project,
-    record_template, storage_command, switch, temporary_home, write_history)
+    identity, record_template, storage_command, switch, temporary_home, write_history)
 
 HISTORY = 300
 KILLED_HISTORY = 3000
@@ -352,7 +352,7 @@ def prove(args, passed):
         damage(database)
         sidecar = Sidecar(binary, home, PROTOCOL)
         try:
-            body = {"path": str(workspace), "workspaceIdentity": str(workspace)}
+            body = {"path": str(workspace), "workspaceIdentity": identity(workspace)}
             status, answer, _ = sidecar.call("POST", "/workspace", body)
             require(status >= 400, f"a damaged database opened: {status} {answer[:300]!r}")
         finally:
