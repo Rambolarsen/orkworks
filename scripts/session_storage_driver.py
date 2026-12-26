@@ -10,7 +10,6 @@ import http.client
 import json
 import os
 from pathlib import Path
-import pty
 import random
 import re
 import shutil
@@ -22,6 +21,13 @@ import sys
 import tempfile
 import threading
 import time
+
+WINDOWS = os.name == "nt"
+if WINDOWS:
+    import _winapi
+    import winpty  # From the package pywinpty: Python itself has no terminals on Windows.
+else:
+    import pty
 
 ROOT = Path(__file__).resolve().parent.parent
 TOKEN = "qualification"
@@ -52,13 +58,49 @@ esac; done
 """
 
 
+# The same tool for Windows, which has no sh.
+FAKE_WINDOWS_TOOL = """
+import json, os, sys, threading, time, urllib.request
+print("started with:", *sys.argv[1:], flush=True)
+if "--help" in sys.argv or "--version" in sys.argv:
+    sys.exit()
+def work():
+    while True:
+        print("working on the next step", int(time.time()), flush=True)
+        time.sleep(0.2)
+threading.Thread(target=work, daemon=True).start()
+for line in sys.stdin:
+    if "name yourself" in line:
+        session = os.environ["ORKWORKS_SESSION_ID"]
+        body = {"harnessSessionId": f"native-{session}", "source": "codex_hook", "confidence": 0.98}
+        urllib.request.urlopen(urllib.request.Request(
+            f"http://127.0.0.1:{os.environ['ORKWORKS_PORT']}/sessions/{session}/harness-session",
+            json.dumps(body).encode(), {
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {os.environ['ORKWORKS_REPORT_TOKEN']}"}))
+"""
+
+# What a terminal draws with. Windows puts it between the characters of a program.
+DRAWING = re.compile(rb"\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[=>78])")
+
+
+def install_tool(folder, name):
+    if WINDOWS:
+        (folder / "tool.py").write_text(FAKE_WINDOWS_TOOL)
+        (folder / f"{name}.cmd").write_text(f'@"{sys.executable}" "{folder / "tool.py"}" %*\n')
+    else:
+        (folder / name).write_text(FAKE_TOOL)
+        (folder / name).chmod(0o755)
+
+
 class Sidecar:
     def __init__(self, binary, home, protocol):
         self.protocol = protocol
         self.connections = threading.local()
         env = {k: v for k, v in os.environ.items() if not k.startswith(("ORKWORKS_", "CODEX_"))}
         env.update(
-            HOME=str(home), PATH=f"{home}/bin:{env['PATH']}", PEON_ENABLED="0", RUST_LOG="warn",
+            HOME=str(home), PATH=os.pathsep.join([str(home / "bin"), env["PATH"]]),
+            PEON_ENABLED="0", RUST_LOG="warn",
             ORKWORKS_RENDERER_TOKEN=TOKEN, ORKWORKS_OPEN_PLAN_TOKEN=TOKEN,
         )
         self.log = open(home / "sidecar.log", "ab")
@@ -114,8 +156,11 @@ class Sidecar:
         return self.expect("POST", "/workspace", body)
 
     def rss(self):
-        shown = subprocess.run(
-            ["ps", "-o", "rss=", "-p", str(self.process.pid)], capture_output=True, check=True)
+        pid = str(self.process.pid)
+        if WINDOWS:
+            command = ["powershell", "-NoProfile", "-Command", f"(Get-Process -Id {pid}).WorkingSet64"]
+            return int(subprocess.run(command, capture_output=True, check=True).stdout)
+        shown = subprocess.run(["ps", "-o", "rss=", "-p", pid], capture_output=True, check=True)
         return int(shown.stdout) * 1024
 
     def stop(self):
@@ -151,9 +196,10 @@ class Terminal:
         started = time.monotonic()
         if not self.ready.wait(30) or self.closed:
             state = sidecar.call("GET", "/sessions")[1].decode(errors="replace")[:2000]
-            running = subprocess.run(["ps", "-axo", "pid,ppid,stat,etime,args"],
-                                     capture_output=True, text=True).stdout
-            running = "\n".join(line for line in running.splitlines() if "orkworks" in line)
+            running = subprocess.run(
+                ["tasklist"] if WINDOWS else ["ps", "-axo", "pid,ppid,stat,etime,args"],
+                capture_output=True, text=True).stdout
+            running = "\n".join(line for line in running.splitlines() if WINDOWS or "orkworks" in line)
             late = "" if self.closed or not self.ready.wait(90) else (
                 f", but did after {time.monotonic() - started:.0f} seconds")
             raise RuntimeError(
@@ -174,6 +220,9 @@ class Terminal:
                 if first & 15 == 9:
                     self.frame(10, payload)
                     continue
+                if b"\x1b[6n" in payload:
+                    # Windows waits until its terminal has said where the cursor is.
+                    self.send({"type": "input", "data": "\x1b[1;1R"})
                 if payload.startswith(b"{"):
                     if not self.ready.is_set():
                         self.messages.append(payload.decode(errors="replace")[:300])
@@ -205,7 +254,7 @@ class Terminal:
         started = time.perf_counter()
         self.send({"type": "input", "data": text})
         with self.condition:
-            if not self.condition.wait_for(lambda: wanted in self.output, 10):
+            if not self.condition.wait_for(lambda: wanted in DRAWING.sub(b"", self.output), 10):
                 return None
         return (time.perf_counter() - started) * 1000
 
@@ -257,7 +306,7 @@ def write_history(record, data, count):
         if index % 5 == 0:
             item["cwd"] = item["cwd"] + f"/removed-{index}"
         (data / "sessions" / f"{session}.json").write_text(json.dumps(item))
-        (data / "events" / f"{session}.terminal").write_text("saved output\r\n" * 20)
+        (data / "events" / f"{session}.terminal").write_bytes(b"saved output\r\n" * 20)
         if index % 10 == 1:
             state = {
                 "version": 2, "sessionId": session, "createdAt": moment, "state": "archived",
@@ -265,35 +314,70 @@ def write_history(record, data, count):
             (states / f"{session}.json").write_text(json.dumps(state))
 
 
+class OwnerTerminal:
+    """A program in a terminal of its own."""
+
+    # Windows has no signals. Python ends a process there with the signal's number.
+    KILL = signal.SIGTERM if WINDOWS else signal.SIGKILL
+    KILLED = signal.SIGTERM if WINDOWS else -signal.SIGKILL
+
+    def __init__(self, command, env):
+        if WINDOWS:
+            # Wide, because Windows breaks long lines itself.
+            self.process = winpty.PtyProcess.spawn(command, env=env, dimensions=(100, 1000))
+            self.pid = self.process.pid
+        else:
+            self.pid, self.terminal = pty.fork()
+            if self.pid == 0:
+                os.execve(command[0], command, env)
+
+    def read(self):
+        """What has been shown since, or `None` at the end."""
+        try:
+            if WINDOWS:
+                return self.process.read(65536).encode()
+            # Linux reports the end as an error, macOS with an empty read.
+            return os.read(self.terminal, 65536) or None
+        except (OSError, EOFError):
+            return None
+
+    def enter(self, words):
+        if WINDOWS:
+            self.process.write(words.decode() + "\r")
+        else:
+            os.write(self.terminal, words + b"\n")
+
+    def kill(self):
+        with contextlib.suppress(OSError):
+            os.kill(self.pid, self.KILL)
+
+    def finish(self):
+        if WINDOWS:
+            return self.process.wait()
+        os.close(self.terminal)
+        return os.waitstatus_to_exitcode(os.waitpid(self.pid, 0)[1])
+
+
 def storage_command(binary, home, *arguments, kill=None):
     """Runs the owner's command in a terminal, because it accepts nothing else, and
     types the words it asks for. `kill` is a text and the seconds after it at which the
     process is killed. Returns the exit code and the text."""
-    child, terminal = pty.fork()
-    if child == 0:
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("ORKWORKS_", "CODEX_"))}
-        env["HOME"] = str(home)
-        os.execve(binary, ["orkworksd", "workspace-storage", *map(str, arguments)], env)
-    shown, seen = b"", 0
-    while True:
-        try:
-            part = os.read(terminal, 65536)
-        except OSError:  # Linux reports the end this way, macOS with an empty read.
-            break
-        if not part:
-            break
-        shown += part
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("ORKWORKS_", "CODEX_"))}
+    env["HOME"] = str(home)
+    terminal = OwnerTerminal([binary, "workspace-storage", *map(str, arguments)], env)
+    raw, shown, seen = b"", b"", 0
+    while (part := terminal.read()) is not None:
+        raw += part
+        shown = DRAWING.sub(b"", raw)
         if kill and kill[0].encode() in shown:
             time.sleep(kill[1])
-            with contextlib.suppress(ProcessLookupError):
-                os.kill(child, signal.SIGKILL)
+            terminal.kill()
             break
-        prompt = re.search(rb'Type "([^"]+)" to continue: $', shown[seen:])
+        prompt = re.search(rb'Type "([^"]+)" to continue: ?$', shown[seen:])
         if prompt:
             seen = len(shown)
-            os.write(terminal, prompt[1] + b"\n")
-    os.close(terminal)
-    return os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]), shown.decode().replace("\r", "")
+            terminal.enter(prompt[1])
+    return terminal.finish(), shown.decode().replace("\r", "")
 
 
 def switch(binary, home, workspace):
@@ -303,15 +387,40 @@ def switch(binary, home, workspace):
 
 
 @contextlib.contextmanager
+def profile_folders(home):
+    """Windows gives a program its user's real profile, whatever the environment says.
+    So this uses the real one, only on a hosted runner and only where nothing is lost,
+    and makes its folders appear in `home`."""
+    if not WINDOWS:
+        yield
+        return
+    real = [Path.home() / name for name in (".orkworks", ".codex")]
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        raise RuntimeError("on Windows this writes to your own profile, so it runs only on a hosted runner")
+    if any(folder.exists() for folder in real):
+        raise RuntimeError(f"one of these already exists: {', '.join(map(str, real))}")
+    try:
+        for folder in real:
+            folder.mkdir()
+            _winapi.CreateJunction(str(folder), str(home / folder.name))
+        yield
+    finally:
+        for folder in real:
+            with contextlib.suppress(OSError):
+                os.rmdir(home / folder.name)
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+@contextlib.contextmanager
 def temporary_home(parent=None):
     """A home with a stand-in for every coding tool. A failure shows the sidecar's log."""
     home = Path(tempfile.mkdtemp(prefix="orkworks-storage-", dir=parent)).resolve()
     try:
         (home / "bin").mkdir()
         for name in TOOLS.values():
-            (home / "bin" / name).write_text(FAKE_TOOL)
-            (home / "bin" / name).chmod(0o755)
-        yield home
+            install_tool(home / "bin", name)
+        with profile_folders(home):
+            yield home
     except Exception:
         with contextlib.suppress(OSError):
             print((home / "sidecar.log").read_text()[-3000:], file=sys.stderr)
