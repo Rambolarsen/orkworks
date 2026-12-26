@@ -11,12 +11,10 @@ import {
 import { assertPersonalVersion, PERSONAL_VERSION } from "../scripts/personalBuild.mjs";
 import { UNSIGNED_ALPHA_VERSION } from "../scripts/unsignedAlpha.mjs";
 
-test("only the personal builds can store sessions in SQLite", () => {
+test("the personal builds can store sessions in SQLite, the unsigned alpha cannot", () => {
   const features = (platform, arch, channel) => sidecarFeatures(createReleaseBuildPlan(platform, arch)[0], channel);
-  for (const channel of ["latest", "nightly", "unsigned-alpha"]) {
-    assert.deepEqual(features("win32", "x64", channel), []);
-    assert.deepEqual(features("darwin", "arm64", channel), ["vendored-git"]);
-  }
+  assert.deepEqual(features("win32", "x64", "unsigned-alpha"), []);
+  assert.deepEqual(features("darwin", "arm64", "unsigned-alpha"), ["vendored-git"]);
   assert.deepEqual(features("win32", "x64", "personal"), ["sqlite-activation"]);
   assert.deepEqual(features("darwin", "arm64", "personal"), ["vendored-git", "sqlite-activation"]);
 });

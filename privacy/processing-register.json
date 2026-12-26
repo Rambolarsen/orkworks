@@ -103,7 +103,7 @@
       "people": "Operators and people referenced in workspace data",
       "fields": "Titles, summaries, one bounded handover checkpoint with branch, observation time and optional Git commit ID, agent-reported test or commit boundary, up to three screened failure reports (384 bytes each) and up to three sampled tracked paths, native IDs and events",
       "trigger": "Session creation and updates",
-      "route": "Workspace sessions, session-state and events",
+      "route": "Workspace sessions, session-state, session-store and events, plus owner-made storage backups",
       "access": "Device user and authorized local processes",
       "recipient": "local",
       "retention": "session",

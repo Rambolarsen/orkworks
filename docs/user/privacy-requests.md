@@ -62,6 +62,8 @@ unrelated workspaces.
 | --- | --- | --- |
 | `~/.orkworks/workspaces/<hash>/sessions/<session-id>.json` | Session metadata, lifecycle status, attention/summary metadata, worktree binding, and native session-ID references | JSON; in-app **Sessions** and **Details** views; authenticated sidecar `GET /sessions` |
 | `~/.orkworks/workspaces/<hash>/session-state/<session-id>.json` | Archive and Favorite state, archive/restore timestamps, and managed-worktree paths and cleanup notes | JSON; in-app **Sessions** and **Details** views; authenticated sidecar `GET /sessions` |
+| `~/.orkworks/workspaces/<hash>/session-store/v1.sqlite` | Session metadata, Archive and Favorite state of a workspace that its owner [moved to SQLite](session-storage.md). Its `sessions/` and `session-state/` files stay as they were at the move | SQLite; in-app **Sessions** and **Details** views; authenticated sidecar `GET /sessions/:id` |
+| `~/.orkworks/backups/` (or the folder given to `--backup-dir`) | Complete copies of a workspace's store, made by the offline storage command | Folder with JSON, NDJSON, replay and SQLite files; never deleted automatically |
 | `~/.orkworks/workspaces/<hash>/events/<session-id>.ndjson` | Session event log and summary checkpoints | NDJSON; authenticated sidecar `GET /sessions/:id/summary-log` |
 | `~/.orkworks/workspaces/<hash>/events/<session-id>.terminal` and `.terminal-size` | Saved terminal replay buffer and terminal dimensions | Length-bounded replay file; in-app saved replay view; authenticated sidecar `GET /sessions/:id/terminal-output` |
 | `~/.orkworks/workspaces/<hash>/workflow-observations/<session-id>.ndjson` | Deterministic Peon and agent workflow observations linked to the session | NDJSON; authenticated sidecar `GET /sessions/:id/workflow-observations` |
@@ -152,7 +154,12 @@ For an eligible whole local session:
    `session-images/<id>/` records are absent while unrelated sessions remain
    intact. Check `workflow-observations/<id>.ndjson` and recommendations
    that reference the session, including after recommendations refresh.
-5. **Keep older copies isolated.** Files saved before Forget or automatic
+5. **Remove the copies in a workspace moved to SQLite.** Forget and automatic
+   deletion remove the session from `session-store/v1.sqlite` only. Its
+   `sessions/<id>.json` and `session-state/<id>.json` from before the move stay,
+   and so does every backup. With OrkWorks closed, delete those two files yourself.
+   Delete backups that contain the session, or handle them as older copies below.
+6. **Keep older copies isolated.** Files saved before Forget or automatic
    deletion can bring back session content or regenerate recommendations.
    Even a replay file alone may remain readable by session ID. Do not copy
    older files into a live profile or open a backup in OrkWorks to check it.

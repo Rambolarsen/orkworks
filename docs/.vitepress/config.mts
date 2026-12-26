@@ -106,6 +106,7 @@ export default defineConfig({
         items: [
           { text: 'Get started', link: '/docs/user/getting-started' },
           { text: 'Updates', link: '/docs/user/updates' },
+          { text: 'Session storage', link: '/docs/user/session-storage' },
           { text: 'Coding tools', link: '/docs/user/coding-tools' },
           { text: 'Sessions', link: '/docs/user/sessions' },
           { text: 'Taskmaster', link: '/docs/user/taskmaster' },

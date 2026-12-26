@@ -150,6 +150,8 @@ orkworks/
 All metadata lives under `~/.orkworks/` (see [ADR 0018](docs/adr/0018-global-metadata-store.md)). Per-workspace data is keyed by a hash of the workspace path:
 
 - `~/.orkworks/workspaces/<hash>/sessions/<id>.json` — session state
+- `~/.orkworks/workspaces/<hash>/session-store/v1.sqlite` — session state of a workspace that its owner [moved to SQLite](docs/user/session-storage.md); the JSON files then stay as they were
+- `~/.orkworks/backups/` — backups made by the offline storage command, never deleted automatically
 - `~/.orkworks/workspaces/<hash>/events/<id>.ndjson` — append-only event log with durable, exact consecutive-deduplicated summary checkpoints and accepted provenance
 - `~/.orkworks/workspaces/<hash>/events/<id>.terminal` — recent raw terminal replay, bounded on append to the newest 1,000 lines and 1 MiB; existing oversized dormant files remain unchanged until their next append
 - `~/.orkworks/workspaces/<hash>/events/<id>.terminal-size` — the PTY's `cols`x`rows`, used to render dead-session terminal replay at its recorded size instead of the current panel width. Written authoritatively at the moment a session reaches a terminal status (`killed`/`ended`/`error`), and best-effort on every live resize so a daemon restart mid-session still leaves a usable last-known size for orphan reconciliation. Absent for sessions that ended before this file existed, and for sessions whose in-memory runtime handle was already gone at the terminal-status transition — both cases fall back to fit-to-container replay. See [ADR 0046](docs/adr/0046-live-resize-persistence-for-terminal-size-sidecar.md).

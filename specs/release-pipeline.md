@@ -342,7 +342,7 @@ gets one current build to a small group of testers while the owner sets it up.
   metadata. Only the job that creates the draft gets `contents: write`.
 - Publishing the draft creates the tag, which matches the signed workflow's
   `v*` trigger. Exclude `v*-alpha.*` from that trigger before publication.
-- Keep the `sqlite-activation` feature off, as in every release.
+- Keep the `sqlite-activation` feature off. Among releases, only signed macOS arm64 ones have it.
 
 ### Checks before publication
 
