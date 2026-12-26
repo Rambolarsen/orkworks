@@ -795,3 +795,29 @@ fn inspect_does_not_count_json_files_that_are_out_of_date() {
     assert!(said.contains("not known until"), "{said}");
     assert!(!said.contains("JSON records"), "{said}");
 }
+
+#[test]
+fn backup_paths_may_go_through_a_parent_folder() {
+    let fixture = Fixture::new(&[("a", "ended")]);
+    let before = tree(&fixture.root);
+    let up = fixture.path.join("../saved/new");
+    let request = Request::Backup(fixture.path.clone(), Some(up));
+    fixture.run(request, "backup\n").0.unwrap();
+    let saved = fixture.path.parent().unwrap().join("saved/new");
+    let bundle = std::fs::read_dir(&saved).unwrap().next().unwrap().unwrap();
+    let bundle = fixture.path.join("../saved/new").join(bundle.file_name());
+    let request = Request::Restore(fixture.path.clone(), bundle, None);
+    fixture.run(request, "restore\n").0.unwrap();
+    assert_eq!(tree(&fixture.root), before);
+
+    let sneaky = fixture
+        .path
+        .join("../elsewhere/..")
+        .join(fixture.path.file_name().unwrap());
+    std::fs::create_dir(fixture.path.parent().unwrap().join("elsewhere")).unwrap();
+    let (outcome, said) = fixture.run(Request::Backup(fixture.path.clone(), Some(sneaky)), "");
+    assert!(
+        outcome.unwrap_err().contains("inside the workspace"),
+        "{said}"
+    );
+}

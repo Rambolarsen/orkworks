@@ -313,8 +313,7 @@ impl Target {
         let Some(chosen) = chosen else {
             return Ok(self.backups.join(purpose));
         };
-        let chosen = std::path::absolute(&chosen)
-            .map_err(|error| format!("{} could not be used: {error}", chosen.display()))?;
+        let chosen = plain_path(&chosen)?;
         let existing = std::fs::canonicalize(nearest_existing(&chosen))
             .map_err(|error| unreadable(&chosen, &error))?;
         if existing.starts_with(&self.path) {
@@ -705,7 +704,7 @@ fn restore(
     backups: Option<PathBuf>,
 ) -> Outcome<()> {
     let target = Target::find(host, folder)?;
-    let bundle = std::path::absolute(bundle).map_err(|error| unreadable(bundle, &error))?;
+    let bundle = plain_path(bundle)?;
     console.say("Checking the backup...")?;
     let chosen = validate_workspace_backup(&bundle, &target.workspace).map_err(backup_failure)?;
     if chosen.seal.purpose != BackupPurpose::RecoverableWorkspace {
@@ -1140,6 +1139,24 @@ fn disk_of(folder: &Path) -> Option<u64> {
 #[cfg(not(unix))]
 fn disk_of(_: &Path) -> Option<u64> {
     None
+}
+
+/// An absolute path without `..`, which the backup operations refuse. What
+/// comes before a `..` is resolved on disk, because it may be a link.
+fn plain_path(path: &Path) -> Outcome<PathBuf> {
+    let mut plain = PathBuf::new();
+    for part in std::path::absolute(path)
+        .map_err(|error| unreadable(path, &error))?
+        .components()
+    {
+        if part == std::path::Component::ParentDir {
+            plain = std::fs::canonicalize(&plain).map_err(|error| unreadable(&plain, &error))?;
+            plain.pop();
+        } else {
+            plain.push(part);
+        }
+    }
+    Ok(plain)
 }
 
 fn nearest_existing(path: &Path) -> PathBuf {
