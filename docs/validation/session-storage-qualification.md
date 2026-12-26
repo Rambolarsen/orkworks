@@ -103,10 +103,15 @@ OrkWorks does not make.
   still used JSON files. The cause is not known. It did not come back in the six runs
   that completed after [#3951](https://github.com/Rambolarsen/orkworks/pull/3951) made the
   test driver read the sidecar's log.
-- **A macOS runner that stops.** The full suite stopped several GitHub runners within
-  seconds of the start of the tests, also on `main` without #3951. That only happened
-  when all test programs had just been built. The workflow now builds and tests the main
-  program first. The cause is not known.
+- **A macOS runner that stops.** The full suite lost several GitHub runners, also on `main`
+  without #3951. About half of twelve runs ended that way. To build and test the main
+  program first did not prevent it: one of six such runs was lost too, the last in
+  [run 51999568676](https://github.com/Rambolarsen/orkworks/actions/runs/51999568676). The
+  cause is not known. No place in the code that sends a signal to a process was found to
+  target anything but OrkWorks' own children. That does not rule OrkWorks out.
+- **Typing during a search.** In that same run, one of three measurement jobs was over a
+  budget: with 10,000 sessions the p99 delay of a key during a search grew by 11.86 ms,
+  where 10 ms is allowed. The other two jobs met every budget.
 - **Three timing tests on macOS.** #3951 corrected them, and the full suite then passed
   twice. In the run above it had 4,631 passes and three failures:
   `admit_publication_serializes_result_publication_with_revocation`,
