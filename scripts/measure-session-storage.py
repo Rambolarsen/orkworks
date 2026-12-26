@@ -26,8 +26,8 @@ import time
 import urllib.parse
 
 from session_storage_driver import (
-    ROOT, WORDS, Sidecar, Terminal, create_project, record_template, switch, temporary_home,
-    write_history)
+    ROOT, WINDOWS, WORDS, Sidecar, Terminal, create_project, record_template, switch,
+    temporary_home, write_history)
 
 LIVE_SESSIONS = 5
 READS = 200
@@ -99,8 +99,47 @@ class Refresh(threading.Thread):
         return {**summary(self.times), "responseBytes": self.bytes}
 
 
+def drop_windows_file_cache():
+    """What the tool RAMMap does with its commands to empty the memory lists."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Privilege(ctypes.Structure):
+        _pack_ = 4
+        _fields_ = [("count", wintypes.DWORD), ("id", ctypes.c_int64), ("attributes", wintypes.DWORD)]
+
+    kernel, advapi = ctypes.WinDLL("kernel32", use_last_error=True), ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel.GetCurrentProcess.restype = wintypes.HANDLE
+    token = wintypes.HANDLE()
+    adjust, query, enabled = 0x20, 0x8, 0x2
+    if not advapi.OpenProcessToken(
+            wintypes.HANDLE(kernel.GetCurrentProcess()), adjust | query, ctypes.byref(token)):
+        return False
+    try:
+        for name in ("SeProfileSingleProcessPrivilege", "SeIncreaseQuotaPrivilege"):
+            wanted = Privilege(1, 0, enabled)
+            found = advapi.LookupPrivilegeValueW(
+                None, name, ctypes.byref(wanted, Privilege.id.offset))
+            ctypes.set_last_error(0)
+            if not (found and advapi.AdjustTokenPrivileges(
+                    token, False, ctypes.byref(wanted), 0, None, None)) or ctypes.get_last_error():
+                return False
+    finally:
+        kernel.CloseHandle(token)
+    everything = ctypes.c_size_t(-1)
+    if not kernel.SetSystemFileCacheSize(everything, everything, 0):
+        return False
+    # First write what has changed, then forget everything that is only kept in case.
+    memory_lists, flush_modified, purge_standby = 80, 3, 4
+    return all(ctypes.WinDLL("ntdll").NtSetSystemInformation(
+        memory_lists, ctypes.byref(ctypes.c_int(command)), 4) == 0
+        for command in (flush_modified, purge_standby))
+
+
 def drop_file_cache():
     """True when the operating system's file cache could be emptied."""
+    if WINDOWS:
+        return drop_windows_file_cache()
     command = ["purge"] if sys.platform == "darwin" else ["sh", "-c", "sync; echo 3 > /proc/sys/vm/drop_caches"]
     sudo = [] if os.geteuid() == 0 else ["sudo", "-n"]
     return subprocess.run(sudo + command, capture_output=True).returncode == 0
@@ -271,7 +310,7 @@ def show(report):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--binary", default=str(ROOT / "crates/orkworksd/target/release/orkworksd"))
+    parser.add_argument("--binary", default=str(ROOT / "crates/orkworksd/target/release/orkworksd") + ".exe" * WINDOWS)
     parser.add_argument("--format", choices=["sqlite", "json", "both"], default="sqlite")
     parser.add_argument("--records", default="724,10000,100000")
     parser.add_argument("--runs", type=int, default=3)
