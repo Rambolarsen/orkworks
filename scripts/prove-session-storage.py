@@ -22,7 +22,7 @@ import sys
 import time
 
 from session_storage_driver import (
-    RESUMED_BY, ROOT, TOOLS, WINDOWS, OwnerTerminal, Sidecar, Terminal, create_project,
+    DRAWING, RESUMED_BY, ROOT, TOOLS, WINDOWS, OwnerTerminal, Sidecar, Terminal, create_project,
     identity, record_template, storage_command, switch, temporary_home, write_history)
 
 HISTORY = 300
@@ -210,8 +210,8 @@ def resume(sidecar, tool, session):
             f"{tool}: the title was lost by a resume")
     require("~again" in output(sidecar, session), f"{tool}: the resumed output was not saved")
     if strategy == "exact":
-        lines = [line["text"] for line in json.loads(output(sidecar, session))]
-        started = [line for line in lines if line.startswith("started with:")][-1]
+        shown = "".join(line["text"] for line in json.loads(output(sidecar, session)))
+        started = DRAWING.sub(b"", shown.encode()).decode().rpartition("started with:")[2]
         require(f"native-{session}" in started, f"{tool}: resumed another session of the tool")
 
 
