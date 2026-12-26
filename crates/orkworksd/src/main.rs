@@ -25,6 +25,7 @@ mod git_changes_eol;
 mod git_changes_fs;
 mod harness;
 mod harness_integration_application;
+mod held_dir;
 mod http;
 mod image_context;
 mod input_fence_metrics;

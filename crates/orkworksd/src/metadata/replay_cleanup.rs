@@ -1,6 +1,7 @@
 //! Narrow durable replay owner; no metadata/organization deletion authority.
 #![cfg_attr(not(test), allow(dead_code))]
 use super::*;
+use crate::held_dir::HeldDir;
 
 pub(crate) struct ReplayCleanup {
     root: PathBuf,
@@ -29,47 +30,20 @@ impl MetadataStore {
     }
 }
 pub(crate) struct AnchoredReplayCleanup {
-    #[cfg(unix)]
-    root: std::fs::File,
-    #[cfg(unix)]
-    events: Option<std::fs::File>,
+    root: HeldDir,
+    events: Option<HeldDir>,
     id: String,
     checkpoints: Arc<Mutex<HashMap<String, SummaryCheckpointCacheEntry>>>,
 }
 impl ReplayCleanup {
     // Blocking-only, read-only binding outside all application guards.
-    #[cfg(unix)]
     pub(crate) fn bind(
         self,
         lease: &crate::workspace_runtime::WorkspaceLease,
     ) -> std::io::Result<AnchoredReplayCleanup> {
-        use std::os::fd::{AsRawFd, FromRawFd};
-        use std::os::unix::fs::OpenOptionsExt;
-        let root = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-            .open(&self.root)?;
-        lease.validate_directory(&root)?;
-        let name = std::ffi::CString::new("events").unwrap();
-        // SAFETY: a live directory FD and a valid NUL-terminated fixed basename.
-        let fd = unsafe {
-            libc::openat(
-                root.as_raw_fd(),
-                name.as_ptr(),
-                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            )
-        };
-        let events = if fd < 0 {
-            let error = std::io::Error::last_os_error();
-            if error.kind() != std::io::ErrorKind::NotFound {
-                return Err(error);
-            }
-            None
-        } else {
-            // SAFETY: openat returned a new owned FD; File closes it exactly once.
-            Some(unsafe { std::fs::File::from_raw_fd(fd) })
-        };
-
+        let root = HeldDir::open(&self.root)?;
+        lease.validate_directory(root.file())?;
+        let events = root.child("events")?;
         Ok(AnchoredReplayCleanup {
             root,
             events,
@@ -77,107 +51,44 @@ impl ReplayCleanup {
             checkpoints: self.checkpoints,
         })
     }
-    #[cfg(not(unix))]
-    pub(crate) fn bind(
-        self,
-        _lease: &crate::workspace_runtime::WorkspaceLease,
-    ) -> std::io::Result<AnchoredReplayCleanup> {
-        Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "durable replay cleanup is not qualified on this platform",
-        ))
-    }
 }
 impl AnchoredReplayCleanup {
-    #[cfg(unix)]
     pub(crate) fn remove(&self) -> std::io::Result<()> {
         self.remove_with(std::fs::File::sync_all)
     }
-    #[cfg(not(unix))]
-    pub(crate) fn remove(&self) -> std::io::Result<()> {
-        Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "durable replay cleanup is not qualified on this platform",
-        ))
-    }
-    #[cfg(unix)]
     fn remove_with(
         &self,
         sync: impl Fn(&std::fs::File) -> std::io::Result<()>,
     ) -> std::io::Result<()> {
-        use std::os::fd::AsRawFd;
         if let Some(events) = &self.events {
             // Reject unknown limits before effects. Never ask a filesystem to
             // resolve an overlong basename: some profiles may truncate it.
-            // SAFETY: the FD is live and _PC_NAME_MAX is a valid query.
-            let limit = unsafe { libc::fpathconf(events.as_raw_fd(), libc::_PC_NAME_MAX) };
-            let limit = usize::try_from(limit)
-                .ok()
-                .filter(|limit| *limit > 0)
-                .ok_or_else(|| {
-                    std::io::Error::new(
-                        std::io::ErrorKind::Unsupported,
-                        "replay directory component limit unavailable",
-                    )
-                })?;
+            let limit = events.name_limit()?;
             for suffix in ["ndjson", "terminal", "terminal-size"] {
-                let name =
-                    std::ffi::CString::new(format!("{}.{suffix}", self.id)).map_err(|_| {
-                        std::io::Error::new(
-                            std::io::ErrorKind::InvalidInput,
-                            "invalid replay basename",
-                        )
-                    })?;
+                let name = format!("{}.{suffix}", self.id);
                 // No directory entry can have this exact basename. Preserve
                 // the full SQL ID and do not resolve a truncated alias.
-                if name.as_bytes().len() > limit {
-                    continue;
-                }
-                // SAFETY: a live directory FD and a validated single basename;
-                // unlinkat flags=0 removes a file/link, never a directory tree.
-                if unsafe { libc::unlinkat(events.as_raw_fd(), name.as_ptr(), 0) } < 0 {
-                    let error = std::io::Error::last_os_error();
-                    if error.kind() != std::io::ErrorKind::NotFound {
-                        return Err(error);
-                    }
+                if name.len() <= limit {
+                    events.remove(&name)?;
                 }
             }
             // Always repeat sync, including retries whose previous unlink
             // succeeded but sync failed. Only then may SQL record progress.
-            sync(events)?;
+            sync(events.file())?;
+        } else if self.root.entry("events")?.is_some() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "events directory appeared after replay capture",
+            ));
         }
-        if self.events.is_none() {
-            let name = std::ffi::CString::new("events").unwrap();
-            let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
-            // SAFETY: live root FD, fixed C basename, valid stat output pointer;
-            // AT_SYMLINK_NOFOLLOW observes a later alias without following it.
-            if unsafe {
-                libc::fstatat(
-                    self.root.as_raw_fd(),
-                    name.as_ptr(),
-                    stat.as_mut_ptr(),
-                    libc::AT_SYMLINK_NOFOLLOW,
-                )
-            } == 0
-            {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::AlreadyExists,
-                    "events directory appeared after replay capture",
-                ));
-            }
-            let error = std::io::Error::last_os_error();
-            if error.kind() != std::io::ErrorKind::NotFound {
-                return Err(error);
-            }
-        }
-        sync(&self.root)?;
+        sync(self.root.file())?;
 
         self.checkpoints.lock().unwrap().remove(&self.id);
         Ok(())
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
@@ -227,7 +138,7 @@ mod tests {
 mod boundary_tests {
     use super::*;
     #[test]
-    fn replay_cleanup_rejects_parent_symlinks_and_invalid_ids_and_handles_absence() {
+    fn replay_cleanup_rejects_a_linked_parent_and_never_follows_a_leaf() {
         let root = tempfile::tempdir().unwrap();
         let other = tempfile::tempdir().unwrap();
         let store = MetadataStore::new(root.path());
@@ -239,10 +150,6 @@ mod boundary_tests {
             b"foreign"
         );
         fs::remove_file(store.events_dir()).unwrap();
-        bind(&store, "s").unwrap().remove().unwrap();
-        for id in ["", "../s", "s/other", "s\0x"] {
-            assert!(store.capture_replay_cleanup(id).is_err());
-        }
         fs::create_dir(store.events_dir()).unwrap();
         std::os::unix::fs::symlink(
             other.path().join("s.terminal"),
@@ -256,29 +163,24 @@ mod boundary_tests {
         );
     }
 }
-#[cfg(all(test, not(unix)))]
-mod unsupported_tests {
+#[cfg(test)]
+mod identity_tests {
     use super::*;
     #[test]
-    fn replay_cleanup_unqualified_platform_preserves_payloads() {
+    fn replay_cleanup_rejects_invalid_ids_and_handles_absence() {
         let root = tempfile::tempdir().unwrap();
         let store = MetadataStore::new(root.path());
+        let cleanup = bind(&store, "s").unwrap();
+        cleanup.remove().unwrap();
         fs::create_dir(store.events_dir()).unwrap();
-        fs::write(store.events_dir().join("s.terminal"), b"keep").unwrap();
         assert_eq!(
-            bind(&store, "s").err().unwrap().kind(),
-            std::io::ErrorKind::Unsupported
+            cleanup.remove().unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
         );
-        assert_eq!(
-            fs::read(store.events_dir().join("s.terminal")).unwrap(),
-            b"keep"
-        );
+        for id in ["", "../s", "s/other", "s\0x"] {
+            assert!(store.capture_replay_cleanup(id).is_err());
+        }
     }
-}
-
-#[cfg(all(test, unix))]
-mod long_identity_tests {
-    use super::*;
     #[test]
     fn replay_cleanup_accepts_maximum_identity_when_optional_basenames_exceed_name_max() {
         for length in [243, 256] {
@@ -289,7 +191,8 @@ mod long_identity_tests {
             for ext in ["ndjson", "terminal", "terminal-size"] {
                 match fs::write(store.events_dir().join(format!("{id}.{ext}")), b"payload") {
                     Ok(()) => {}
-                    Err(e) if e.raw_os_error() == Some(libc::ENAMETOOLONG) => {}
+                    // Too long a name for this filesystem.
+                    Err(_) if id.len() + 1 + ext.len() > 255 => {}
                     Err(e) => panic!("payload setup failed: {e}"),
                 }
             }
