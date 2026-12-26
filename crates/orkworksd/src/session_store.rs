@@ -575,6 +575,8 @@ impl Database {
         conn.pragma_update(None, "journal_mode", "DELETE")?;
         conn.pragma_update(None, "synchronous", "EXTRA")?;
         conn.pragma_update(None, "foreign_keys", true)?;
+        // Overwrites deleted text, which SQLite otherwise leaves in the file.
+        conn.query_row("PRAGMA secure_delete=ON", [], |_| Ok(()))?;
         let mode: String = conn.pragma_query_value(None, "journal_mode", |r| r.get(0))?;
         let sync: i64 = conn.pragma_query_value(None, "synchronous", |r| r.get(0))?;
         let fk: i64 = conn.pragma_query_value(None, "foreign_keys", |r| r.get(0))?;
@@ -1010,6 +1012,37 @@ mod tests {
             "2"
         );
     }
+    /// The words must be gone from the file, not only from the lists and searches.
+    #[test]
+    fn deleted_text_leaves_the_database_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v1.sqlite");
+        let mut db = Database::create(&path, "/workspace").unwrap();
+        for index in 0..200 {
+            db.insert(document(&format!("other-{index:03}"))).unwrap();
+        }
+        let mut secret = closed_document("secret-id");
+        secret["label"] = "quokkatitle".into();
+        secret["summary"] = "wombatsummary ".repeat(400).into();
+        db.insert(secret.clone()).unwrap();
+        let in_file = |word: &str| {
+            let bytes = std::fs::read(&path).unwrap();
+            bytes
+                .windows(word.len())
+                .any(|part| part == word.as_bytes())
+        };
+        // The search index shares the start of a word with its neighbor.
+        assert!(in_file("quokka") && in_file("wombat"));
+
+        let created = secret["createdAt"].as_str().unwrap();
+        db.begin_delete(testing_delete_request("secret-id", created, "0", "0"))
+            .unwrap();
+        db.testing_finish_deletion("secret-id", created).unwrap();
+        for word in ["quokka", "wombat", "secret-id"] {
+            assert!(!in_file(word), "{word} is still in the file");
+        }
+    }
+
     #[test]
     fn tombstone_hides_history_and_deletion_progress_cannot_touch_reused_identity() {
         let dir = tempfile::tempdir().unwrap();

@@ -89,6 +89,8 @@ CREATE TABLE organization (
  FOREIGN KEY(id,created_at) REFERENCES sessions(id,created_at) ON DELETE CASCADE
 ) STRICT;
 CREATE VIRTUAL TABLE metadata_search USING fts5(id UNINDEXED,title,summary,repository,branch,native_id,tokenize='unicode61');
+-- Removes the words of a deleted row from the index at once.
+INSERT INTO metadata_search(metadata_search,rank) VALUES('secure-delete',1);
 CREATE TABLE deletion_jobs (
  id TEXT PRIMARY KEY, created_at TEXT NOT NULL, progress INTEGER NOT NULL CHECK(progress BETWEEN 0 AND 255),
  FOREIGN KEY(id,created_at) REFERENCES sessions(id,created_at) ON DELETE CASCADE

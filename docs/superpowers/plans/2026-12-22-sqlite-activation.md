@@ -521,6 +521,10 @@ Decisions made while building it:
   which passed the 100 ms limit at 10,000 sessions on a busy macOS runner. The history
   indexes now hold the search key. No workspace had been switched yet, so the schema
   version did not change.
+- Deleting a session left its title, summary and search words readable in the database
+  file, because SQLite does not clear freed space by itself. The store now does. The
+  JSON files from before the switch and the backups still hold sessions deleted later;
+  the owner removes those copies.
 - A backup that stops halfway leaves an incomplete copy. The command names it and leaves
   deleting it to the owner, as the backup contract requires.
 - When a switch fails without being killed, the command removes its own unfinished
