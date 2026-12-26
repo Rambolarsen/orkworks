@@ -1016,14 +1016,17 @@ The source helper separately accepts
 `ORKWORKS_SESSION_STORAGE_PROTOCOL=sidecar-v1`, using the same authenticated
 revisioned API bootstrap without the native metadata marker. Unknown ordinary
 versions fail before reporting rather than downgrading. Parent launch environment
-filtering strips this marker case-insensitively; no production path emits it yet.
+filtering strips this marker case-insensitively. A launch sets it only for the
+built-in Codex tool, in a SQLite workspace, when the installed reporter and helper
+match the running build byte for byte. Otherwise the launch goes on without explicit
+reports, and the existing workspace hook notice shows the missing or outdated hook.
+SQLite workspaces exist only in builds with the `sqlite-activation` feature.
 Codex SessionStart source reporters select API-only helper context when the
 ordinary marker is present. Other tool/installed/sandbox profiles remain subject
 to their own qualification; HTTP hook reporting alone does not qualify general
 agent metadata writes. See the [compatibility evidence](../validation/session-storage-producers.md).
 
-This is preparation for #1242/#1244, not a format-2 launch, installed-helper update
-or #789/native eligibility change. General bootstrap/get/patch still require an
+This changes neither installed helpers nor #789/native eligibility. General bootstrap/get/patch still require an
 explicit already-authorized relay when direct access is unavailable; the automatic
 managed-relay exception remains worktree-only.
 

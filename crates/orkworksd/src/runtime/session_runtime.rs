@@ -3468,6 +3468,7 @@ struct PtyCommandEnvOptions {
     terminal_color_mode: Option<super::terminal_color::TerminalColorMode>,
     terminal_status_profile: Option<super::terminal_status::Profile>,
     managed_worktree_root: Option<String>,
+    reporter_dir: Option<std::path::PathBuf>,
     #[cfg(test)]
     fixture_env: Vec<(String, String)>,
 }
@@ -3544,6 +3545,13 @@ async fn build_pty_command_and_env(
         cmd.env("ORKWORKS_MANAGED_WORKTREE_ROOT", root);
         execution_env.push(("ORKWORKS_MANAGED_WORKTREE".into(), "1".into()));
         execution_env.push(("ORKWORKS_MANAGED_WORKTREE_ROOT".into(), root.to_owned()));
+    }
+    if options.is_codex_session {
+        let reporters = options.reporter_dir.as_deref();
+        if let Some((key, value)) = super::agent_reporting::codex_marker(state, reporters) {
+            cmd.env(key, value);
+            execution_env.push((key.into(), value.into()));
+        }
     }
 
     Ok(BuiltPtyCommand {
@@ -5123,6 +5131,7 @@ async fn run_session_runtime(
             terminal_color_mode: startup.terminal_color.map(|color| color.mode),
             terminal_status_profile,
             managed_worktree_root: startup.managed_worktree_root,
+            reporter_dir: super::agent_reporting::installed_reporter_dir(),
             #[cfg(test)]
             fixture_env: native_selection.fixture_env,
         },
@@ -12767,6 +12776,10 @@ mod worktree_instruction_startup_tests {
         exercise("drift").await;
     }
 }
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[path = "session_runtime/agent_reporting_tests.rs"]
+mod agent_reporting_tests;
 
 #[cfg(test)]
 #[path = "session_runtime/write_outcome_tests.rs"]

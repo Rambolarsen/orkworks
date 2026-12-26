@@ -747,6 +747,58 @@ async fn a_printed_plan_does_not_restore_one_the_tool_cleared() {
     assert_eq!(f.record().await.plan_path, None);
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_reporting_helper_saves_an_agents_summary_in_a_sqlite_workspace() {
+    let f = in_repository("sql-helper").await;
+    let _token = Token::issue(f.id);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let router = crate::http::session_metadata_handlers::routes().with_state(f.state.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let run = |command: &'static str, input: String| async move {
+        use tokio::io::AsyncWriteExt;
+        let (marker, protocol) = crate::runtime::agent_reporting::MARKER;
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/session-metadata.py");
+        let mut child = tokio::process::Command::new("python3")
+            .args([script, command])
+            .env_remove("ORKWORKS_SESSION_METADATA_API_VERSION")
+            .env(marker, protocol)
+            .env("ORKWORKS_SESSION_ID", "sql-helper")
+            .env("ORKWORKS_PORT", port.to_string())
+            .env("ORKWORKS_REPORT_TOKEN", TOKEN)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input.as_bytes()).await.unwrap();
+        drop(stdin);
+        let output = child.wait_with_output();
+        let output = tokio::time::timeout(std::time::Duration::from_secs(20), output);
+        let output = output.await.unwrap().unwrap();
+        let body = serde_json::from_slice::<serde_json::Value>(&output.stdout).ok();
+        (output.status.code(), body)
+    };
+
+    let revision = f.revision().await;
+    let (code, checked) = run("bootstrap", String::new()).await;
+    assert_eq!(
+        (code, &checked.unwrap()["validated"]),
+        (Some(0), &json!(true))
+    );
+    assert_eq!(f.revision().await, revision);
+
+    let patch = json!({"metadataRevision": revision,
+        "patch": {"agentMetadata": {"summary": "Port is taken"}}});
+    assert_eq!(run("patch", patch.to_string()).await.0, Some(0));
+    assert_eq!(f.record().await.summary.as_deref(), Some("Port is taken"));
+    // The same revision again is a conflict, which the helper never retries.
+    assert_eq!(run("patch", patch.to_string()).await.0, Some(3));
+    server.abort();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_patch_is_saved_shown_and_revisioned() {
     let f = in_repository("sql-patch").await;

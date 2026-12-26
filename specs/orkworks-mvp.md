@@ -201,13 +201,12 @@ Peon = fallback metadata normalizer when agents do not report well
 
 Repo skills may instruct agents to:
 
-- update `.orkworks/sessions/<session-id>.json` when the session has not
-  advertised a mediated metadata protocol; when
-  `ORKWORKS_SESSION_METADATA_API_VERSION=1` is present, read and patch metadata
-  through the sidecar API and never write the JSON file directly. The independent
-  ordinary-storage marker `ORKWORKS_SESSION_STORAGE_PROTOCOL=sidecar-v1` requires
-  the same API-only behavior when advertised by a qualified format-2 launch;
-  source helper preparation does not itself enable such a launch
+- read and patch session metadata through the sidecar API, with the installed
+  reporting helper, when the launch advertises
+  `ORKWORKS_SESSION_STORAGE_PROTOCOL=sidecar-v1` or
+  `ORKWORKS_SESSION_METADATA_API_VERSION=1`. Agents never write session JSON
+  files. Without either marker they do not report metadata, and OrkWorks observes
+  the terminal instead
 - append events to `.orkworks/events/<session-id>.ndjson`
 - summarize current work
 - report blockers
@@ -1359,10 +1358,11 @@ recoverable format-2 cutover. The owner approved its concrete contract on
 - read/write `sessions/<session-id>.json` for legacy sessions that do not
   advertise the mediated metadata protocol; native-clear-eligible sessions
   use the versioned sidecar metadata API for writes
-- watch session JSON files for changes
-- trust explicit agent-written session JSON only for legacy/non-native-clear
-  sessions; versioned sidecar writes are authoritative for eligible sessions
-- infer state when JSON is missing or stale
+- in a JSON workspace, watch session JSON files for changes, and trust explicit
+  agent-written session JSON only for legacy/non-native-clear sessions; versioned
+  sidecar writes are authoritative for eligible sessions. A SQLite workspace
+  ignores session JSON files
+- infer state when a report is missing or stale
 - append basic event logs to `events/<session-id>.ndjson`
 - record bounded, sequenced workflow observations to `workflow-observations/<session-id>.ndjson` through the shared recording module (see "Workflow observations" above)
 

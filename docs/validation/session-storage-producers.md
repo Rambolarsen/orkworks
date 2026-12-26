@@ -21,9 +21,12 @@ revisioned metadata API and GET → validation-only PATCH → GET bootstrap. The
 marker is a required write-protocol declaration, not a credential, root-process
 proof, database-format proof or native attention eligibility.
 
-**No production launch emits this marker yet.** Format-2 storage/activation is
-not implemented. #1244 must derive ordinary reporting policy from trusted store
-state and qualified installed producers, after the backup/quiescence gates.
+Since 2026-12-26 a Codex launch in a SQLite workspace emits this marker, when the
+installed reporter and helper match the running build byte for byte. No JSON
+workspace and no other tool gets it, and released builds cannot open SQLite
+workspaces. Without the marker nothing is lost: the agent is not asked to report,
+and terminal observation continues. A sandbox that blocks the helper ends the same
+way, because a failed bootstrap stops reporting.
 This source preparation never reuses #789's gated native capability to enable
 ordinary reporting. Existing launches and JSON authority stay unchanged.
 
@@ -78,6 +81,7 @@ events into SQL, alter checkpoint semantics or qualify concurrent backup writers
 | --- | --- | --- |
 | Source Python helper, owning Codex tool shell, macOS arm64, explicit established managed relay | Read-only live bootstrap with ordinary marker and native marker absent; all three requests accepted | Qualified for this exact helper invocation/route; not database activation or a whole installed harness claim |
 | Source Python transport against controlled local/relay endpoints | Bootstrap/patch, stale revision, unsupported versions, unavailable API, bounded replies and no-fallback regressions | Automated behavioral coverage; not another sandbox/platform qualification |
+| Same helper and marker against the router of a SQLite workspace, Linux, 2026-12-26 | Bootstrap changes nothing, a patch is saved in the database, a stale revision exits 3 | Automated integration evidence |
 | Source Python helper against the real Rust metadata router | Both marker modes bootstrap without mutation; existing ownership/source semantics still enforced on scoped patch | Automated integration evidence |
 | Installer-generated POSIX Codex SessionStart command with current source assets | Temporary integration install invokes the produced command, delivers both native and ordinary API context; helper drift/repair fixtures retained | Installed-command fixture coverage; not reconciliation of the user's stable live assets |
 | User's current stable helper | Bytes differ from new source; ordinary bootstrap rejects with exit 2 | Unqualified for ordinary mode until normal integration reconciliation installs matching assets |
