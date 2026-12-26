@@ -2291,6 +2291,18 @@ mod tests {
         );
         assert_eq!(nested.missing_paths, ["session-state/s2.json"]);
 
+        // A folder can take the place of a file, and a file that of a folder.
+        std::fs::write(root.join("session-state"), "").unwrap();
+        assert!(detect_unexpected_legacy_writes(root, WORKSPACE).is_err());
+        std::fs::remove_file(root.join("session-state")).unwrap();
+        std::fs::remove_file(root.join("sessions/s1.json")).unwrap();
+        std::fs::create_dir(root.join("sessions/s1.json")).unwrap();
+        let replaced = detect_unexpected_legacy_writes(root, WORKSPACE).unwrap();
+        assert_eq!(
+            replaced.missing_paths,
+            ["session-state/s2.json", "sessions/s1.json"]
+        );
+
         let mut retained: RetainedImportRecord = serde_json::from_slice(&intact).unwrap();
         retained.manifest.source_files.pop();
         std::fs::write(&manifest_path, serde_json::to_vec(&retained).unwrap()).unwrap();

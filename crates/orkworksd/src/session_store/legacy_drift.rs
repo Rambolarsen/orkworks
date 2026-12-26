@@ -89,6 +89,15 @@ fn add_unlisted(
     Ok(())
 }
 
+fn is_gone(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    matches!(error.kind(), NotFound | NotADirectory)
+}
+
+fn is_folder(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Files {
     Source,
@@ -127,7 +136,7 @@ impl Check<'_> {
         match hash_regular_file_entry(self.root, path) {
             Ok(actual) if actual == *entry => {}
             Ok(_) => self.found.changed_or_added_paths.push(path.clone()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err(error) if is_gone(&error) || is_folder(&self.root.join(path)) => {
                 self.found.missing_paths.push(path.clone())
             }
             Err(error) => return Err(format!("unable to hash {path}: {error}")),
