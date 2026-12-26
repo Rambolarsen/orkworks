@@ -63,8 +63,8 @@ Review undeclared changes and explain any administrative edits. Check remaining
 copies before removing an activity. When a declared activity has no register
 edit, confirm that its existing entry still covers the new behavior.
 
-The register comparison is advisory. It prints IDs only and warns if the base
-register cannot be compared.
+The comparison reports IDs and changed field names. Some edits require a
+[decision for the current commit](#priority-privacy-review).
 
 Reviewers should trace new reads, storage, logging and transfers through
 defaults, error paths, background work and upgrades, even for an unchanged
@@ -96,6 +96,47 @@ and remove data. Review provider terms and update the register and notice
 if processing changes. A package match alone does not identify a processor.
 Also review vendored code, plugins, configuration and changes to existing
 dependencies that do not introduce a new name.
+
+### Priority privacy review
+
+Look for **Priority privacy review** in the job summary even when every
+activity is declared. It highlights these register edits.
+
+| Change | What to check |
+| --- | --- |
+| Recipient added, removed, or destination or region edited | Confirm who receives data, transfer arrangements and what happens to prior copies. |
+| Policy added, removed, or duration or removal edited | Verify timers, deletion, recovery and the effect on existing copies. |
+| Activity added, removed or linked to another recipient or policy | Trace the old and new routes, defaults, notice and rights procedures. |
+
+The summary lists linked activities on **both sides** of the diff. If a
+recipient changes region and an activity stops using it in the same PR,
+review the earlier copies too. An unused new recipient still appears.
+Review-date and owner edits alone do not trigger this section.
+
+Record the rationale, tests, notice impact and any unresolved risks in
+the restricted review record. Maintainers may self-review. If the base
+register cannot be compared with an edited register, review the diff
+manually and follow the same decision process.
+
+For these changes, the required privacy job blocks the PR until you add
+one visible line to the PR description alongside the usual `Privacy:`
+declaration. After approval, replace both example values below.
+
+```text
+Privacy decision: approved 0123456789abcdef0123456789abcdef01234567 | Evidence: PRIV-42
+```
+
+- Get the full PR head with `gh pr view <number> --json headRefOid --jq .headRefOid`.
+  Every push changes the commit to review. Update the decision after review.
+  Editing the description reruns the job.
+- Use a non-sensitive record ID of 3–64 ASCII letters, digits, underscores
+  or hyphens. Start with a letter or digit and include both a letter and a
+  digit. Keep private links and evidence out of the PR.
+
+CI checks the statement and commit. Reviewers verify the record and who
+approved it. This step grants no vendor or release approval. Changes to
+fields, access, purposes or defaults can still require review without a
+priority warning.
 
 ### Review potential data flows
 

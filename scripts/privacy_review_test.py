@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from privacy_review_dependencies import compare, dependency_report
-from privacy_review import (load_register, quarterly_report, register_impact, report_impact,
+from privacy_review import (load_register, priority_changes, quarterly_report, register_impact, report_impact,
                             review, unique_keys, validate, source_signals, source_report,
                             report_source_changes)
 
@@ -182,20 +182,6 @@ class PrivacyReviewTest(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 validate(data)
 
-    def test_event_file_with_missing_and_valid_body(self):
-        with tempfile.TemporaryDirectory() as directory:
-            event = Path(directory) / "event.json"
-            for body, expected in [(None, 1), ("Privacy: unchanged - Only copy edits", 0)]:
-                event.write_text(json.dumps({"pull_request": {"body": body}}))
-                result = subprocess.run(
-                    [sys.executable, "-B", Path(__file__).with_name("privacy_review.py"), "--pr"],
-                    env=dict(os.environ, GITHUB_EVENT_PATH=str(event), GITHUB_STEP_SUMMARY=""),
-                    capture_output=True, text=True,
-                )
-                self.assertEqual(result.returncode, expected, result.stderr)
-                if body is None:
-                    self.assertIn("exactly one", result.stderr)
-
     def test_summary_write_failure_remains_advisory(self):
         with tempfile.TemporaryDirectory() as directory, \
                 patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": directory}), \
@@ -203,6 +189,93 @@ class PrivacyReviewTest(unittest.TestCase):
             report_impact(self.data, {"replay"}, [])
         self.assertIn("Declared without a register edit", output.call_args_list[0].args[0])
         self.assertEqual(output.call_args.args[0], "::warning::Could not write privacy job summary.")
+
+    def test_priority_change_requires_one_visible_current_decision(self):
+        sha = "a" * 40
+        valid = f"Privacy decision: approved {sha} | Evidence: PRIV-42"
+        after = copy.deepcopy(self.data)
+        after["recipients"][self.ids["replay"]["recipient"]]["region"] = "different"
+        with patch.object(subprocess, "check_output", return_value=json.dumps(self.data).encode()), \
+                patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""}), patch("builtins.print") as out:
+            def check(line, head=sha):
+                body = "Privacy: changed [replay] - Changed region\n" + line
+                review(body, self.ids, ["privacy/processing-register.json"], register=after, head=head)
+
+            check(valid)
+            check("```html\n<pre>\n```\n" + valid)
+            for invalid in ("", valid + "\n" + valid, valid.replace("approved", "pending"),
+                            valid.replace("PRIV-42", ""), valid.replace("PRIV-42", "TBD"),
+                            valid.replace("PRIV-42", "https://private.invalid"),
+                            valid.replace(sha, sha[:8]), f"<!-- {valid} -->", "    " + valid,
+                            f"```text\n{valid}\n```", f"~~~\n{valid}\n~~~",
+                            f"<PRE class=example>\n{valid}\n</PRE>"):
+                with self.subTest(line=invalid), self.assertRaisesRegex(ValueError, "Privacy decision"):
+                    check(invalid)
+            for other in ("b" * 40, None, "bad"):
+                with self.subTest(head=other), self.assertRaises(ValueError):
+                    check(valid, other)
+            self.assertNotIn("PRIV-42", str(out.call_args_list))
+
+    def test_unknown_base_needs_decision_only_when_register_changes(self):
+        sha = "a" * 40
+        body = "Privacy: unchanged - administrative edit"
+        with patch.object(subprocess, "check_output", side_effect=subprocess.CalledProcessError(1, "git")), \
+                patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""}), patch("builtins.print"):
+            review(body, self.ids, ["scripts/example.py"], register=self.data, head=sha)
+            with self.assertRaises(ValueError):
+                review(body, self.ids, ["privacy/processing-register.json"], register=self.data, head=sha)
+            review(body + f"\nPrivacy decision: approved {sha} | Evidence: PRIV-42",
+                   self.ids, ["privacy/processing-register.json"], register=self.data, head=sha)
+
+    def test_priority_review_tracks_both_sides_of_shared_records(self):
+        before = copy.deepcopy(self.data)
+        before["activities"] = {key: self.ids["replay"].copy()
+                                for key in ("moved", "stayed", "unrelated")}
+        for section, link, fields in (("recipients", "recipient", ("destination", "region")),
+                                      ("policies", "retention", ("duration", "removal"))):
+            shared = before["activities"]["stayed"][link]
+            before[section]["other"] = before[section][shared].copy()
+            before["activities"]["unrelated"][link] = "other"
+            for field in fields:
+                after = copy.deepcopy(before)
+                after[section][shared][field] = "private sentinel"
+                after["activities"]["moved"][link] = "other"
+                with self.subTest(field=field):
+                    reasons = priority_changes(before, after)
+                    self.assertEqual(reasons[f"{section}.{field}"], {shared})
+                    self.assertEqual(reasons[f"activities.{link}"], {"moved"})
+                    self.assertEqual(reasons["Affected activities"], {"moved", "stayed"})
+                    self.assertNotIn("sentinel", str(reasons))
+
+    def test_priority_review_includes_new_and_retired_ids(self):
+        after = copy.deepcopy(self.data)
+        after["activities"]["new"] = after["activities"].pop("replay")
+        after["recipients"]["unused"] = {"destination": "private", "region": "private"}
+        changes = priority_changes(self.data, after)
+        self.assertEqual(changes["Added recipients"], {"unused"})
+        self.assertEqual(changes["Affected activities"], {"new", "replay"})
+        self.assertEqual(changes["Added activities"], {"new"})
+        self.assertEqual(changes["Removed activities"], {"replay"})
+
+    def test_administrative_changes_do_not_trigger_priority_review(self):
+        after = copy.deepcopy(self.data)
+        for row in after["reviews"].values():
+            row.update(owner="updated", reviewed="2026-12-01", next="2027-03-01")
+        after["activities"]["replay"]["evidence"] = "different.md"
+        self.assertFalse(priority_changes(self.data, after))
+
+    def test_priority_summary_visible_for_fully_declared_change(self):
+        after = copy.deepcopy(self.data)
+        shared = self.ids["replay"]["recipient"]
+        after["recipients"][shared]["region"] = "private sentinel"
+        with patch.object(subprocess, "check_output", return_value=json.dumps(self.data).encode()), \
+                patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""}), patch("builtins.print") as out:
+            report_impact(after, set(self.ids), ["privacy/processing-register.json"])
+        output = str(out.call_args_list)
+        self.assertIn("Priority privacy review", output)
+        self.assertIn("recipients.region", output)
+        self.assertIn("replay", output)
+        self.assertNotIn("sentinel", output)
 
     def test_dedicated_record_does_not_flag_unrelated_activities(self):
         before = copy.deepcopy(self.data)
@@ -395,19 +468,42 @@ class PrivacyReviewTest(unittest.TestCase):
 
             git("init", "-q")
             for value in ("base", "private sentinel"):
+                if value != "base":
+                    (root / "client.py").write_text("requests.post(url)\n")
                 self.ids["replay"]["fields"] = value
+                policy = self.ids["replay"]["retention"]
+                self.data["policies"][policy]["removal"] = value
                 register.write_text(json.dumps(self.data))
                 git("add", ".")
                 git("commit", "-qm", "fixture")
             summary = root / "summary"
             event = root / "event"
-            event.write_text(json.dumps({"pull_request": {"body": "Privacy: unchanged - private sentinel"}}))
-            result = subprocess.run(
-                [sys.executable, "-B", script, "--pr"],
-                env=dict(os.environ, GITHUB_EVENT_PATH=str(event), GITHUB_STEP_SUMMARY=str(summary)),
-                capture_output=True, text=True, check=True)
+            sha = "a" * 40
+            pr = {"body": "Privacy: unchanged - private sentinel", "head": {"sha": sha}}
+            command = [sys.executable, "-B", script, "--pr"]
+            env = dict(os.environ, GITHUB_EVENT_PATH=str(event), GITHUB_STEP_SUMMARY=str(summary))
+            event.write_text(json.dumps({"pull_request": {"body": None}}))
+            missing = subprocess.run(command, env=env, capture_output=True, text=True)
+            self.assertEqual(missing.returncode, 1)
+            self.assertIn("exactly one", missing.stderr)
+            summary.write_text("")
+            event.write_text(json.dumps({"pull_request": pr}))
+            blocked = subprocess.run(command, env=env, capture_output=True, text=True)
+            self.assertEqual(blocked.returncode, 1)
+            self.assertIn("Privacy decision", blocked.stderr)
+            self.assertIn("Outbound (1)", summary.read_text())
+            self.assertIn("policies.removal", summary.read_text())
+            summary.write_text("")
+            pr["body"] += f"\nPrivacy decision: approved {sha} | Evidence: PRIV-42"
+            event.write_text(json.dumps({"pull_request": pr}))
+            result = subprocess.run(command, env=env, capture_output=True, text=True, check=True)
+            self.assertNotIn("PRIV-42", summary.read_text() + result.stdout + result.stderr)
+            pr["body"] = "Privacy: unchanged - private sentinel"
+            event.write_text(json.dumps({"pull_request": pr}))
             self.assertIn("::warning::", result.stdout)
             self.assertTrue(summary.exists())
+            self.assertIn("Priority privacy review", summary.read_text())
+            self.assertIn("policies.removal", summary.read_text())
             self.assertIn("Edited activities: `replay`", summary.read_text())
             self.assertNotIn("sentinel", summary.read_text() + result.stdout + result.stderr)
 
