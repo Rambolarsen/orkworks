@@ -281,7 +281,7 @@ fn open_regular_file_nonblocking_no_follow(path: &Path) -> io::Result<std::fs::F
     Ok(file)
 }
 
-fn open_regular_read_no_follow(path: &Path) -> io::Result<std::fs::File> {
+pub(super) fn open_regular_read_no_follow(path: &Path) -> io::Result<std::fs::File> {
     let meta = std::fs::symlink_metadata(path)?;
     if meta.file_type().is_symlink() || !meta.is_file() {
         return Err(io::Error::new(
@@ -299,10 +299,11 @@ fn open_regular_read_no_follow(path: &Path) -> io::Result<std::fs::File> {
     }
 }
 
-pub(super) fn read_regular_bounded_file(
+/// Opens a file that is no larger than the bound, and gives its size.
+pub(super) fn open_regular_bounded_file(
     path: &Path,
     max_bytes: u64,
-) -> std::result::Result<Vec<u8>, String> {
+) -> std::result::Result<(std::fs::File, u64), String> {
     let file = open_regular_read_no_follow(path).map_err(|err| format!("open failed: {err}"))?;
     let meta = file
         .metadata()
@@ -313,7 +314,15 @@ pub(super) fn read_regular_bounded_file(
     if meta.len() > max_bytes {
         return Err(format!("file exceeds {max_bytes}-byte bound"));
     }
-    let cap = usize::try_from(meta.len().min(max_bytes)).unwrap_or(0);
+    Ok((file, meta.len()))
+}
+
+pub(super) fn read_regular_bounded_file(
+    path: &Path,
+    max_bytes: u64,
+) -> std::result::Result<Vec<u8>, String> {
+    let (file, byte_len) = open_regular_bounded_file(path, max_bytes)?;
+    let cap = usize::try_from(byte_len).unwrap_or(0);
     let mut bytes = Vec::with_capacity(cap);
     file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut bytes)
@@ -323,7 +332,7 @@ pub(super) fn read_regular_bounded_file(
             "file exceeded {max_bytes}-byte bound while reading"
         ));
     }
-    if bytes.len() as u64 != meta.len() {
+    if bytes.len() as u64 != byte_len {
         return Err("file length changed while reading".into());
     }
     Ok(bytes)
@@ -339,30 +348,41 @@ fn fingerprint_sqlite_file(path: &Path) -> std::result::Result<(u32, u64, String
     Ok((change_counter, byte_len, sha256))
 }
 
+pub(super) const SOURCE_PREFIXES: &[&str] = &["sessions/", "session-state/"];
+pub(super) const EXTERNAL_PREFIXES: &[&str] = &["events/", "session-images/"];
+
+pub(super) fn validate_inventory_entry(
+    entry: &InventoryFileEntry,
+    previous: Option<&str>,
+    allowed_prefixes: &[&str],
+    label: &str,
+) -> std::result::Result<(), String> {
+    let rel = entry.relative_path.as_str();
+    if !is_safe_relative_path(rel)
+        || !allowed_prefixes
+            .iter()
+            .any(|prefix| rel.starts_with(prefix))
+        || !is_sha256_hex(&entry.sha256)
+    {
+        return Err(format!("invalid {label} entry in retained manifest: {rel}"));
+    }
+    if previous.is_some_and(|previous| rel <= previous) {
+        return Err(format!(
+            "{label} entries in retained manifest must be strictly sorted and unique: {rel}"
+        ));
+    }
+    Ok(())
+}
+
 fn validate_inventory_entries(
     entries: &[InventoryFileEntry],
     allowed_prefixes: &[&str],
     label: &str,
 ) -> std::result::Result<(), String> {
-    let mut prev: Option<&str> = None;
+    let mut previous = None;
     for entry in entries {
-        let rel = entry.relative_path.as_str();
-        if !is_safe_relative_path(rel)
-            || !allowed_prefixes
-                .iter()
-                .any(|prefix| rel.starts_with(prefix))
-            || !is_sha256_hex(&entry.sha256)
-        {
-            return Err(format!("invalid {label} entry in retained manifest: {rel}"));
-        }
-        if let Some(prev_path) = prev {
-            if rel <= prev_path {
-                return Err(format!(
-                    "{label} entries in retained manifest must be strictly sorted and unique: {rel}"
-                ));
-            }
-        }
-        prev = Some(rel);
+        validate_inventory_entry(entry, previous, allowed_prefixes, label)?;
+        previous = Some(entry.relative_path.as_str());
     }
     Ok(())
 }
@@ -409,12 +429,12 @@ pub(super) fn validate_retained_import_record(
     }
     validate_inventory_entries(
         &record.manifest.source_files,
-        &["sessions/", "session-state/"],
+        SOURCE_PREFIXES,
         "source file",
     )?;
     validate_inventory_entries(
         &record.manifest.external_files,
-        &["events/", "session-images/"],
+        EXTERNAL_PREFIXES,
         "external file",
     )?;
     let recomputed = compute_staging_import_digest(
@@ -1560,7 +1580,8 @@ pub(crate) fn detect_unexpected_legacy_writes(
             )));
         }
     };
-    compare_with_import(workspace_root, expected_workspace, &marker)
+    super::legacy_drift::compare_with_import(workspace_root, expected_workspace, &marker)
+        .map_err(ActivationError::InvalidMarker)
 }
 
 /// The same check while the store is open. It reads the marker and the import
@@ -1573,24 +1594,7 @@ pub(crate) fn detect_unexpected_legacy_writes_while_open(
 ) -> std::result::Result<LegacyWriteDiagnostic, ActivationError> {
     let (marker, _) = inspect_activation_files(workspace_root, expected_workspace)
         .map_err(|blocked| ActivationError::InvalidMarker(format!("{blocked:?}")))?;
-    compare_with_import(workspace_root, expected_workspace, &marker)
-}
-
-fn compare_with_import(
-    workspace_root: &Path,
-    expected_workspace: &str,
-    marker: &FormatActivationMarker,
-) -> std::result::Result<LegacyWriteDiagnostic, ActivationError> {
-    let retained = read_retained_import_record(workspace_root, expected_workspace)
-        .map_err(ActivationError::InvalidMarker)?;
-    if retained.manifest.epoch != marker.epoch
-        || retained.manifest.import_digest != marker.import_digest
-    {
-        return Err(ActivationError::InvalidMarker(
-            "retained import manifest does not match active format.json marker".into(),
-        ));
-    }
-    compare_legacy_sources(workspace_root, &retained.manifest.source_files)
+    super::legacy_drift::compare_with_import(workspace_root, expected_workspace, &marker)
         .map_err(ActivationError::InvalidMarker)
 }
 
@@ -2272,14 +2276,70 @@ mod tests {
 
         // Tampering import-manifest.json sourceFiles (even with intact importDigest) is rejected!
         let manifest_path = root.join(SESSION_STORE_DIR).join(IMPORT_MANIFEST_FILE);
-        let mut retained: RetainedImportRecord =
-            serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+        let intact = std::fs::read(&manifest_path).unwrap();
+        let mut without_externals: serde_json::Value = serde_json::from_slice(&intact).unwrap();
+        without_externals["manifest"]
+            .as_object_mut()
+            .unwrap()
+            .remove("externalFiles")
+            .unwrap();
+        let without_externals = serde_json::to_vec(&without_externals).unwrap();
+
+        // Files in a new folder count, and a removed folder means missing files.
+        std::fs::create_dir(root.join("sessions/copy")).unwrap();
+        std::fs::write(root.join("sessions/copy/s1.json"), "{}").unwrap();
+        std::fs::remove_dir_all(root.join("session-state")).unwrap();
+        let nested = detect_unexpected_legacy_writes(root, WORKSPACE).unwrap();
+        assert_eq!(
+            nested.changed_or_added_paths,
+            [
+                "sessions/copy/s1.json",
+                "sessions/rogue.json",
+                "sessions/s1.json"
+            ]
+        );
+        assert_eq!(nested.missing_paths, ["session-state/s2.json"]);
+
+        // A folder can take the place of a file, and a file that of a folder.
+        std::fs::write(root.join("session-state"), "").unwrap();
+        assert!(detect_unexpected_legacy_writes(root, WORKSPACE).is_err());
+        std::fs::remove_file(root.join("session-state")).unwrap();
+        std::fs::remove_file(root.join("sessions/s1.json")).unwrap();
+        std::fs::create_dir(root.join("sessions/s1.json")).unwrap();
+        let replaced = detect_unexpected_legacy_writes(root, WORKSPACE).unwrap();
+        assert_eq!(
+            replaced.missing_paths,
+            ["session-state/s2.json", "sessions/s1.json"]
+        );
+
+        let mut retained: RetainedImportRecord = serde_json::from_slice(&intact).unwrap();
         retained.manifest.source_files.pop();
         std::fs::write(&manifest_path, serde_json::to_vec(&retained).unwrap()).unwrap();
         assert!(matches!(
             detect_unexpected_legacy_writes(root, WORKSPACE),
             Err(ActivationError::InvalidMarker(_))
         ));
+        // So is a manifest that was cut short, or that lost one of its lists.
+        for damaged in [&intact[..intact.len() / 2], &without_externals] {
+            std::fs::write(&manifest_path, damaged).unwrap();
+            assert!(matches!(
+                detect_unexpected_legacy_writes(root, WORKSPACE),
+                Err(ActivationError::InvalidMarker(_))
+            ));
+        }
+
+        // One that is too large is not read at all.
+        std::fs::write(&manifest_path, &intact).unwrap();
+        let manifest = std::fs::File::options()
+            .append(true)
+            .open(&manifest_path)
+            .unwrap();
+        manifest.set_len(MAX_RETAINED_MANIFEST_BYTES + 1).unwrap();
+        let oversized = detect_unexpected_legacy_writes_while_open(root, WORKSPACE).unwrap_err();
+        assert!(
+            format!("{oversized:?}").contains("exceeds"),
+            "{oversized:?}"
+        );
 
         // Additional startup guard edge cases: wrong workspace, leftover format.json.tmp,
         // v1.sqlite-journal sidecar, and symlinked format.json.

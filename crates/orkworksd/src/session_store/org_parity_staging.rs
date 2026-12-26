@@ -453,33 +453,46 @@ fn collect_recursive(
     Ok(())
 }
 
+/// The digest of an import: the source files, then the external files.
+pub(super) struct ImportDigest(Sha256);
+
+impl ImportDigest {
+    pub(super) fn new(workspace: &str) -> Self {
+        let mut hasher = Sha256::new();
+        hasher.update(b"orkworks-schema-3-staging-import-v1\n");
+        hasher.update(workspace.as_bytes());
+        hasher.update(b"\n--sources--\n");
+        Self(hasher)
+    }
+
+    pub(super) fn entry(&mut self, entry: &InventoryFileEntry) {
+        self.0.update(entry.relative_path.as_bytes());
+        self.0.update(b"\t");
+        self.0.update(entry.byte_len.to_string().as_bytes());
+        self.0.update(b"\t");
+        self.0.update(entry.sha256.as_bytes());
+        self.0.update(b"\n");
+    }
+
+    pub(super) fn externals(&mut self) {
+        self.0.update(b"--externals--\n");
+    }
+
+    pub(super) fn finish(self) -> String {
+        hex::encode(self.0.finalize())
+    }
+}
+
 pub(super) fn compute_staging_import_digest(
     workspace: &str,
     source_files: &[InventoryFileEntry],
     external_files: &[InventoryFileEntry],
 ) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(b"orkworks-schema-3-staging-import-v1\n");
-    hasher.update(workspace.as_bytes());
-    hasher.update(b"\n--sources--\n");
-    for entry in source_files {
-        hasher.update(entry.relative_path.as_bytes());
-        hasher.update(b"\t");
-        hasher.update(entry.byte_len.to_string().as_bytes());
-        hasher.update(b"\t");
-        hasher.update(entry.sha256.as_bytes());
-        hasher.update(b"\n");
-    }
-    hasher.update(b"--externals--\n");
-    for entry in external_files {
-        hasher.update(entry.relative_path.as_bytes());
-        hasher.update(b"\t");
-        hasher.update(entry.byte_len.to_string().as_bytes());
-        hasher.update(b"\t");
-        hasher.update(entry.sha256.as_bytes());
-        hasher.update(b"\n");
-    }
-    hex::encode(hasher.finalize())
+    let mut digest = ImportDigest::new(workspace);
+    source_files.iter().for_each(|entry| digest.entry(entry));
+    digest.externals();
+    external_files.iter().for_each(|entry| digest.entry(entry));
+    digest.finish()
 }
 
 pub(super) fn compute_organization_digest(
