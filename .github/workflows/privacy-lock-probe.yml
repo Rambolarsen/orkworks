@@ -21,7 +21,7 @@ jobs:
           workspaces: crates/orkworksd
       - name: Build
         run: cargo test --locked --no-run --bin orkworksd --manifest-path crates/orkworksd/Cargo.toml
-      - name: Repeat with a single lock attempt and with a bounded wait
+      - name: Repeat with the fix
         shell: python
         run: |
           import collections, concurrent.futures, glob, os, re, subprocess
@@ -31,11 +31,11 @@ jobs:
           def once(job):
               index, wait = job
               env = {k: v for k, v in os.environ.items() if "PROXY" not in k.upper()}
-              env.update(ORKWORKS_PEON_DISPATCH_TEST="1", ORKWORKS_PROBE_WAIT_MS=str(wait))
+              env.update(ORKWORKS_PEON_DISPATCH_TEST="1")
               r = subprocess.run([exe, "--exact", name, "--ignored", "--nocapture"], env=env,
                                  capture_output=True, text=True, errors="replace")
               return index, wait, r.returncode, r.stdout + r.stderr
-          jobs = [(i, w) for i in range(40) for w in (0, 100)]
+          jobs = [(i, w) for i in range(40) for w in ("fixed",)]
           tally = collections.Counter()
           with concurrent.futures.ThreadPoolExecutor(8) as pool:
               for index, wait, code, out in pool.map(once, jobs):
@@ -48,3 +48,22 @@ jobs:
                   if code:
                       print(f"=== run {index} wait {wait} refused {refused}\n" + out[-6000:], flush=True)
           for key in sorted(tally): print("TALLY", key, tally[key])
+  regression:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/orkworksd
+      - name: Privacy tests with the fix
+        run: cargo test --locked --bin orkworksd --manifest-path crates/orkworksd/Cargo.toml -- privacy_authority
+      - name: The new test must fail with a single lock attempt
+        shell: bash
+        run: |
+          sed -i 's/lock_within(&lock, wait)?;/{ let _ = lock_within; fs2::FileExt::try_lock_exclusive(\&lock)?; }/' crates/orkworksd/src/privacy_authority/storage.rs
+          git diff --stat
+          if cargo test --locked --bin orkworksd --manifest-path crates/orkworksd/Cargo.toml -- brief_lock_overlap > red.log 2>&1; then tail -30 red.log; echo "unexpected pass"; exit 1; fi
+          tail -30 red.log
+          grep -q "a contended check must wait" red.log
