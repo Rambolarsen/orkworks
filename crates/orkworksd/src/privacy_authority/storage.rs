@@ -256,8 +256,34 @@ mod platform {
             // The native children retain handles without delete sharing, pinning
             // the private directory and lock across publication/admission.
             let directory = open_or_create(anchor.directory(), name, true, &acl)?;
-            let lock = open_or_create(&directory, ".lock", false, &acl)?;
-            fs2::FileExt::try_lock_exclusive(&lock)?;
+            let lock = open_or_create(&directory, ".lock", false, &acl).inspect_err(|error| {
+                eprintln!("PROBE open .lock refused: {error:?}");
+            })?;
+            // PROBE ONLY: compare the present single attempt with a bounded wait.
+            let wait = std::env::var("ORKWORKS_PROBE_WAIT_MS")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(0u64);
+            let started = std::time::Instant::now();
+            loop {
+                match fs2::FileExt::try_lock_exclusive(&lock) {
+                    Ok(()) => break,
+                    Err(error) => {
+                        if started.elapsed() >= std::time::Duration::from_millis(wait) {
+                            eprintln!(
+                                "PROBE lock refused after {:?} on {:?}: {error:?}",
+                                started.elapsed(),
+                                std::thread::current().id()
+                            );
+                            return Err(error);
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                }
+            }
+            if started.elapsed() >= std::time::Duration::from_millis(1) {
+                eprintln!("PROBE lock obtained after {:?}", started.elapsed());
+            }
             Ok(Self {
                 path: root.to_path_buf(),
                 _anchor: anchor,
@@ -276,7 +302,10 @@ mod platform {
         }
 
         pub(crate) fn read(&self, name: &str, max: usize) -> io::Result<Option<Vec<u8>>> {
-            self.open(name)?.map(|file| bounded(file, max)).transpose()
+            self.open(name)
+                .inspect_err(|error| eprintln!("PROBE read {name} refused: {error:?}"))?
+                .map(|file| bounded(file, max))
+                .transpose()
         }
 
         pub(crate) fn write(&self, name: &str, bytes: &[u8]) -> io::Result<()> {

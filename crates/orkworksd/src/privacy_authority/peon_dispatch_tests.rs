@@ -965,6 +965,7 @@ fn peon_capture_access_child() {
             );
         };
         append("already in flight");
+        eprintln!("PROBE in-flight pass starts");
         hold.store(true, Ordering::Release);
         let running = tokio::spawn(
             crate::runtime::peon_runtime::run_single_peon_pass_for_tests(state.clone(), |_, _| {}),
@@ -1005,18 +1006,27 @@ fn peon_capture_access_child() {
             serde_json::from_slice(&to_bytes(arm.into_body(), 2048).await.unwrap()).unwrap();
         assert_eq!(body["captureId"], id);
         assert_eq!(body["state"], "armed");
+        eprintln!("PROBE arm done");
         hold.store(false, Ordering::Release);
         running.await.unwrap();
+        eprintln!("PROBE in-flight pass done");
         let status = main(sid, json!({"action":"status","captureId":id}))
             .await
             .unwrap();
         let body: Value =
             serde_json::from_slice(&to_bytes(status.into_body(), 2048).await.unwrap()).unwrap();
         assert_eq!(body["state"], "armed");
+        let in_flight_attempt = state.peon.diagnostic_snapshot_for_tests(sid);
         append("next eligible output");
         crate::runtime::peon_runtime::run_single_peon_pass_for_tests(state.clone(), |_, _| {})
             .await;
-        assert_eq!(server.hits(), 4);
+        assert_eq!(
+            server.hits(),
+            4,
+            "the next pass sent no request; scheduler after the in-flight attempt: \
+             {in_flight_attempt:?}; after the next pass: {:?}",
+            state.peon.diagnostic_snapshot_for_tests(sid)
+        );
         let preview = main(sid, json!({"action":"preview","captureId":id}))
             .await
             .unwrap();
