@@ -639,6 +639,11 @@ jobs:
             "session_application::tests::opening_a_workspace_normalizes_harnesses_once_and_reports_cleanup_keys",
             "session_application::tests::pty_delivery_same_workspace_reopen_preserves_finalization",
             "session_application::tests::pty_delivery_replacement_lease_rejects_stale_finalization",
+            "session_application::research_bridge::tests::launch_generation_is_fresh_and_fenced_by_the_original_owner",
+            "session_application::research_bridge::tests::preparation_for_another_directory_cannot_bind_the_admitted_launch",
+            "session_application::research_bridge::tests::the_command_and_admission_must_both_match_the_original",
+            "session_application::research_bridge::tests::changing_the_launch_directory_invalidates_the_original_session",
+            "taskmaster::hierarchy_storage::connection::research::tests::research_bridge_requires_exact_native_launch_bytes",
             "session_application::evaluation_close_tests::evaluation_close_workspace_reload_closes_old_scope",
             "session_application::evaluation_close_tests::evaluation_close_same_workspace_reload_is_not_authority_continuity",
             "session_application::evaluation_close_tests::evaluation_close_failed_workspace_tail_preserves_replacement_and_old_claim",
@@ -876,6 +881,15 @@ jobs:
           taskmaster::runtime::selection_tests
       - name: Test PTY working directory for Windows command shims
         run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd runtime::session_runtime::windows_cwd::tests
+      - name: Test the approved research launch directory on Windows
+        run: >-
+          cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd
+          -- --exact
+          session_application::research_bridge::tests::launch_generation_is_fresh_and_fenced_by_the_original_owner
+          session_application::research_bridge::tests::preparation_for_another_directory_cannot_bind_the_admitted_launch
+          session_application::research_bridge::tests::the_command_and_admission_must_both_match_the_original
+          session_application::research_bridge::tests::changing_the_launch_directory_invalidates_the_original_session
+          taskmaster::hierarchy_storage::connection::research::tests::research_bridge_requires_exact_native_launch_bytes
       - name: Test Windows image context delivery and storage
         run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd image_context
       - name: Test Windows registered Codex custody in Brain analysis
