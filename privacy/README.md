@@ -19,6 +19,42 @@ The [working notice](notice-draft.md) remains a draft pending those checks.
 See the [erasure recovery drill](erasure-recovery.md) for what can return
 when older files are copied back after Forget.
 
+## GDPR release readiness dashboard
+
+Open the latest [daily review](https://github.com/Rambolarsen/orkworks/actions/workflows/quarterly-privacy.yml)
+and read its job summary. Release checks show the same dashboard for their
+pinned source. For a standalone snapshot, run this from the repository root
+and open the resulting file in a browser.
+
+```sh
+python3 -B scripts/privacy_review.py --dashboard > /tmp/orkworks-readiness.html
+```
+
+The snapshot works offline. Regenerate it to refresh the date and data.
+Use `--quarterly` for the deadline check. The HTML preview stays available
+when deadlines are overdue.
+
+- **Review calendar** lists processing reviews, vendor reviews and notice
+  responses in UTC order. Each deadline counts once. One supplier can have
+  a review and a notice due at the same time.
+- **Vendor assessments** counts service scopes. Expand the table to see
+  which activities each scope covers. Reviewed status alone grants no approval.
+- **Operator and release evidence** tracks the [publication checklist](operations.md#before-publishing).
+  In [release-readiness.json](release-readiness.json), leave an item at
+  `null` until the owner records evidence. Use only a non-sensitive
+  [record ID](#priority-privacy-review). The file is public. Never add
+  names, private addresses, contract terms or evidence contents.
+
+The release owner maintains one snapshot. The `scope` record identifies
+the exact builds, configurations and exclusions. Clear stale references
+when the candidate or operating arrangements change. Verify each reference
+privately before making a claim. An open item means no reference is
+recorded here and can include work already performed elsewhere.
+
+The PR check validates the checklist and previews edits. Missing or invalid
+checklist data is reported separately in scheduled and release jobs.
+No evidence count grants permission to publish or changes the deadline check.
+
 ## On each pull request to main
 
 Include exactly one standalone declaration in the description. For example,
