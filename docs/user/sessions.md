@@ -184,7 +184,8 @@ improvements yet.
 ## Jump between sessions
 
 In current source builds, choose **Jump to Session** in the Sessions header or
-**View** menu to search **All loaded sessions** in the current workspace across
+**View** menu. In a narrow sidebar, use the magnifying glass in the header.
+The picker searches **All loaded sessions** in the current workspace across
 Active, Closed, and Archived states, regardless of the sidebar **State** filter.
 A new installation also assigns **Ctrl+P** on Windows/Linux or **Cmd+P** on
 macOS; change it under **Settings > Hotkeys**. An upgrade leaves that shortcut
@@ -489,6 +490,9 @@ focus inside the inspector, **Escape** closes it and restores focus to the
 control that opened it. Clicking outside an unpinned Details
 or Actions overlay hides it without interrupting the clicked control.
 Pinned inspectors stay open. Narrow windows keep the temporary inspector page.
+When a document is open and the header is too narrow for both view buttons,
+choose **More panel views** (the three dots) to switch between **Details** and
+**Document**. Press **Escape** to close the menu and return to its button.
 This describes current source builds; published installers may differ.
 
 Details starts with a session menu: **Changes** and any legacy **Plan** open in the main
