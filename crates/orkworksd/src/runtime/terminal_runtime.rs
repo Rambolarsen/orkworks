@@ -566,8 +566,8 @@ fn capture_pending_terminal_input(
             Some(workspace) if clearable => {
                 match workspace.metadata.capture_summary_write_position(id) {
                     Ok(position) => pending.summary = position,
-                    Err(error) => {
-                        tracing::warn!(session_id = %id, %error, "could not capture summary before input")
+                    Err(_) => {
+                        tracing::warn!("could not capture summary before input")
                     }
                 }
             }
@@ -899,15 +899,15 @@ async fn submit_input_with_admission(
                     return Err(());
                 }
                 if admitted.is_err() {
-                    tracing::warn!(session_id = %worker_id, "input admission returned failure after enqueue");
+                    tracing::warn!("input admission returned failure after enqueue");
                 }
                 Ok(pending)
             }).ok_or(())?
         }).await;
         let pending = match preparation {
             Ok(pending) => pending?,
-            Err(error) => {
-                tracing::warn!(session_id = %id, %error, "input preparation task failed");
+            Err(_) => {
+                tracing::warn!("input preparation task failed");
                 // A callback could have panicked after enqueue. Its unwind is
                 // not delivery rejection; retain the writer's acknowledgement.
                 let res = accepted_rx.await.unwrap_or(Err(()));
@@ -923,7 +923,7 @@ async fn submit_input_with_admission(
         let worker_id = id.clone();
         #[cfg(test)]
         let bookkeeping_diag = input_diag.clone();
-        if let Err(error) = tokio::task::spawn_blocking(move || {
+        if tokio::task::spawn_blocking(move || {
             #[cfg(test)]
             let _bookkeeping_guard = StageExitGuard::enter_bookkeeping(&bookkeeping_diag);
             let deferred_sync = with_current_runtime_input_fenced(
@@ -953,14 +953,14 @@ async fn submit_input_with_admission(
                     tracing::warn!("plain input was published; directory durability uncertain");
                 }
             }
-        }).await {
+        }).await.is_err() {
             // A bookkeeping failure must not turn a confirmed delivery into a
             // rejected prompt that callers might submit a second time.
-            tracing::warn!(session_id = %id, %error, "input bookkeeping task failed");
+            tracing::warn!("input bookkeeping task failed");
         }
         result
-    }).await.map_err(|error| {
-        tracing::warn!(%error, "input owner task failed");
+    }).await.map_err(|_| {
+        tracing::warn!("input owner task failed");
         TerminalCommandFailure::Rejected
     })?.map_err(|_| TerminalCommandFailure::Rejected)
 }
@@ -1425,8 +1425,8 @@ pub(crate) async fn finalize_session_ending(
             let (scan_writes, scan_id) = (writes.clone(), id.clone());
             let scanned =
                 finalize_session_ending_sql(state, scan_writes, scan_id, generation, status).await;
-            if let Err(error) = scanned {
-                tracing::warn!(session_id = %id, %error, "final scan did not start");
+            if scanned.is_err() {
+                tracing::warn!("final scan did not start");
             }
         }
         application
@@ -1441,7 +1441,7 @@ pub(crate) async fn finalize_session_ending(
             run_final_inference(provider_state, provider_id, generation, output)
         })
         .await;
-    completed.log_failures(&id);
+    completed.log_failures();
 }
 
 /// The final scan of a session in an activated SQL workspace.
@@ -1461,7 +1461,7 @@ pub(crate) async fn finalize_session_ending_sql(
             run_final_inference(state, provider_id, generation, output)
         })
         .await;
-    completed.log_failures(&id);
+    completed.log_failures();
     Ok(completed)
 }
 
@@ -1518,7 +1518,6 @@ async fn run_final_inference(
             }
             if let Some(reason) = outcome.blocked {
                 tracing::info!(
-                    session_id = %id,
                     reason = reason.code(),
                     "final peon scan blocked by privacy authority"
                 );
@@ -1529,8 +1528,8 @@ async fn run_final_inference(
                 admission: outcome.admission,
             })
         }
-        Err(error) => {
-            tracing::warn!(session_id=%id,%error,"final peon scan task failed");
+        Err(_) => {
+            tracing::warn!("final peon scan task failed");
             None
         }
     }
@@ -1656,14 +1655,12 @@ async fn send_live_msg<S: TerminalSocket>(
     ws: &mut S,
     msg: Message,
     timeout: Duration,
-    id: &str,
     generation: u64,
     phase: &'static str,
 ) -> bool {
     let outcome = send_bounded(ws, msg, timeout).await;
     if outcome == SocketWriteOutcome::TimedOut {
         tracing::warn!(
-            session_id = %id,
             generation,
             phase,
             "terminal WebSocket write timed out; releasing stalled attachment"
@@ -1787,7 +1784,7 @@ async fn handle_session_terminal_socket<S: TerminalSocket>(
                 AttachmentRefusal::Unavailable => "already-attached",
                 AttachmentRefusal::IncompatibleColorReply => "terminal-color-reply-version",
             };
-            tracing::warn!(session_id = %id, "rejected terminal WebSocket: session unavailable for attach");
+            tracing::warn!("rejected terminal WebSocket: session unavailable for attach");
             let outcome = send_bounded(
                 &mut ws,
                 Message::Text(
@@ -1820,7 +1817,6 @@ async fn handle_session_terminal_socket<S: TerminalSocket>(
     if replay_outcome != SocketWriteOutcome::Sent {
         if replay_outcome == SocketWriteOutcome::TimedOut {
             tracing::warn!(
-                session_id = %id,
                 generation,
                 "terminal WebSocket replay write timed out; releasing stalled attachment"
             );
@@ -1861,7 +1857,6 @@ async fn handle_session_terminal_socket<S: TerminalSocket>(
                             serde_json::json!({ "type": "input-dropped" }).to_string(),
                         ),
                         write_timeout,
-                        &id,
                         generation,
                         "input-dropped",
                     )
@@ -1882,7 +1877,6 @@ async fn handle_session_terminal_socket<S: TerminalSocket>(
                                 serde_json::json!({ "type": "input-dropped" }).to_string(),
                             ),
                             write_timeout,
-                            &id,
                             generation,
                             "input-dropped",
                         )
@@ -1921,7 +1915,6 @@ async fn handle_session_terminal_socket<S: TerminalSocket>(
                             &mut ws,
                             Message::Binary(chunk),
                             write_timeout,
-                            &id,
                             generation,
                             "output",
                         )
@@ -1945,7 +1938,6 @@ async fn handle_session_terminal_socket<S: TerminalSocket>(
                                 .to_string(),
                             ),
                             write_timeout,
-                            &id,
                             generation,
                             "ended",
                         )
@@ -1967,7 +1959,6 @@ async fn handle_session_terminal_socket<S: TerminalSocket>(
                                 .to_string(),
                             ),
                             write_timeout,
-                            &id,
                             generation,
                             "error",
                         )
@@ -1999,7 +1990,6 @@ async fn handle_session_terminal_socket<S: TerminalSocket>(
                 if outcome != SocketWriteOutcome::Sent {
                     if outcome == SocketWriteOutcome::TimedOut {
                         tracing::warn!(
-                            session_id = %id,
                             generation,
                             phase = "output-recovery",
                             "terminal WebSocket write timed out; releasing stalled attachment"
@@ -2032,7 +2022,7 @@ async fn handle_session_terminal_socket<S: TerminalSocket>(
                             // pending_command resolution branch above) — not here, so
                             // metadata doesn't claim input the PTY never received.
                             if queue.push(action) {
-                                tracing::warn!(session_id = %id, "dropped terminal input: queue cap exceeded");
+                                tracing::warn!("dropped terminal input: queue cap exceeded");
                                 if !send_live_msg(
                                     &mut ws,
                                     Message::Text(
@@ -2040,7 +2030,6 @@ async fn handle_session_terminal_socket<S: TerminalSocket>(
                                             .to_string(),
                                     ),
                                     write_timeout,
-                                    &id,
                                     generation,
                                     "input-dropped",
                                 )

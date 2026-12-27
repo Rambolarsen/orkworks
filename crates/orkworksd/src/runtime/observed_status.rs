@@ -858,7 +858,7 @@ pub(crate) fn mark_committed_terminal_frame(
     }
     let decision = evaluate_committed_input(handle, id, input);
     let Some(next_generation) = handle.runtime.input_generation.checked_add(1) else {
-        tracing::warn!(session_id = %id, "input generation overflow");
+        tracing::warn!("input generation overflow");
         return CommittedInputOutcome::default();
     };
     let can_clear_summary = input.line_completed && can_clear_input_summary(handle);
@@ -995,8 +995,8 @@ pub(crate) fn mark_committed_terminal_frame(
     let attention_committed = match persisted {
         Ok(Some(_)) => true,
         Ok(None) => false,
-        Err(error) => {
-            tracing::warn!(session_id = %id, %error, "failed to persist input attention transition");
+        Err(_) => {
+            tracing::warn!("failed to persist input attention transition");
             false
         }
     };

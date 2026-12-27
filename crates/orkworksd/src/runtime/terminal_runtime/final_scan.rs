@@ -52,23 +52,26 @@ pub(crate) enum FinalScanCompletion {
     Sql(Result<SqlScanCompletion, StoreError>),
 }
 impl FinalScanCompletion {
-    pub(crate) fn log_failures(&self, id: &str) {
+    pub(crate) fn log_failures(&self) {
         match self {
-            Self::Json(Err(error)) => {
-                tracing::error!(session_id=id,%error,"session ending persistence completion is unknown")
+            Self::Json(Err(_)) => {
+                tracing::error!("session ending persistence completion is unknown")
             }
             Self::CaptureFailed(error) | Self::Sql(Err(error)) => {
-                tracing::warn!(session_id=id,%error,"final scan original owner is unavailable")
+                tracing::warn!(
+                    temporary = error.is_temporary(),
+                    "final scan original owner is unavailable"
+                )
             }
             Self::Sql(Ok(stages)) => {
-                if let Some(Err(error)) = &stages.provider {
-                    tracing::warn!(session_id=id,%error,"final scan provider context is incomplete");
+                if let Some(Err(_)) = &stages.provider {
+                    tracing::warn!("final scan provider context is incomplete");
                 }
-                if let Some(Err(error)) = &stages.evidence {
-                    tracing::warn!(session_id=id,%error,"final scan workflow evidence is incomplete");
+                if let Some(Err(_)) = &stages.evidence {
+                    tracing::warn!("final scan workflow evidence is incomplete");
                 }
-                if let Err(error) = &stages.history {
-                    tracing::warn!(session_id=id,%error,"final scan history is incomplete");
+                if stages.history.is_err() {
+                    tracing::warn!("final scan history is incomplete");
                 }
             }
             _ => {}
@@ -299,7 +302,6 @@ impl FinalScanPersistence {
                         (Some(result), Some(receipt))
                     } else {
                         tracing::info!(
-                            session_id = %scan_id,
                             reason = crate::privacy_authority::PeonPrivacyBlockReason::DiscardedAfterSend.code(),
                             "discarded final peon scan result after privacy authority changed"
                         );
@@ -352,4 +354,20 @@ impl FinalScanPersistence {
         };
         FinalScanCompletion::Json(completion)
     }
+}
+
+#[test]
+fn final_scan_diagnostic_omits_private_session() {
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(std::sync::Arc::new(log.reopen().unwrap()))
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        FinalScanCompletion::CaptureFailed(StoreError::Invalid("private-session".into()))
+            .log_failures();
+    });
+    let text = std::fs::read_to_string(log.path()).unwrap();
+    assert!(text.contains("final scan original owner is unavailable"));
+    assert!(!text.contains("private-session"));
 }

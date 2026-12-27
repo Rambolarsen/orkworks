@@ -2113,7 +2113,6 @@ fn peon_cli_fixture_consumes_stdin_before_replying() {
     #[cfg(windows)]
     command.env("SystemRoot", std::env::var_os("SystemRoot").unwrap());
     let result = state.providers.run_peon_cli_guarded(
-        "fixture",
         &mut command,
         &prompt,
         5,

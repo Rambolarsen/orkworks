@@ -1237,7 +1237,7 @@ fn spawn_prepared_peon_attempt(
             res = &mut provider_task => match res {
                 Ok(outcome) => outcome,
                 Err(error) => {
-                    tracing::warn!(session_id = %id, %error, "peon inference task failed");
+                    tracing::warn!("peon inference task failed");
                     attempt_context.fail("provider_task_failed", &error.to_string(), None);
                     return;
                 }
@@ -1249,7 +1249,7 @@ fn spawn_prepared_peon_attempt(
             }
             _ = tokio::time::sleep(std::time::Duration::from_secs(120)) => {
                 attempt_cancel.store(true, Ordering::Release);
-                tracing::warn!(session_id = %id, "peon inference timed out");
+                tracing::warn!("peon inference timed out");
                 attempt_context.timeout(Some(&provider_failure));
                 let _ = provider_task.await;
                 return;
@@ -1959,7 +1959,7 @@ async fn peon_loop_until<F>(
     F: std::future::Future<Output = ()> + Send,
 {
     let interval = state.peon.config.interval_secs;
-    tracing::info!(interval_secs = interval, harness = %state.peon.config.harness, "peon started");
+    tracing::info!(interval_secs = interval, "peon started");
     tokio::pin!(shutdown);
     let mut inference_tasks = tokio::task::JoinSet::new();
     let slots = observation_slots();

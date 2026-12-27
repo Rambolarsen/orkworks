@@ -406,7 +406,7 @@ fn flush_pty_after_full_write(
     let flush = match writer.flush() {
         Ok(()) => Flush::Succeeded,
         Err(error) => {
-            tracing::warn!(%error, "PTY flush failed after all input bytes were written");
+            tracing::warn!(error_kind = ?error.kind(), "PTY flush failed after all input bytes were written");
             Flush::Failed
         }
     };
@@ -660,7 +660,7 @@ impl PendingPtyWrite {
                     Ok((_, outcome)) => {
                         outcome.reporting_error.get_or_insert(error);
                     }
-                    Err(_) => tracing::warn!(?error, "PTY return reporting failed"),
+                    Err(_) => tracing::warn!("PTY return reporting failed"),
                 }
             }
         }
@@ -1990,8 +1990,8 @@ fn spawn_terminal_size_persist_worker(
             let (persistence_result, persisted_size) = match result {
                 Ok(Some(size)) => (Ok(()), Some(size)),
                 Ok(None) => (Ok(()), None),
-                Err(error) => {
-                    tracing::warn!(session_id = %id, %error, "terminal-size persistence task failed");
+                Err(_) => {
+                    tracing::warn!("terminal-size persistence task failed");
                     (Err(()), None)
                 }
             };
@@ -2255,7 +2255,9 @@ pub(crate) async fn handle_runtime_exit(
             }
         };
         if !transition_started {
-            tracing::warn!(session_id = %id, "session exit status transition exceeded its grace without an active generation");
+            tracing::warn!(
+                "session exit status transition exceeded its grace without an active generation"
+            );
             return false;
         }
         if marked_ending {
@@ -2266,7 +2268,9 @@ pub(crate) async fn handle_runtime_exit(
                     .persist_terminal_size(&final_size_id, true);
             });
         }
-        tracing::warn!(session_id = %id, "session exit metadata transition is still waiting; continuing runtime finalization");
+        tracing::warn!(
+            "session exit metadata transition is still waiting; continuing runtime finalization"
+        );
     }
     let runtime_identity = {
         let mut sessions = state.sessions.lock().unwrap();
@@ -2305,7 +2309,9 @@ pub(crate) async fn handle_runtime_exit(
         .is_err()
     {
         // An admitted persistence task retains its original ownership after timeout.
-        tracing::warn!(session_id = %id, "output-recency persistence is still waiting; continuing runtime finalization");
+        tracing::warn!(
+            "output-recency persistence is still waiting; continuing runtime finalization"
+        );
     }
     schedule_session_ending_finalization(
         state.clone(),
@@ -2518,8 +2524,8 @@ impl NativeObserverLoopContext {
     /// The observer polls, so it warns once for each run of failures.
     fn note_storage(&self, error: Option<crate::session_store::StoreError>) {
         self.storage_errors.send_if_modified(|noted| {
-            if let Some(error) = error.as_ref().filter(|_| noted.is_none()) {
-                tracing::warn!(session_id = %self.id, %error, "could not save Codex's native state");
+            if error.is_some() && noted.is_none() {
+                tracing::warn!("could not save Codex's native state");
             }
             let changed = noted.is_some() || error.is_some();
             *noted = error.map(Arc::new);
@@ -3486,9 +3492,8 @@ fn create_codex_hook_report_relay(
             ));
             Some(relay)
         }
-        Err(error) => {
+        Err(_) => {
             tracing::warn!(
-                error = %error,
                 "could not create temporary Codex hook report mailbox; retaining HTTP reporting fallback"
             );
             None
@@ -3550,10 +3555,8 @@ async fn build_pty_command_and_env(
     // reporting capability. OS randomness failing here must abort startup
     // before the child is spawned rather than ever hand out an empty or
     // predictable token.
-    let report_token = new_workflow_report_token().map_err(|error| {
+    let report_token = new_workflow_report_token().map_err(|_| {
         tracing::error!(
-            session_id = %id,
-            %error,
             "failed to generate a workflow-observation reporting capability; aborting session startup"
         );
         "failed to generate a secure workflow-observation reporting capability".to_string()
@@ -3888,9 +3891,9 @@ enum PtyPollStatus {
 }
 
 #[cfg(unix)]
-fn poll_pty_fd(fd: Option<std::os::unix::io::RawFd>, reader_id: &str) -> PtyPollStatus {
+fn poll_pty_fd(fd: Option<std::os::unix::io::RawFd>) -> PtyPollStatus {
     let Some(fd) = fd else {
-        tracing::warn!(session_id = %reader_id, "PTY reader has no pollable descriptor");
+        tracing::warn!("PTY reader has no pollable descriptor");
         return PtyPollStatus::Break;
     };
     let mut descriptor = libc::pollfd {
@@ -3904,7 +3907,7 @@ fn poll_pty_fd(fd: Option<std::os::unix::io::RawFd>, reader_id: &str) -> PtyPoll
         if error.kind() == std::io::ErrorKind::Interrupted {
             return PtyPollStatus::Continue;
         }
-        tracing::warn!(session_id = %reader_id, error = %error, "PTY poll error");
+        tracing::warn!(error_kind = ?error.kind(), "PTY poll error");
         return PtyPollStatus::Break;
     }
     if ready == 0 {
@@ -3924,7 +3927,6 @@ struct PtyReaderHandle {
 }
 
 struct PtyReaderLoop {
-    reader_id: String,
     reader: Box<dyn Read + Send>,
     reader_tx: mpsc::Sender<DriverEvent>,
     cancel: Arc<AtomicBool>,
@@ -3949,7 +3951,7 @@ impl PtyReaderLoop {
             }
             Err(error) => {
                 if !self.cancel.load(Ordering::Acquire) {
-                    tracing::warn!(session_id = %self.reader_id, error = %error, "PTY read error");
+                    tracing::warn!(error_kind = ?error.kind(), "PTY read error");
                 }
                 false
             }
@@ -3961,7 +3963,7 @@ impl PtyReaderLoop {
         let mut buf = [0u8; 4096];
         while !self.cancel.load(Ordering::Acquire) {
             #[cfg(unix)]
-            match poll_pty_fd(self.reader_pty_fd, &self.reader_id) {
+            match poll_pty_fd(self.reader_pty_fd) {
                 PtyPollStatus::Ready => {}
                 PtyPollStatus::Continue => continue,
                 PtyPollStatus::Break => break,
@@ -3980,7 +3982,6 @@ impl PtyReaderLoop {
 }
 
 fn spawn_pty_reader_task(
-    reader_id: String,
     reader: Box<dyn Read + Send>,
     reader_tx: mpsc::Sender<DriverEvent>,
     #[cfg(unix)] reader_pty_fd: Option<std::os::unix::io::RawFd>,
@@ -3989,7 +3990,6 @@ fn spawn_pty_reader_task(
     let cancel = Arc::new(AtomicBool::new(false));
     let thread_state = Arc::new(Mutex::new(WindowsReaderThreadState::default()));
     let reader_loop = PtyReaderLoop {
-        reader_id,
         reader,
         reader_tx,
         cancel: cancel.clone(),
@@ -4090,7 +4090,7 @@ fn start_native_observer_control(
             ));
         };
         NativeObserverControl::start_sql(state, id.clone(), run_generation, owned, writes)
-            .map_err(|error| tracing::warn!(session_id = %id, %error, "native observer refused"))
+            .map_err(|_| tracing::warn!("native observer refused"))
             .ok()
     })
 }
@@ -4452,9 +4452,8 @@ impl SessionDriver {
     ) {
         self.pending_write = None;
         let Ok((returned_writer, _outcome)) = result else {
-            let error = result.err().unwrap();
             if self.child_exit.is_none() {
-                tracing::warn!(session_id = %self.id, %error, "PTY writer task failed");
+                tracing::warn!("PTY writer task failed");
                 self.kill_requested = true;
                 self.revocation.close();
                 self.terminate_child();
@@ -4883,12 +4882,12 @@ impl SessionDriver {
         }
     }
 
-    async fn await_reader_shutdown(reader_handle: PtyReaderHandle, id: &str, reader_closed: bool) {
+    async fn await_reader_shutdown(reader_handle: PtyReaderHandle, reader_closed: bool) {
         #[cfg(unix)]
         {
             let _ = reader_closed;
-            if let Err(error) = reader_handle.task.await {
-                tracing::warn!(session_id = %id, %error, "PTY reader task failed to join");
+            if reader_handle.task.await.is_err() {
+                tracing::warn!("PTY reader task failed to join");
             }
         }
         #[cfg(windows)]
@@ -4905,13 +4904,12 @@ impl SessionDriver {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
             if reader_handle.thread_state.lock().unwrap().finished {
-                if let Err(error) = reader_handle.task.await {
-                    tracing::warn!(session_id = %id, %error, "PTY reader task failed to join");
+                if reader_handle.task.await.is_err() {
+                    tracing::warn!("PTY reader task failed to join");
                 }
             } else {
                 tracing::error!(
-                    session_id = %id,
-                    cancel_error = ?last_cancel_error,
+                    cancel_error_kind = ?last_cancel_error.map(|error| error.kind()),
                     "Windows PTY reader did not stop within its cancellation grace"
                 );
                 drop(reader_handle.task);
@@ -4919,8 +4917,8 @@ impl SessionDriver {
         }
         #[cfg(all(not(unix), not(windows)))]
         if reader_closed {
-            if let Err(error) = reader_handle.task.await {
-                tracing::warn!(session_id = %id, %error, "PTY reader task failed to join");
+            if reader_handle.task.await.is_err() {
+                tracing::warn!("PTY reader task failed to join");
             }
         }
     }
@@ -4962,7 +4960,7 @@ impl SessionDriver {
     async fn finalize_exit(mut self) {
         self.driver_rx.close();
         self.reader_handle.cancel.store(true, Ordering::Release);
-        Self::await_reader_shutdown(self.reader_handle, &self.id, self.reader_closed).await;
+        Self::await_reader_shutdown(self.reader_handle, self.reader_closed).await;
         if let Some(observer) = self.native_observer.as_mut() {
             self.native_server_failed |=
                 observer.shutdown().await == Some(NativeObserverFailure::ServerExited);
@@ -5262,7 +5260,6 @@ async fn run_session_runtime(
     #[cfg(unix)]
     let reader_pty_fd = master.lock().unwrap().as_raw_fd();
     let reader_handle = spawn_pty_reader_task(
-        launch.id.clone(),
         spawned.reader,
         driver_tx,
         #[cfg(unix)]
@@ -5400,7 +5397,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             assert!(Instant::now() < deadline, "PTY did not become ready");
-            match poll_pty_fd(pair.master.as_raw_fd(), "clear-fixture") {
+            match poll_pty_fd(pair.master.as_raw_fd()) {
                 PtyPollStatus::Ready => break,
                 PtyPollStatus::Continue => continue,
                 PtyPollStatus::Break => panic!("PTY closed before readiness"),
