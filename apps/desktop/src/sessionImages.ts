@@ -34,43 +34,69 @@ export function imageType(bytes: Uint8Array): string {
   if (new TextDecoder().decode(bytes.subarray(0,4)) === "RIFF" && new TextDecoder().decode(bytes.subarray(8,12)) === "WEBP") return "image/webp";
   throw new Error("Use a PNG, JPEG, or WebP image.");
 }
-// Read bounded container headers before asking Chromium to allocate pixels.
-export function imageDimensions(bytes: Uint8Array, mimeType: string): {width: number; height: number} {
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const fail = () => { throw new Error("Cannot read image dimensions."); };
-  if (mimeType === "image/png") {
-    if (bytes.length < 24 || new TextDecoder().decode(bytes.subarray(12,16)) !== "IHDR") return fail();
-    return {width:view.getUint32(16),height:view.getUint32(20)};
-  }
-  if (mimeType === "image/webp") {
-    if (bytes.length < 30) return fail();
-    const chunk = new TextDecoder().decode(bytes.subarray(12,16));
-    const little24 = (offset:number) => bytes[offset] + bytes[offset+1] * 256 + bytes[offset+2] * 65536;
-    if (chunk === "VP8X") return {width:little24(24)+1,height:little24(27)+1};
-    if (chunk === "VP8L" && bytes[20] === 47) return {width:1 + ((bytes[21] | bytes[22] << 8) & 0x3fff),height:1 + ((bytes[22] >> 6 | bytes[23] << 2 | bytes[24] << 10) & 0x3fff)};
-    if (chunk === "VP8 " && bytes[23] === 157 && bytes[24] === 1 && bytes[25] === 42) return {width:view.getUint16(26,true) & 0x3fff,height:view.getUint16(28,true) & 0x3fff};
-    return fail();
-  }
-  if (mimeType === "image/jpeg") {
-    let offset = 2;
-    while (offset + 3 < bytes.length) {
-      if (bytes[offset++] !== 255) return fail();
-      while (bytes[offset] === 255) offset++;
-      const marker = bytes[offset++];
-      if (marker === 217 || marker === 218) return fail();
-      if (marker === 1 || (marker >= 208 && marker <= 215)) continue;
-      if (offset + 2 > bytes.length) return fail();
-      const length = view.getUint16(offset);
-      if (length < 2 || offset + length > bytes.length) return fail();
-      if ([192,193,194,195,197,198,199,201,202,203,205,206,207].includes(marker)) {
-        if (length < 8) return fail();
-        return {width:view.getUint16(offset+5),height:view.getUint16(offset+3)};
-      }
-      offset += length;
-    }
-  }
-  return fail();
+
+function invalidDimensions(): never {
+  throw new Error("Cannot read image dimensions.");
 }
+
+const jpegFrameMarkers = new Set([
+  0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7,
+  0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf,
+]);
+
+function jpegSegmentLength(view: DataView, offset: number, minimum: number): number {
+  if (offset + 2 > view.byteLength) return invalidDimensions();
+  const length = view.getUint16(offset);
+  if (length < minimum || offset + length > view.byteLength) return invalidDimensions();
+  return length;
+}
+
+function jpegDimensions(bytes: Uint8Array, view: DataView) {
+  let offset = 2;
+  while (offset + 3 < bytes.length && bytes[offset++] === 0xff) {
+    while (bytes[offset] === 0xff) offset++;
+    const marker = bytes[offset++];
+    if (marker === 0xd9 || marker === 0xda) break; // End of image or start of scan.
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+
+    const frame = jpegFrameMarkers.has(marker);
+    const length = jpegSegmentLength(view, offset, frame ? 8 : 2);
+    if (frame) return { width: view.getUint16(offset + 5), height: view.getUint16(offset + 3) };
+    offset += length;
+  }
+  return invalidDimensions();
+}
+
+function webpDimensions(bytes: Uint8Array, view: DataView, chunk: string) {
+  if (bytes.length < 30) return invalidDimensions();
+  if (chunk === "VP8X") {
+    const little24 = (offset: number) => view.getUint16(offset, true) + bytes[offset + 2] * 65536;
+    return { width: little24(24) + 1, height: little24(27) + 1 };
+  }
+  if (chunk === "VP8L" && bytes[20] === 0x2f) {
+    // Two consecutive 14-bit fields store width and height minus one.
+    const packed = view.getUint32(21, true);
+    return { width: (packed & 0x3fff) + 1, height: ((packed >>> 14) & 0x3fff) + 1 };
+  }
+  if (chunk === "VP8 " && bytes[23] === 0x9d && bytes[24] === 0x01 && bytes[25] === 0x2a) {
+    return { width: view.getUint16(26, true) & 0x3fff, height: view.getUint16(28, true) & 0x3fff };
+  }
+  return invalidDimensions();
+}
+
+// Read bounded container headers before asking Chromium to allocate pixels.
+export function imageDimensions(bytes: Uint8Array, mimeType: string): { width: number; height: number } {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (mimeType === "image/jpeg") return jpegDimensions(bytes, view);
+
+  const chunk = new TextDecoder().decode(bytes.subarray(12, 16));
+  if (mimeType === "image/webp") return webpDimensions(bytes, view, chunk);
+  if (mimeType === "image/png" && bytes.length >= 24 && chunk === "IHDR") {
+    return { width: view.getUint32(16), height: view.getUint32(20) };
+  }
+  return invalidDimensions();
+}
+
 export function releaseImages(images: readonly DraftImage[]): void { for (const image of images) URL.revokeObjectURL(image.previewUrl); }
 export async function prepareImageBatch(existing: readonly DraftImage[], files: readonly File[]): Promise<DraftImage[]> {
   validateImageSelection(existing.length, existing.reduce((n,i) => n + i.bytes, 0), files);
