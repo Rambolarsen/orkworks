@@ -4,6 +4,7 @@ import { dirname, resolve } from "node:path";
 
 import { createReleaseBuildPlan, electronBuilderInvocation } from "./packageReleaseConfig.mjs";
 import { assertUnsignedAlphaVersion } from "./unsignedAlpha.mjs";
+import { verifyWindowsSidecar } from "./windowsSidecar.mjs";
 
 const appRoot = resolve(import.meta.dirname, "..");
 const repoRoot = resolve(appRoot, "..", "..");
@@ -18,6 +19,7 @@ function run(command, args, cwd = appRoot) {
 function stageSidecarBinary(step) {
   const source = resolve(sidecarTargetRoot, step.rustTarget, "release", step.sidecarBinaryName);
   const destination = resolve(sidecarTargetRoot, "release", step.sidecarBinaryName);
+  if (step.builderTarget === "win") verifyWindowsSidecar(source);
   mkdirSync(dirname(destination), { recursive: true });
   copyFileSync(source, destination);
 }
@@ -33,8 +35,12 @@ for (const step of createReleaseBuildPlan(process.platform, process.arch)) {
     // The packaged sidecar cannot depend on the signing machine's Homebrew libraries.
     cargoArgs.push("--locked", "--features", "vendored-git");
   }
+  if (step.builderTarget === "win") {
+    cargoArgs.push("--locked", "--config", "target.x86_64-pc-windows-msvc.rustflags=['-C', 'target-feature=+crt-static']");
+  }
   run("cargo", cargoArgs, repoRoot);
   stageSidecarBinary(step);
+  if (process.argv[2] === "--sidecar-only") continue;
   const { command, args } = electronBuilderInvocation(process.execPath, electronBuilderCliPath, step, {
     channel,
     buildVersion: process.env.ORKWORKS_BUILD_VERSION,
