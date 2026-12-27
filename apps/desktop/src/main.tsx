@@ -11,7 +11,10 @@ const initialAppearance = window.orkworks.getInitialAppearance?.() ?? {
   resolvedTheme: "dark" as const,
 };
 applyAppearance(initialAppearance);
-ReactDOM.createRoot(document.getElementById("root")!).render(
+ReactDOM.createRoot(document.getElementById("root")!, {
+  // React otherwise logs the raw error even when ErrorBoundary handles it.
+  onCaughtError: () => console.error("[ErrorBoundary] caught render exception"),
+}).render(
   <ErrorBoundary>
     <App />
   </ErrorBoundary>,

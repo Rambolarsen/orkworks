@@ -46,11 +46,16 @@ function countHistoricalTerminalNodes(): number {
 }
 
 export function captureRendererHealth(deps: RendererHealthProbeDeps): RendererHealthSample {
+  return { ...captureRendererMetrics(deps), liveTerminalIds: deps.liveTerminalIdsProvider() };
+}
+
+export function captureRendererMetrics(
+  deps: Omit<RendererHealthProbeDeps, "liveTerminalIdsProvider">,
+): Omit<RendererHealthSample, "liveTerminalIds"> {
   return {
     capturedAt: Date.now(),
     ...readMemory(),
     liveTerminalCount: deps.liveTerminalCountProvider(),
-    liveTerminalIds: deps.liveTerminalIdsProvider(),
     historicalTerminalNodeCount: countHistoricalTerminalNodes(),
     panelCount: deps.panelCountProvider(),
   };
