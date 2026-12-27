@@ -31,82 +31,109 @@ worktree transfer now have deterministic sidecar, desktop, and PTY coverage
 [#3878](https://github.com/Rambolarsen/orkworks/issues/3878),
 [#3879](https://github.com/Rambolarsen/orkworks/issues/3879)). Enabling
 orchestrated failover without an explicit authority amendment would silently
-bypass ADR 0146's immutable configuration rule, risk automatic tool-switch loops
-when both tools are capped, or mark a takeover complete before the destination
-actually received the reviewed handover.
+bypass ADR 0146's immutable configuration rule, corrupt `#742`/`#744`/`#745`
+provenance and learning attribution, risk automatic tool-switch loops when both
+tools are capped, or mark a takeover complete before the destination actually
+received the reviewed handover.
 
 ## Decision
 
 Amend [ADR 0146](0146-bounded-fresh-session-continuation.md) and
 [ADR 0077](0077-taskmaster-orchestrated-child-sessions.md) with a **strictly
-gated cross-tool failover path** as specified in the
+gated cross-tool child failover path** as specified in the
 [orchestrator cross-tool failover design](../superpowers/specs/2026-12-27-orchestrator-cross-tool-failover-design.md):
 
-1. **Pause dispatch on direct cap evidence only:**
-   - Distinguish **direct own-session usage-limit evidence** (`atUsageLimit == true`,
-     not inherited from a sibling session, no pending capacity recheck, fresh
-     own-session latch provenance) from inherited peer hints, stale latches, and
-     advisory capacity hints.
+1. **Pause dispatch on direct own-session cap evidence only:**
+   - Read direct `CapacityState` (`at_usage_limit_latched == true`,
+     `!capacity_check_pending`, `resume_scan_origin.is_none()`), own-session
+     non-inherited provenance (`usageLimitInherited != Some(true)`), eager
+     PTY/exit provenance capture, and active `launchGeneration` freshness.
    - Direct cap evidence on an orchestrated child immediately pauses further
-     launches for that logical attempt (`paused_on_cap`). Inherited or stale
-     hints never trigger failover or consume any grant.
+     launches for that logical attempt (`paused_on_cap`). Inherited peer hints,
+     stale latches, pending capacity rechecks, and advisory `capacityHints`
+     never trigger failover or consume any grant. A `session_only_latch` pauses
+     for manual review / same-tool continuation rather than marking the whole
+     source harness exhausted.
    - Before any transfer reservation, recheck source cap/terminal status,
-     destination tool health/capacity, workspace identity, repository binding,
-     and exclusive worktree ownership.
+     destination tool health (`ProviderEffectiveState::Healthy` only; `capped`,
+     `disabled`, `checking_capacity`, `degraded`, and `unknown` all fail
+     closed), workspace identity, repository/worktree binding digests, and
+     exclusive worktree ownership.
 2. **Require an explicit, digest-bound failover grant (`FailoverGrantV1`):**
    - Without a valid, active grant issued through Electron-main
      `ORKWORKS_OPEN_PLAN_TOKEN` authority, a capped orchestrated task stops in
      `paused_on_cap` for manual review. Neither a child session, the parent
      planning bearer, nor handover text can mint or expand a failover grant.
-   - Each grant binds strictly to `(workspaceId, runId, planId, planRevision,
-     taskId, reservationId, sourceConfigurationDigest,
-     destinationConfigurationDigest, reviewedHandoverDigest, remainingBudget,
-     expiresAt)`. Any digest change, revocation, expiry, workspace switch, or
-     plan cancellation invalidates the grant and forces manual recovery.
+   - Each grant binds strictly to `(grantId, workspaceId, runId, planId,
+     planRevision, taskId, reservationId, assignmentTaskVersion,
+     sidecarGeneration, repositoryBindingDigest, sourceWorktreeBindingDigest,
+     sourceContinuationIndex, sourceChildSessionId, sourceLaunchGeneration,
+     sourceHarnessId, sourceConfigurationDigest, destinationHarnessId,
+     destinationConfigurationDigest, reviewedHandoverId,
+     reviewedHandoverDigest, remainingContinuationBudget, remainingRetryLimit,
+     planMaxFailoverTransfers, issuedAt, expiresAt)` sealed by a sidecar-derived
+     SHA-256 `grantDigest` (`orkworks.failover-grant.v1\n` + canonical JSON
+     excluding `grantDigest`, `deny_unknown_fields`, ≤ 4 KiB).
+   - Any digest change, revocation, expiry, workspace switch, plan
+     cancellation, or sidecar restart invalidates unconsumed grants and forces
+     manual recovery.
    - Destination launches use only the destination tool's own host login and
      verified `#740`/`#3533` role guardrails. Source credentials, tokens, and
      capabilities are never transferred, and permissions never expand.
-3. **Preserve logical task identity, lineage, budgets, and acyclic tool order:**
+3. **Preserve logical identity, provenance compatibility, budgets, and acyclic tool order:**
    - Preserve the logical reservation (`reservationId`), frozen
-     `assignmentTaskVersion`, ordered `continuationIndex`, remaining
-     continuation slots, live-child ceiling (`1..=16`), and retry limit (zero
-     implicit retries).
-   - Record an immutable `configurationTransition` (`fromConfigurationDigest`,
-     `toConfigurationDigest`, `fromHarnessId`, `toHarnessId`, `failoverGrantId`)
-     on the successor slot so `#742` report streams and `#744` evaluation
-     provenance stay anchored to the logical reservation without rewriting
-     historical records.
+     `assignmentTaskVersion`, initial `initialConfigurationDigest` (anchoring
+     `#742` `ResearchReportStreamKeyV2` and `#744` `ChildAssignmentIdentity`
+     with zero historical rehashing), ordered `continuationIndex`, remaining
+     slots under `HARD_MAX_CONTINUATIONS = 4` (without requiring pre-enabled
+     voluntary `auto_on_terminal_checkpoint`), live-child ceiling (`1..=16`),
+     and zero implicit retries.
+   - Track per-slot `configurationDigest` and `harnessId` on
+     `SlotRuntimeSession`, record an additive `ConfigurationTransition` on the
+     successor slot, add optional `producerConfigurationDigest` +
+     `failoverGrantId` on `ContinuationProducerProvenance`, and mark mixed-tool
+     failover evaluations (`mixedToolFailover: true`) so `#745` configuration
+     learning excludes them from single-configuration attribution.
    - Treat handover text (`ContinuationHandoverV1`, ≤ 8 KiB canonical JSON /
      ≤ 16 KiB envelope) strictly as untrusted context.
    - Track the visited coding-tool set per logical attempt and cap cross-tool
-     failover transfers at `1` by default (hard server ceiling `2`, bounded by
-     `HARD_MAX_CONTINUATIONS = 4`). Revisiting an already-used tool in the same
-     attempt is forbidden, preventing automatic A → B → A ping-pong loops.
+     failover transfers by the run/plan ceiling (`1` default, hard server cap
+     `2`, bounded by `HARD_MAX_CONTINUATIONS = 4`). Revisiting an already-used
+     tool in the same attempt is forbidden, preventing automatic A → B → A
+     ping-pong loops.
 4. **Require verified destination receipt and durable restart-safe transitions:**
    - Persist `failover_reserved` (permanently fencing the predecessor and
      consuming the grant slot) before spawning the destination PTY.
    - After spawn and qualified framed handover delivery, enter
-     `awaiting_destination_receipt`. Transition to `successor_active` only when
-     the destination produces a verified receipt bound to exact
-     `(reservationId, continuationIndex, continuationId, handoverDigest,
-     destinationConfigurationDigest)` within a bounded timeout.
-   - Persist every transition and idempotency key durably before side effects so
-     replayed cap, grant, or receipt events across sidecar restart deduplicate
-     cleanly without spawning duplicates.
-   - Timeout, mid-paste crash, revoked grant, changed digest, or both tools
-     capped stops safely in `blocked(...)` with visible manual recovery,
-     preserving the worktree and uncommitted edits while keeping the predecessor
-     fenced.
+     `awaiting_destination_receipt` with **zero** active `#742`/`#744` producer
+     capabilities. Transition to `successor_active` only on an explicit
+     verified `DestinationReceiptV1` from a `#3533`-qualified channel (never
+     unverified PTY paste settle) bound to exact `(reservationId,
+     continuationIndex, continuationId, childSessionId, launchGeneration,
+     handoverId, handoverDigest, destinationHarnessId,
+     destinationConfigurationDigest)` before `receiptDeadline`.
+   - Persist every transition and idempotency entry keyed on
+     `(reservationId, continuationIndex, FailoverOperation)` (storing
+     `requestFingerprint` in the value) durably before side effects so replayed
+     events across restart deduplicate cleanly (`200`) while conflicting
+     payloads fail closed (`409`).
+   - Timeout, mid-paste crash, revoked grant, changed digest, restart before
+     receipt, or both tools capped stops safely in `blocked(...)` with visible
+     manual recovery, rejects any late receipt (`409`), preserves the worktree
+     and uncommitted edits, and keeps the predecessor permanently fenced.
 
 ## Consequences
 
-- Orchestrated tasks gain a concrete, auditable design for recovering from a
-  direct usage cap across coding tools without weakening exact-plan approval,
-  credential boundaries, or predecessor fencing.
+- Orchestrated child tasks gain a concrete, auditable design for recovering
+  from a direct usage cap across coding tools without breaking `#742`/`#744`
+  provenance, `#745` configuration learning, credential boundaries, or
+  predecessor fencing.
 - Because `FailoverGrantV1` binds to `reviewedHandoverDigest`, unattended
   pre-cap automatic tool switching remains disallowed; every cross-tool
   failover requires explicit approval over the concrete reviewed handover.
+- Orchestrator **parent** rotation/failover remains out of scope and governed
+  separately by [ADR 0147](0147-bounded-orchestrator-parent-rotation.md).
 - Automatic live dispatch remains **disabled** until the owner accepts this
   ADR, the offline failover state machine and 12-case fault-injection oracle
-  suite pass, and `#3878`'s live real-CLI witness and `#610` runtime gates are
-  satisfied.
+  suite pass, and `#3533` native receipt qualification, `#3878`'s live real-CLI
+  witness, and `#610` runtime gates are satisfied.

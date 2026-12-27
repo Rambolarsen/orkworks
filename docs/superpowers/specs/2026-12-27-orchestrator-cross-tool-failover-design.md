@@ -1,7 +1,7 @@
 ---
 type: "Design"
 title: "Gated orchestrator cross-tool failover on verified handover and explicit grants"
-description: "Proposed authority, state machine, grant schema, receipt verification, and fault-injection oracles for cross-tool orchestrator failover after direct usage-limit caps under #3881."
+description: "Proposed authority, state machine, grant schema, provenance compatibility, receipt verification, and fault-injection oracles for cross-tool orchestrator failover after direct usage-limit caps under #3881."
 tags: ["orkworks", "taskmaster", "orchestration", "failover", "design"]
 status: draft
 workflow_status: proposed
@@ -25,7 +25,8 @@ stop safely with visible recovery on any fault without creating an automatic
 tool-switch loop.
 
 **Pass condition for this design slice:** the authority change over
-[ADR 0146](../../adr/0146-bounded-fresh-session-continuation.md) is written,
+[ADR 0146](../../adr/0146-bounded-fresh-session-continuation.md) and
+[ADR 0077](../../adr/0077-taskmaster-orchestrated-child-sessions.md) is written,
 reviewed, and accepted before any failover implementation or live dispatch
 activation begins.
 
@@ -33,11 +34,16 @@ activation begins.
 
 - Does **not** enable live orchestrator dispatch or expand `#610`/`#738`
   runtime launch authority.
+- Does **not** cover orchestrator **parent** rotation or failover, which stays
+  governed separately by [ADR 0147](../../adr/0147-bounded-orchestrator-parent-rotation.md)
+  ([#3534](https://github.com/Rambolarsen/orkworks/issues/3534)).
 - Does **not** allow blanket pre-cap automatic tool switching without a
   reviewed handover digest.
 - Does **not** transfer source coding-tool credentials, environment tokens, or
   unapproved permissions to the destination tool.
-- Does **not** relax `#740`/`#3533` per-tool/version qualification or
+- Does **not** relax `#740`/`#3533` per-tool/version qualification (all five
+  active adapters currently remain `unqualified_blocked` for orchestrated
+  handover delivery and lack native delivery receipts) or
   [ADR 0077](../../adr/0077-taskmaster-orchestrated-child-sessions.md)
   exact-plan approval, worktree preservation, or no-auto-integration rules.
 
@@ -52,58 +58,65 @@ Feature: Gated orchestrator cross-tool failover on usage cap
     Then further dispatch for the logical attempt pauses in paused_on_cap
     And no destination session is spawned until a valid FailoverGrantV1 is issued
 
-  Scenario: Inherited or stale capacity hints do not trigger failover
+  Scenario: Inherited, stale, or pending capacity signals do not trigger failover
     Given an active orchestrated child task running on Codex
-    When only an inherited peer cap hint, stale latch, or pending capacity recheck is present
+    When only an inherited peer cap hint, stale latch, active capacity_check_pending, or unconfirmed armed resume_scan_origin is present
     Then the logical attempt does not enter failover or consume any grant
 
   Scenario: Verified failover grant and destination receipt complete takeover
     Given a paused_on_cap Codex child with a committed ContinuationHandoverV1
     And Codex has exited with capabilities revoked and unchanged worktree ownership
     And an active FailoverGrantV1 matches task, workspace, Claude destination, reviewed digest, and budget
-    When the sidecar reserves failover, launches Claude, and verifies destination receipt
+    When the sidecar reserves failover, launches Claude, and verifies DestinationReceiptV1
     Then the logical attempt transitions to successor_active on continuationIndex + 1
     And logical task identity, lineage, remaining budgets, and retry limits are preserved
     And the Codex predecessor is permanently fenced from resume and reports
 
   Scenario: Revoked grant or changed handover digest fails closed
-    Given a paused_on_cap task with a FailoverGrantV1 bound to digest D1
-    When the grant is revoked or the committed handover changes to digest D2
-    Then failover reservation fails with 409 Conflict
+    Given a quiescing task with a FailoverGrantV1 bound to digest D1
+    When the grant is revoked or a submission presents a handover with digest D2
+    Then failover reservation fails with 409 Conflict and transitions to blocked
     And no destination session is spawned and visible manual recovery is surfaced
 
-  Scenario: Both tools capped or already-visited destination stops without looping
-    Given a paused_on_cap Codex child whose grant targets Claude Code
-    When fresh capacity recheck shows Claude Code is capped, disabled, checking capacity, or already visited in this attempt
+  Scenario: Both tools capped, degraded, unknown, or already visited stops without looping
+    Given a quiescing Codex child whose grant targets Claude Code
+    When fresh capacity recheck shows Claude Code is capped, disabled, checking_capacity, degraded, unknown, or already visited in this attempt
     Then failover stops safely in blocked with visible manual recovery
     And no automatic tool-switch loop or fallback spawn occurs
 
   Scenario: Missing destination receipt or crash before receipt does not mark takeover successful
     Given a failover reservation that launched Claude Code and sent the framed handover
-    When the receipt deadline expires or the sidecar crashes before verified destination receipt
+    When the receipt deadline expires or the sidecar crashes before verified DestinationReceiptV1
     Then the logical attempt enters or recovers to blocked rather than successor_active
-    And the worktree and uncommitted edits remain untouched
-    And the predecessor remains permanently fenced with zero automatic relaunch
+    And any late receipt is rejected with 409 Conflict
+    And the worktree and uncommitted edits remain untouched with the predecessor permanently fenced
 
   Scenario: Replayed cap, grant, or receipt events across restart deduplicate cleanly
-    Given a durably persisted failover transition and idempotency receipt
+    Given a durably persisted failover transition and idempotency entry keyed by (reservationId, continuationIndex, FailoverOperation)
     When the sidecar restarts and receives an exact duplicate event
     Then the stored durable receipt is returned with zero duplicate spawns
-    And a conflicting payload under the same idempotency key fails with 409 Conflict
+    And a conflicting payload under the same key fails with 409 Conflict
 ```
 
 ## Cap evidence classification and dispatch pause
 
-The failover controller reuses the existing session capacity model
-(`crates/orkworksd/src/capacity_state.rs` and
-`crates/orkworksd/src/session_types.rs`) and accepts **only direct own-session
-evidence** as a cap trigger:
+The failover controller reads `CapacityState` (`crates/orkworksd/src/capacity_state.rs`)
+and eager runtime cap provenance directly—never relying solely on
+projection-only `SessionInfo` fields such as `rendered_check_pending()` (which
+hides `capacity_check_pending` after one display) or UI `GET /sessions` polls:
 
-| Signal | Required fields | Failover action |
+- **Eager provenance capture:** when the PTY scanner latches a usage limit on a
+  live child (or observes a quota message immediately before process exit), the
+  runtime records `(latchedAt, launchGeneration, sessionOnlyLatch,
+  UsageLimitEvidenceSource, matchedPattern)` on the child's runtime/session
+  state immediately, independent of UI polling.
+
+| Signal | Required state | Failover action |
 | --- | --- | --- |
-| **Direct own-session cap** | `atUsageLimit == true`, `usageLimitInherited != Some(true)`, `capacityCheckPending != Some(true)`, non-empty `usageLimitLatchedAt` within freshness window, and own-session `usageLimitEvidence` provenance (or verified terminal-exit cap record from the same `launchGeneration`). | Immediately transition `Active`/`SuccessorActive` → `PausedOnCap`; pause new dispatch for the logical attempt and request fresh capacity/ownership verification. |
-| **Inherited peer cap hint** | `usageLimitInherited == Some(true)` (sibling session hit limit). | **Never** pauses into failover or consumes a grant; surfaces advisory warning only. |
-| **Pending recheck / stale latch** | `capacityCheckPending == Some(true)` or `usageLimitLatchedAt` older than the freshness cutoff or from a superseded `launchGeneration`. | **Never** triggers failover; awaits fresh observation or manual operator action. |
+| **Direct broad own-session cap** | `CapacityState.at_usage_limit_latched == true`, `!capacity_check_pending`, `resume_scan_origin.is_none()` (no unconfirmed post-input recheck window), `!session_only_latch`, `usageLimitInherited != Some(true)`, eager own-session provenance bound to the active `launchGeneration`, and `latchedAt` within the freshness window (default 30 minutes). | Immediately transition `Active`/`SuccessorActive` → `PausedOnCap`; pause new dispatch for the logical attempt and prepare for explicit handover and grant review. |
+| **Session-only own-session cap (`session_only_latch == true`)** | Own-session latch scoped only to the current native conversation (does not exhaust the harness account). | Transition to `PausedOnCap` for manual review, recommending same-tool fresh-session continuation (ADR 0146) rather than marking the source harness exhausted; cross-tool failover requires explicit operator disclosure (`allowSessionOnlyFailover: true` in the grant). |
+| **Inherited peer cap hint** | `usageLimitInherited == Some(true)` (sibling session hit limit). | **Never** pauses into failover or consumes a grant; advisory warning only. |
+| **Pending recheck / stale latch** | `capacity_check_pending == true`, `resume_scan_origin.is_some()`, `latchedAt` older than the freshness cutoff, or provenance from a superseded `launchGeneration`. | **Never** triggers failover; awaits fresh observation or manual operator action. |
 | **Advisory `capacityHints`** | Free-form Peon/model hints without own-session latch. | Descriptive only; zero dispatch or failover authority. |
 
 ### Mandatory pre-transfer recheck
@@ -115,15 +128,17 @@ sidecar atomically rechecks under the serialized workspace/run lock:
    capabilities, and direct cap evidence bound to its final `launchGeneration`.
 2. **Destination capacity & qualification:** destination coding tool is
    enabled, detected, carries verified `#740`/`#3533` initial-handover and
-   terminal-exit evidence, and has **no** active cap, disabled state, or
-   `checking_capacity` state.
+   terminal-exit evidence, and its `ProviderEffectiveState`
+   (`crates/orkworksd/src/providers.rs`) is strictly `healthy`. Any of
+   `capped`, `disabled`, `checking_capacity`, `degraded`, or `unknown` fails
+   closed into `blocked(DestinationUnavailableOrCapped)`.
 3. **Ownership & bindings:** `workspaceId`, `repositoryBindingDigest`,
    `sourceWorktreeBindingDigest`, branch/HEAD expectation (when pinned), and
    exclusive worktree custody match with no competing live session or cleanup
    job (matching [manual worktree transfer](../../agents/runtime-contracts.md#manual-worktree-transfer)).
 4. **Loop & budget guards:** destination `harnessId` is **not** in
-   `visitedHarnesses` for this logical attempt, `failoverCount < maxFailoverTransfers`,
-   `continuationIndex < effectiveMaxContinuations <= 4`, and live-child capacity
+   `visitedHarnesses` for this logical attempt, `failoverCount < planMaxFailoverTransfers`,
+   `continuationIndex < HARD_MAX_CONTINUATIONS` (`4`), and live-child capacity
    (`1..=16`) has room.
 
 ## Explicit failover grant contract (`FailoverGrantV1`)
@@ -143,33 +158,56 @@ handover notes cannot mint, extend, or reuse grants.
   "planRevision": 3,
   "taskId": "task-1",
   "reservationId": "res-1",
+  "assignmentTaskVersion": 1,
+  "sidecarGeneration": 4,
+  "repositoryBindingDigest": "<sha256>",
+  "sourceWorktreeBindingDigest": "<sha256>",
   "sourceContinuationIndex": 0,
+  "sourceChildSessionId": "child-0",
+  "sourceLaunchGeneration": 1,
   "sourceHarnessId": "codex",
   "sourceConfigurationDigest": "<sha256>",
   "destinationHarnessId": "claude-code",
   "destinationConfigurationDigest": "<sha256>",
   "reviewedHandoverId": "ho-1",
   "reviewedHandoverDigest": "<sha256-over-orkworks.continuation-handover.v1>",
+  "allowSessionOnlyFailover": false,
   "remainingContinuationBudget": 2,
   "remainingRetryLimit": 0,
-  "maxFailoverTransfers": 1,
+  "planMaxFailoverTransfers": 1,
   "issuedAt": "2026-12-27T08:00:00Z",
   "expiresAt": "2026-12-27T08:15:00Z",
   "grantDigest": "<sha256-over-orkworks.failover-grant.v1>"
 }
 ```
 
-### Grant invariants and security boundaries
+### Grant canonicalization, budget rules, and security boundaries
 
-- **Exact scope binding:** every field above is verified before reservation.
-  Mismatch on task, workspace, destination, `reviewedHandoverDigest`, or budget
-  fails closed (`409 Conflict`) without consuming the grant or spawning.
-- **Single-use & bounded TTL:** a grant covers exactly one transition
-  (`sourceContinuationIndex -> sourceContinuationIndex + 1`) and expires after
-  a bounded TTL (default 15 minutes, max 60 minutes).
-- **Immediate revocation:** explicit UI revocation, plan grant revocation, run
-  cancellation, workspace switch, or sidecar restart revokes unconsumed grants.
-  Consumed grants remain immutable audit records.
+- **Canonicalization & digest:** `FailoverGrantV1` rejects unknown fields
+  (`deny_unknown_fields`) and is capped at **4 KiB** canonical UTF-8 JSON.
+  `grantDigest` is sidecar-derived and verified as SHA-256 hex over
+  `orkworks.failover-grant.v1\n` (one literal LF) followed by canonical
+  sorted-key JSON **excluding `grantDigest`**.
+- **Exact scope binding:** every identity, generation, binding-digest,
+  destination, handover-digest, and budget field is verified before reservation.
+  Mismatch fails closed (`409 Conflict`) without consuming the grant or spawning.
+- **Budget semantics (`maxContinuations = 0` compatibility):** cross-tool
+  failover does **not** require pre-enabled voluntary `continuationPolicy`
+  (`auto_on_terminal_checkpoint`), because `FailoverGrantV1` is an explicit
+  post-cap UI grant. When `continuationPolicy.enabled == false`, a valid
+  failover grant may still allocate one slot within the hard server ceiling
+  `HARD_MAX_CONTINUATIONS = 4` (`sourceContinuationIndex < 4`).
+  `remainingContinuationBudget` records the **pre-consumption** remaining slots
+  for the logical attempt (decremented by 1 on `failover_reserved`),
+  `remainingRetryLimit` is explicitly tracked in `FailoverBudget` and preserved
+  at `0` (zero implicit retries; retries remain new tasks in new plans per ADR
+  0077), and `planMaxFailoverTransfers` is anchored to the run/plan ceiling
+  (default `1`, hard server cap `2`; a later grant can never raise it).
+- **Single-use, bounded TTL, and revocation:** a grant covers exactly one
+  transition (`sourceContinuationIndex -> sourceContinuationIndex + 1`) and
+  expires after a bounded TTL (default 15 minutes, max 60 minutes). Explicit UI
+  revocation, plan revocation, run cancellation, workspace switch, or
+  `sidecarGeneration` change revokes unconsumed grants immediately.
 - **No credential transfer:** destination launch constructs a clean harness
   environment using only the destination coding tool's independently verified
   host installation and login. Source API keys, session tokens, env vars, and
@@ -177,81 +215,113 @@ handover notes cannot mint, extend, or reuse grants.
 - **No permission expansion:** `destinationConfigurationDigest` must resolve to
   a role profile whose declared permissions and `#740` guardrails are a subset
   of (or equal to) the approved task role; wider profiles fail closed (`400`/`409`).
-- **Untrusted handover context:** the handover payload (`ContinuationHandoverV1`,
-  ≤ 8 KiB canonical JSON / ≤ 16 KiB envelope, framed with
-  `orkworks.continuation-handover.v1\n` digest header) is delivered strictly as
-  untrusted work context. It cannot alter the grant, skip rechecks, or advance
-  task dependencies.
+- **Untrusted handover context:** `ContinuationHandoverV1` (≤ 8 KiB canonical
+  JSON / ≤ 16 KiB envelope, framed with `orkworks.continuation-handover.v1\n`)
+  is delivered strictly as untrusted work context. It cannot alter the grant,
+  skip rechecks, or advance task dependencies.
 
-## Logical identity, provenance, and failover state machine
+## Logical identity, `#742`/`#744`/`#745` provenance compatibility, and state machine
 
-### Preserved identity and additive configuration transition
+### Preserved logical identity and per-slot configuration provenance
 
-All ADR 0146 invariant identifiers (`workspaceId`, `runId`, `planId`,
+All ADR 0146 logical identifiers (`workspaceId`, `runId`, `planId`,
 `planRevision`, `taskId`, `reservationId`, `assignmentTaskVersion`) remain
-unchanged across failover. The successor slot (`continuationIndex + 1`) records
-an additive `ConfigurationTransition`:
+invariant across failover. To stay compatible with existing `#742`, `#744`,
+`#745`, and `ContinuationMachine` contracts without rewriting historical
+records or splitting logical streams:
 
-| Field | Meaning |
-| --- | --- |
-| `fromHarnessId`, `toHarnessId` | Distinct source and destination coding tools (`fromHarnessId != toHarnessId`). |
-| `fromConfigurationDigest`, `toConfigurationDigest` | Exact immutable role/model/skill digests before and after failover. |
-| `failoverGrantId`, `grantDigest` | Exact consumed `FailoverGrantV1` identity and digest. |
-| `capEvidenceDigest` | Sanitized digest of the direct own-session cap observation that triggered `paused_on_cap`. |
-
-`#742` report streams and `#744` evaluation candidates remain anchored to the
-logical `reservationId` and record `(continuationIndex, childSessionId,
-launchGeneration, configurationDigest)` as immutable producer provenance; prior
-continuation records are never rewritten, and pending unfinalized candidates
-from the capped predecessor are superseded on failover reservation.
+1. **`ContinuationMachine` (`crates/orkworksd/src/taskmaster/continuation/`):**
+   - `LogicalAttemptIdentity.configuration_digest` remains the immutable
+     **initial** configuration digest (`initialConfigurationDigest`).
+   - `SlotRuntimeSession` gains per-slot `harness_id` and `configuration_digest`
+     (defaulting to the initial values at `continuationIndex = 0`) plus an
+     optional `ConfigurationTransition` (`fromHarnessId`, `toHarnessId`,
+     `fromConfigurationDigest`, `toConfigurationDigest`, `failoverGrantId`,
+     `grantDigest`, `capEvidenceDigest`).
+   - `verify_handover_binding` validates `orch.configuration_digest` against
+     the **active slot's** `configuration_digest` (supporting multi-hop
+     `maxFailoverTransfers = 2` or post-failover continuation cleanly).
+2. **`#742` Research reports (`crates/orkworksd/src/taskmaster/continuation_provenance/report_stream.rs`):**
+   - `ResearchReportStreamKeyV2` keeps `initialConfigurationDigest` as its
+     invariant stream anchor (preserving the single 8-version logical stream).
+   - `ContinuationProducerProvenance` gains optional additive
+     `producerConfigurationDigest` and `failoverGrantId` (omitted when equal to
+     the initial configuration, keeping all existing v2 digests byte-identical
+     for non-failover continuations). `ReportEvidenceSourceV2` accepts a report
+     when its `producerConfigurationDigest` matches either the stream anchor or
+     a recorded `ConfigurationTransition` for that `continuationIndex`.
+3. **`#744` Evaluations and `#745` Configuration learning (`evaluation.rs`):**
+   - `ChildAssignmentIdentity` stays anchored on `initialConfigurationDigest`,
+     each candidate/result carries the updated `ContinuationProducerProvenance`,
+     and failover follows `#3532`'s exact superseding rule: unfinalized
+     **path-backed** predecessor candidates are superseded on
+     `failover_reserved`, while immutable artifact-only candidates remain
+     historical evidence.
+   - Any logical assignment that executes a cross-tool failover sets
+     `mixedToolFailover = true`. `#745` `project_learning_observation`
+     records `mixedToolFailover` descriptively and **excludes** mixed-tool
+     outcomes from single-configuration scoring attribution so cross-tool
+     takeovers never corrupt single-tool role/model learning.
 
 ### Failover state machine (extends ADR 0146)
 
 | State | Meaning | Permitted transitions |
 | --- | --- | --- |
 | `active` / `successor_active` | Current slot is live with current-generation capabilities. | `paused_on_cap` (direct own-session cap evidence observed); normal ADR 0146 transitions. |
-| `paused_on_cap` | Dispatch paused due to direct cap evidence; awaiting handover commit and valid `FailoverGrantV1` (or manual recovery/cancellation). | `handover_committed` (bounded `ContinuationHandoverV1` committed); `blocked` (plan revoked/cancelled). |
-| `handover_committed` | Immutable handover stored; awaiting predecessor terminal exit and capability revocation. | `quiescing` (predecessor exit observed + capabilities atomically revoked); `blocked` (revocation/conflict). |
-| `quiescing` | Predecessor terminal and revoked; awaiting valid `FailoverGrantV1` + mandatory pre-transfer recheck. | `failover_reserved` (valid grant + clean recheck committed atomically); `blocked` (revoked grant, changed digest, destination capped/visited, ownership drift, or budget exhausted). |
+| `paused_on_cap` | Dispatch paused due to direct cap evidence; child exit + capability revocation may occur while paused. | `handover_committed` (`ContinuationHandoverV1` committed while child is still live; `UserUi` permitted because a capped child cannot run further turns); `quiescing` (`UserUi` handover commit when `terminal_exit_observed && !capabilities_active`, avoiding deadlock when a capped CLI already exited); `active` / `successor_active` (operator cancels failover before reservation or performs exact native resume after quota reset, revoking any unconsumed grant); `blocked` (plan revoked/cancelled). |
+| `handover_committed` | Immutable handover stored (also records direct cap provenance if a cap arrives here); awaiting predecessor terminal exit and capability revocation. | `quiescing` (predecessor exit observed + capabilities atomically revoked); `active` / `successor_active` (pre-reservation operator cancel or exact resume); `blocked` (revocation/conflict). |
+| `quiescing` | Predecessor terminal and revoked (also records direct cap provenance if observed at exit); awaiting valid `FailoverGrantV1` + mandatory pre-transfer recheck. | `failover_reserved` (valid grant + clean recheck committed atomically); `active` / `successor_active` (exact native resume **only** before `failover_reserved`, revoking any unconsumed grant); `blocked(GrantRevokedOrDigestMismatch \| DestinationUnavailableOrCapped \| LoopOrBudgetExhausted \| OwnershipConflict \| PlanRevokedOrCancelled)` (any failed grant, digest, capacity, loop, budget, or ownership check). |
 | `failover_reserved` | Durable failover reservation, grant consumption, and permanent predecessor fencing persisted before spawn. No destination PTY exists yet. | `awaiting_destination_receipt` (destination PTY spawned and framed handover delivered); `blocked(InterruptedFailoverRecovery)` (spawn error or crash/restart before spawn confirmation). |
-| `awaiting_destination_receipt` | Destination PTY is running and framed handover was sent, but takeover is **not yet marked successful**. | `successor_active` (verified destination receipt matches exact reservation, `continuationIndex`, `continuationId`, `handoverDigest`, and `destinationConfigurationDigest` before deadline); `blocked(FailoverReceiptTimeout \| DestinationDeliveryFailed \| InterruptedFailoverRecovery)` (deadline expiry, mid-paste exit, or sidecar restart before receipt). |
-| `blocked(...)` | Safe terminal halt for the failover transition with explicit structured recovery reason. | Resolved only through explicit UI/recovery-revision action; never auto-spawns, never retries automatically, and never un-fences a fenced predecessor. |
+| `awaiting_destination_receipt` | Destination PTY is running and framed handover was sent, with **zero active `#742`/`#744` producer capabilities**; takeover is **not yet marked successful**. | `successor_active` (verified `DestinationReceiptV1` matches exact reservation, `continuationIndex`, `continuationId`, `childSessionId`, `launchGeneration`, `handoverDigest`, and `destinationConfigurationDigest` before `receiptDeadline`, activating successor capabilities); `blocked(FailoverReceiptTimeout \| DestinationDeliveryFailed \| InterruptedFailoverRecovery)` (deadline expiry, mid-paste exit, or sidecar restart before receipt). |
+| `blocked(...)` | Safe terminal halt for the failover transition with explicit structured recovery reason. | Resolved only through explicit UI/recovery-revision action; never auto-spawns, never retries automatically, never un-fences a fenced predecessor, and rejects any late `DestinationReceiptV1` (`409`). |
 
-### Verified destination receipt contract
+### Verified destination receipt contract (`DestinationReceiptV1`)
 
-A session-created event or live PTY PID alone is **insufficient** to mark
-takeover successful. Transitioning `awaiting_destination_receipt` →
-`successor_active` requires a verified `DestinationReceiptV1` bound to:
+A session-created event, live PTY PID, or unverified PTY paste settle
+(`pty_paste_unverified`, explicitly forbidden under `#3533`) is **insufficient**
+to mark takeover successful. Transitioning `awaiting_destination_receipt` →
+`successor_active` requires an explicit verified `DestinationReceiptV1` from a
+`#3533`-qualified delivery channel bound to:
 
 - exact `(reservationId, continuationIndex, continuationId, childSessionId, launchGeneration)`
 - exact `handoverId` and `handoverDigest` matching the committed handover and `FailoverGrantV1`
 - exact `destinationHarnessId` and `destinationConfigurationDigest`
-- qualified delivery confirmation from the destination adapter/runtime channel
-  (framed bracketed-paste / initial-context commit completion plus verified
-  child receipt or qualified post-delivery settle proof per `#3533`, before the
-  bounded `receiptDeadline`, default 30 s).
+- arrival before `receiptDeadline` (default 30 s) while the slot is still in
+  `awaiting_destination_receipt`.
 
-If the destination exits mid-paste, fails startup, or misses `receiptDeadline`,
-the controller records `blocked(...)`, preserves the worktree and all edits,
-keeps the predecessor fenced, and surfaces manual recovery options.
+**Timeout and late-receipt handling:** when `receiptDeadline` expires (for
+example, a destination CLI hung on a trust prompt), the sidecar transitions to
+`blocked(FailoverReceiptTimeout)`, terminates the unverified destination PTY
+(retaining its live-child capacity slot until terminal exit is observed),
+preserves the worktree and uncommitted edits, keeps the predecessor permanently
+fenced, and rejects any late `DestinationReceiptV1` with `409 Conflict` so
+`blocked` can never resurrect into `successor_active`.
 
 ### Durable persistence and restart-safe deduplication
 
-Every state transition (`PausedOnCap`, `HandoverCommitted`, `Quiescing`,
-`FailoverReserved`, `AwaitingDestinationReceipt`, `SuccessorActive`, `Blocked`)
-and every idempotency slot key
-`(reservationId, continuationIndex, FailoverOperation, requestFingerprint)` is
-persisted atomically (fsynced temp-rename or SQLite transaction inside the
-workspace metadata store) **before** external side effects (PTY spawn or prompt
-delivery):
+Every failover transition and idempotency entry is persisted atomically
+(fsynced temp-rename or SQLite transaction inside the workspace metadata store)
+**before** external side effects (PTY spawn or prompt delivery):
 
-- **Exact retry across restart:** returns the stored durable receipt (`200`)
-  with zero duplicate spawns or counter increments.
-- **Conflicting payload under same key:** fails closed (`409 Conflict`).
-- **Restart in `failover_reserved` or `awaiting_destination_receipt`:**
-  recovers strictly to `blocked(InterruptedFailoverRecovery)`, retains the
-  occupied capacity slot, preserves the worktree, keeps the predecessor fenced,
-  and never auto-spawns a replacement.
+- **Idempotency key & value (matching `ContinuationMachine`):** keyed strictly
+  on `(reservationId, continuationIndex, FailoverOperation)` where
+  `FailoverOperation` is one of:
+  - `PauseOnCap` (indexed by source slot `k`)
+  - `CommitFailoverHandover` (indexed by source slot `k`)
+  - `ReserveFailover` (indexed by source slot `k`)
+  - `ConfirmDestinationReceipt` (indexed by target slot `k + 1`)
+  The stored entry holds `(requestFingerprint, durableReceipt)`. An exact retry
+  matching `requestFingerprint` returns the stored receipt (`200`) with zero
+  duplicate spawns; any differing payload under the same key fails closed with
+  `409 Conflict`.
+- **Stricter crash recovery than ADR 0146:** unlike ADR 0146's
+  `recover_after_restart` (which may attach a verified child in same-tool
+  `successor_reserved`), failover recovery after a sidecar restart in
+  `failover_reserved` or `awaiting_destination_receipt` **always** settles to
+  `blocked(InterruptedFailoverRecovery)` without auto-attaching a surviving
+  child, because verified `DestinationReceiptV1` is mandatory before
+  `successor_active`. The capacity slot remains occupied until resolved, the
+  worktree stays untouched, and the predecessor stays permanently fenced.
 
 ## Model-free verification oracles (required before live dispatch)
 
@@ -260,15 +330,15 @@ must verify all 12 cases before Slice 3 or any live activation:
 
 | # | Case | Stimulus | Required outcome |
 | --- | --- | --- | --- |
-| 1 | Direct cap vs. inherited/stale hints | Direct own-session cap vs. `usageLimitInherited = true`, `capacityCheckPending = true`, and stale latch. | Only direct cap pauses into `paused_on_cap`; inherited/stale/pending hints leave state unchanged and consume no grant. |
-| 2 | Missing grant | Capped task reaches `quiescing` with no `FailoverGrantV1`. | Stops for manual review; zero spawn. |
-| 3 | Valid failover end-to-end | Valid grant + clean recheck + verified `DestinationReceiptV1`. | Reaches `successor_active`, preserves `reservationId`/`assignmentTaskVersion`/remaining budgets/retry limits, records `configurationTransition`, and permanently fences predecessor. |
-| 4 | Revoked grant | Grant revoked explicitly or via plan/run cancellation before reservation. | Fails closed (`409`); transitions to `blocked`; zero spawn. |
-| 5 | Changed handover digest | Handover modified after grant issuance (`digest D2 != D1`). | Fails closed (`409`); grant rejected; zero spawn. |
-| 6 | Both tools capped | Destination reports direct cap, disabled, or `checking_capacity` at pre-transfer recheck. | Transitions to `blocked(DestinationUnavailableOrCapped)`; visible recovery; zero spawn and zero retry loop. |
-| 7 | Tool-switch loop prevention | Second failover attempts to return to an already-visited harness (e.g., `codex -> claude-code -> codex`) or exceeds `maxFailoverTransfers`. | Fails closed (`409` / `blocked`); strictly acyclic `visitedHarnesses`; zero ping-pong loop. |
-| 8 | Receipt timeout | Destination spawns but fails to emit verified `DestinationReceiptV1` before deadline. | Transitions to `blocked(FailoverReceiptTimeout)`; takeover NOT marked successful; worktree preserved; predecessor stays fenced. |
-| 9 | Mid-paste delivery failure | Destination exits mid-paste before verified receipt. | Transitions to `blocked(DestinationDeliveryFailed)`; zero automatic retry; worktree edits preserved; predecessor stays fenced. |
-| 10 | Crash and restart recovery | Simulated crash/restart in `failover_reserved` and in `awaiting_destination_receipt` after durable journal write. | Restores durable state and settles to `blocked(InterruptedFailoverRecovery)` retaining slot occupancy; zero duplicate spawn; predecessor stays fenced. |
-| 11 | Duplicate events across restart | Exact replay of cap, handover commit, grant reservation, and receipt events before and after restart; plus conflicting payload on same key. | Exact replay returns stored durable receipt (`200`) with zero duplicate spawns; conflicting payload rejected (`409`). |
-| 12 | Credential, permission, and ownership boundary | Grant with wider destination role permissions, unqualified `#740` destination adapter, source credential payload, or drifted worktree binding/live predecessor. | Fails closed (`400`/`409`); zero credential forwarding, zero permission expansion, zero worktree mutation or spawn. |
+| 1 | Direct cap vs. inherited/stale/pending/session-only signals | Broad direct own-session cap vs. `usageLimitInherited = true`, `capacity_check_pending = true`, armed `resume_scan_origin`, stale latch, and `session_only_latch = true`. | Only broad direct cap opens cross-tool failover (`paused_on_cap`); `session_only_latch` pauses for manual/same-tool review unless explicitly disclosed; inherited/stale/pending signals leave state unchanged and consume no grant. |
+| 2 | Missing grant & already-exited capped child | Capped child reaches `paused_on_cap` (both live and already-exited before `UserUi` handover commit) with no `FailoverGrantV1`. | Already-exited child transitions cleanly `paused_on_cap -> quiescing` without deadlock; missing grant stops for manual review with zero spawn; pre-reservation cancel/exact-resume restores `active`. |
+| 3 | Valid failover end-to-end & `#742`/`#744`/`#745` provenance | Valid `FailoverGrantV1` + clean `ProviderEffectiveState::Healthy` recheck + verified `DestinationReceiptV1`. | Reaches `successor_active`, preserves `reservationId`/`assignmentTaskVersion`/remaining budgets/retry limits, records `ConfigurationTransition` + `producerConfigurationDigest`, marks `mixedToolFailover = true` (excluded from `#745` single-config attribution), supersedes path-backed candidates only, and permanently fences predecessor. |
+| 4 | Revoked or expired grant | Grant revoked explicitly, via plan/run cancel, TTL expiry, or `sidecarGeneration` mismatch before reservation. | Fails closed (`409`); transitions to `blocked(GrantRevokedOrDigestMismatch)`; zero spawn. |
+| 5 | Changed handover digest | Submission presents a grant bound to `D1` while committed handover has digest `D2` (e.g., tampered grant or handover replaced after pre-reservation cancel/resume). | Fails closed (`409`); grant rejected without consumption; transitions to `blocked(GrantRevokedOrDigestMismatch)` with visible manual recovery (a fresh grant bound to `D2` is required); zero spawn. |
+| 6 | Both tools capped or destination unhealthy | Destination reports `capped`, `disabled`, `checking_capacity`, `degraded`, or `unknown` at pre-transfer recheck. | Transitions to `blocked(DestinationUnavailableOrCapped)`; visible recovery; zero spawn and zero retry loop. |
+| 7 | Tool-switch loop prevention & budget cap | Second failover attempts to revisit an already-used harness (`codex -> claude-code -> codex`) or exceeds `planMaxFailoverTransfers` / `HARD_MAX_CONTINUATIONS`. | Fails closed (`409` / `blocked(LoopOrBudgetExhausted)`); strictly acyclic `visitedHarnesses`; zero ping-pong loop. |
+| 8 | Receipt timeout & late receipt rejection | Destination spawns without active producer capabilities and fails to emit verified `DestinationReceiptV1` before deadline; a late receipt then arrives. | Transitions to `blocked(FailoverReceiptTimeout)`; unverified PTY terminated/tracked; takeover NOT marked successful; late receipt rejected (`409`); worktree preserved; predecessor stays fenced. |
+| 9 | Mid-paste delivery failure | Destination exits mid-paste before verified `DestinationReceiptV1`. | Transitions to `blocked(DestinationDeliveryFailed)`; zero automatic retry; worktree edits preserved; predecessor stays fenced. |
+| 10 | Crash and restart recovery | Simulated crash/restart in `failover_reserved` and in `awaiting_destination_receipt` after durable journal write (even with a surviving child process). | Restores durable state and settles to `blocked(InterruptedFailoverRecovery)` without auto-attach, retaining slot occupancy; zero duplicate spawn; predecessor stays fenced. |
+| 11 | Duplicate events across restart | Exact replay of `PauseOnCap`, `CommitFailoverHandover`, `ReserveFailover`, and `ConfirmDestinationReceipt` before and after restart; plus conflicting payload under same `(reservationId, continuationIndex, FailoverOperation)` key. | Exact replay returns stored durable receipt (`200`) with zero duplicate spawns; conflicting payload rejected (`409`). |
+| 12 | Credential, permission, adapter, and ownership boundary | Grant with wider destination role permissions, unqualified `#740`/`#3533` destination adapter, unverified PTY-paste-only receipt claim, source credential payload, or drifted worktree binding/live predecessor. | Fails closed (`400`/`409`); zero credential forwarding, zero permission expansion, zero worktree mutation or spawn. |
