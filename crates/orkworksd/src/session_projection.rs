@@ -30,6 +30,7 @@ thread_local! {
     static COLD_BENCH_INITIAL_HOLD: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
     // Manual comparison only. Ordinary tests and all production lists defer misses.
     static EAGER_TOKEN_BENCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static CAPACITY_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static DEFERRED_TOKEN_SETTLEMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static REMEMBERED_SESSION_DISK_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -389,6 +390,9 @@ impl From<io::Error> for ProjectionError {
 
 struct ProjectionSnapshot {
     infos: Vec<SessionInfo>,
+    // Handle-backed rows come first, including ended handles with retained
+    // quota evidence. Disk-only history has no runtime capacity state.
+    handle_count: usize,
     live_ids: HashSet<String>,
     plans: HashMap<String, Option<metadata::PlanReference>>,
     codex_resume_states: HashMap<String, crate::harness::ResumeState>,
@@ -1248,6 +1252,7 @@ impl SessionProjection {
             infos.push(info);
         }
 
+        let handle_count = infos.len();
         for meta in &remembered_sessions {
             if !live_ids.contains(&meta.id) {
                 infos.push(remembered_session_info(
@@ -1262,6 +1267,7 @@ impl SessionProjection {
 
         Ok(ProjectionSnapshot {
             infos,
+            handle_count,
             live_ids,
             plans,
             codex_resume_states,
@@ -1451,7 +1457,8 @@ impl SessionProjection {
         // Capture metadata only under the input fence. Even legacy plan
         // availability can inspect Git and belongs outside that fence.
         let ProjectionSnapshot {
-            infos,
+            mut infos,
+            handle_count,
             live_ids,
             plans,
             codex_resume_states,
@@ -1461,7 +1468,7 @@ impl SessionProjection {
             cold_history.as_mut().filter(|_| prepared_is_current),
             saved.as_ref(),
         )?;
-        let mut infos = self.project_capacity(infos, &prepared)?;
+        self.project_capacity(&mut infos[..handle_count], &prepared);
         #[cfg(test)]
         let defer_tokens = EAGER_TOKEN_BENCH.with(|eager| !eager.get());
         #[cfg(not(test))]
@@ -2067,20 +2074,21 @@ impl SessionProjection {
 
     fn project_capacity(
         &self,
-        projected_infos: Vec<SessionInfo>,
+        infos: &mut [SessionInfo],
         prepared: &HashMap<String, PreparedCapacity>,
-    ) -> io::Result<Vec<SessionInfo>> {
+    ) {
         let registry = self
             .state
             .harness_catalog
             .read()
             .expect("harness catalog lock poisoned")
             .clone();
+        #[cfg(test)]
+        CAPACITY_ROWS.with(|count| count.set(infos.len()));
         // Only immutable references were retained for compute. No text is
         // normalized or copied here, and the input gate is never awaited.
         let mut sessions = self.state.sessions.lock().unwrap();
-        let input_guards =
-            acquire_capacity_input_guards(&sessions, &projected_infos, prepared, &registry);
+        let input_guards = acquire_capacity_input_guards(&sessions, infos, prepared, &registry);
         let live_sessions: Vec<LiveCapacityInput> = sessions
             .values()
             .map(|handle| LiveCapacityInput {
@@ -2090,7 +2098,7 @@ impl SessionProjection {
                 retained_evidence: handle.runtime.usage_limit_evidence.clone(),
             })
             .collect();
-        let durable_harnesses: HashMap<String, String> = projected_infos
+        let durable_harnesses: HashMap<String, String> = infos
             .iter()
             .filter_map(|info| {
                 info.harness_id
@@ -2101,7 +2109,7 @@ impl SessionProjection {
 
         // Keep own-session evidence separate from the harness-wide projection.
         let live_ctx = LiveCapacityContext {
-            projected_infos: &projected_infos,
+            projected_infos: infos,
             durable_harnesses: &durable_harnesses,
             registry: &registry,
             input_guards: &input_guards,
@@ -2114,8 +2122,7 @@ impl SessionProjection {
             pending_transitions,
         } = project_live_session_capacity(&live_ctx, live_sessions);
 
-        let mut infos = projected_infos;
-        merge_live_capacity_into_infos(&mut infos, &capacity_infos);
+        merge_live_capacity_into_infos(infos, &capacity_infos);
         // This session's own capacity evidence, captured before the
         // harness-wide aggregation below overrides it for display. The
         // in-memory latch write-back must use only this own evidence: a peer
@@ -2130,8 +2137,8 @@ impl SessionProjection {
             .map(|info| (info.id.clone(), info.usage_limit_reset_hint.clone()))
             .collect();
 
-        let initial_summary = HarnessCapacitySummary::from_infos(&infos, &session_only_caps);
-        apply_inherited_harness_capacity(&mut infos, &session_only_caps, &initial_summary);
+        let initial_summary = HarnessCapacitySummary::from_infos(infos, &session_only_caps);
+        apply_inherited_harness_capacity(infos, &session_only_caps, &initial_summary);
 
         let write_back_ctx = CapacityWriteBackContext {
             observations: &observations,
@@ -2141,14 +2148,14 @@ impl SessionProjection {
             prepared,
         };
         let write_back =
-            write_back_capacity_observations(&mut sessions, &infos, &input_guards, &write_back_ctx);
+            write_back_capacity_observations(&mut sessions, infos, &input_guards, &write_back_ctx);
         apply_refreshed_capacity_evidence(
-            &mut infos,
+            infos,
             write_back.refreshed_stamps,
             write_back.refreshed_evidence,
         );
 
-        let final_summary = HarnessCapacitySummary::from_infos(&infos, &session_only_caps);
+        let final_summary = HarnessCapacitySummary::from_infos(infos, &session_only_caps);
         self.state.providers.update_session_capping(
             final_summary.capped,
             final_summary.reset_hint,
@@ -2159,7 +2166,6 @@ impl SessionProjection {
             &pending_transitions,
             &write_back.snapshot_ids,
         );
-        Ok(infos)
     }
 }
 
@@ -5069,6 +5075,43 @@ mod tests {
             .unwrap();
         assert_eq!(opencode.effective_state, "capped");
         assert_eq!(opencode.runtime.reset_hint, None);
+    }
+
+    #[test]
+    fn capacity_projection_skips_disk_history_but_keeps_ended_handles() {
+        let (dir, state, _commands) = input_fixture();
+        let _ended = insert_live_session(&state, dir.path(), "ended-handle", "codex");
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let handle = sessions.get_mut("ended-handle").unwrap();
+            handle.info.status = "ended".into();
+            handle.info.lifecycle = "dead".into();
+            handle.info.lifecycle_phase = "ended".into();
+            sessions.refresh_live_membership("ended-handle");
+        }
+        {
+            let workspace = state.workspace.lock().unwrap();
+            let store = &workspace.as_ref().unwrap().metadata;
+            for i in 0..32 {
+                store.write_session(&test_session_metadata(
+                    format!("remembered-{i}"),
+                    "Remembered",
+                    dir.path().display().to_string(),
+                    "ended",
+                    "2026-12-01T00:00:00Z",
+                    "2026-12-01T00:00:00Z",
+                ));
+            }
+        }
+        super::CAPACITY_ROWS.with(|count| count.set(0));
+        let rows = SessionProjection::new(state).list().unwrap();
+        assert_eq!(rows.len(), 34);
+        assert_eq!(super::CAPACITY_ROWS.with(|count| count.get()), 2);
+        for row in rows.iter().filter(|row| row.id.starts_with("remembered-")) {
+            assert_eq!(row.at_usage_limit, None);
+            assert_eq!(row.usage_limit_reset_hint, None);
+            assert_eq!(row.capacity_check_pending, None);
+        }
     }
 
     #[test]
