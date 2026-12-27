@@ -192,17 +192,23 @@ def measure(args, storage, count, home):
     protocol = "1,2" if storage == "sqlite" else "1"
 
     if storage == "sqlite":
-        cold, emptied = [], True
+        cold, stopped, emptied = [], 0, True
         for _ in range(COLD_READS):
             sidecar = Sidecar(args.binary, home, protocol)
             try:
                 # Opening checks the whole database, which fills the file cache.
                 sidecar.open(workspace)
                 emptied = drop_file_cache() and emptied
-                cold.append(page(sidecar)[1])
+                # A read that waits for the disk for longer than a second is stopped.
+                status, raw, elapsed = sidecar.call("GET", f"/sessions/history?limit={PAGE_LIMIT}")
+                if status == 503 and b"history_unavailable" in raw:
+                    stopped += 1
+                elif status != 200:
+                    raise RuntimeError(f"a cold page answered {status}: {raw[:300]!r}")
+                cold.append(elapsed)
             finally:
                 sidecar.stop()
-        result["pageCold"] = {**summary(cold), "fileCacheEmptied": emptied}
+        result["pageCold"] = {**summary(cold), "stopped": stopped, "fileCacheEmptied": emptied}
 
     sidecar = Sidecar(args.binary, home, protocol)
     terminals = []
@@ -267,6 +273,7 @@ def check(results):
     for run in sql:
         limit(run, "warm page p95", run["pageWarm"]["p95Ms"], 100)
         limit(run, "cold page p95", run["pageCold"]["p95Ms"], 250)
+        limit(run, "cold pages that failed", run["pageCold"]["stopped"], 0)
         if not run["pageCold"]["fileCacheEmptied"]:
             failures.append(f"{run['records']} records, run {run['run']}: no cold page was measured, "
                             "because the file cache could not be emptied")
