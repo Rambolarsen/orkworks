@@ -601,6 +601,8 @@ async fn sql_replay_cleanup_maximum_identity_records_progress_without_optional_p
     store.close().await.unwrap();
 }
 
+// Windows does not let a held directory be moved.
+#[cfg(unix)]
 #[tokio::test]
 async fn sql_replay_directory_replacement_never_removes_replacement_payloads() {
     let _serial = crate::runtime::peon_runtime::diagnostic_test_guard();
@@ -657,6 +659,8 @@ async fn sql_replay_directory_replacement_never_removes_replacement_payloads() {
     }
 }
 
+// Windows does not let the directory of an open lock file be moved.
+#[cfg(unix)]
 #[tokio::test]
 async fn sql_replay_capture_never_adopts_root_replaced_before_binding() {
     let _serial = crate::runtime::peon_runtime::diagnostic_test_guard();

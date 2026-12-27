@@ -1,6 +1,9 @@
 //! Owner-only Windows image bundles. The first profile is qualified separately.
 use crate::windows_fs as native;
 
+mod sql_cleanup;
+pub(crate) use sql_cleanup::{bind_sql_cleanup, ImageCleanupGuard, SqlImageCleanup};
+
 use self::native::{child, file_identity, mark_remove, names, rename, Anchor, PrivateAcl};
 use super::ValidatedImage;
 use crate::workspace_runtime::WorkspaceIdentity;
@@ -47,6 +50,16 @@ struct Manifest {
     session: String,
 }
 
+/// Windows reports a lock that someone else holds as an error without a kind.
+fn try_lock(lock: &File) -> io::Result<()> {
+    fs2::FileExt::try_lock_exclusive(lock).map_err(|error| {
+        match error.raw_os_error() == fs2::lock_contended_error().raw_os_error() {
+            true => io::ErrorKind::WouldBlock.into(),
+            false => error,
+        }
+    })
+}
+
 struct Root {
     directory: File,
     metadata: Anchor,
@@ -55,9 +68,12 @@ struct Root {
 
 impl Root {
     fn open(path: &Path, create: bool) -> io::Result<Self> {
+        Self::open_for(path, if create { WRITE } else { READ }, create)
+    }
+
+    fn open_for(path: &Path, mode: u32, create: bool) -> io::Result<Self> {
         let metadata = Anchor::open(path)?;
         let acl = PrivateAcl::current_user()?;
-        let mode = if create { WRITE } else { READ };
         let directory = private_child(
             metadata.directory(),
             OsStr::new(DIRECTORY),
@@ -103,7 +119,7 @@ impl Root {
             }
             result => result?,
         };
-        fs2::FileExt::try_lock_exclusive(&lock)?;
+        try_lock(&lock)?;
         Ok(lock)
     }
 
@@ -117,11 +133,10 @@ impl Root {
         };
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
         loop {
-            match fs2::FileExt::try_lock_exclusive(&lock) {
+            match try_lock(&lock) {
                 Ok(()) => return Ok(lock),
                 Err(error)
-                    if (error.kind() == io::ErrorKind::WouldBlock
-                        || error.raw_os_error() == Some(33))
+                    if error.kind() == io::ErrorKind::WouldBlock
                         && std::time::Instant::now() < deadline =>
                 {
                     std::thread::sleep(std::time::Duration::from_millis(5));
@@ -273,11 +288,12 @@ fn create_receipt(root: &Root, receipt_name: &OsStr, receipt: &CleanupReceipt) -
     Ok(file)
 }
 
+/// `may_remove` decides for the session that owns the bundle. `false` keeps it.
 fn remove_bundle(
     root: &Root,
     name: &str,
     directory: &mut Option<File>,
-    requested: Option<&str>,
+    may_remove: impl FnOnce(&str) -> io::Result<bool>,
 ) -> io::Result<()> {
     if !bundle_name(name) {
         return Err(invalid("Invalid image cleanup bundle name"));
@@ -306,15 +322,14 @@ fn remove_bundle(
                 .map(|(_, receipt)| receipt.session.as_str())
         });
     if let Some(session) = session {
-        if requested.is_some_and(|expected| expected != session)
-            || (valid_id(name) && name != session)
+        if (valid_id(name) && name != session)
             || receipt
                 .as_ref()
                 .is_some_and(|(_, receipt)| receipt.session != session)
         {
             return Err(invalid("Image bundle belongs to a different session"));
         }
-        if requested.is_none() && !root.metadata_absent(session) {
+        if !may_remove(session)? {
             return Ok(());
         }
     }
@@ -702,12 +717,11 @@ impl ImageBundle {
 impl Drop for ImageBundle {
     fn drop(&mut self) {
         if !self.accepted {
-            if let Err(error) = remove_bundle(
-                &self.root,
-                &self.name,
-                &mut self.directory,
-                Some(&self.session),
-            ) {
+            if let Err(error) =
+                remove_bundle(&self.root, &self.name, &mut self.directory, |owner| {
+                    requested(owner, &self.session)
+                })
+            {
                 tracing::warn!(%error, "Image bundle rollback deferred");
             }
         }
@@ -725,6 +739,13 @@ enum CleanupTarget {
         _lock: File,
     },
     AbsentStore(WorkspaceIdentity),
+}
+
+fn requested(owner: &str, session: &str) -> io::Result<bool> {
+    if owner != session {
+        return Err(invalid("Image bundle belongs to a different session"));
+    }
+    Ok(true)
 }
 
 fn verify_store_absent(metadata: &WorkspaceIdentity) -> io::Result<()> {
@@ -756,7 +777,9 @@ impl ImageCleanup {
                 session,
                 directory,
                 ..
-            } => remove_bundle(root, name, &mut directory.borrow_mut(), Some(session)),
+            } => remove_bundle(root, name, &mut directory.borrow_mut(), |owner| {
+                requested(owner, session)
+            }),
             CleanupTarget::AbsentStore(metadata) => verify_store_absent(metadata),
         }
     }
@@ -846,6 +869,23 @@ pub(crate) fn recover(root: &Path, metadata: &crate::metadata::MetadataStore) ->
     if root != metadata.root_path() {
         return Err(invalid("Image recovery metadata root mismatch"));
     }
+    recover_absent(root, |root, session| Ok(root.metadata_absent(session)))
+}
+
+/// Removes bundles whose session is proven absent. An error from `exists`
+/// stops recovery, so an unavailable store never looks like a missing session.
+#[cfg(any(test, feature = "sqlite-activation"))]
+pub(crate) fn recover_with(
+    root: &Path,
+    mut exists: impl FnMut(&str) -> io::Result<bool>,
+) -> io::Result<()> {
+    recover_absent(root, |_, session| exists(session).map(|found| !found))
+}
+
+fn recover_absent(
+    root: &Path,
+    mut absent: impl FnMut(&Root, &str) -> io::Result<bool>,
+) -> io::Result<()> {
     let root = Root::open(root, false);
     if is_missing(&root) {
         return Ok(());
@@ -860,8 +900,18 @@ pub(crate) fn recover(root: &Path, metadata: &crate::metadata::MetadataStore) ->
         .filter(|name| bundle_name(name))
         .collect();
     for name in candidates {
+        let mut unavailable = None;
+        let may_remove = |session: &str| {
+            absent(&root, session).or_else(|error| {
+                unavailable = Some(error);
+                Ok(false)
+            })
+        };
         let result = optional_child(root.bundle(OsStr::new(name), false))
-            .and_then(|mut directory| remove_bundle(&root, name, &mut directory, None));
+            .and_then(|mut directory| remove_bundle(&root, name, &mut directory, may_remove));
+        if let Some(error) = unavailable {
+            return Err(error);
+        }
         if let Err(error) = result {
             tracing::warn!(%error, "Image recovery left an ambiguous bundle intact");
         }

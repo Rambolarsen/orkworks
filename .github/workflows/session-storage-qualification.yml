@@ -11,6 +11,7 @@ name: Session storage qualification
     paths:
       - ".github/workflows/session-storage-qualification.yml"
       - "scripts/*session*storage*.py"
+      - "crates/orkworksd/src/held_dir.rs"
       - "crates/orkworksd/src/main.rs"
       - "crates/orkworksd/src/session_application.rs"
       - "crates/orkworksd/src/session_store.rs"

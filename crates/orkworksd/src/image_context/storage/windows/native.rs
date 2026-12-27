@@ -17,9 +17,10 @@ use windows_sys::{
     Wdk::{
         Foundation::OBJECT_ATTRIBUTES,
         Storage::FileSystem::{
-            FileRenameInformation, NtCreateFile, NtSetInformationFile, FILE_CREATE,
-            FILE_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_REPARSE_POINT, FILE_RENAME_INFORMATION,
-            FILE_SYNCHRONOUS_IO_NONALERT, FILE_WRITE_THROUGH,
+            FileRenameInformation, FileRenameInformationEx, NtCreateFile, NtSetInformationFile,
+            FILE_CREATE, FILE_DIRECTORY_FILE, FILE_INFORMATION_CLASS, FILE_OPEN,
+            FILE_OPEN_REPARSE_POINT, FILE_RENAME_INFORMATION, FILE_RENAME_POSIX_SEMANTICS,
+            FILE_RENAME_REPLACE_IF_EXISTS, FILE_SYNCHRONOUS_IO_NONALERT, FILE_WRITE_THROUGH,
         },
     },
     Win32::{
@@ -38,13 +39,13 @@ use windows_sys::{
             FileDispositionInfo, FileDispositionInfoEx, FileIdBothDirectoryInfo,
             FileIdBothDirectoryRestartInfo, GetDriveTypeW, GetFileInformationByHandle,
             GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetVolumeInformationByHandleW,
-            SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ALL_ACCESS,
+            SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ALL_ACCESS,
             FILE_ATTRIBUTE_DEVICE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
             FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_FLAG_DELETE,
             FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX,
             FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_BOTH_DIR_INFO,
-            FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
-            SYNCHRONIZE, VOLUME_NAME_GUID,
+            FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+            FILE_SHARE_WRITE, SYNCHRONIZE, VOLUME_NAME_GUID,
         },
         System::{
             SystemServices::{ACCESS_ALLOWED_ACE_TYPE, FILE_PERSISTENT_ACLS},
@@ -390,6 +391,28 @@ pub(crate) fn inspect_directory_entry(parent: &File, name: &OsStr) -> io::Result
     Ok((flags & FILE_ATTRIBUTE_DIRECTORY != 0).then_some(file))
 }
 
+/// The entry itself, whatever it is.
+pub(crate) fn entry(parent: &File, name: &OsStr) -> io::Result<File> {
+    open_entry(parent, name, FILE_READ_ATTRIBUTES | SYNCHRONIZE)
+}
+
+/// Remove a file or a link, never an ordinary directory.
+pub(crate) fn remove_entry(parent: &File, name: &OsStr) -> io::Result<()> {
+    let access = DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+    let file = open_entry(parent, name, access)?;
+    let flags = file_info(&file)?.dwFileAttributes;
+    if flags & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) == FILE_ATTRIBUTE_DIRECTORY
+    {
+        return Err(invalid("Entry to remove is a directory"));
+    }
+    mark_remove(&file)
+}
+
+fn open_entry(parent: &File, name: &OsStr, access: u32) -> io::Result<File> {
+    let sharing = SHARING | FILE_SHARE_DELETE;
+    open_child(parent, name, false, access, FILE_OPEN, None, sharing)
+}
+
 fn open_child(
     parent: &File,
     name: &OsStr,
@@ -644,6 +667,30 @@ pub(crate) fn rename_entry(
     name: &OsStr,
     replace_existing: bool,
 ) -> io::Result<()> {
+    set_name(file, parent, name, |record| {
+        // SAFETY: the record is live and writable for this call.
+        unsafe { (*record).Anonymous.ReplaceIfExists = replace_existing };
+        FileRenameInformation
+    })
+}
+
+/// Replace an entry of the file's own directory, also while others have it open.
+pub(crate) fn replace_entry(file: &File, name: &OsStr) -> io::Result<()> {
+    set_name(file, None, name, |record| {
+        // SAFETY: the record is live and writable for this call.
+        unsafe {
+            (*record).Anonymous.Flags = FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS
+        };
+        FileRenameInformationEx
+    })
+}
+
+fn set_name(
+    file: &File,
+    parent: Option<&File>,
+    name: &OsStr,
+    mode: impl FnOnce(*mut FILE_RENAME_INFORMATION) -> FILE_INFORMATION_CLASS,
+) -> io::Result<()> {
     let name = component(name)?;
     let name_bytes = size_of_val(name.as_slice());
     let offset = offset_of!(FILE_RENAME_INFORMATION, FileName);
@@ -655,7 +702,7 @@ pub(crate) fn rename_entry(
     // parent handle or stays in the source parent when none is supplied.
     let status = unsafe {
         let record = info.as_mut_ptr().cast::<FILE_RENAME_INFORMATION>();
-        (*record).Anonymous.ReplaceIfExists = replace_existing;
+        let class = mode(record);
         (*record).RootDirectory = parent.map_or(null_mut(), AsRawHandle::as_raw_handle);
         (*record).FileNameLength = name_bytes as u32;
         let name_out = info.as_mut_ptr().cast::<u8>().add(offset).cast::<u16>();
@@ -665,7 +712,7 @@ pub(crate) fn rename_entry(
             &mut result,
             info.as_ptr().cast(),
             bytes as u32,
-            FileRenameInformation,
+            class,
         )
     };
     nt_result(status)

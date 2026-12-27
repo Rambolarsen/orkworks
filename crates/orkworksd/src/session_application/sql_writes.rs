@@ -422,7 +422,7 @@ mod delete_admission_tests;
 #[cfg(test)]
 pub(crate) mod delete_worktree_tests;
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod delete_replay_tests;
 
 #[cfg(test)]
@@ -445,10 +445,10 @@ mod delete_evidence_tests;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod delete_workflow_sql_tests;
 
-#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+#[cfg(test)]
 mod delete_image_tests;
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod delete_settings_tests;
 
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
