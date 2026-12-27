@@ -328,7 +328,7 @@ export function createPagedSessionsController(options: Options) {
       historyErrorReason = reason;
       return;
     }
-    if (status === 400) windowCurrent = false;
+    if (status === 400 || cursor === null) windowCurrent = false;
     historyStatus = "unavailable";
     historyErrorReason = reason;
   }
@@ -418,16 +418,20 @@ export function createPagedSessionsController(options: Options) {
       if (!current()) return;
       init.signal.throwIfAborted();
       // An unchanged head must not evict the pages the user has browsed to.
-      if (polling && windowCurrent && page.generation === historyGeneration) return;
+      if (polling && windowCurrent && page.generation === historyGeneration) {
+        historyStatus = "ready";
+        historyErrorReason = undefined;
+        return;
+      }
       await applyDecodedHistoryPage(page, cursor);
     } catch {
       if (current()) {
+        if (cursor === null) windowCurrent = false;
         historyStatus = "unavailable";
         historyErrorReason = undefined;
       }
     } finally {
       if (current()) {
-        if (polling && historyStatus === "unavailable") windowCurrent = false;
         historyRequest = null;
         publish();
       }

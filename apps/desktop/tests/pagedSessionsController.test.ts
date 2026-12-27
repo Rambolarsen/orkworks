@@ -321,6 +321,39 @@ test("fallback refresh preserves the loaded window and yields to explicit pagina
   controller.dispose();
 });
 
+test("successful fallback polls recover a failed older read without discarding the window", async () => {
+  const f = harness();
+  const controller = f.start()!;
+  f.sockets[0].onclose?.();
+  async function poll() {
+    f.reads.at(-1)!.settle(Response.json({ rows: [] }));
+    await settle();
+    f.reads.at(-1)!.settle(Response.json(page(["head"], "next")));
+    await settle();
+  }
+  await poll();
+  const second = controller.loadOlder();
+  f.reads.at(-1)!.settle(Response.json(page(["second"], "third")));
+  await second;
+  const failed = controller.loadOlder();
+  f.reads.at(-1)!.settle(Response.json({ reasonCode: "history_unavailable" }, { status: 503 }));
+  await failed;
+  assert.equal(f.latest().history.status, "unavailable");
+
+  for (let i = 0; i < 2; i++) {
+    f.runTimer(2_000);
+    await poll();
+    assert.equal(f.latest().history.status, "ready");
+    assert.equal(f.latest().history.errorReason, undefined);
+    assert.deepEqual(f.latest().history.rows.map(row => row.id), ["head", "second"]);
+  }
+  const retry = controller.loadOlder();
+  assert.equal(f.reads.at(-1)!.route, "/sessions/history?limit=50&cursor=third");
+  f.reads.at(-1)!.settle(Response.json(page(["third"])));
+  await retry;
+  controller.dispose();
+});
+
 test("uses the bounded fallback page and refreshes it when a same-generation stream reconnects", async () => {
   const f = harness();
   const controller = f.start()!;
