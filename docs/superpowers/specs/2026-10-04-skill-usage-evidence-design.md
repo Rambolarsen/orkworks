@@ -981,9 +981,22 @@ validation and after publication. Each attempt returns `SQLITE_BUSY`.
 Process death releases the lock, allowing another process to finish.
 A late retry cannot consume a newer deletion or change an active successor.
 
-Only the fixture owners coordinate this way. The experiment does not
-cover concurrent application writes, replacement of the lock file or
-coordination across machines.
+#### Deletion with an open workspace connection
+
+[Writer checks #4023](https://github.com/Rambolarsen/orkworks/issues/4023)
+hold a shared lock on the same guard file from before opening the workspace
+until after closing it. Removal and recovery require an exclusive lock.
+A competing process receives `SQLITE_BUSY` even when the workspace path
+is temporarily absent.
+
+While a receipt transaction is writing, SQLite blocks logical deletion.
+After commit or rollback, deletion can advance the generation and revoke
+the old writer. Physical removal still waits for that connection to close.
+If the deleting process dies before commit, a retry starts the deadline.
+After commit, the retry preserves the original deadline.
+
+These checks cover cooperating processes on one machine. They assume the
+guard file stays in place and do not establish production locking policy.
 
 ### Record size and physical comparison
 

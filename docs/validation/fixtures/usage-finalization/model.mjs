@@ -11,16 +11,22 @@ const rawLifetime = 30 * replayWindow;
 const encode = value => Buffer.from(JSON.stringify(value));
 const decode = bytes => JSON.parse(Buffer.from(bytes).toString());
 
-export function open(file, actor) {
-  // The fixture has one owner. Removal occurs only between closed connections.
-  if (!actor) statSync(file);
-  const db = connect(file);
-  if (actor) {
-    schema(db);
-    db.prepare('INSERT INTO lifecycle VALUES (?,0,0)').run(actor.generation);
-    provision(db, actor, 1);
-  }
-  return db;
+// Keep the shared lock until the workspace connection itself is closed.
+export function withWorkspace(file, action, actor) {
+  return withGuard(file, 'shared', () => {
+    if (!actor) statSync(file);
+    const db = connect(file);
+    try {
+      if (actor) {
+        schema(db);
+        db.prepare('INSERT INTO lifecycle VALUES (?,0,0)').run(actor.generation);
+        provision(db, actor, 1);
+      }
+      return action(db);
+    } finally {
+      db.close();
+    }
+  });
 }
 
 function connect(file) {
@@ -45,12 +51,14 @@ function schema(db) {
 }
 
 // The guard stays at a stable path across database replacement. Closing the
-// connection (including process death) releases its SQLite writer lock.
-function withOwnerLock(file, action) {
+// connection (including process death) releases its SQLite locks.
+function withGuard(file, mode, action) {
   const guard = new DatabaseSync(file + '.guard');
   try {
     // The guard stores no rows. Avoid a leftover rollback journal on SIGKILL.
-    guard.exec('PRAGMA journal_mode=MEMORY; BEGIN IMMEDIATE');
+    guard.exec('PRAGMA journal_mode=MEMORY');
+    // BEGIN alone defers the shared lock until SQLite reads a page.
+    guard.exec(mode === 'shared' ? 'BEGIN; SELECT count(*) FROM sqlite_schema' : 'BEGIN EXCLUSIVE');
     return action();
   } finally {
     guard.close();
@@ -58,7 +66,9 @@ function withOwnerLock(file, action) {
 }
 
 function deletionState(file) {
-  const db = open(file);
+  // The owner already holds the exclusive guard. Never create a missing file.
+  statSync(file);
+  const db = connect(file);
   try {
     const { deleted, generation, fenceUntil } = snapshot(db);
     if (!deleted) throw Error('conflict: not deleted');
@@ -75,14 +85,14 @@ function ownerRecord({ generation, fenceUntil }) {
 }
 
 export function retainDeletion(file, remove = () => {}) {
-  withOwnerLock(file, () => {
+  withGuard(file, 'exclusive', () => {
     writeFileSync(file + '.owner', ownerRecord(deletionState(file)), { flag: 'wx', flush: true });
     remove();
   });
 }
 
 export function recoverDeletion(file, expected, checkpoint = () => {}) {
-  withOwnerLock(file, () => recoverLocked(file, expected, checkpoint));
+  withGuard(file, 'exclusive', () => recoverLocked(file, expected, checkpoint));
 }
 
 function recoverLocked(file, expected, checkpoint) {
