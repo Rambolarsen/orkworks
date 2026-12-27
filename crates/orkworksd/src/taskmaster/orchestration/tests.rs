@@ -38,12 +38,13 @@ const GRANT: Evidence<'static> = Evidence::Grant {
 };
 const ATTEMPT: Attempt = Attempt {
     reservation: id(17),
+    child_session: id(19),
     frozen_task: 2,
 };
 const ASSIGNMENT: Assignment = Assignment {
     attempt: ATTEMPT,
     allocation: id(18),
-    session: id(19),
+    attachment: id(28),
 };
 const CHILD: Child = Child {
     assignment: ASSIGNMENT,
@@ -96,6 +97,7 @@ fn sequence() -> [Event<'static>; 14] {
             Action::Reserve {
                 expected_run: 4,
                 reservation: ATTEMPT.reservation,
+                child_session: ATTEMPT.child_session,
                 occupied: 0,
             },
         ),
@@ -105,7 +107,7 @@ fn sequence() -> [Event<'static>; 14] {
             Action::Launch(ATTEMPT, Step::Allocated(ASSIGNMENT.allocation)),
         ),
         event(GRANT, Action::Launch(ATTEMPT, Step::Prepare(ASSIGNMENT))),
-        event(GRANT, Action::Launch(ATTEMPT, Step::Spawn(ASSIGNMENT))),
+        event(GRANT, Action::Launch(ATTEMPT, Step::Spawn(CHILD))),
         event(GRANT, Action::Launch(ATTEMPT, Step::Running(CHILD))),
         event(Evidence::Child(CHILD), Action::Publish(REPORT)),
         event(Evidence::CodexStop(CHILD), Action::Ready),
@@ -249,6 +251,7 @@ fn proposal_and_ui_do_not_confer_launch_rights() {
             Action::Reserve {
                 expected_run: 3,
                 reservation: id(17),
+                child_session: ATTEMPT.child_session,
                 occupied: 0,
             },
         ),
@@ -258,6 +261,7 @@ fn proposal_and_ui_do_not_confer_launch_rights() {
         Action::Reserve {
             expected_run: 4,
             reservation: id(17),
+            child_session: ATTEMPT.child_session,
             occupied: 1,
         },
     );
@@ -271,6 +275,7 @@ fn proposal_and_ui_do_not_confer_launch_rights() {
             Action::Reserve {
                 expected_run: 5,
                 reservation: id(99),
+                child_session: ATTEMPT.child_session,
                 occupied: 0,
             },
         ),
@@ -394,6 +399,96 @@ fn every_step_rechecks_binding_and_authority_including_before_replay() {
 }
 
 #[test]
+fn reserving_the_parent_as_child_cannot_consume_the_slot() {
+    let mut run = after(3);
+    let reserve_parent = Action::Reserve {
+        expected_run: 4,
+        reservation: ATTEMPT.reservation,
+        child_session: PARENT.session,
+        occupied: 0,
+    };
+    assert_eq!(
+        refused(&mut run, event(GRANT, reserve_parent)),
+        Refusal::Conflict
+    );
+    assert!(!run.occupied());
+    run.apply(sequence()[3]).unwrap();
+    assert_eq!(run.attempt, Some(ATTEMPT));
+}
+
+#[test]
+fn preparation_must_use_the_original_reserved_session() {
+    let mut run = after(6);
+    let replacement = Assignment {
+        attempt: Attempt {
+            child_session: id(99),
+            ..ATTEMPT
+        },
+        ..ASSIGNMENT
+    };
+    for attempt in [ATTEMPT, replacement.attempt] {
+        refused(
+            &mut run,
+            event(GRANT, Action::Launch(attempt, Step::Prepare(replacement))),
+        );
+    }
+    run.apply(sequence()[6]).unwrap();
+}
+
+#[test]
+fn only_the_proposed_generation_can_confirm_a_pending_spawn() {
+    let launch = |step| event(GRANT, Action::Launch(ATTEMPT, step));
+    for (proposed, other) in [(CHILD, OTHER_CHILD), (OTHER_CHILD, CHILD)] {
+        let mut run = after(7);
+        run.apply(launch(Step::Spawn(proposed))).unwrap();
+        assert_eq!(run.launch, Launch::Spawning(proposed));
+        assert_eq!(run.launch.attached_child(), None);
+        refused(&mut run, launch(Step::Running(other)));
+        refused(&mut run, owner(Action::Ended(proposed)));
+        refused(
+            &mut run,
+            event(Evidence::CodexStop(proposed), Action::Ready),
+        );
+        let report = Report {
+            child: proposed,
+            expected_task: run.versions.task.unwrap(),
+            ..REPORT
+        };
+        assert_eq!(
+            refused(
+                &mut run,
+                event(Evidence::Child(proposed), Action::Publish(report))
+            ),
+            Refusal::Unauthorized
+        );
+        run.apply(launch(Step::Running(proposed))).unwrap();
+        assert_eq!(run.launch.attached_child(), Some(proposed));
+    }
+}
+
+#[test]
+fn the_original_attachment_is_required_at_both_spawn_boundaries() {
+    let mut run = after(7);
+    let other = Child {
+        assignment: Assignment {
+            attachment: id(99),
+            ..ASSIGNMENT
+        },
+        ..CHILD
+    };
+    refused(
+        &mut run,
+        event(GRANT, Action::Launch(ATTEMPT, Step::Spawn(other))),
+    );
+    run.apply(sequence()[7]).unwrap();
+    refused(
+        &mut run,
+        event(GRANT, Action::Launch(ATTEMPT, Step::Running(other))),
+    );
+    run.apply(sequence()[8]).unwrap();
+}
+
+#[test]
 fn neither_skipped_steps_nor_replacements_can_change_the_original_attempt() {
     let steps = sequence();
     let mut run = after(3);
@@ -430,13 +525,19 @@ fn neither_skipped_steps_nor_replacements_can_change_the_original_attempt() {
                 ..ASSIGNMENT
             },
             Assignment {
-                session: PARENT.session,
+                attempt: Attempt {
+                    child_session: PARENT.session,
+                    ..ATTEMPT
+                },
                 ..ASSIGNMENT
             },
         ] {
             for step in [
                 Step::Prepare(assignment),
-                Step::Spawn(assignment),
+                Step::Spawn(Child {
+                    assignment,
+                    ..CHILD
+                }),
                 Step::Running(Child {
                     assignment,
                     ..CHILD
@@ -642,7 +743,10 @@ fn owner(action: Action) -> Event<'static> {
 
 #[test]
 fn interrupted_allocation_or_spawn_holds_capacity_even_after_cancellation() {
-    for steps in [5, 8] {
+    for (steps, unknown) in [
+        (5, Launch::AllocationUnknown),
+        (8, Launch::SpawnUnknown(CHILD)),
+    ] {
         let mut run = after(steps);
         let interruption = owner(Action::Interrupted(ATTEMPT));
         refused(
@@ -654,6 +758,10 @@ fn interrupted_allocation_or_spawn_holds_capacity_even_after_cancellation() {
         );
         refused(&mut run, parent(interruption.action));
         run.apply(interruption).unwrap();
+        assert_eq!(run.launch, unknown);
+        assert_eq!(run.launch.attached_child(), None);
+        refused(&mut run, sequence()[9]);
+        refused(&mut run, sequence()[10]);
         assert_eq!(run.phase, Phase::Blocked);
         assert!(run.occupied());
         assert!(!run.grant_eligible());
@@ -670,6 +778,7 @@ fn interrupted_allocation_or_spawn_holds_capacity_even_after_cancellation() {
         run.apply(cancel(&run)).unwrap();
         assert_eq!(run.phase, Phase::Cancelled);
         assert_eq!(run.attempt, Some(ATTEMPT));
+        assert_eq!(run.launch, unknown);
         assert!(run.occupied());
         refused(&mut run, sequence()[steps]);
     }
@@ -698,6 +807,7 @@ fn terminal_reconciliation_releases_capacity_and_opens_only_the_result_gate() {
             Action::Reserve {
                 expected_run: 11,
                 reservation: id(99),
+                child_session: ATTEMPT.child_session,
                 occupied: 0,
             },
         ),
