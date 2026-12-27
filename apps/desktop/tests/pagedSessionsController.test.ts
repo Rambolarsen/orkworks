@@ -217,6 +217,110 @@ test("a workspace reopen rejects stale history, detail, and buffered transport e
   next.dispose();
 });
 
+test("REST live polling continues while history stalls and a late page cannot replace newer live rows", async () => {
+  const f = harness();
+  const controller = f.start()!;
+  f.sockets[0].onclose?.();
+  const live = (id: string) => Response.json({ rows: [{ ...summary(id, "active"), lifecyclePhase: "active" }] });
+  f.reads[0].settle(live("first"));
+  await settle();
+  const pending = f.reads[1];
+  assert.equal(pending.route, "/sessions/history?limit=50");
+  assert.equal(f.latest().source, "rest");
+  assert.deepEqual(f.latest().live.map(row => row.id), ["first"]);
+  assert.equal(f.latest().history.status, "loading");
+
+  f.runTimer(2_000);
+  assert.equal(f.reads[2].route, "/sessions/live");
+  f.reads[2].settle(live("second"));
+  await settle();
+  assert.equal(f.reads.length, 3, "only one history read may be pending");
+  assert.deepEqual(f.latest().live.map(row => row.id), ["second"]);
+  pending.settle(Response.json(page(["past"])));
+  await settle();
+  assert.deepEqual(f.latest().live.map(row => row.id), ["second"]);
+  assert.deepEqual(f.latest().history.rows.map(row => row.id), ["past"]);
+  controller.dispose();
+});
+
+test("malformed fallback history retires its cursor but live polling and history recovery continue", async () => {
+  const f = harness();
+  const controller = f.start()!;
+  f.sockets[0].onclose?.();
+  f.reads[0].settle(Response.json({ rows: [] }));
+  await settle();
+  f.reads[1].settle(Response.json(page(["previous"], "cursor")));
+  await settle();
+
+  f.runTimer(2_000);
+  f.reads[2].settle(Response.json({ rows: [{ ...summary("current", "active"), lifecyclePhase: "active" }] }));
+  await settle();
+  f.reads[3].settle(Response.json({ ...page(["bad"]), hasMore: true, cursor: null }));
+  await settle();
+  assert.equal(f.latest().source, "rest");
+  assert.deepEqual(f.latest().live.map(row => row.id), ["current"]);
+  assert.equal(f.latest().history.status, "unavailable");
+  assert.equal(f.latest().history.hasMore, false);
+  assert.deepEqual(f.latest().history.rows.map(row => row.id), ["previous"]);
+
+  f.runTimer(2_000);
+  f.reads[4].settle(Response.json({ rows: [] }));
+  await settle();
+  f.reads[5].settle(Response.json(page(["new"], null, "8")));
+  await settle();
+  assert.equal(f.latest().history.status, "ready");
+  assert.deepEqual(f.latest().history.rows.map(row => row.id), ["new"]);
+  controller.dispose();
+});
+
+test("a reconnect retires the outstanding fallback page without losing the new snapshot", async () => {
+  const f = harness();
+  const controller = f.start()!;
+  f.sockets[0].onclose?.();
+  f.reads[0].settle(Response.json({ rows: [] }));
+  await settle();
+  const stale = f.reads[1];
+  f.runTimer(1_000);
+  f.initial(1, "current", "reconnected");
+  assert.equal(stale.signal.aborted, true);
+  f.reads[2].settle(Response.json(page(["fresh"])));
+  await settle();
+  stale.settle(Response.json(page(["stale"], null, "8")));
+  await settle();
+  assert.equal(f.latest().source, "stream");
+  assert.deepEqual(f.latest().live.map(row => row.id), ["current"]);
+  assert.deepEqual(f.latest().history.rows.map(row => row.id), ["fresh"]);
+  controller.dispose();
+});
+
+test("fallback refresh preserves the loaded window and yields to explicit pagination", async () => {
+  const f = harness();
+  const controller = f.start()!;
+  f.sockets[0].onclose?.();
+  f.reads[0].settle(Response.json({ rows: [] }));
+  await settle();
+  f.reads[1].settle(Response.json(page(["head"], "older")));
+  await settle();
+  f.runTimer(2_000);
+  f.reads[2].settle(Response.json({ rows: [] }));
+  await settle();
+  assert.equal(f.latest().history.status, "ready");
+  const older = controller.loadOlder();
+  assert.equal(f.reads[3].signal.aborted, true);
+  assert.equal(f.reads[4].route, "/sessions/history?limit=50&cursor=older");
+  f.reads[4].settle(Response.json(page(["next"])));
+  await older;
+  f.reads[3].settle(Response.json(page(["stale"])));
+  await settle();
+  f.runTimer(2_000);
+  f.reads[5].settle(Response.json({ rows: [] }));
+  await settle();
+  f.reads[6].settle(Response.json(page(["head"], "older")));
+  await settle();
+  assert.deepEqual(f.latest().history.rows.map(row => row.id), ["head", "next"]);
+  controller.dispose();
+});
+
 test("uses the bounded fallback page and refreshes it when a same-generation stream reconnects", async () => {
   const f = harness();
   const controller = f.start()!;
@@ -659,17 +763,17 @@ test("REST fallback polls the active filter, rejects stale fallback pages, and k
   assert.equal(fallbackArchivedRead.route, "/sessions/history?limit=50&state=archived&q=fix");
 
   const switchedToClosed = controller.setQuery({ state: "closed" });
-  // While transport is still unavailable, switching filters records the new query without racing disconnected fetches.
-  assert.equal(f.reads.length, 4);
-  await switchedToClosed;
+  // Live transport is already healthy. Replace the history read immediately.
+  assert.equal(fallbackArchivedRead.signal.aborted, true);
+  assert.equal(f.reads.length, 5);
 
   fallbackArchivedRead.settle(Response.json(page(["stale-archived-fallback"], "stale_cursor", "8")));
   await settle();
-  // Live update is admitted, stale archived fallback page is rejected, and a fresh closed read starts.
+  // A late archived page cannot overwrite the closed query or live rows.
   assert.deepEqual(f.latest().live.map(row => row.id), ["fallback-live"]);
   assert.equal(f.reads[4].route, "/sessions/history?limit=50&state=closed");
   f.reads[4].settle(Response.json(page(["closed-fallback"], null, "8")));
-  await settle();
+  await switchedToClosed;
   assert.deepEqual(f.latest().history.rows.map(row => row.id), ["closed-fallback"]);
   assert.equal(f.latest().source, "rest");
 

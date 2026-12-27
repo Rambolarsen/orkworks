@@ -214,7 +214,7 @@ export function createPagedSessionsController(options: Options) {
   let windowCurrent = false;
   let earlier = false;
   let selection: Selection | null = null;
-  let historyRequest: AbortController | null = null;
+  let historyRequest: { controller: AbortController; polling: boolean } | null = null;
   let detailRequest: AbortController | null = null;
   let subscription: { dispose(): void } | null = null;
   const pendingActions = new Map<string, PagedPendingAction>();
@@ -253,7 +253,7 @@ export function createPagedSessionsController(options: Options) {
   }
 
   function retireHistory(): void {
-    historyRequest?.abort();
+    historyRequest?.controller.abort();
     historyRequest = null;
   }
 
@@ -387,14 +387,17 @@ export function createPagedSessionsController(options: Options) {
     appendPage(page, cursor);
   }
 
-  async function readHistory(cursor: string | null): Promise<void> {
+  async function readHistory(cursor: string | null, polling = false): Promise<void> {
+    if (!polling && historyRequest?.polling) retireHistory();
     if (isHistoryReadBlocked()) return;
     const requestKey = currentQueryKey;
     const controller = new AbortController();
-    historyRequest = controller;
-    const current = () => !disposed && historyRequest === controller && currentQueryKey === requestKey;
-    historyStatus = "loading";
-    historyErrorReason = undefined;
+    historyRequest = { controller, polling };
+    const current = () => !disposed && historyRequest?.controller === controller && currentQueryKey === requestKey;
+    if (!polling || !windowCurrent) {
+      historyStatus = "loading";
+      historyErrorReason = undefined;
+    }
     publish();
     if (!current()) return;
     const url = new URL("/sessions/history", origin);
@@ -414,6 +417,8 @@ export function createPagedSessionsController(options: Options) {
       const page = decodeHistoryPage(await readSessionJson(response, HISTORY_BYTES));
       if (!current()) return;
       init.signal.throwIfAborted();
+      // An unchanged head must not evict the pages the user has browsed to.
+      if (polling && windowCurrent && page.generation === historyGeneration) return;
       await applyDecodedHistoryPage(page, cursor);
     } catch {
       if (current()) {
@@ -422,6 +427,7 @@ export function createPagedSessionsController(options: Options) {
       }
     } finally {
       if (current()) {
+        if (polling && historyStatus === "unavailable") windowCurrent = false;
         historyRequest = null;
         publish();
       }
@@ -491,56 +497,17 @@ export function createPagedSessionsController(options: Options) {
     return readHistory(null);
   }
 
-  function maybeLoadInitialHistory(): boolean {
-    if (windowCurrent || historyRequest || historyStatus === "invalid-query") return false;
-    void readHistory(null);
-    return true;
-  }
-
-  function applyRestHistoryError(error: HistoryErrorReason): void {
-    retireHistory();
-    windowCurrent = false;
-    historyErrorReason = error;
-    if (error === "invalid_history_query") {
-      historyPages = [];
-      earlier = false;
-      historyStatus = "invalid-query";
-    } else {
-      historyStatus = "unavailable";
-    }
-  }
-
-  function shouldAdmitRestHistory(generation: string, previous: PagedSessionsSnapshot["source"]): boolean {
-    if (olderGeneration(generation)) return false;
-    return previous !== "rest" || historyGeneration !== generation || !windowCurrent;
-  }
-
-  function acceptRest(event: Extract<SessionReadEvent, { source: "rest" }>, previous: PagedSessionsSnapshot["source"]): boolean {
-    if (queryError !== null) {
-      historyStatus = statusForQueryError(queryError);
-      historyErrorReason = queryError;
-      return false;
-    }
+  function acceptRest(): boolean {
+    if (queryError !== null || historyStatus === "invalid-query") return false;
     if (query.state === "active") {
       historyStatus = "ready";
       historyErrorReason = undefined;
       return false;
     }
-    if (event.historyQueryKey !== undefined && event.historyQueryKey !== currentQueryKey) {
-      return maybeLoadInitialHistory();
-    }
-    if (event.historyError !== undefined) {
-      applyRestHistoryError(event.historyError);
-      return false;
-    }
-    if (event.history !== undefined) {
-      if (shouldAdmitRestHistory(event.history.generation, previous)) {
-        retireHistory();
-        admitHead(event.history);
-      }
-      return false;
-    }
-    return maybeLoadInitialHistory();
+    if (historyRequest) return false;
+    // readHistory publishes the new live rows before awaiting its own request.
+    void readHistory(null, true);
+    return true;
   }
 
   function acceptUnavailable(): void {
@@ -592,7 +559,7 @@ export function createPagedSessionsController(options: Options) {
     } else {
       if (event.live) live = event.live;
       const handled = event.source === "rest"
-        ? acceptRest(event, previous)
+        ? acceptRest()
         : acceptStream(event, previous);
       if (handled) return;
     }
@@ -937,10 +904,8 @@ export function createPagedSessionsController(options: Options) {
   subscription = startPagedSessionReads({
     ...options,
     onEvent: accept,
-    historyQuery() {
-      if (queryError !== null || query.state === "active" || historyStatus === "invalid-query") return null;
-      return { key: currentQueryKey, params: buildHistorySearchParams(query) };
-    },
+    // Poll live rows alone. The controller owns filtered pages and their deadlines.
+    historyQuery: () => null,
   });
   if (isSubscriptionRetired()) {
     subscription?.dispose();
