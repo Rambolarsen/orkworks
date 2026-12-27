@@ -3,12 +3,12 @@ type: "Architecture Decision"
 title: "ADR 0160: Gate orchestrator cross-tool failover on verified handover and explicit grants"
 description: "Proposed authority amendment to ADR 0146 and ADR 0077 gating cross-tool orchestrator failover on direct cap evidence, digest-bound grants, verified destination receipts, and loop-free recovery."
 tags: ["orkworks", "architecture", "taskmaster", "orchestration", "failover"]
-status: draft
+status: stable
 ---
 
 # ADR 0160: Gate orchestrator cross-tool failover on verified handover and explicit grants
 
-- Status: proposed; runtime implementation and live dispatch remain gated
+- Status: accepted on 2026-12-27; Slice 2 offline state machine and fault oracles underway, live dispatch remains gated
 - Deciders: owner
 - Date: 2026-12-27
 - Tracking: [#3881](https://github.com/Rambolarsen/orkworks/issues/3881), parent [#3876](https://github.com/Rambolarsen/orkworks/issues/3876)

@@ -2,8 +2,8 @@
 
 use super::{
     domain_digest, validate_digest, validate_id, validate_root_relative_path, validate_text,
-    ContinuationFence, ContinuationProducerProvenance, ProvenanceError, MAX_REPORT_BYTES,
-    MAX_REPORT_VERSIONS,
+    ContinuationFence, ContinuationProducerProvenance, ProvenanceError, MAX_CONTINUATIONS,
+    MAX_REPORT_BYTES, MAX_REPORT_VERSIONS,
 };
 use crate::taskmaster::coordinator::canonical_json_bytes;
 use serde::{Deserialize, Serialize};
@@ -208,6 +208,10 @@ struct ResearchReportV2DigestBody<'a> {
     continuation_index: u32,
     child_session_id: &'a str,
     configuration_digest: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    producer_configuration_digest: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failover_grant_id: Option<&'a str>,
     sidecar_generation: &'a str,
     launch_generation: &'a str,
     question_ids: &'a [String],
@@ -235,6 +239,10 @@ pub(crate) struct ResearchReportV2 {
     pub continuation_index: u32,
     pub child_session_id: String,
     pub configuration_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub producer_configuration_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failover_grant_id: Option<String>,
     pub sidecar_generation: String,
     pub launch_generation: String,
     pub question_ids: Vec<String>,
@@ -254,6 +262,8 @@ impl ResearchReportV2 {
             continuation_index: self.continuation_index,
             child_session_id: self.child_session_id.clone(),
             launch_generation: self.launch_generation.clone(),
+            producer_configuration_digest: self.producer_configuration_digest.clone(),
+            failover_grant_id: self.failover_grant_id.clone(),
         }
     }
 
@@ -278,6 +288,8 @@ impl ResearchReportV2 {
             continuation_index: self.continuation_index,
             child_session_id: &self.child_session_id,
             configuration_digest: &self.configuration_digest,
+            producer_configuration_digest: self.producer_configuration_digest.as_deref(),
+            failover_grant_id: self.failover_grant_id.as_deref(),
             sidecar_generation: &self.sidecar_generation,
             launch_generation: &self.launch_generation,
             question_ids: &self.question_ids,
@@ -338,6 +350,34 @@ impl ResearchReportV2 {
     }
 }
 
+/// Authorized cross-tool failover configuration transition anchored to a continuation slot
+/// (ADR 0160). Subsequent same-tool continuations `m > continuation_index` inherit the latest
+/// transition with `t.continuation_index <= m` until another failover transition occurs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct AuthorizedFailoverTransition {
+    pub continuation_index: u32,
+    pub producer_configuration_digest: String,
+    pub failover_grant_id: String,
+}
+
+impl AuthorizedFailoverTransition {
+    pub(crate) fn validate(&self) -> Result<(), ProvenanceError> {
+        if self.continuation_index == 0 || self.continuation_index > MAX_CONTINUATIONS {
+            return Err(ProvenanceError::InvalidInput(format!(
+                "failover transition continuationIndex {} outside 1..={MAX_CONTINUATIONS}",
+                self.continuation_index
+            )));
+        }
+        validate_digest(
+            &self.producer_configuration_digest,
+            "producerConfigurationDigest",
+        )?;
+        validate_id(&self.failover_grant_id, "failoverGrantId")?;
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ReportIdentityV2 {
@@ -350,6 +390,10 @@ pub(crate) struct ReportIdentityV2 {
     pub continuation_index: u32,
     pub child_session_id: String,
     pub configuration_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub producer_configuration_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failover_grant_id: Option<String>,
     pub sidecar_generation: String,
     pub launch_generation: String,
     pub report_id: String,
@@ -371,6 +415,14 @@ impl ReportEvidenceSourceV2 {
         stream_key: &ResearchReportStreamKeyV2,
         report: &ResearchReportV2,
     ) -> Result<(Self, String), ProvenanceError> {
+        Self::from_report_with_transitions(stream_key, report, &[])
+    }
+
+    pub(crate) fn from_report_with_transitions(
+        stream_key: &ResearchReportStreamKeyV2,
+        report: &ResearchReportV2,
+        failover_transitions: &[AuthorizedFailoverTransition],
+    ) -> Result<(Self, String), ProvenanceError> {
         stream_key.validate()?;
         let size_bytes = report.validate_digest()?;
         if report.run_id != stream_key.run_id
@@ -383,6 +435,26 @@ impl ReportEvidenceSourceV2 {
             return Err(ProvenanceError::Conflict(
                 "report does not match logical stream key".into(),
             ));
+        }
+        let expected_transition = failover_transitions
+            .iter()
+            .filter(|t| t.continuation_index <= report.continuation_index)
+            .max_by_key(|t| t.continuation_index);
+        match (
+            expected_transition,
+            report.producer_configuration_digest.as_deref(),
+            report.failover_grant_id.as_deref(),
+        ) {
+            (None, None, None) => {}
+            (Some(transition), Some(digest), Some(grant_id))
+                if digest == transition.producer_configuration_digest
+                    && grant_id == transition.failover_grant_id => {}
+            _ => {
+                return Err(ProvenanceError::Conflict(
+                    "report producerConfigurationDigest/failoverGrantId does not match authorized failover transitions"
+                        .into(),
+                ));
+            }
         }
         let source = Self {
             schema_version: 2,
@@ -397,6 +469,8 @@ impl ReportEvidenceSourceV2 {
                 continuation_index: report.continuation_index,
                 child_session_id: report.child_session_id.clone(),
                 configuration_digest: report.configuration_digest.clone(),
+                producer_configuration_digest: report.producer_configuration_digest.clone(),
+                failover_grant_id: report.failover_grant_id.clone(),
                 sidecar_generation: report.sidecar_generation.clone(),
                 launch_generation: report.launch_generation.clone(),
                 report_id: report.report_id.clone(),
@@ -431,6 +505,7 @@ pub(crate) struct ReportStreamV2State {
     pub stream_key: ResearchReportStreamKeyV2,
     pub assigned_question_ids: Vec<String>,
     pub versions: Vec<ResearchReportV2>,
+    pub failover_transitions: Vec<AuthorizedFailoverTransition>,
     idempotency: BTreeMap<(u32, String, String, String), StoredReportIdempotency>,
 }
 
@@ -445,8 +520,28 @@ impl ReportStreamV2State {
             stream_key,
             assigned_question_ids,
             versions: Vec::new(),
+            failover_transitions: Vec::new(),
             idempotency: BTreeMap::new(),
         })
+    }
+
+    /// Registers an authorized ADR 0160 cross-tool failover configuration transition on this
+    /// logical `#742` stream without rotating `stream_key.configuration_digest`.
+    pub(crate) fn register_failover_transition(
+        &mut self,
+        transition: AuthorizedFailoverTransition,
+    ) -> Result<(), ProvenanceError> {
+        transition.validate()?;
+        if let Some(last) = self.failover_transitions.last() {
+            if transition.continuation_index <= last.continuation_index {
+                return Err(ProvenanceError::Conflict(format!(
+                    "failover transition continuationIndex {} must be strictly greater than {}",
+                    transition.continuation_index, last.continuation_index
+                )));
+            }
+        }
+        self.failover_transitions.push(transition);
+        Ok(())
     }
 
     pub(crate) fn head(&self) -> Option<ResearchReportHead> {
@@ -490,6 +585,8 @@ impl ReportStreamV2State {
             continuation_index: caller_provenance.continuation_index,
             child_session_id: caller_provenance.child_session_id.clone(),
             configuration_digest: self.stream_key.configuration_digest.clone(),
+            producer_configuration_digest: caller_provenance.producer_configuration_digest.clone(),
+            failover_grant_id: caller_provenance.failover_grant_id.clone(),
             sidecar_generation: caller_sidecar_generation.to_string(),
             launch_generation: caller_provenance.launch_generation.clone(),
             question_ids: draft.question_ids.clone(),
@@ -588,7 +685,11 @@ impl ReportStreamV2State {
         }
 
         let (evidence_source, evidence_source_key) =
-            ReportEvidenceSourceV2::from_report(&self.stream_key, &sealed_report)?;
+            ReportEvidenceSourceV2::from_report_with_transitions(
+                &self.stream_key,
+                &sealed_report,
+                &self.failover_transitions,
+            )?;
         let head = sealed_report.head();
         let receipt = ReportSubmissionReceipt {
             report: sealed_report.clone(),
@@ -837,6 +938,8 @@ pub(crate) fn project_legacy_v1_report(
         continuation_index: 0,
         child_session_id: req_str("childSessionId")?,
         launch_generation: req_str("launchGeneration")?,
+        producer_configuration_digest: None,
+        failover_grant_id: None,
     };
     producer_provenance.validate()?;
 

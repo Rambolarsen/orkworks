@@ -75,6 +75,10 @@ pub(crate) struct ContinuationProducerProvenance {
     pub continuation_index: u32,
     pub child_session_id: String,
     pub launch_generation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub producer_configuration_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failover_grant_id: Option<String>,
 }
 
 impl ContinuationProducerProvenance {
@@ -87,6 +91,22 @@ impl ContinuationProducerProvenance {
         }
         validate_id(&self.child_session_id, "childSessionId")?;
         validate_digest(&self.launch_generation, "launchGeneration")?;
+        match (
+            self.producer_configuration_digest.as_deref(),
+            self.failover_grant_id.as_deref(),
+        ) {
+            (None, None) => {}
+            (Some(digest), Some(grant_id)) => {
+                validate_digest(digest, "producerConfigurationDigest")?;
+                validate_id(grant_id, "failoverGrantId")?;
+            }
+            _ => {
+                return Err(ProvenanceError::InvalidInput(
+                    "producerConfigurationDigest and failoverGrantId must be present together"
+                        .into(),
+                ));
+            }
+        }
         Ok(())
     }
 }
@@ -110,6 +130,8 @@ impl ContinuationFence {
             continuation_index: 0,
             child_session_id: initial_child_session_id.into(),
             launch_generation: initial_launch_generation.into(),
+            producer_configuration_digest: None,
+            failover_grant_id: None,
         };
         active_provenance.validate()?;
         let sidecar_generation = sidecar_generation.into();
@@ -148,6 +170,12 @@ impl ContinuationFence {
             continuation_index: next_index,
             child_session_id: next_session,
             launch_generation: next_generation,
+            // Same-tool continuations after cross-tool failover inherit effective configuration.
+            producer_configuration_digest: self
+                .active_provenance
+                .producer_configuration_digest
+                .clone(),
+            failover_grant_id: self.active_provenance.failover_grant_id.clone(),
         };
         candidate.validate()?;
 
@@ -167,6 +195,61 @@ impl ContinuationFence {
         {
             return Err(ProvenanceError::Conflict(
                 "rotation must allocate a fresh distinct launchGeneration".into(),
+            ));
+        }
+
+        let previous = std::mem::replace(&mut self.active_provenance, candidate);
+        self.fenced_session_ids.insert(previous.child_session_id);
+        self.fenced_launch_generations
+            .insert(previous.launch_generation);
+        Ok(self.active_provenance.clone())
+    }
+
+    /// Rotates to a cross-tool failover slot under ADR 0160, recording the destination
+    /// `producerConfigurationDigest` and authorizing `failoverGrantId` while fencing predecessor.
+    pub(crate) fn rotate_failover(
+        &mut self,
+        next_child_session_id: impl Into<String>,
+        next_launch_generation: impl Into<String>,
+        to_configuration_digest: impl Into<String>,
+        failover_grant_id: impl Into<String>,
+    ) -> Result<ContinuationProducerProvenance, ProvenanceError> {
+        let next_index = self
+            .active_provenance
+            .continuation_index
+            .checked_add(1)
+            .filter(|idx| *idx <= MAX_CONTINUATIONS)
+            .ok_or_else(|| {
+                ProvenanceError::LimitExhausted(format!(
+                    "continuation hard cap {MAX_CONTINUATIONS} exhausted"
+                ))
+            })?;
+
+        let candidate = ContinuationProducerProvenance {
+            continuation_index: next_index,
+            child_session_id: next_child_session_id.into(),
+            launch_generation: next_launch_generation.into(),
+            producer_configuration_digest: Some(to_configuration_digest.into()),
+            failover_grant_id: Some(failover_grant_id.into()),
+        };
+        candidate.validate()?;
+
+        if candidate.child_session_id == self.active_provenance.child_session_id
+            || self
+                .fenced_session_ids
+                .contains(&candidate.child_session_id)
+        {
+            return Err(ProvenanceError::Conflict(
+                "failover rotation must allocate a fresh distinct childSessionId".into(),
+            ));
+        }
+        if candidate.launch_generation == self.active_provenance.launch_generation
+            || self
+                .fenced_launch_generations
+                .contains(&candidate.launch_generation)
+        {
+            return Err(ProvenanceError::Conflict(
+                "failover rotation must allocate a fresh distinct launchGeneration".into(),
             ));
         }
 

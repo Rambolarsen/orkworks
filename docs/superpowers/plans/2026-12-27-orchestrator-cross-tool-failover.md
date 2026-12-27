@@ -3,8 +3,8 @@ type: "Implementation Plan"
 title: "Gate orchestrator cross-tool failover on verified handover and explicit grants"
 description: "Gated three-slice delivery plan for #3881 separating ADR/authority review, offline state machine and fault-injection oracles, and gated live runtime wiring."
 tags: ["orkworks", "taskmaster", "orchestration", "failover", "planning"]
-status: draft
-workflow_status: proposed
+status: stable
+workflow_status: accepted
 ---
 
 # Gate orchestrator cross-tool failover on verified handover and explicit grants
