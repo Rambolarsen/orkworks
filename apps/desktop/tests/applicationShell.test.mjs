@@ -2210,13 +2210,47 @@ if (process.versions.electron) {
         assert.equal(await evaluate('!!document.querySelector(".usage-limit-evidence")'), false);
         assert.deepEqual(await evaluate('fixture.errors'), []);
         return;
+      } else if (scenario === 'app-getting-started') {
+        const guide = 'document.querySelector(".workspace-picker-card h1")';
+        const folder = 'document.querySelector(".workspace-picker-card .workspace-history-other-folder")';
+        await waitFor(guide + ' || document.querySelector(".workspace-history-empty")');
+        assert.equal(await evaluate(guide + '?.textContent'), 'Getting Started');
+        assert.equal(await evaluate(folder + '.textContent.trim()'), 'Open workspace…');
+        await captureReplay('getting-started');
+        await win.setContentSize(450, 290);
+        await waitFor('innerWidth === 450');
+        assert.equal(await evaluate(folder + '.getBoundingClientRect().bottom <= document.querySelector(".workspace-picker-card").getBoundingClientRect().bottom'), true, 'folder action is visible without scrolling');
+        await evaluate(folder + '.focus()');
+        assert.equal(await evaluate('document.activeElement.getBoundingClientRect().bottom <= innerHeight'), true);
+        assert.equal(await evaluate('document.querySelector(".workspace-picker-card").scrollWidth <= document.querySelector(".workspace-picker-card").clientWidth'), true);
+        await captureReplay('getting-started-narrow');
+
+        await evaluate(folder + '.click()');
+        await waitFor('!!fixture.cancelWorkspacePicker && ' + folder + '.disabled');
+        await evaluate('fixture.cancelWorkspacePicker(null)');
+        await waitFor('!' + folder + '.disabled');
+        await fresh();
+        await waitFor(guide);
+        await evaluate('fixture.lifecycle({state:"opening"})');
+        await waitFor('document.querySelector(".workspace-picker-connecting")');
+        await evaluate('fixture.lifecycle({state:"picker",failure:{code:"sidecar_failed",message:"Open failed"}})');
+        await waitFor(guide + ' && document.querySelector(".workspace-picker-alert--error")');
+        await evaluate('fixture.lifecycle({state:"ready",workspace:{path:"/tmp/test",workspaceIdentity:"/tmp/test",lastActiveSessionId:null,activeHarnessIds:["generic-shell"]},historyDiagnostic:null})');
+        await waitFor('!document.querySelector(".workspace-picker-screen")');
+        await fresh();
+        await waitFor('document.querySelector(".workspace-history-empty")');
+        assert.equal(await evaluate(guide), null, 'empty history after a successful open does not repeat onboarding');
+        assert.deepEqual(await evaluate('fixture.errors'), []);
+        return;
       } else if (scenario === 'app-skills-picker') {
         await waitFor('document.querySelector(".workspace-picker-screen")');
         await waitFor('typeof fixture.finishWorkspaceHistory==="function"');
         assert.equal(await evaluate('!!document.querySelector(".workspace-picker-screen .workspace-history-other-folder:enabled")'),
           true, 'startup browsing is available before history loads');
+        assert.equal(await evaluate('!!document.querySelector(".workspace-picker-card h1")'), false);
         await evaluate('fixture.finishWorkspaceHistory({pinned:[],recent:["/tmp/test","/tmp/other"],diagnostic:null})');
         await waitFor('document.querySelector(".workspace-picker-screen .workspace-history-row-open")');
+        assert.equal(await evaluate('!!document.querySelector(".workspace-picker-card h1")'), false);
         assert.equal(await evaluate('Array.from(document.querySelectorAll(".workspace-picker-screen button")).some(button => button.textContent.trim() === "Skills")'), false);
         assert.equal(await evaluate('!!document.querySelector(".workspace-picker-screen .workspace-history-other-folder")'), true);
         await win.setContentSize(900, 580);
@@ -7448,7 +7482,7 @@ if (process.versions.electron) {
   const { tmpdir } = await import('node:os');
   const { join, resolve } = await import('node:path');
   const { build } = await import('esbuild');
-  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-nav-shortcuts','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-breakdown-actions','recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history','recommendation-action-dismiss','recommendation-action-dismiss-failed','app-review-branch-documents','app-review-round-trip','jump-to-session','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','peon-capture-inspector','app-skills-picker','app-workspace-picker-connecting','app-peon-health','app-workspace-hook-notice','app-session-attention-alerts','app-session-auto-archive-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-active-save-queue','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-short-chrome','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-replay-cancel','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','app-creation-draft-recovery','app-creation-draft-late','app-creation-draft-budget','app-creation-draft-selection','app-creation-draft-predispatch','app-creation-draft-invalid','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-queued-arrows','sessions-browse','session-attention-filter','session-group-context','terminal-copy-context-menu','terminal-launch-color','terminal-warm-browse-fit','terminal-renderer-lifecycle','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','document-offline-switch','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
+  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-nav-shortcuts','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-breakdown-actions','recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history','recommendation-action-dismiss','recommendation-action-dismiss-failed','app-review-branch-documents','app-review-round-trip','jump-to-session','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','peon-capture-inspector','app-skills-picker','app-getting-started','app-workspace-picker-connecting','app-peon-health','app-workspace-hook-notice','app-session-attention-alerts','app-session-auto-archive-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-active-save-queue','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-short-chrome','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-replay-cancel','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','app-creation-draft-recovery','app-creation-draft-late','app-creation-draft-budget','app-creation-draft-selection','app-creation-draft-predispatch','app-creation-draft-invalid','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-queued-arrows','sessions-browse','session-attention-filter','session-group-context','terminal-copy-context-menu','terminal-launch-color','terminal-warm-browse-fit','terminal-renderer-lifecycle','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','document-offline-switch','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
     const require = createRequire(import.meta.url);
     const root = fileURLToPath(new URL('../', import.meta.url));
     const alertScenario = ['app-session-attention-alerts', 'app-session-auto-archive-alerts', 'app-session-alert-resume-warning'].includes(scenario);
@@ -7465,7 +7499,7 @@ if (process.versions.electron) {
       : scenario === 'app-coding-tools-keyboard' ? [] : ['generic-shell'];
     const directory = mkdtempSync(join(tmpdir(), 'orkworks-shell-'));
     const replayArtifacts = ['app-review-replay','app-review-terminal-fill'].includes(scenario)
-      || (['jump-to-session','app-settings-keyboard','session-attention-filter','app-creation-draft-selection','actions','region-focus','document-offline-switch'].includes(scenario) && !!process.env.ORKWORKS_REPLAY_ARTIFACT_DIR)
+      || (['jump-to-session','app-getting-started','app-settings-keyboard','session-attention-filter','app-creation-draft-selection','actions','region-focus','document-offline-switch'].includes(scenario) && !!process.env.ORKWORKS_REPLAY_ARTIFACT_DIR)
       ? (process.env.ORKWORKS_REPLAY_ARTIFACT_DIR ? resolve(process.env.ORKWORKS_REPLAY_ARTIFACT_DIR) : mkdtempSync(join(tmpdir(), 'orkworks-replay-artifacts-')))
       : scenario === 'app-review-terminal-links'
         ? mkdtempSync(join(tmpdir(), 'orkworks-terminal-links-artifacts-'))
@@ -7588,6 +7622,7 @@ if (process.versions.electron) {
             try{showTerminal(handle);}finally{window.setTimeout=schedule;}
           };
           window.orkworks = {platform:${javascriptLiteral(scenario)}==='terminal-copy-context-menu'?'win32':undefined,copyToClipboard:async text=>{fixture.clipboardWrites.push(text)},pasteIntoTerminal:async()=>{fixture.nativePasteCalls=(fixture.nativePasteCalls||0)+1},getSkillInventory:async()=>({skills:[],diagnostics:[],roots:[],apm:{available:true,compatible:true,path:"/usr/local/bin/apm",version:"0.33.0",executableOverride:null,message:"APM 0.33.0 supports reviewed installation."}}),pickSkillSource:async()=>'/tmp/skill',previewSkillAdd:async request=>{fixture.skillRequest=request;return null},notifyPanelVisibility:()=>{},getBackendUrl:()=>Promise.resolve('http://127.0.0.1:12345'),getWorkspaceHistory:async()=>({pinned:[],recent:['/tmp/test','/tmp/other'],diagnostic:null}),getBrainAnalysis:async ws=>({workspacePath:ws,configured:true,provider:'codex',model:'gpt-5.4',reasoningEffort:'medium',backgroundEnabled:false,unavailableReason:null,bundleVersion:'brain-5',run:null,latestSnapshot:null,previousSnapshot:null,snapshots:[]}),runBrainAnalysis:async()=>({outcome:'unavailable',runId:null,reason:'Stubbed in fixture'}),cancelBrainAnalysis:async()=>({cancelled:false,runId:null})};
+          if(${scenario === 'app-getting-started'}) window.orkworks.getWorkspaceHistory=async()=>({pinned:[],recent:[],diagnostic:null});
           if(${scenario === 'app-skills-picker'}) window.orkworks.getWorkspaceHistory=async()=>new Promise(resolve=>{fixture.finishWorkspaceHistory=resolve});
           if(${scenario === 'app-workspace-picker-connecting'}) window.orkworks.getWorkspaceHistory=async()=>({pinned:[],recent:['/tmp/alpha-project','/tmp/beta-project'],diagnostic:null});
           fixture.nativeInspections=[];fixture.nativeOpened=[];
@@ -7739,7 +7774,7 @@ if (process.versions.electron) {
             }
             fixture.runtime=()=>getTerminal('created');
             Object.assign(window.orkworks,{
-              onBackendLifecycle:callback=>{fixture.lifecycle=callback;queueMicrotask(()=>callback(${javascriptLiteral(scenario)}==='app-workspace-picker-connecting'?{state:'picker'}:{state:'ready',workspace:${javascriptLiteral(scenario)}==='app-skills-picker'?null:{path:'/tmp/test',workspaceIdentity:'/tmp/test',lastActiveSessionId:${javascriptLiteral(scenario)}.startsWith('app-review') || ${alertScenario}?'created':null,activeHarnessIds:${javascriptLiteral(activeHarnessIds)}},historyDiagnostic:null}));return ()=>{}},
+              onBackendLifecycle:callback=>{fixture.lifecycle=callback;queueMicrotask(()=>callback(${['app-workspace-picker-connecting','app-getting-started'].includes(scenario)}?{state:'picker'}:{state:'ready',workspace:${javascriptLiteral(scenario)}==='app-skills-picker'?null:{path:'/tmp/test',workspaceIdentity:'/tmp/test',lastActiveSessionId:${javascriptLiteral(scenario)}.startsWith('app-review') || ${alertScenario}?'created':null,activeHarnessIds:${javascriptLiteral(activeHarnessIds)}},historyDiagnostic:null}));return ()=>{}},
               onUpdateStatus:()=>()=>{},onMenuCommand:callback=>{fixture.menu=callback;return ()=>{}},
               getInitialWorkspace:async()=>({workspace:null,historyDiagnostic:null}),
               openWorkspace:async()=>new Promise(resolve=>{fixture.cancelWorkspacePicker=resolve}),

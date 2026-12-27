@@ -4170,6 +4170,67 @@ button.settings-config-item {
   color: var(--accent-strong);
 }
 
+.getting-started {
+  color: var(--text-secondary);
+  font-size: var(--text-md);
+  line-height: var(--leading-normal);
+}
+
+.getting-started h1 {
+  margin: 0;
+  font-size: var(--text-xl);
+  line-height: var(--leading-snug);
+}
+
+.getting-started h1,
+.getting-started strong {
+  color: var(--text-primary);
+  font-weight: var(--weight-semibold);
+}
+
+.getting-started p {
+  margin: var(--space-1) 0 var(--space-4);
+}
+
+.getting-started ol {
+  margin: 0;
+  padding-inline-start: var(--space-5);
+}
+
+.getting-started li + li {
+  margin-top: var(--space-2);
+}
+
+.getting-started li::marker {
+  color: var(--accent);
+  font-weight: var(--weight-semibold);
+}
+
+.workspace-picker-card .getting-started + .workspace-history-other-folder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border: 1px solid var(--accent-strong);
+  border-radius: var(--radius-md);
+  background: var(--accent-bg);
+  color: var(--text-on-accent);
+  font-weight: var(--weight-semibold);
+}
+
+.workspace-picker-card .getting-started + .workspace-history-other-folder:enabled:hover {
+  background: var(--accent-bg-hover);
+  color: var(--text-on-accent);
+}
+
+@media (max-height: 360px) {
+  .workspace-picker-card:has(.getting-started) {
+    padding: var(--space-3);
+    max-height: calc(100vh - var(--titlebar-height) - var(--space-4));
+  }
+}
+
 .workspace-history-dropdown {
   position: relative;
   display: inline-flex;
