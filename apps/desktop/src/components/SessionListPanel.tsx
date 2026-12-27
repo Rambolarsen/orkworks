@@ -745,12 +745,14 @@ function SessionListPanel({
   return (
     <div className="panel-content session-list-panel">
       <SessionStatusOverview sessions={sessions} sourceStatus={sourceStatus} attentionSelected={filter === "attention"}
-        onToggleAttention={() => changeFilter(filter === "attention" ? "all" : "attention")} />
-      <label className="session-state-filter">State{" "}
-        <select ref={filterRef} aria-label="Session state" value={filter} onChange={event => changeFilter(event.target.value as SessionListFilter)}>
-          {Object.entries(SESSION_LIST_FILTER_LABELS).filter(([value]) => !runningOnly || RUNNING_FILTERS.has(value)).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-        </select>
-      </label>
+        onToggleAttention={() => changeFilter(filter === "attention" ? "all" : "attention")}>
+        <label className="session-state-filter"><span>State</span>
+          <select ref={filterRef} aria-label="Session state" title={SESSION_LIST_FILTER_LABELS[filter]} value={filter}
+            onChange={event => changeFilter(event.target.value as SessionListFilter)}>
+            {Object.entries(SESSION_LIST_FILTER_LABELS).filter(([value]) => !runningOnly || RUNNING_FILTERS.has(value)).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select>
+        </label>
+      </SessionStatusOverview>
       {error && <p role="alert" className="session-action-error">
         {typeof error === "string" ? error : <>
           “{error.label}” is still closing. The list updates automatically.{" "}

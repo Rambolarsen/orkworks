@@ -850,7 +850,7 @@ function ShellUtilityHeader(props: Readonly<{
   const title = <h2 data-shell-page-heading tabIndex={-1} title={scope ?? heading} aria-description={scope}>{heading}</h2>;
   return <header className="shell-region-header">
     {previewTarget && (inspector === "details" || inspector === "document")
-      ? <ToolbarCommands panelModes context={title}>
+      ? <ToolbarCommands variant="panel" context={title}>
           <div className="shell-panel-modes" role="group" aria-label="Right panel content">
             <button type="button" data-shell-mode="details" aria-pressed={inspector === "details"} onClick={() => onRunCommand("details", true)}>Details</button>
             <button type="button" data-shell-mode="document" aria-pressed={inspector === "document"} onClick={() => onRunCommand("document", true)}>Document</button>
@@ -1389,7 +1389,13 @@ export default function ApplicationShell(props: Readonly<Props>) {
       {showSessions && !compact && <button type="button" data-shell-command="sessions" data-shell-collapse aria-label="Collapse sidebar" title="Collapse sidebar" aria-expanded={true} onClick={() => runCommand("sessions", false, true)}><PanelLeft size={16} aria-hidden="true" /></button>}
     </div>
     <nav className="shell-sidebar-navigation" aria-label="Workspace navigation">
-      {showSessionsPage && <p className="shell-actions-counts" data-actions-counts>{actionsModel.sessionCountLabel} · {actionsModel.recommendationCountLabel}</p>}
+      {showSessionsPage && <p className="shell-actions-counts" title={`${actionsModel.sessionCountLabel}; ${actionsModel.recommendationCountLabel}`}>
+        <span className="sr-only">{actionsModel.sessionCountLabel} · {actionsModel.recommendationCountLabel}</span>
+        <span data-actions-counts aria-hidden="true">
+          <ToolbarCount source="sessions" value={actionsModel.sessionCountValue} />
+          <ToolbarCount source="recommendations" value={actionsModel.recommendationCountValue} />
+        </span>
+      </p>}
       <ShellNavigationButtons hasWorkspace={Boolean(workspace.info)} showRecommendations={showRecommendations} inspector={inspector} skillsPage={skillsPage} onCreate={composer.onCreate} onRunCommand={runCommand} />
     </nav>
   </>;

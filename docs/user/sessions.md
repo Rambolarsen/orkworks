@@ -232,15 +232,21 @@ Archived), or **Needs attention** (loaded live sessions needing your input,
 blocked, or failed). This attention view excludes history and usage-limit-only
 states; it follows the same live session attention categories as Actions.
 Filtering preserves your selected terminal or saved history, even
-when its row is hidden. The compact **Live sessions** overview above State
-shows loaded live counts for Working, Needs attention, Idle, Capped, and Other
-(including unknown statuses). Needs attention includes input, blocked, and failed
-sessions; select its count to toggle the filter. Recommendations stay separate
-in Actions. The current ordinary session source reports ready, loading, or
-unavailable; loading or unavailable sources show no numeric totals. If a list
-source explicitly reports partial data through the shared shell contract, the
-overview labels its loaded counts as partial; this change does not introduce
-such a production source signal.
+when its row is hidden.
+
+The alert button beside **State** shows how many loaded live sessions need
+attention. Select it to toggle the **Needs attention** filter. When space is
+tight, choose **Live session counts** (the three dots) for the full breakdown
+of Working, Needs attention, Idle, Capped, and Other (including unknown
+statuses). Press **Escape** to close the breakdown. Wider layouts show the
+counts inline.
+
+A plus after the attention count means the list is partial. The breakdown
+then shows counts for loaded sessions only. A loading list shows three dots
+and an unavailable list shows a question mark. Neither shows a numeric
+total. Recommendations stay separate from live session counts. On the
+compact Sessions page, the alert and lightbulb above the navigation show
+session attention and workspace recommendations, respectively.
 
 Group headers show how many rows are shown in the current loaded State filter,
 not an independent total of all saved history. Hover over a session title to
