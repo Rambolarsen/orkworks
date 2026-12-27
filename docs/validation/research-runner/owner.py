@@ -16,6 +16,10 @@ STDOUT = 4 << 20
 STORAGE = 32 << 20
 
 
+class StorageSymlink(ValueError):
+    pass
+
+
 def check_storage(root):
     # Observational limits, not a filesystem quota. Never follow symlinks.
     pending = [root]
@@ -30,6 +34,8 @@ def check_storage(root):
                 if stat.S_ISDIR(info.st_mode):
                     pending.append(entry.path)
                     continue
+                if stat.S_ISLNK(info.st_mode):
+                    raise StorageSymlink()
                 check(stat.S_ISREG(info.st_mode) and info.st_nlink == 1)
                 remaining -= info.st_size
                 check(remaining >= 0 and info.st_size <= 8 << 20)
@@ -76,6 +82,29 @@ class Owner:
         self.children = []
         self.readers = []
         self.failed = stop if stop is not None else asyncio.Event()
+        self.reason = None
+
+    def record(self, reason):
+        # Keep the first observed failure, even if shutdown finds another.
+        if self.reason is None:
+            self.reason = reason
+
+    def sample_storage(self):
+        try:
+            check_storage(self.work)
+        except StorageSymlink:
+            self.record("storage-symlink")
+            raise
+        except (OSError, ValueError):
+            self.record("storage")
+            raise
+
+    def validate_packet(self):
+        try:
+            self.validate()
+        except Exception:
+            self.record("validation")
+            raise
 
     def owns_work(self):
         return self.work_fd is not None and os.path.samestat(
@@ -92,6 +121,7 @@ class Owner:
                 if target is not None:
                     target.feed_data(block)
         except Exception:
+            self.record("output")
             self.failed.set()
         finally:
             if target is not None:
@@ -106,8 +136,8 @@ class Owner:
         temp.mkdir(mode=0o700)
         env = dict(HOME=str(user), CODEX_HOME=str(home), TMPDIR=str(temp),
                    PATH="/usr/bin:/bin", LANG="C", LC_ALL="C")
-        check_storage(self.work)
-        self.validate()
+        self.sample_storage()
+        self.validate_packet()
         check(self.owns_work() and not self.failed.is_set())
         pipe = asyncio.subprocess.PIPE
         spawn = asyncio.create_task(asyncio.create_subprocess_exec(
@@ -120,6 +150,9 @@ class Owner:
             # A timeout during creation must still transfer ownership to cleanup.
             self.children.append(await spawn)
             raise
+        except Exception:
+            self.record("spawn")
+            raise
         self.children.append(process)
         reader = asyncio.StreamReader(limit=1 << 20)
         self.readers.extend((asyncio.create_task(self.pump(process.stdout, STDOUT, reader)),
@@ -128,25 +161,27 @@ class Owner:
 
     async def guard(self):
         while not self.failed.is_set():
-            check_storage(self.work)
+            self.sample_storage()
             await asyncio.sleep(0.05)
         check(False)
 
     async def drive(self):
         self.work.mkdir(mode=0o700)
         self.work_fd = os.open(self.work, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        self.validate()
+        self.validate_packet()
         check(not self.failed.is_set())
         for role in ("parent", "child"):
             (self.work / role).mkdir(mode=0o700)
         with ExitStack() as stack:
             assignment = Assignment(stack, self.work / "child")
-            check_storage(self.work)
+            self.sample_storage()
             trial = asyncio.create_task(exchange(self.connect, self.work, assignment))
             guard = asyncio.create_task(self.guard())
             try:
                 done, _ = await asyncio.wait([trial, guard], timeout=TIMEOUT,
                                              return_when=asyncio.FIRST_COMPLETED)
+                if not done:
+                    self.record("timeout")
                 check(done == {trial})
                 await trial
                 check(len(self.children) == 2)
@@ -172,7 +207,7 @@ class Owner:
             removable = False
         if removable:
             try:
-                check_storage(self.work)
+                self.sample_storage()
             except (OSError, ValueError):
                 clean = False
             try:
@@ -182,8 +217,12 @@ class Owner:
             except (OSError, ValueError):
                 pass
         ok = joined and clean and removed and not self.failed.is_set()
-        return dict(outcome="transport-joined" if ok else "stopped",
-                    processes=len(self.children), groupsGone=groups_gone, rootsRemoved=removed)
+        receipt = dict(outcome="transport-joined" if ok else "stopped",
+                       processes=len(self.children), groupsGone=groups_gone, rootsRemoved=removed)
+        if not ok:
+            self.record("interrupted" if self.failed.is_set() else "cleanup")
+            receipt["stopReason"] = self.reason
+        return receipt
 
 
 async def qualify(root, validate, stop=None):
@@ -193,7 +232,7 @@ async def qualify(root, validate, stop=None):
         await owner.drive()
         joined = True
     except Exception:
-        pass
+        owner.record("interrupted" if owner.failed.is_set() else "unknown")
     finally:
         cleanup = asyncio.create_task(owner.cleanup(joined))
         try:

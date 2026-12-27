@@ -56,10 +56,16 @@ def validate(data, *, check_evidence=True):
             raise ValueError(f"{name} needs repository Markdown evidence")
 
 
-def declaration_lines(body):
+def declaration_lines(body, prefix="Privacy:"):
     # Ignore template comments, fenced examples and indented code.
     fence = None
-    for line in re.sub(r"<!--.*?(?:-->|\Z)", "", body, flags=re.S).splitlines():
+    body = re.sub(r"<!--.*?(?:-->|\Z)", "", body, flags=re.S)
+    html = None
+    for line in body.splitlines():
+        if html:
+            if html.search(line):
+                html = None
+            continue
         if fence:
             if re.fullmatch(r" {0,3}" + fence[0] + "{" + str(len(fence)) + r",}\s*", line):
                 fence = None
@@ -67,7 +73,11 @@ def declaration_lines(body):
         opening = re.match(r" {0,3}(`{3,}|~{3,})", line)
         if opening:
             fence = opening[1]
-        elif re.match(r" {0,3}Privacy:", line):
+        elif tag := re.match(r" {0,3}<(pre|code)\b[^>]*>", line, re.I):
+            closing = re.compile(r"</" + tag[1] + r"\s*>", re.I)
+            if not closing.search(line):
+                html = closing
+        elif re.match(r" {0,3}" + re.escape(prefix), line):
             yield line.strip()
 
 
@@ -98,10 +108,22 @@ def declaration(body, activities, paths):
     return {key.strip() for key in changed[1].split(",")}
 
 
-def review(body, activities, paths, *, register=None):
+def require_decision(body, head):
+    """Check a public attestation, never the private record or reviewer's identity."""
+    lines = list(declaration_lines(body, "Privacy decision:"))
+    decision = re.fullmatch(
+        r"Privacy decision: approved ([0-9a-f]{40}) \| Evidence: ([A-Za-z0-9][A-Za-z0-9_-]{2,63})",
+        lines[0]) if len(lines) == 1 else None
+    if (not decision or decision[1] != head or not re.search(r"[0-9]", decision[2])
+            or not re.search(r"[A-Za-z]", decision[2])):
+        raise ValueError("Add one Privacy decision: approved <current PR head SHA> | Evidence: "
+                         "<record ID> after review. See privacy/README.md#priority-privacy-review.")
+
+
+def review(body, activities, paths, *, register=None, head=None):
     declared = declaration(body, activities, paths)
-    if register is not None:
-        report_impact(register, declared or set(), paths)
+    if register is not None and report_impact(register, declared or set(), paths):
+        require_decision(body, head)
     if declared is None:
         publish_report("## Unregistered processing removal\n\n"
                        "Review the cited evidence and confirm the flow stopped. "
@@ -152,7 +174,46 @@ def register_impact(before, after, declared):
     return "\n".join(["## Processing register comparison", "", *lines]), bool(omitted or removed)
 
 
+def priority_changes(before, after):
+    """Identify concrete register edits for review without exposing record values."""
+    reasons = {}
+    affected = set()
+    for section, fields, link in (
+        ("recipients", ("destination", "region"), "recipient"),
+        ("policies", ("duration", "removal"), "retention"),
+        ("activities", ("recipient", "retention"), None),
+    ):
+        old, new = before[section], after[section]
+        changes = {f"Added {section}": new.keys() - old.keys(),
+                   f"Removed {section}": old.keys() - new.keys()}
+        for field in fields:
+            changes[f"{section}.{field}"] = {
+                key for key in old.keys() & new.keys() if old[key][field] != new[key][field]
+            }
+        changed = set().union(*changes.values())
+        reasons.update((label, ids) for label, ids in changes.items() if ids)
+        if link is None:
+            affected.update(changed)
+        else:
+            for register in (before, after):
+                affected.update(name for name, row in register["activities"].items()
+                                if row[link] in changed)
+    if affected:
+        reasons["Affected activities"] = affected
+    return reasons
+
+
+def priority_report(reasons):
+    rows = ["## Priority privacy review", "",
+            "Review destinations, regions, retention and removal for these changes.",
+            "Record the decision and evidence privately. Keep personal data out of the PR.", ""]
+    for label, ids in reasons.items():
+        rows.append(f"- {label}: " + ", ".join(f"`{key}`" for key in sorted(ids)))
+    return "\n".join(rows)
+
+
 def report_impact(data, declared, paths):
+    """Publish review hints and return whether the PR needs a decision."""
     before = data
     if "privacy/processing-register.json" in paths:
         try:
@@ -162,13 +223,17 @@ def report_impact(data, declared, paths):
             before = json.loads(base, object_pairs_hook=unique_keys)
             # Removed evidence files need not exist in the PR checkout.
             validate(before, check_evidence=False)
-        except (subprocess.CalledProcessError, ValueError, AttributeError):
+        except (OSError, subprocess.CalledProcessError, ValueError, AttributeError):
             print("::warning::Base register unavailable or invalid. Compare processing manually.")
-            return
+            return True
+    priority = priority_changes(before, data)
+    if priority:
+        publish_report(priority_report(priority))
     report, warn = register_impact(before, data, declared)
     publish_report(report)
     if warn:
         print("::warning::Review undeclared activity edits or removed IDs in the register comparison.")
+    return bool(priority)
 
 
 def publish_report(report):
@@ -345,14 +410,15 @@ def main():
         fields = os.fsdecode(diff).split("\0")
         changes = list(zip(fields[::2], fields[1::2]))
         paths = [path for _, path in changes]
-        if review(body, data["activities"], paths, register=data):
-            print("::warning::Check the unchanged declaration against runtime, site, tooling "
-                  "or configuration edits for new storage, logging or transfers.")
+        head = event["pull_request"].get("head", {}).get("sha")
         report_source_changes()
         dependencies = dependency_report(changes, read_blob)
         if dependencies:
             publish_report(dependencies)
             print("::warning::Check dependency changes against processing activities and recipients.")
+        if review(body, data["activities"], paths, register=data, head=head):
+            print("::warning::Check the unchanged declaration against runtime, site, tooling "
+                  "or configuration edits for new storage, logging or transfers.")
 
 
 if __name__ == "__main__":
