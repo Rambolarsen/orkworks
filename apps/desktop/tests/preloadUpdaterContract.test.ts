@@ -18,7 +18,12 @@ test("sandboxed development preload is explicitly flagged and stays IPC-inert", 
   const compiled = transpileModule(preload, {
     compilerOptions: { module: ModuleKind.CommonJS, target: ScriptTarget.ES2022 },
   }).outputText;
-  for (const argv of [["electron", "--orkworks-packaged=false"], ["electron"]]) {
+  for (const { argv, installed } of [
+    { argv: ["electron", "--orkworks-packaged=false", "--orkworks-app-codex", "--orkworks-app-vscode"],
+      installed: { codex: true, claude: false, vscode: true } },
+    { argv: ["electron", "--orkworks-app-claude"], installed: { codex: false, claude: true, vscode: false } },
+    { argv: ["electron"], installed: { codex: false, claude: false, vscode: false } },
+  ]) {
     let bridge: any;
     const ipcCalls: string[] = [];
     const ipcRenderer = new Proxy({}, { get: (_target, key) => () => {
@@ -29,8 +34,9 @@ test("sandboxed development preload is explicitly flagged and stays IPC-inert", 
       (name: string) => name === "electron"
         ? { contextBridge: { exposeInMainWorld: (_name: string, value: unknown) => { bridge = value; } }, ipcRenderer }
         : { subscribeBackendLifecycle() {} },
-      {}, { platform: "win32", sandboxed: true, argv },
+      {}, { platform: "win32", arch: "x64", sandboxed: true, argv },
     );
+    assert.deepEqual(bridge.sessionApps, { ...installed, claudeSupported: true });
     const expected = { state: "unavailable", reason: "development", sequence: 0 };
     for (const action of ["getUpdateStatus", "checkForUpdates", "downloadUpdate", "requestUpdateInstall"]) {
       assert.deepEqual(await bridge[action](), expected);
@@ -40,7 +46,7 @@ test("sandboxed development preload is explicitly flagged and stays IPC-inert", 
     assert.deepEqual(statuses, [expected]);
     assert.deepEqual(ipcCalls, []);
   }
-  assert.match(main, /additionalArguments:\s*\[`--orkworks-packaged=\$\{app\.isPackaged\}`\]/);
+  assert.match(main, /additionalArguments:\s*\[`--orkworks-packaged=\$\{app\.isPackaged\}`,\s*\.\.\.sessionApps\]/);
 });
 
 test("packaged preload methods use the matching IPC channels and removable status listener", () => {

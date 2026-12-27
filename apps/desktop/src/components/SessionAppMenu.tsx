@@ -1,90 +1,42 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { ChevronDown, ExternalLink } from "lucide-react";
 import HarnessIcon from "./HarnessIcon";
 import type { SessionInfo } from "../api";
 import { useCompactPopover } from "../useCompactPopover";
 
 type Destination = "native" | "vscode";
-type Availability = { label: string; available: boolean; reason?: string; installed?: boolean };
+function nativeDestination(session: SessionInfo, builtin: boolean): { label: string; available: boolean; reason?: string } {
+  const apps = window.orkworks.sessionApps;
+  const claude = session.harnessId === "claude-code";
+  const label = claude ? "Claude" : session.harnessId === "codex" ? "ChatGPT" : "Native application";
+  const unavailable = (reason: string) => ({ label, available: false, reason });
+  if (!claude && session.harnessId !== "codex") return unavailable("This coding tool has no supported desktop destination.");
+  if (!/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(session.resume?.harnessSessionId ?? "")) {
+    return unavailable("The exact native session ID has not been captured.");
+  }
+  if (!builtin) return unavailable("Desktop opening is not verified for this coding-tool configuration.");
+  if (claude && !apps.claudeSupported) return unavailable("Claude desktop handoff requires macOS or x64 Windows.");
+  if (claude && session.lifecycle !== "dead") return unavailable("Close this session in OrkWorks first to open it in Claude.");
+  if (claude && !session.cwd) return unavailable("The session directory is unavailable.");
+  if (!(claude ? apps.claude : apps.codex)) return unavailable(`${label} has no registered application link handler. Restart OrkWorks after installation.`);
+  return { label, available: true };
+}
 
-export default function SessionAppMenu({ workspacePath, session, disabled, compact = false }: { workspacePath: string; session: SessionInfo; disabled: boolean; compact?: boolean }) {
+export default function SessionAppMenu({ workspacePath, session, builtin, disabled, compact = false }: {
+  workspacePath: string; session: SessionInfo; builtin: boolean; disabled: boolean; compact?: boolean;
+}) {
   const sessionId = session.id;
-  const cwd = session.cwd;
-  const worktreeRoot = session.worktreeBinding?.root;
-  const locationPending = session.enrichment?.state === "pending";
-  const [resolvedLocation, setResolvedLocation] = useState({ cwd, worktreeRoot });
+  const availability = nativeDestination(session, builtin);
+  const folderAvailable = !!(session.worktreeBinding == null ? session.cwd : session.worktreeBinding.root);
   const [open, setOpen] = useState(false);
-  const [availability, setAvailability] = useState<Availability | null>(null);
-  const [folderAvailability, setFolderAvailability] = useState<Availability | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const intent = useRef(0);
-  const refreshAvailability = useRef<(() => void) | null>(null);
   const panelId = useId();
   useCompactPopover(open && compact, trigger, panel, "end");
-
-  useLayoutEffect(() => {
-    // Pending status rows omit location. Keep the last resolved location as
-    // the warm-check key until a later row supplies a real change.
-    if (!locationPending && (cwd !== resolvedLocation.cwd || worktreeRoot !== resolvedLocation.worktreeRoot)) {
-      setResolvedLocation({ cwd, worktreeRoot });
-    }
-  }, [cwd, locationPending, resolvedLocation, worktreeRoot]);
-
-  useLayoutEffect(() => {
-    setAvailability(null);
-    setFolderAvailability(null);
-    setError(null);
-    if (disabled) return;
-
-    const pending = new Map<Destination, number>();
-    const freshUntil = new Map<Destination, number>();
-    let current = true;
-    const warmTimer = window.setTimeout(refresh, 250);
-    refreshAvailability.current = refresh;
-
-    function refresh() {
-      window.clearTimeout(warmTimer);
-      for (const destination of ["native", "vscode"] as const) {
-        if (pending.has(destination) || (freshUntil.get(destination) ?? 0) > Date.now()) continue;
-
-        let settled = false;
-        const finish = (value: Availability, message?: string) => {
-          if (!current || settled) return;
-          settled = true;
-          window.clearTimeout(timer);
-          pending.delete(destination);
-          if (message) freshUntil.delete(destination);
-          else freshUntil.set(destination, Date.now() + 60_000);
-          (destination === "native" ? setAvailability : setFolderAvailability)(value);
-          if (message) setError(message);
-        };
-        const fail = (reason: unknown) => finish({
-          label: destination === "vscode" ? "Visual Studio Code"
-            : session.harnessId === "codex" ? "ChatGPT" : session.harnessId === "claude-code" ? "Claude" : "Native application",
-          available: false,
-        }, reason instanceof Error && reason.message ? reason.message : "Couldn't check the desktop application.");
-        const timer = window.setTimeout(() => fail(new Error("Application check timed out. Close and reopen this menu to try again.")), 15_000);
-        pending.set(destination, timer);
-        try {
-          void window.orkworks.inspectSessionApp(workspacePath, sessionId, destination)
-            .then(value => finish(value), fail);
-        } catch (error) {
-          fail(error);
-        }
-      }
-    }
-
-    return () => {
-      current = false;
-      refreshAvailability.current = null;
-      window.clearTimeout(warmTimer);
-      pending.forEach(timer => window.clearTimeout(timer));
-    };
-  }, [disabled, workspacePath, sessionId, session.harnessId, session.resume?.harnessSessionId, session.lifecycle, resolvedLocation]);
 
   useEffect(() => {
     if (!open || disabled) return;
@@ -121,26 +73,23 @@ export default function SessionAppMenu({ workspacePath, session, disabled, compa
   }}>
     <button ref={trigger} type="button" data-session-app-trigger aria-expanded={open} aria-controls={open ? panelId : undefined}
       disabled={disabled} onClick={() => {
-        if (!open) {
-          setError(null);
-          refreshAvailability.current?.();
-        }
+        if (!open) setError(null);
         setOpen(!open);
       }}><ExternalLink size={14} aria-hidden="true" />Open in…<ChevronDown size={13} aria-hidden="true" /></button>
     {open && <div ref={panel} id={panelId} className="session-app-popover" role="group" aria-label="Open session in application">
-      <button type="button" data-session-app-open disabled={!availability?.available || opening || disabled} onClick={() => void launch()}>
+      <button type="button" data-session-app-open disabled={!availability.available || opening || disabled} onClick={() => void launch()}>
         <span aria-hidden="true"><HarnessIcon tool={session.harnessId} size={16} /></span>
-        {opening ? "Opening…" : availability ? `Open in ${availability.label}` : "Checking application…"}
+        {opening ? "Opening…" : `Open in ${availability.label}`}
       </button>
-      {availability?.reason && <p>{availability.reason}</p>}
-      {folderAvailability?.installed && <>
-        <button type="button" data-session-app-vscode disabled={!folderAvailability.available || opening || disabled} onClick={() => void launch("vscode")}>
+      {availability.reason && <p>{availability.reason}</p>}
+      {window.orkworks.sessionApps.vscode && <>
+        <button type="button" data-session-app-vscode disabled={!folderAvailable || opening || disabled} onClick={() => void launch("vscode")}>
           <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">
             <path d="M17.5 2 6.2 10.2 2.8 7.7 1 8.7v6.6l1.8 1 3.4-2.5L17.5 22l5.5-2.7V4.7L17.5 2ZM4.8 12 2.8 13.5v-3L4.8 12Zm12.7-5.1v10.2L9.5 12l8-5.1Z" />
           </svg>
           <span className="session-app-destination">Visual Studio Code<small>Open project folder</small></span>
         </button>
-        {folderAvailability.reason && <p>{folderAvailability.reason}</p>}
+        {!folderAvailable && <p>The session project directory is unavailable.</p>}
       </>}
       {error && <p role="alert">{error}</p>}
     </div>}
