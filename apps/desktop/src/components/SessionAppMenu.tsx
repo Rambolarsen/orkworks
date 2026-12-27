@@ -15,6 +15,7 @@ function nativeDestination(session: SessionInfo, builtin: boolean): { label: str
     return unavailable("The exact native session ID has not been captured.");
   }
   if (!builtin) return unavailable("Desktop opening is not verified for this coding-tool configuration.");
+  if (!apps) return unavailable("Restart OrkWorks to enable desktop application detection.");
   if (claude && !apps.claudeSupported) return unavailable("Claude desktop handoff requires macOS or x64 Windows.");
   if (claude && session.lifecycle !== "dead") return unavailable("Close this session in OrkWorks first to open it in Claude.");
   if (claude && !session.cwd) return unavailable("The session directory is unavailable.");
@@ -82,7 +83,7 @@ export default function SessionAppMenu({ workspacePath, session, builtin, disabl
         {opening ? "Opening…" : `Open in ${availability.label}`}
       </button>
       {availability.reason && <p>{availability.reason}</p>}
-      {window.orkworks.sessionApps.vscode && <>
+      {window.orkworks.sessionApps?.vscode && <>
         <button type="button" data-session-app-vscode disabled={!folderAvailable || opening || disabled} onClick={() => void launch("vscode")}>
           <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">
             <path d="M17.5 2 6.2 10.2 2.8 7.7 1 8.7v6.6l1.8 1 3.4-2.5L17.5 22l5.5-2.7V4.7L17.5 2ZM4.8 12 2.8 13.5v-3L4.8 12Zm12.7-5.1v10.2L9.5 12l8-5.1Z" />
