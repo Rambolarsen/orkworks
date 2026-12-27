@@ -242,6 +242,9 @@ GitHub Actions separates validation, releases, documentation and audits into wor
 - `.github/workflows/unsigned-alpha.yml` builds a draft of the one unsigned alpha
   allowed by [ADR 0159](../adr/0159-unsigned-alpha.md). It runs only by manual
   dispatch from `main`, has no signing secrets and never publishes.
+- `.github/workflows/personal-windows-build.yml` builds the owner's own unsigned Windows
+  installer with SQLite session storage. Only a manual run from `main` keeps the installer,
+  for three days. Pull requests that change its files build and prove it without keeping it.
 - `.github/workflows/pr-ci.yml` validates pull requests targeting `main`.
   Its path-routed Rust job also runs the OpenCode session reporter's Node tests
   using the Node version pinned in `.nvmrc`, plus the POSIX harness reporter's
