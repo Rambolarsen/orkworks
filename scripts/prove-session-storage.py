@@ -110,7 +110,10 @@ def past(sidecar):
 
 def all_ended(data):
     try:
-        records = [json.loads(path.read_text()) for path in (data / "sessions").glob("*.json")]
+        try:
+            records = [json.loads(path.read_text()) for path in (data / "sessions").glob("*.json")]
+        except PermissionError:
+            return False  # Windows refuses to open a file while it is being replaced.
     except (OSError, ValueError):
         return False  # A record is being replaced.
     return all(record["lifecyclePhase"] == "ended" for record in records)
