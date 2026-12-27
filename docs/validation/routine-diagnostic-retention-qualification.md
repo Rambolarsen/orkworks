@@ -35,8 +35,24 @@ make any existing trace eligible.
 The desktop launch path omits executable and workspace paths from console output.
 Link, terminal fit, workspace history, navigation, knowledge, Peon selection and
 render boundary failures log fixed events. A user can still copy detailed render
-errors. Standalone sidecar tracing, earlier captures and published installers
-are outside this source change.
+errors. This source review does not cover earlier captures or published installers.
+
+The Rust sidecar writes ordinary tracing to stdout alongside readiness markers.
+The Claude delegated-work target uses stderr. Discarding child stderr in Electron
+therefore leaves ordinary tracing in the bounded stdout buffer. The packaged
+privacy recovery script can include stderr in startup failure reports.
+
+The harness configuration warning omits the configuration path and parser
+details. Workspace resolution, migration and session file diagnostics identify
+the operation and use I/O kinds or JSON categories where available. Quarantine
+still reports success or failure. The SQLite legacy-write warning reports
+counts and keeps the detailed file list in the existing storage notice.
+
+Treat captures as sensitive. The [workspace removal contract](../agents/runtime-contracts.md)
+requires the removed metadata directory and record count. Interrupted deletion
+and managed worktree recovery can log a retained worktree path. Runtime and
+provider traces can still include identifiers and raw errors. Review those
+producers before sharing logs. These changes add no collector or deletion job.
 
 Only the first row identified a routinely updated persisted diagnostic record in
 these writer paths. This is a source-slice inventory, not an exhaustive proof

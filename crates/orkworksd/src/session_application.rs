@@ -71,13 +71,13 @@ fn workspace_memory_error(error: std::io::Error) -> SessionError {
     if error.kind() == std::io::ErrorKind::WouldBlock {
         SessionError::Conflict
     } else {
-        tracing::warn!(%error, "workspace memory operation failed");
+        tracing::warn!(error_kind = ?error.kind(), "workspace memory operation failed");
         SessionError::Internal("workspace memory operation failed")
     }
 }
 
 fn session_records_unavailable(error: std::io::Error) -> SessionError {
-    tracing::error!(%error, "JSON session records are unavailable");
+    tracing::error!(error_kind = ?error.kind(), "JSON session records are unavailable");
     SessionError::Internal("session records are unavailable")
 }
 
@@ -291,8 +291,8 @@ pub(crate) struct ActivatedStorage {
 const WORKSPACE_OPEN_INTERRUPTED: SessionError =
     SessionError::Internal("workspace opening was interrupted");
 
-pub(crate) fn storage_unavailable(root: &Path, error: &dyn std::fmt::Display) -> SessionError {
-    tracing::error!(path = %root.display(), %error, "workspace storage cannot be opened");
+pub(crate) fn storage_unavailable() -> SessionError {
+    tracing::error!("workspace storage cannot be opened");
     SessionError::Internal("workspace storage requires a compatible OrkWorks version or recovery")
 }
 
@@ -3721,7 +3721,7 @@ impl SessionApplication {
         activated
             .lease
             .validate_root_directory(global_dir)
-            .map_err(|error| storage_unavailable(global_dir, &error))?;
+            .map_err(|_| storage_unavailable())?;
         identity
             .revalidate()
             .map_err(|_| SessionError::BadRequest("workspace identity changed before adoption"))?;
@@ -3806,7 +3806,7 @@ impl SessionApplication {
         let storage = match &activated {
             Some(_) => SessionStorage::ActivatedSql,
             None => crate::session_store::select_session_storage(&global_dir)
-                .map_err(|error| storage_unavailable(&global_dir, &error))?,
+                .map_err(|_| storage_unavailable())?,
         };
         let mut store =
             self.prepare_workspace_metadata_store(&path, &global_dir, storage, &workspace_lease);
@@ -3848,11 +3848,13 @@ impl SessionApplication {
         // entries and sequence counters cannot be lost at the exchange.
         let workflow_observations = match &activated {
             Some(activated) => activated.workflow_observations.clone(),
-            None => crate::workflow_observations::WorkflowObservationStore::open(global_dir.clone())
-                .map_err(|error| {
-                    tracing::error!(path = %global_dir.display(), %error, "failed to refresh workflow observation store");
-                    SessionError::Internal("failed to open workflow observation store")
-                })?,
+            None => {
+                crate::workflow_observations::WorkflowObservationStore::open(global_dir.clone())
+                    .map_err(|_| {
+                        tracing::error!("failed to refresh workflow observation store");
+                        SessionError::Internal("failed to open workflow observation store")
+                    })?
+            }
         };
         let _ = self.state.peon.evaluation_capture.revoke_all();
         retired.workspace = workspace.replace(WorkspaceState {
@@ -3874,7 +3876,7 @@ impl SessionApplication {
         let adopted = workspace.as_ref().expect("workspace was just adopted");
         let live_ids = self.rebind_live_sessions(adopted);
         match &activated {
-            None => self.reconcile_adopted_workspace_orphans(adopted, &global_dir, &live_ids)?,
+            None => self.reconcile_adopted_workspace_orphans(adopted, &live_ids)?,
             #[cfg(any(test, feature = "sqlite-activation"))]
             Some(activated) => activated
                 .unsettled
@@ -3949,7 +3951,7 @@ impl SessionApplication {
                     if error.kind() == std::io::ErrorKind::WouldBlock {
                         SessionError::Conflict
                     } else {
-                        tracing::error!(path = %path.display(), %error, "failed to acquire workspace sidecar lease");
+                        tracing::error!(error_kind = ?error.kind(), "failed to acquire workspace sidecar lease");
                         SessionError::Internal("failed to acquire workspace sidecar lease")
                     }
                 })?);
@@ -3977,7 +3979,7 @@ impl SessionApplication {
                 continue;
             }
             if let Err(error) = std::fs::create_dir_all(global_dir.join(dir)) {
-                tracing::warn!(path = %global_dir.display(), dir, %error, "failed to create metadata dir");
+                tracing::warn!(error_kind = ?error.kind(), "failed to create metadata dir");
             }
         }
         crate::workspace_runtime::write_origin_file_if_absent(global_dir, path);
@@ -4081,17 +4083,17 @@ impl SessionApplication {
         // writers may accept observations while the evaluation cutoff waits.
         let _preparing_workspace = self.state.workspace.lock().unwrap();
         crate::workflow_observations::WorkflowObservationStore::open(global_dir.to_path_buf())
-            .map_err(|error| {
-                tracing::error!(path = %global_dir.display(), %error, "failed to open workflow observation store");
+            .map_err(|_| {
+                tracing::error!("failed to open workflow observation store");
                 SessionError::Internal("failed to open workflow observation store")
             })?;
-        let recommendation_store =
-            crate::taskmaster::store::RecommendationStore::open(global_dir.to_path_buf()).map_err(
-                |error| {
-                    tracing::error!(path = %global_dir.display(), %error, "failed to open recommendation store");
-                    SessionError::Internal("failed to open recommendation store")
-                },
-            )?;
+        let recommendation_store = crate::taskmaster::store::RecommendationStore::open(
+            global_dir.to_path_buf(),
+        )
+        .map_err(|_| {
+            tracing::error!("failed to open recommendation store");
+            SessionError::Internal("failed to open recommendation store")
+        })?;
         let retained_session_ids = store
             .read_all_sessions()
             .map_err(session_records_unavailable)?
@@ -4100,8 +4102,8 @@ impl SessionApplication {
             .collect::<std::collections::HashSet<_>>();
         recommendation_store
             .scrub_orphans(&retained_session_ids)
-            .map_err(|error| {
-                tracing::warn!(path = %global_dir.display(), %error, "failed to scrub orphaned recommendations");
+            .map_err(|_| {
+                tracing::warn!("failed to scrub orphaned recommendations");
                 SessionError::Internal("failed to scrub orphaned recommendations")
             })?;
         Ok(recommendation_store)
@@ -4127,7 +4129,6 @@ impl SessionApplication {
     fn reconcile_adopted_workspace_orphans(
         &self,
         workspace: &WorkspaceState,
-        global_dir: &Path,
         live_ids: &std::collections::HashSet<String>,
     ) -> Result<(), SessionError> {
         let now = iso_now();
@@ -4156,8 +4157,8 @@ impl SessionApplication {
             .recommendation_store
             .recover_orphaned_executions(live_ids, &protected_deliveries, now)
             .map(|_| ())
-            .map_err(|error| {
-                tracing::warn!(path = %global_dir.display(), %error, "failed to recover orphaned recommendation executions");
+            .map_err(|_| {
+                tracing::warn!("failed to recover orphaned recommendation executions");
                 SessionError::Internal("failed to recover orphaned recommendation executions")
             })
     }
@@ -4195,8 +4196,8 @@ impl SessionApplication {
                 crate::workspace_runtime::pin_metadata_root(&root, ws.lease.as_deref())?;
             crate::image_context::recover(&root, &ws.metadata)
         };
-        if let Err(error) = recover() {
-            tracing::warn!(%error, "Image context recovery deferred");
+        if recover().is_err() {
+            tracing::warn!("Image context recovery deferred");
         }
     }
 

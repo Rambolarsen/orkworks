@@ -277,7 +277,7 @@ async fn set_workspace_inner(
     {
         Ok(Ok(identity)) => identity,
         Ok(Err(error)) => {
-            tracing::warn!(path = %req.path, %error, "workspace identity could not be resolved");
+            tracing::warn!(error_kind = ?error.kind(), "workspace identity could not be resolved");
             return (
                 axum::http::StatusCode::BAD_REQUEST,
                 "workspace identity could not be resolved",

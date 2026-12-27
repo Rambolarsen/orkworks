@@ -378,12 +378,10 @@ async fn run_sidecar() {
         let builtins =
             Arc::new(BuiltinDocument::parse(EMBEDDED_BUILTINS).expect("embedded harnesses parse"));
         let harness_path = global_harnesses_path();
-        let harness_store = Arc::new(HarnessStore::new(harness_path.clone(), builtins));
+        let harness_store = Arc::new(HarnessStore::new(harness_path, builtins));
         let (loaded_harnesses, startup_error) = harness_store.load_for_startup();
-        if let Some(error) = &startup_error {
+        if startup_error.is_some() {
             tracing::warn!(
-                error = ?error,
-                path = %harness_path.display(),
                 "harness configuration could not be loaded; running with built-in harnesses \
                  only. Stored harness changes are ignored until the file is fixed or removed."
             );
