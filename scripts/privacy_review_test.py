@@ -423,6 +423,24 @@ class PrivacyReviewTest(unittest.TestCase):
         self.assertNotIn("::", report)
         self.assertFalse(source_report(patch_lines[:5]))
 
+    def test_electron_messages_and_dynamic_navigation(self):
+        for line in ("ipcRenderer.invoke(channel, payload)", "ipcRenderer.send(channel, id)",
+                     "ipcRenderer.sendSync(channel)", "ipcRenderer.postMessage(channel, data)",
+                     "mainWindow?.webContents.send(channel, data)", "webContents?.sendToFrame(id, channel)",
+                     "window.webContents.postMessage(channel, data)"):
+            with self.subTest(line=line):
+                self.assertEqual(source_signals(line), ["IPC message"])
+        for line in ("shell.openExternal(url)", "options.openExternal(target)",
+                     "mainWindow.loadURL(target)", "webContents?.loadURL(url)"):
+            with self.subTest(line=line):
+                self.assertEqual(source_signals(line), ["Outbound"])
+        for line in ("queue.send(value)", "window.postMessage(payload)", "client.invoke(task)",
+                     "mainWindow.loadFile(path)", "// ipcRenderer.send(channel)"):
+            with self.subTest(line=line):
+                self.assertFalse(source_signals(line))
+        self.assertEqual(source_signals("  .invoke(channel)", "return ipcRenderer"), ["IPC message"])
+        self.assertEqual(source_signals("  ?.send(channel, data)", "win.webContents"), ["IPC message"])
+
     def test_multiline_calls_use_context_without_reporting_unchanged_calls(self):
         report = source_report([
             "diff --git a/file.rs b/file.rs", "+++ b/file.rs",
@@ -527,6 +545,7 @@ class PrivacyReviewTest(unittest.TestCase):
             (source.parent / "schema.sql").write_text("CREATE TABLE private_data(value TEXT);\n")
             with source.open("a") as f:
                 f.write("console.warn('private sentinel')\nanalytics.track('private sentinel')\n")
+                f.write("ipcRenderer.invoke('private sentinel', data)\nshell.openExternal(target)\n")
             (root / "notes.md").write_text("fetch('example')\n")
             git("add", "apps", "notes.md")
             git("commit", "-qm", "add source only")
@@ -540,7 +559,10 @@ class PrivacyReviewTest(unittest.TestCase):
                     capture_output=True, text=True, check=True)
                 report = summary.read_text()
                 self.assertIn("Handler (1)", report)
-                self.assertIn("Outbound (1)", report)
+                self.assertIn("Outbound (2)", report)
+                self.assertIn("IPC message (1)", report)
+                self.assertIn("apps/desktop/electron/new.ts:5", report)
+                self.assertIn("apps/desktop/electron/new.ts:6", report)
                 self.assertIn("apps/desktop/electron/new.ts:2", report)
                 self.assertIn("Storage (1)", report)
                 self.assertIn("Logging (1)", report)
