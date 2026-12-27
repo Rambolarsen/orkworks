@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync,
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { open, provision, recoverDeletion, restore, retainDeletion, transition, snapshot } from './model.mjs';
+import { withWorkspace as reopen, provision, recoverDeletion, restore, retainDeletion, transition, snapshot } from './model.mjs';
 
 const key = [1, 'a'.repeat(64), 'b'.repeat(64)];
 const actor = { key, stream: 'adapter', generation: 1 };
@@ -27,18 +27,9 @@ function fixture(t, count = 0) {
   const dir = mkdtempSync(join(tmpdir(), 'usage-replay-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const file = join(dir, 'fixture.db');
-  open(file, actor).close();
+  reopen(file, () => {}, actor);
   for (const step of steps.slice(0, count)) apply(file, step);
   return file;
-}
-
-function reopen(file, fn) {
-  const db = open(file);
-  try {
-    return fn(db);
-  } finally {
-    db.close();
-  }
 }
 
 const apply = (file, step) => reopen(file, db => transition(db, step));
@@ -48,7 +39,7 @@ const inspect = (file, now = 0) => reopen(file, db => {
 });
 
 function interrupt(file, step, point) {
-  runChild(file, `model.transition(model.open('fixture.db'), ${JSON.stringify(step)}, checkpoint)`, point);
+  runChild(file, `model.withWorkspace('fixture.db', db => model.transition(db, ${JSON.stringify(step)}, checkpoint))`, point);
 }
 
 function runChild(file, action, point) {
@@ -634,7 +625,7 @@ function replacementOwner(file) {
     remove() {
       const { deleted, generation, fenceUntil } = inspect(file);
       if (!deleted) throw Error('not deleted');
-      assert.deepEqual(readdirSync(dirname(file)), ['fixture.db']);
+      assert.deepEqual(readdirSync(dirname(file)).sort(), ['fixture.db', 'fixture.db.guard']);
       marker = { generation, fenceUntil };
       unlinkSync(file);
     },
@@ -859,4 +850,69 @@ test('owner death releases recovery before publication', t => {
   assert.equal(existsSync(file), false);
   recoverDeletion(file, 2);
   assert.equal(inspect(file).fenceUntil, recreate.now);
+});
+
+for (const outcome of ['commit', 'rollback']) {
+  test(`workspace writer keeps the file until close after ${outcome}`, t => {
+    const file = fixture(t, 2);
+    reopen(file, writer => {
+      const write = () => transition(writer, steps[2], point => {
+        if (point !== 'before') return;
+        assert.throws(() => apply(file, deletion), { errcode: 5 });
+        expectBusyOwner(file);
+        if (outcome === 'rollback') throw Error('rollback requested');
+      });
+      if (outcome === 'rollback') assert.throws(write, /rollback requested/);
+      else assert.equal(write(), receipt);
+      assert.deepEqual(inspect(file).state, states[outcome === 'commit' ? 2 : 1]);
+
+      // Logical deletion may commit while the first connection remains open.
+      apply(file, deletion);
+      assert.throws(() => transition(writer, steps[2]), /stale/);
+      expectBusyOwner(file);
+      assert.equal(existsSync(file + '.owner'), false);
+      assert.equal(snapshot(writer).deleted, true);
+    });
+    loseOwner(file);
+    recoverDeletion(file, 2);
+    assert.equal(inspect(file).fenceUntil, recreate.now);
+    apply(file, recreate);
+    assert.throws(() => apply(file, steps[2]), /stale/);
+    assert.equal(inspect(file).slots, 0);
+  });
+}
+
+for (const point of ['before', 'after']) {
+  test(`writer death ${point} deletion commit permits safe removal retry`, t => {
+    const file = fixture(t, 3);
+    interrupt(file, deletion, point);
+    if (point === 'before') {
+      assert.throws(() => retainDeletion(file), /not deleted/);
+      assert.equal(apply(file, steps[2]), receipt);
+    }
+    apply(file, { ...deletion, now: 200 });
+    loseOwner(file);
+    recoverDeletion(file, 2);
+    const restored = inspect(file);
+    assert.equal(restored.generation, 2);
+    assert.equal(restored.fenceUntil, day + (point === 'before' ? 200 : 100));
+    assert.equal(restored.slots, 0);
+  });
+}
+
+test('removal and recovery block new writer admission', t => {
+  const file = fixture(t, 3);
+  apply(file, deletion);
+  const tryWriter = () => runChild(file, `
+    import assert from 'node:assert/strict';
+    assert.throws(() => model.withWorkspace('fixture.db', () => {}), { errcode: 5 });
+  `);
+  retainDeletion(file, () => {
+    tryWriter();
+    unlinkSync(file);
+  });
+  recoverDeletion(file, 2, tryWriter);
+  apply(file, recreate);
+  apply(file, declare(fresh));
+  assert.equal(inspect(file).slots, 1);
 });
