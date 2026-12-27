@@ -57,6 +57,7 @@ function fixture(t, extraEnv = {}) {
     encoding: 'utf8',
     env: {
       ...process.env,
+      DISPLAY: ':99',
       ...extraEnv,
       PATH: [join(root, 'bin'), process.env.PATH].join(delimiter),
       VERIFIER_CARGO_MARKER: join(root, 'cargo-reached'),
@@ -144,6 +145,40 @@ for (const [surface, fault, diagnostic] of [
     assert.equal(f.pnpmReached(), false);
   });
 }
+
+test('only headless Linux desktop verification requires executable xvfb-run on PATH', {
+  skip: process.platform !== 'linux',
+}, t => {
+  const env = { DISPLAY: '' };
+  const f = fixture(t, env);
+  // Isolate the prerequisite process from host launchers without hiding Bash tools.
+  const script = 'scripts/verify-prerequisites.cjs';
+  f.write(script, "process.env.PATH = require('node:path').join(__dirname, '../bin');\n" +
+    readFileSync(join(f.root, script), 'utf8'));
+
+  const missing = f.result('--desktop');
+  assert.equal(missing.status, 1, missing.stdout + missing.stderr);
+  assert.match(missing.stderr, /xvfb-run.*PATH.*[Ii]nstall Xvfb.*DISPLAY/);
+  assert.match(missing.stderr, /failed: Verification prerequisites/);
+  assert.equal(f.pnpmReached(), false);
+
+  for (const scope of ['--rust', '--docs']) {
+    const result = f.result(scope, '--prerequisites-only');
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+  }
+  env.DISPLAY = ':1';
+  const displayed = f.result('--desktop', '--prerequisites-only');
+  assert.equal(displayed.status, 0, displayed.stdout + displayed.stderr);
+
+  env.DISPLAY = undefined;
+  f.write('bin/xvfb-run', '#!/bin/sh\nexit 42\n');
+  const blocked = f.result('--prerequisites-only');
+  assert.equal(blocked.status, 1, blocked.stdout + blocked.stderr);
+  assert.match(blocked.stderr, /xvfb-run/);
+  chmodSync(join(f.root, 'bin/xvfb-run'), 0o755);
+  const ready = f.result('--prerequisites-only');
+  assert.equal(ready.status, 0, ready.stdout + ready.stderr);
+});
 
 test('installed prerequisites continue into the unchanged verifier failure path', t => {
   const f = fixture(t);
