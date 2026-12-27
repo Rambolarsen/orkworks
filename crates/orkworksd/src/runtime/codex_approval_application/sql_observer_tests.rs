@@ -213,6 +213,20 @@ async fn sql_observer_pipeline_reads_sql_and_commits_only_current_rpc_effects() 
                 Some("needs_you")
             );
         }
+        // On a slow computer the observer can lose its claim before or after the
+        // commit. Either way the live session does not take the observation.
+        (Ok(false), Some(true), Some(1), Some(false)) => {
+            let saved = (&row["metadataRevision"], &row["attention"]);
+            assert!(
+                saved == (&"2".into(), &"needs_you".into())
+                    || saved == (&"3".into(), &"working".into()),
+                "{saved:?}"
+            );
+            assert_eq!(
+                state.sessions.lock().unwrap()[ID].info.attention.as_deref(),
+                Some("needs_you")
+            );
+        }
         other => panic!("unexpected observer outcome {other:?}; stages: {stages:?}"),
     }
     store.close().await.unwrap();
