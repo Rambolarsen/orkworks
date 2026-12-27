@@ -393,8 +393,15 @@ In current source builds, **Actions** shows session attention followed by
 workspace recommendations. It opens in the right inspector in a wide window and
 as a temporary page in a narrower window. Session attention and recommendation
 counts stay separate; loading, partial and unavailable information is labeled.
-The toolbar's **Actions** control includes both counts; choose it to open the
-overview. The arrow beside it is **Show next action**.
+The toolbar's **Actions** control includes both counts. Choose it to open the
+overview. The arrow beside it is **Show next action**. In a narrow toolbar,
+the alert icon shows attention and the lightbulb shows recommendations. A
+plus marks a partial count, three dots mean loading, and a question mark means
+unavailable. Hover over **Actions** for the full labels.
+
+The content toolbar stays on one row across views. When session controls
+no longer fit, choose **More commands** (the three dots) to reach them.
+Press Tab to move through the commands and Escape to close the menu.
 Session usage-limit status remains in the session list and Details. The
 unfinished standalone Capacity destination has been removed from current source
 builds; its dashboard is deferred.

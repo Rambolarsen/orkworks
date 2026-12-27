@@ -76,7 +76,11 @@ export default function ResumeChooser({ options, onSelect, header = false, pendi
   const cancel = () => {
     warning.current?.close();
     setPending(null);
-    trigger.current?.focus();
+    // Compact Sessions can invoke Resume while the toolbar disclosure is closed.
+    const button = trigger.current;
+    const more = button?.closest(".shell-toolbar")?.querySelector<HTMLButtonElement>("[data-toolbar-more]");
+    if (more && !button?.getClientRects().length) more.focus();
+    else button?.focus();
   };
 
   return <div className={header ? "resume-menu" : "resume-menu resume-menu--details"} ref={root} onKeyDown={event => {

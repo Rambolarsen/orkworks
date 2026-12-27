@@ -3261,15 +3261,14 @@ button.settings-config-item {
 
 /* Fixed application shell */
 .shell-layout { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
-.shell-toolbar { display: flex; flex: 0 0 auto; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); background: var(--surface-0); }
+.shell-toolbar { display: flex; flex: 0 0 auto; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); background: var(--surface-0); }
 .review-actions button, .shell-toolbar button, .shell-region-header button, .shell-sidebar-heading > button, .shell-sidebar-navigation button, .shell-sidebar-footer button, .shell-navigation-menu summary { display: inline-flex; align-items: center; gap: var(--space-2); padding: 7px 9px; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--text-secondary); font: inherit; font-size: var(--text-sm); cursor: pointer; }
 .review-actions button:hover:not(:disabled):not([aria-disabled="true"]), .shell-toolbar button:hover:not(:disabled):not([aria-disabled="true"]), .shell-region-header button:hover:not(:disabled):not([aria-disabled="true"]), .shell-sidebar-heading > button:hover:not(:disabled):not([aria-disabled="true"]), .shell-sidebar-navigation button:hover:not(:disabled):not([aria-disabled="true"]), .shell-sidebar-footer button:hover:not(:disabled):not([aria-disabled="true"]), .shell-navigation-menu summary:hover { background: var(--surface-3); color: var(--text-primary); }
 .review-actions button:is(:disabled, [aria-disabled="true"]), .shell-toolbar button:is(:disabled, [aria-disabled="true"]), .shell-region-header button:is(:disabled, [aria-disabled="true"]), .shell-sidebar-heading > button:is(:disabled, [aria-disabled="true"]), .shell-sidebar-navigation button:is(:disabled, [aria-disabled="true"]), .shell-sidebar-footer button:is(:disabled, [aria-disabled="true"]) { opacity: 0.55; cursor: not-allowed; }
 .shell-toolbar button[aria-expanded="true"], .shell-main:has(> [data-shell-region="review"]) .shell-toolbar [data-shell-command="review"][aria-pressed="true"], .shell-sidebar-navigation button[aria-expanded="true"] { background: var(--surface-3); color: var(--text-primary); }
-.shell-context { flex: 1 1 160px; min-width: min(120px, 100%); display: flex; flex-direction: column; }
-.shell-context h1 { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-sm); font-weight: var(--weight-medium); color: var(--text-primary); }
-.shell-context-scope { font-size: var(--text-xs); color: var(--text-muted); }
-.shell-context-scope:has(.shell-context-surface) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.shell-context { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--space-2); }
+.shell-context h1 { max-width: 60%; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-sm); font-weight: var(--weight-medium); color: var(--text-primary); }
+.shell-context-scope { flex: 1; font-size: var(--text-xs); color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .shell-context-surface { font-weight: var(--weight-medium); color: var(--text-secondary); }
 .shell-grid { position: relative; display: grid; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
 .shell-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding-left: var(--space-3); }
@@ -3381,42 +3380,56 @@ button.settings-config-item {
 .shell-region-separator:focus-visible { outline: none; }
 .shell-region-separator:focus-visible::after { outline: 2px solid var(--accent-focus); outline-offset: 2px; }
 .shell-layout[data-mode="compact"] .shell-main { padding-left: 0; }
-.shell-layout[data-mode="compact"] .shell-context:not(.shell-recommendations-context) { flex-basis: 160px; order: -1; }
-/* Recommendations shares the toolbar with the page heading and return action. */
-.shell-toolbar--recommendations {
-  flex-wrap: nowrap;
-  overflow-x: auto;
-  scrollbar-width: thin;
-  border-bottom: 1px solid var(--border-subtle);
-}
-.shell-toolbar--recommendations .shell-recommendations-context {
-  flex: 1 0 0;
-  min-width: min-content;
-  flex-direction: row;
-  align-items: center;
-  gap: var(--space-2);
-}
-.shell-recommendations-context > :is(button, h1) { flex: none; }
+/* The primary area gets the space left by navigation and workspace actions. */
+.shell-toolbar { container: toolbar / inline-size; }
+.shell-toolbar-primary { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--space-2); }
+.shell-toolbar-primary > button { flex: none; }
+.shell-toolbar--recommendations { border-bottom: 1px solid var(--border-subtle); }
+.shell-recommendations-context > button { flex: none; }
+.shell-recommendations-context h1 { max-width: none; }
 .shell-recommendations-context .shell-utility-scope {
   flex: 1 1 0;
-  width: 0;
-  min-width: 8em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.shell-toolbar--recommendations > :is(.shell-session-controls, .shell-context-controls, .shell-navigation-menu, button) {
-  flex: none;
-  max-width: none;
-  width: max-content;
+.shell-toolbar-commands { flex: none; width: max-content; }
+.shell-toolbar-commands[data-measuring] { display: block; position: fixed; width: max-content; }
+.shell-toolbar-commands[data-overflow]:not([data-measuring]) {
+  width: min(240px, calc(100vw - 24px));
+  padding: var(--space-1);
+  background: var(--surface-1);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-modal);
+  z-index: 20;
 }
-@media (max-width: 1179px) {
-  .shell-toolbar--recommendations { gap: var(--space-1); }
-  .shell-toolbar--recommendations :is(.shell-session-controls, .session-app-menu, .shell-context-controls, .shell-actions-controls, .shell-recommendations-context) > button {
-    padding-inline: var(--space-1);
-  }
-  /* Keep the full workspace path on the heading when space is tight. */
+.shell-toolbar-commands[data-overflow]:not([data-measuring]) .shell-session-controls {
+  flex-direction: column;
+  align-items: stretch;
+  border: none;
+}
+.shell-toolbar-commands:not([data-overflow]) [data-shell-command] > svg,
+.shell-toolbar-commands[data-measuring] [data-shell-command] > svg { display: none; }
+.shell-toolbar-commands[data-overflow]:not([data-measuring]) .session-app-menu > button { width: 100%; }
+.shell-toolbar-commands[data-overflow] .session-app-menu > button svg:last-child { margin-left: auto; }
+.shell-toolbar-commands[data-overflow]:not([data-measuring]) [data-attach-terminal-image]::after { content: "Attach image"; }
+.shell-navigation-menu summary > svg:first-child, [data-actions-source] > svg { display: none; }
+@container toolbar (max-width: 700px) {
+  .shell-toolbar-primary, .shell-context { gap: var(--space-1); }
   .shell-recommendations-context .shell-utility-scope { display: none; }
+  .shell-toolbar [data-actions-source] > span { display: none; }
+  .shell-toolbar [data-actions-source] > svg { display: block; }
+  .shell-toolbar [data-actions-source] strong { font-size: 0; }
+  .shell-toolbar [data-actions-source] strong::before { content: attr(data-compact); font-size: 11px; }
+}
+@container toolbar (max-width: 500px) {
+  .shell-toolbar .shell-navigation-menu summary > :not(:first-child),
+  .shell-toolbar [data-shell-command=actions] > span:first-child { display: none; }
+  .shell-toolbar .shell-navigation-menu summary > svg:first-child { display: block; }
+  .shell-toolbar > [data-shell-command], .shell-toolbar .shell-context-controls button,
+  .shell-toolbar :is([data-shell-return], [data-toolbar-more], .shell-navigation-menu summary) { padding-inline: var(--space-1); }
+  .shell-toolbar .shell-context-controls { gap: 2px; }
 }
 /* Compact menus are positioned against their invokers by useCompactPopover. */
 .shell-layout[data-mode="compact"] .shell-toolbar :is(.shell-navigation-popover, .session-app-popover, .resume-menu-popover) {
@@ -4432,16 +4445,15 @@ button.settings-config-item {
 [data-shell-review-heading] { min-width: 0; overflow-wrap: anywhere; }
 
 /* Actions keeps each source count visible independently of the sidebar. */
-.shell-session-controls { display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-1); min-width:0; max-width:100%; border:1px solid var(--border-subtle); border-radius:var(--radius-sm); }
+.shell-session-controls { display:flex; white-space:nowrap; align-items:center; gap:var(--space-1); min-width:0; max-width:100%; border:1px solid var(--border-subtle); border-radius:var(--radius-sm); }
 .shell-session-controls:empty { display:none; }
-.shell-context-controls { display:flex; align-items:center; gap:var(--space-2); min-width:0; max-width:100%; }
+.shell-context-controls { display:flex; align-items:center; gap:var(--space-2); flex:none; width:max-content; }
 .shell-context-controls > [data-shell-command=details] { flex-shrink:0; }
 .shell-actions-controls { display:flex; flex:1; align-items:center; gap:2px; min-width:0; max-width:100%; border:1px solid var(--border-subtle); border-radius:var(--radius-sm); }
-.shell-actions-controls > [data-shell-command=actions] { flex:1; flex-wrap:wrap; min-width:0; }
+.shell-actions-controls > [data-shell-command=actions] { flex:1; white-space:nowrap; min-width:0; }
 .shell-actions-controls > [data-shell-command=next-action] { flex-shrink:0; align-self:stretch; justify-content:center; }
-.shell-layout[data-mode="compact"] .shell-toolbar:not(.shell-toolbar--recommendations) .shell-context-controls { flex:1 1 300px; }
-.shell-actions-controls [data-actions-counts] { display:flex; flex-wrap:wrap; align-items:center; gap:4px 10px; min-width:0; font-size:11px; color:var(--text-muted); }
-.shell-actions-controls [data-actions-source] { display:inline-flex; flex-wrap:wrap; align-items:baseline; gap:4px; }
+.shell-actions-controls [data-actions-counts] { display:flex; align-items:center; gap:4px 10px; min-width:0; font-size:11px; color:var(--text-muted); }
+.shell-actions-controls [data-actions-source] { display:inline-flex; align-items:center; gap:4px; }
 .shell-actions-controls [data-actions-source] strong { font-weight:var(--weight-medium); color:var(--text-secondary); }
 .actions-overview { overflow:auto; min-height:0; padding:12px; font-size:13px; }
 .actions-overview h3 { margin:14px 0 6px; font-size:13px; }
