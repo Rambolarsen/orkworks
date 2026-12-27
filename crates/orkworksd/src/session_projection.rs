@@ -1682,6 +1682,20 @@ impl SessionProjection {
             let resolved = resolve_harness_or_generic_shell(&registry, harness_id);
             input.fingerprint = capacity_fingerprint(resolved);
             input.patterns = resolved.map(|harness| harness.capacity_patterns().to_vec());
+            if let Some((revision, bytes)) = input.state.antigravity_progress {
+                if matches!(input.patterns.as_deref(), Some([pattern])
+                    if pattern.eq_ignore_ascii_case(crate::peon::ANTIGRAVITY_INDIVIDUAL_QUOTA))
+                {
+                    // Both sources can retain the same historical warning.
+                    // Keep the full terminal history for every other consumer.
+                    input.lines.retain(|(rev, _)| *rev > revision);
+                    let tail = input.state.scan_bytes_seen.saturating_sub(bytes);
+                    let start = input.raw.len().saturating_sub(tail as usize);
+                    if input.raw.is_char_boundary(start) {
+                        input.raw.drain(..start);
+                    }
+                }
+            }
         }
         Ok((
             workspace,
@@ -4758,6 +4772,43 @@ mod tests {
                 "hook_clear={hook_clear}"
             );
         }
+    }
+
+    #[test]
+    fn antigravity_progress_supersedes_only_earlier_quota_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        let _receiver = insert_live_session(&state, dir.path(), "agy", "antigravity");
+        let projection = SessionProjection::new(state.clone());
+        let quota =
+            "⚠ Individual quota reached. Please upgrade your subscription to increase your limits.";
+        let append = |text: &str, progress: bool| {
+            let mut sessions = state.sessions.lock().unwrap();
+            let h = sessions.get_mut("agy").unwrap();
+            h.info.attention = Some("working".into());
+            h.info.last_output_at = Some("2026-12-19T09:00:00Z".into());
+            let revision = h.output_buffer.push(text.into());
+            h.scan_buf.push_str(text);
+            h.scan_buf.push('\n');
+            if progress {
+                h.capacity
+                    .record_antigravity_progress(revision, h.scan_buf.len() as u64);
+            }
+            h.capacity.record_output(1, text.len() as u64 + 1);
+        };
+        append(quota, false);
+        assert_eq!(projection.list().unwrap()[0].at_usage_limit, Some(true));
+        append("ordinary redraw", false);
+        assert_eq!(projection.list().unwrap()[0].at_usage_limit, Some(true));
+        append("completed", true);
+        let recovered = projection.list().unwrap().remove(0);
+        assert_eq!(recovered.at_usage_limit, Some(false));
+        assert!(recovered.usage_limit_evidence.is_none());
+        assert!(recovered.usage_limit_latched_at.is_none());
+        append("completed", true);
+        append(quota, false);
+        assert_eq!(projection.list().unwrap()[0].at_usage_limit, Some(true));
+        assert_eq!(projection.list().unwrap()[0].at_usage_limit, Some(true));
     }
 
     #[test]
