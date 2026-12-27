@@ -444,7 +444,7 @@ async fn end_orphans(store: &SessionStore, orphans: Vec<OrphanCandidate>) -> Vec
 }
 
 async fn recover_images(root: &Path, store: &Arc<SessionStore>) -> Result<(), SessionError> {
-    #[cfg(unix)]
+    #[cfg(any(unix, all(windows, target_arch = "x86_64")))]
     {
         let (root, store) = (root.to_path_buf(), store.clone());
         let handle = tokio::runtime::Handle::current();
@@ -467,7 +467,7 @@ async fn recover_images(root: &Path, store: &Arc<SessionStore>) -> Result<(), Se
             tracing::warn!(%error, "Image context recovery deferred");
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, all(windows, target_arch = "x86_64"))))]
     let _ = (root, store);
     Ok(())
 }
