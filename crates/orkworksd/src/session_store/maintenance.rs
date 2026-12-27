@@ -39,7 +39,8 @@ Usage: orkworksd workspace-storage <command> <workspace folder> [options]
 
   --backup-dir <folder>               Where switch, backup and restore write their backups.
 
-Close OrkWorks first. Commands that change something ask you to type a confirmation.
+Close OrkWorks and stop all processes started by its sessions first.
+Commands that change something ask you to confirm in a terminal.
 ";
 
 const MARGIN: u64 = 32 * 1024 * 1024;
@@ -837,17 +838,18 @@ fn require_no_agents(host: &Host) -> Outcome<()> {
     ))
 }
 
-/// A process can hide its environment or outlive its record, so when the last
-/// run did not end cleanly only the owner can say that nothing is left.
+/// An ended session can leave child processes that the scan cannot see.
 fn confirm_agents_stopped(console: &mut Console, unfinished: &[String]) -> Outcome<()> {
-    if unfinished.is_empty() {
-        return Ok(());
+    console.say(
+        "\nOrkWorks cannot see every process. Check that all agents, shells and background\n\
+         jobs started by OrkWorks sessions have stopped, even if the sessions ended.",
+    )?;
+    if !unfinished.is_empty() {
+        console.say(format!(
+            "These sessions were never recorded as ended:\n{}",
+            list(unfinished.iter().cloned())
+        ))?;
     }
-    console.say(format!(
-        "\nThese sessions were never recorded as ended. OrkWorks found no running agent,\n\
-         but it cannot see every process. Check that their agents have stopped:\n{}",
-        list(unfinished.iter().cloned())
-    ))?;
     console.confirm("agents stopped")
 }
 
