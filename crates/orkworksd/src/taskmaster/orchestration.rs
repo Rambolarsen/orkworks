@@ -42,6 +42,7 @@ struct Plan {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Attempt {
     reservation: Id,
+    child_session: Id,
     frozen_task: u32,
 }
 
@@ -49,9 +50,10 @@ struct Attempt {
 struct Assignment {
     attempt: Attempt,
     allocation: Id,
-    session: Id,
+    attachment: Id,
 }
 
+/// Proposed at spawn intent. Only a matching running observation confirms it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Child {
     assignment: Assignment,
@@ -104,6 +106,7 @@ enum Action {
     Reserve {
         expected_run: u32,
         reservation: Id,
+        child_session: Id,
         occupied: u32,
     },
     Launch(Attempt, Step),
@@ -127,7 +130,7 @@ enum Step {
     Allocate,
     Allocated(Id),
     Prepare(Assignment),
-    Spawn(Assignment),
+    Spawn(Child),
     Running(Child),
 }
 
@@ -184,9 +187,9 @@ enum Launch {
     Allocating,
     Allocated(Id),
     Prepared(Assignment),
-    Spawning(Assignment),
+    Spawning(Child),
     AllocationUnknown,
-    SpawnUnknown(Assignment),
+    SpawnUnknown(Child),
     Running(Child),
     Ended(Child),
 }
@@ -376,7 +379,7 @@ impl ResearchRun {
             Action::Interrupted(attempt) if self.attempt == Some(attempt) => {
                 self.launch = match self.launch {
                     Launch::Allocating => Launch::AllocationUnknown,
-                    Launch::Spawning(assignment) => Launch::SpawnUnknown(assignment),
+                    Launch::Spawning(proposed) => Launch::SpawnUnknown(proposed),
                     _ => return Err(Refusal::OutOfOrder),
                 };
                 if self.phase != Phase::Paused {
@@ -483,10 +486,14 @@ impl ResearchRun {
             Action::Reserve {
                 expected_run,
                 reservation,
+                child_session,
                 occupied,
             } if self.attempt.is_none() => {
                 if expected_run != self.versions.run {
                     return Err(Refusal::Stale);
+                }
+                if child_session == self.binding.parent.session {
+                    return Err(Refusal::Conflict);
                 }
                 if occupied != 0 {
                     return Err(Refusal::Capacity);
@@ -494,6 +501,7 @@ impl ResearchRun {
                 let decision = self.advance(Change::Task)?;
                 self.attempt = Some(Attempt {
                     reservation,
+                    child_session,
                     frozen_task: decision.versions.task.ok_or(Refusal::OutOfOrder)?,
                 });
                 self.launch = Launch::Reserved;
@@ -506,20 +514,16 @@ impl ResearchRun {
                         Launch::Allocated(allocation)
                     }
                     (Launch::Allocated(allocation), Step::Prepare(assignment))
-                        if assignment.attempt == attempt
-                            && assignment.allocation == allocation
-                            && assignment.session != self.binding.parent.session =>
+                        if assignment.attempt == attempt && assignment.allocation == allocation =>
                     {
                         Launch::Prepared(assignment)
                     }
-                    (Launch::Prepared(original), Step::Spawn(assignment))
-                        if original == assignment =>
+                    (Launch::Prepared(original), Step::Spawn(proposed))
+                        if proposed.assignment == original =>
                     {
-                        Launch::Spawning(original)
+                        Launch::Spawning(proposed)
                     }
-                    (Launch::Spawning(original), Step::Running(child))
-                        if original == child.assignment =>
-                    {
+                    (Launch::Spawning(proposed), Step::Running(child)) if child == proposed => {
                         Launch::Running(child)
                     }
                     _ => return Err(Refusal::OutOfOrder),
