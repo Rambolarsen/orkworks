@@ -8,6 +8,8 @@ Dated design records; these do not establish current product behavior.
 
 ## Documents
 
+- [Verify the file read in a Codex research round trip](2026-12-27-research-challenge-design.md) — Proposed assignment, evidence and recovery checks for one fresh file under #610.
+
 - [Gated orchestrator cross-tool failover on verified handover and explicit grants](2026-12-27-orchestrator-cross-tool-failover-design.md) — Proposed direct-cap pause, digest-bound FailoverGrantV1, verified destination receipt, durable deduplication, and 12 model-free fault oracles for #3881; live dispatch stays disabled.
 
 - [Report incomplete session cleanup across restarts](2026-12-20-session-cleanup-status.md) — Proposed status and evidence requirements for #2173.
