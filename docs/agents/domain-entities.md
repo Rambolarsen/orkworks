@@ -333,8 +333,22 @@ SessionMetadata (on disk)
 The live projection can include a short-lived `promptSuggestion` after native
 turn completion. It belongs to the runtime, never to persisted `SessionMetadata`.
 A later Peon observation replaces it even if the new response omits the field.
-The renderer checks the completion timestamp and offers local editing and
-explicit copying. It never converts legacy `nextAction` into a draft.
+The renderer checks the completion timestamp and offers one clickable sentence
+below the terminal. Peon-enabled terminals reserve the row before fitting the
+grid so a suggestion cannot resize the running tool. The user can edit and
+copy the draft or dismiss it. The renderer never converts legacy `nextAction`
+into a draft or sends text to the terminal.
+
+For local diagnostics, filter the renderer debug console for `[Next Prompt]`.
+Each terminal counts selected native idle timestamps, valid suggestions received
+and rows displayed. Codex can report idle at startup, so the idle count includes
+events that lack a completed turn. Sidecar debug events distinguish candidate
+validation, observations started with completion evidence and drafts made
+available for projection. These events contain no prompt text or session IDs.
+Measure the 95% target on a sample of confirmed completions with a concrete
+follow-up and a focused, ready terminal. Exclude startup, permission waits and
+turns with no remaining work. Report missing observations separately from
+missing candidates and candidates that never reached the screen.
 
 Renderer helpers such as `sessionSort.ts` operate directly on the API DTO.
 There is no separate renderer session model or attention vocabulary.

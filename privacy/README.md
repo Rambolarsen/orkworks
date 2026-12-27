@@ -72,6 +72,28 @@ declaration. The workflow warns on broad code and configuration paths.
 It cannot determine whether a declaration is honest, a vendor is suitable
 or every new flow has been registered. Branch protection is separate.
 
+### Assess unchanged processing
+
+If you declare `unchanged`, look for **Potential processing changes** and
+**Dependency privacy review** in the job summary. If either reports a match
+or the job cannot compare source or dependencies (including binary source
+files), inspect the diff and add
+one standalone assessment to the PR description. For example,
+
+```text
+Privacy assessment: 0123456789abcdef0123456789abcdef01234567 - The new fetch call uses a mock in a synthetic test. The SDK runs only in that test.
+```
+
+Use the full head from `gh pr view <number> --json headRefOid --jq .headRefOid`.
+Explain all findings without including personal data or private evidence.
+Reassess after each push. Editing the description reruns the job.
+If processing changes, use the applicable declaration instead.
+
+CI checks for a single explanation tied to the current head. Reviewers
+verify its reasoning. A broad path warning alone needs no extra line.
+The [priority decision](#priority-privacy-review) is a separate requirement
+and can apply to the same PR.
+
 ### Review dependencies and SDKs
 
 The PR job compares committed files with the merge commit's first parent
@@ -106,12 +128,13 @@ activity is declared. It highlights these register edits.
 | --- | --- |
 | Recipient added, removed, or destination or region edited | Confirm who receives data, transfer arrangements and what happens to prior copies. |
 | Policy added, removed, or duration or removal edited | Verify timers, deletion, recovery and the effect on existing copies. |
-| Activity added, removed or linked to another recipient or policy | Trace the old and new routes, defaults, notice and rights procedures. |
+| Activity added, removed or linked to another recipient, policy or review group | Trace the old and new routes, defaults, notice and rights procedures. |
+| Review group added or removed, or deadline extended | Check coverage and the restricted reassessment record for every linked activity. |
 
 The summary lists linked activities on **both sides** of the diff. If a
 recipient changes region and an activity stops using it in the same PR,
 review the earlier copies too. An unused new recipient still appears.
-Review-date and owner edits alone do not trigger this section.
+Owner changes and earlier deadlines alone do not trigger this section.
 
 Record the rationale, tests, notice impact and any unresolved risks in
 the restricted review record. Maintainers may self-review. If the base
@@ -170,7 +193,8 @@ IPC message, check the payload and follow the receiving handler. For a
 dynamic URL, check the destination and whether the path or query contains
 session identifiers. Local navigation can also match.
 
-The check is advisory. Rust `write_all` hints use common file variable names.
+For an unchanged declaration, [assess any matches](#assess-unchanged-processing).
+Rust `write_all` hints use common file variable names.
 Local calls, test fixtures,
 renames and examples can match. Aliases, generated code, changes to existing
 payloads and dynamically selected destinations can escape detection. A clean
@@ -198,10 +222,54 @@ Record the decision privately and update the sanitized entry. Verify
 [release matrix](https://github.com/Rambolarsen/orkworks/issues/2171)
 separately before activation.
 
-## Quarterly review
+## Vendor and subprocessor reviews
 
-[Quarterly privacy review](https://github.com/Rambolarsen/orkworks/actions/workflows/quarterly-privacy.yml)
-runs on March 14, June 14, September 14 and December 14 at 08:17 UTC.
+[Vendor reviews](vendor-reviews.json) tracks potential recipients of each
+nonlocal activity from the [processing register](processing-register.json).
+The initial inventory follows the [recipient assessment](recipient-assessment.md).
+Each key identifies a service and use, not a confirmed legal entity. Keep
+the contracting entity, account, agreement, notice and decision in a
+restricted record. Split a scope when roles, terms or destinations differ.
+
+- Link one `recipient` and its `activities` by ID. More than one route may
+  cover an activity. Check that each route is present. CI can detect an
+  uncovered activity but cannot discover every supplier behind it.
+- Start with `status` set to `pending`, or use `blocked` for a refused or
+  suspended scope. Use `unresolved` for an unknown role. Use JSON `null`
+  for unknown locations, evidence and subprocessor inventory. An empty
+  subprocessor object records that none were identified.
+- For `reviewed`, select `processor`, `controller` or `joint-controller`.
+  Enter `storage` and remote `access` as nonempty arrays of two-letter
+  uppercase ISO 3166-1 country codes. Provide opaque `contract` and `transfer` record
+  IDs in the [decision reference format](#priority-privacy-review). These
+  point to the applicable terms and transfer assessments, including any
+  documented finding of inapplicability. Do not upload contracts or URLs.
+- List each subprocessor by a stable ID under `subprocessors`. Include
+  its own storage, access, contract, transfer and `authorization` reference.
+  If this evidence is incomplete, keep the inventory unknown and track
+  the proposed change privately with its notice deadline.
+  Keep the exact chain and authorizing party in the restricted record.
+- A reviewed scope needs `reviewed` and `next` dates in YYYY-MM-DD format.
+  Extending `next` requires a later completed review. Pending and blocked
+  entries remain visible under the activity review schedule.
+
+When a notice arrives, verify it against the governing agreement. Set
+`notice_due` to the earliest action date in UTC and reopen the scope if
+necessary. Record the response privately before clearing the date. The
+daily and release checks fail on or after any recorded notice or review
+deadline. They do not fetch notices, test a vendor account, verify evidence
+contents or disable runtime routes.
+
+Editing this file requires a [decision for the current PR head](#priority-privacy-review).
+The decision covers the register edit. It cannot authorize a service.
+The first addition of an entirely pending inventory requires a current
+assessment instead. Pending and blocked entries alone do not stop release.
+Keep those uses outside any verified deployment claim.
+
+## Processing review deadlines
+
+[Processing review deadlines](https://github.com/Rambolarsen/orkworks/actions/workflows/quarterly-privacy.yml)
+is scheduled daily at 08:17 UTC. Each group's `next` date sets its deadline.
 Use **Run workflow** on main after a material change or to recheck a decision.
 For a local preview run `python3 -B scripts/privacy_review.py --quarterly`.
 
@@ -215,9 +283,17 @@ The operator compares each group with the deployed services and restricted
 records. Verify vendor terms, subprocessors, transfers, retention and rights
 handling. Record the decision and unresolved risks privately. Update the
 sanitized evidence, `reviewed` and `next` in a PR after completing the review.
-Keep unresolved groups due. Arrange earlier reviews separately if deadlines
-fall between runs. Check Actions notifications for failures and use the manual
-run if a scheduled review was missed.
+Keep unresolved groups due. Extending a deadline requires a later `reviewed`
+date no later than today UTC and a [decision for the PR head](#priority-privacy-review)
+with a reference to the restricted record. Reviewers must verify that record.
+Check Actions notifications for failures and rerun missed checks manually.
+
+Stable, nightly and unsigned alpha workflows check the pinned source during
+preflight and again before creating drafts or publishing nightlies. If a
+group is due, complete the review and build from the updated commit. Rerunning
+an old tag still checks its old register. Before manually publishing a draft,
+repeat the command above on its exact source. Hold the draft if the check
+fails. GitHub's manual publish button does not run this check.
 
 ## Local checks
 

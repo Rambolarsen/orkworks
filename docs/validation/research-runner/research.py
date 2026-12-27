@@ -43,6 +43,16 @@ PROMPTS = {"parent": "Wait for this assignment's event and return its version an
 
 
 class Assignment:
+    # One ordered path, with no retry or second child. Only these constants
+    # can cross the receipt boundary, never a role or tool from a peer.
+    STEPS = (
+        "fixture-ready",
+        "parent-initialized", "parent-configured", "parent-thread", "parent-turn", "parent-waiting",
+        "child-initialized", "child-configured", "child-thread", "child-turn",
+        "context-read", "challenge-read", "report-staged", "receipt-read", "child-completed",
+        "event-delivered", "parent-completed",
+    )
+
     def __init__(self, stack, root):
         self.waiting = asyncio.Event()
         self.finished = asyncio.Event()
@@ -57,6 +67,15 @@ class Assignment:
         stack.callback(os.close, self.directory)
         self.original = self.open_file()
         stack.callback(os.close, self.original)
+        self._step = 0
+
+    @property
+    def last_verified(self):
+        return self.STEPS[self._step]
+
+    def advance(self, step):
+        check(self._step + 1 < len(self.STEPS) and step == self.STEPS[self._step + 1])
+        self._step += 1
 
     def open_file(self):
         return os.open("challenge.txt", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
@@ -108,19 +127,25 @@ class Script:
         call["claimed"] = True
         a = self.assignment
         if call["name"] == "wait_for_run_event":
+            a.advance("parent-waiting")
             a.waiting.set()
             await a.finished.wait()
+            check(a.last_verified == "child-completed")
             result = a.report
         elif call["name"] == "context_read":
+            a.advance("context-read")
             result = dict(generation=a.generation)
         elif call["name"] == "challenge_read":
             result = dict(value=a.read())
+            a.advance("challenge-read")
         elif call["name"] == "report_submit":
             check(a.report is None and args["generation"] == a.generation and args["value"] == a.read())
+            a.advance("report-staged")
             a.report = dict(version=1, **args)
             result = dict(version=1)
         else:
-            check(a.report is not None)
+            check(call["name"] == "receipt_read" and a.report is not None)
+            a.advance("receipt-read")
             result = dict(version=1)
         call["text"] = encode(result)
         return dict(success=True, contentItems=[dict(type="inputText", text=call["text"])])
@@ -141,7 +166,11 @@ class Script:
         # Codex assigns missing wire IDs with ThreadContextIds::next_item.
         if "id" in item:
             key = item["id"]
-            check(re.fullmatch(prefix + r"_[a-f0-9]{8}-[a-f0-9]{4}-7[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}", key))
+            if prefix == "msg" and expected["role"] == "user" and key.startswith("msg_input_"):
+                prefix = "msg_input"
+            version = "[47]" if prefix == "msg_input" else "7"
+            check(re.fullmatch(prefix + r"_[a-f0-9]{8}-[a-f0-9]{4}-" + version
+                               + r"[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}", key))
             check(key not in self.item_ids)
             self.item_ids.add(key)
             expected = dict(expected, id=key)
@@ -162,10 +191,7 @@ class Script:
             check(len(inputs) == 2)
             for entry, role, text in zip(inputs, ("developer", "user"), (INSTRUCTIONS, PROMPTS[self.role])):
                 expected_message = dict(type="message", role=role, content=[dict(type="input_text", text=text)])
-                if "id" in entry:
-                    check(re.fullmatch(r"msg_(?:input_)?[a-f0-9-]{36}", entry["id"]))
-                    expected_message["id"] = entry["id"]
-                check(entry == expected_message)
+                self.match_history_item(entry, expected_message, "msg")
         else:
             call = self.pending
             check(inputs[:-2] == self.history)
@@ -183,6 +209,7 @@ class Script:
             if call["name"] == "wait_for_run_event":
                 check(payload == self.assignment.report)
                 self.value = encode(dict(version=payload["version"], value=payload["value"]))
+                self.assignment.advance("event-delivered")
             self.pending = None
         self.history = inputs
         if not self.steps:

@@ -6,6 +6,10 @@ local-first desktop, public distribution and support. This review identifies
 potential recipients. No account settings, signed contracts, live payloads
 or packaged builds were verified. **No vendor is approved by this assessment.**
 
+Track each route in the [vendor register](vendor-reviews.json). Follow
+the [review procedure](README.md#vendor-and-subprocessor-reviews) when
+a supplier changes its terms, locations or onward recipients.
+
 ## Decide who must act
 
 - **Project operator** — account for site hosting, distribution, automatic

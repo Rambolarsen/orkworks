@@ -16,7 +16,7 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, Noti
 import { disableSpellcheckDownloads } from "./spellcheck";
 import { installSessionNotificationIpc } from "./sessionNotificationIpc";
 import { spawn, execFile } from "node:child_process";
-import { inspectSessionApp, openSessionApp, sessionAppInvocation, type SessionAppDependencies } from "./sessionAppOpener";
+import { openSessionApp, sessionAppInvocation, type SessionAppDependencies } from "./sessionAppOpener";
 import {
   normalizeImageCreation,
   normalizeLiveImageAttachment,
@@ -208,7 +208,7 @@ function windowIconPath(theme: ResolvedAppearance["resolvedTheme"]): string {
   return path.join(__dirname, "../build", name + "." + extension);
 }
 
-function createWindow(clearSessionNotifications: () => void): void {
+function createWindow(clearSessionNotifications: () => void, sessionApps: string[]): void {
   const initialAppearance = resolveCurrentAppearance();
   const chromeColors = getWindowChromeColors(initialAppearance.resolvedTheme, initialAppearance.palette);
   mainWindow = new BrowserWindow({
@@ -223,7 +223,7 @@ function createWindow(clearSessionNotifications: () => void): void {
       nodeIntegration: false,
       contextIsolation: true,
       preload: path.join(__dirname, "preload.js"),
-      additionalArguments: [`--orkworks-packaged=${app.isPackaged}`],
+      additionalArguments: [`--orkworks-packaged=${app.isPackaged}`, ...sessionApps],
     },
   });
 
@@ -821,7 +821,7 @@ async function startDesktopApp(): Promise<void> {
 
   ipcMain.handle("retry-backend", (): Promise<BackendRetryResult> => runtime.retry());
 
-  function sessionAppRequest(expectedWorkspace: unknown, id: unknown, open: boolean, destination: unknown) {
+  ipcMain.handle("open-session-app", (_event, expectedWorkspace: unknown, id: unknown, destination: unknown) => {
     if (typeof expectedWorkspace !== "string") throw new StaleBackendGenerationError();
     return runtime.runReady(async ({ port, signal }) => {
       const read = async (resource: string) => {
@@ -839,11 +839,9 @@ async function startDesktopApp(): Promise<void> {
         openExternal: url => shell.openExternal(url),
         run: (command, args, cwd) => runSessionAppCommand(command, args, cwd, signal),
       };
-      return open ? openSessionApp(id, deps, destination) : inspectSessionApp(id, deps, destination);
+      return openSessionApp(id, deps, destination);
     }, { expectedWorkspaceIdentity: expectedWorkspace });
-  }
-  ipcMain.handle("inspect-session-app", (_event, expectedWorkspace: unknown, id: unknown, destination: unknown) => sessionAppRequest(expectedWorkspace, id, false, destination));
-  ipcMain.handle("open-session-app", (_event, expectedWorkspace: unknown, id: unknown, destination: unknown) => sessionAppRequest(expectedWorkspace, id, true, destination));
+  });
 
   let skillInventory: SkillInventory | null = null;
   let inventoryGeneration = "";
@@ -1664,12 +1662,17 @@ async function startDesktopApp(): Promise<void> {
     registerUpdateIpc(updateService, ipcMain);
   }
 
-  createWindow(clearSessionNotifications);
+  // Menu hints only. Every launch checks current registration and session authority.
+  const sessionApps = ["codex", "claude", "vscode"].filter(scheme => {
+    try { return !!app.getApplicationNameForProtocol(`${scheme}://`); }
+    catch { return false; }
+  }).map(scheme => `--orkworks-app-${scheme}`);
+  createWindow(clearSessionNotifications, sessionApps);
   applyMenu(createMenu(currentSettings));
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) {
-      createWindow(clearSessionNotifications);
+      createWindow(clearSessionNotifications, sessionApps);
     }
   });
 }

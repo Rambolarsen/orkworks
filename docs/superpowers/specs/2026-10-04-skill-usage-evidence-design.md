@@ -831,7 +831,7 @@ runtime termination.
 Run `node --test docs/validation/fixtures/usage-finalization/replay.test.mjs`
 from the repository root with Node 22.13 or later. The docs suite discovers
 the same tests. [Fixture #3868](https://github.com/Rambolarsen/orkworks/issues/3868)
-starts with two accepted events on one synthetic stream in a temporary SQLite
+starts each synthetic stream with two accepted events in a temporary SQLite
 database. It stops a writer immediately before and after each of the three
 commits, reopens the database and checks integrity, phase, stream closure,
 slot count, high-water mark and receipt bytes.
@@ -847,12 +847,12 @@ slot count, high-water mark and receipt bytes.
 The writer process models storage failure within the same authority generation.
 Observer restart is a separate case that revokes the stream. The control array,
 source flags and commit digests are test inputs. These checks leave production
-authentication, commit proofs, quota accounting across assignments, power
+authentication, commit proofs, production quota accounting, power
 loss and failures inside SQLite commit unqualified.
 
 [Retention checks #3974](https://github.com/Rambolarsen/orkworks/issues/3974)
 use a synthetic clock. Assignment termination and successful recording share
-time zero in the replay cases. The fixture treats the 24-hour and 30-day
+a timestamp in the replay cases. The fixture treats the 24-hour and 30-day
 limits as exclusive deadlines and evicts all raw events together.
 
 - Given early eviction, an authorized retry can recover an existing receipt
@@ -867,7 +867,87 @@ limits as exclusive deadlines and evicts all raw events together.
 
 Only the evidence portion of workspace deletion runs in this model. It
 does not exercise ordinary history, independent correction records, real
-clock changes, delayed first receipts or provisioning a successor.
+clock changes, delayed first receipts or production provisioning.
+
+#### Competing writers
+
+[Contention checks #3979](https://github.com/Rambolarsen/orkworks/issues/3979)
+open two SQLite connections to the same temporary file. While the first
+writer holds its transaction just before commit, the second reads the last
+committed state and attempts a write with a zero busy timeout. It must get
+`SQLITE_BUSY`. After the first writer commits or rolls back, the second
+retries on the same connection.
+
+- Identical submissions return one receipt and advance the revision once.
+  When payload bytes differ, the first committed bytes win. A rolled-back
+  submission reserves nothing.
+- If removal commits first, the blocked submission or replay loses authority.
+  If the receipt commits first, removal clears it. Both orders leave the
+  old stream unable to restore evidence.
+- Two attempts to clear or delete the same generation advance it once and
+  preserve the original fence deadline. A rolled-back removal leaves the
+  previous receipt available.
+
+These checks force specific transaction orders in one process. They do
+not measure scheduler fairness, production retry delays or throughput.
+
+#### Shared finalization capacity
+
+[Capacity checks #3986](https://github.com/Rambolarsen/orkworks/issues/3986)
+exercise the [per-launch alternative](#capacity-and-lifetime). The fixture
+starts with a recorded receipt and seeds 62 declarations for the same
+assignment or 998 across other assignments. The former leaves one of 64
+assignment slots free. The latter leaves one of 1,000 workspace slots free.
+
+- Given one slot, when two writers compete, only the first committed
+  declaration takes it. A rollback leaves it available. Reopening after a
+  crash recovers the count from the committed rows.
+- Given a full limit, retries and phase changes for existing rows still
+  work. A new declaration fails with `evidence_capacity`. A full assignment
+  does not prevent a different assignment from using spare workspace slots.
+- Given early eviction, the receipt occupies its slot through the replay
+  window. After the deadline, committing cleanup frees exactly one slot.
+  Retrying cleanup cannot free a second slot or erase another receipt.
+
+The setup supplies synthetic assignment numbers and candidate streams
+directly to isolate admission. It bypasses launch authorization and the
+separate attachment limit. Counts cover finalization rows only. The tests
+do not establish a disk budget or authorize another launch.
+
+#### Workspace recreation
+
+[Recreation checks #3992](https://github.com/Rambolarsen/orkworks/issues/3992)
+model a later approved assignment in the same temporary file after the
+24-hour fence lapses. The driver supplies a new launch key and deliberately
+reuses a local stream label. This tests stale requests even when a lookup
+by name would find a replacement.
+
+- Given a full workspace, deletion releases all 1,000 slots and advances
+  the evidence generation. Recreating the workspace and refilling it can
+  use all 1,000 slots again.
+- Given a crash before recreation commits, the workspace stays deleted.
+  After commit, a duplicate request preserves the replacement and its
+  receipts. An old deletion waiting on the writer lock cannot remove it.
+- Given a replacement stream, earlier producer and lifecycle requests
+  cannot close it, reclaim its evidence or consume capacity. Its own
+  terminal timestamp starts the replay and expiry windows.
+
+#### Replacing the database file
+
+[File replacement checks #4003](https://github.com/Rambolarsen/orkworks/issues/4003)
+close the connections and remove the temporary database after deletion
+commits. The test owner keeps the generation and fence deadline in memory.
+Ordinary retries leave the path absent. The owner stages an empty, deleted
+database and links it into place only if the path is still absent.
+
+An injected exception before publication leaves no database. After publication
+the deleted state survives. The fixture waits for the fence to expire before
+accepting the new assignment. Duplicate recovery cannot overwrite a live
+receipt, and the owner rejects the previous generation after a second removal.
+
+These checks assume a single surviving owner and a separately approved
+assignment. They leave durable registration, concurrent file removal, power
+loss and the earliest permitted production recreation time unresolved.
 
 ### Record size and physical comparison
 

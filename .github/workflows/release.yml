@@ -40,6 +40,9 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
+      - name: Check processing review deadlines
+        run: python3 -B scripts/privacy_review.py --quarterly
+
       - uses: pnpm/action-setup@v4
         with:
           version: "12.18.0"
@@ -417,6 +420,12 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: release-source
+          persist-credentials: false
+
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -443,6 +452,10 @@ jobs:
         run: |
           test -f artifacts/publish/latest-mac.yml
           test -f artifacts/publish/latest.yml
+
+      - name: Check processing review deadlines
+        working-directory: release-source
+        run: python3 -B scripts/privacy_review.py --quarterly
 
       - name: Publish draft GitHub Release
         uses: softprops/action-gh-release@v2
@@ -505,6 +518,9 @@ jobs:
             | sort > artifacts/publish/SHA256SUMS.txt
           test -f artifacts/publish/nightly-mac.yml
           test -f artifacts/publish/nightly.yml
+
+      - name: Check processing review deadlines
+        run: python3 -B scripts/privacy_review.py --quarterly
 
       - name: Mint nightly release token
         id: release_token

@@ -36,7 +36,8 @@ where
     D: serde::Deserializer<'de>,
 {
     let value = serde_json::Value::deserialize(d)?;
-    Ok(serde_json::from_value::<Candidate>(value).ok().filter(|s| {
+    let supplied = !value.is_null();
+    let candidate = serde_json::from_value::<Candidate>(value).ok().filter(|s| {
         (0.8..=1.0).contains(&s.confidence)
             && matches!(
                 s.kind.as_str(),
@@ -44,7 +45,14 @@ where
             )
             && safe_line(&s.prompt)
             && safe_line(&s.reason)
-    }))
+    });
+    if supplied {
+        tracing::debug!(
+            accepted = candidate.is_some(),
+            "Next Prompt candidate validation"
+        );
+    }
+    Ok(candidate)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -112,6 +120,7 @@ pub(crate) struct PromptSlot<T> {
     input_revision: u64,
     pub(crate) committed_terminal_sequence: Option<u64>,
     blocked_hook_stamp: Option<String>,
+    expedited_turn: Option<String>,
 }
 
 impl<T> Default for PromptSlot<T> {
@@ -123,6 +132,7 @@ impl<T> Default for PromptSlot<T> {
             input_revision: 0,
             committed_terminal_sequence: None,
             blocked_hook_stamp: None,
+            expedited_turn: None,
         }
     }
 }
@@ -198,6 +208,20 @@ fn turn(handle: &SessionHandle, observed_at: &str) -> String {
     )
 }
 
+/// Shorten the quiet wait for an existing output observation once per native
+/// completion. Keep retries and subsequent redraws on the ordinary schedule.
+pub(crate) fn expedite(handle: &mut SessionHandle) -> bool {
+    let Some(stamp) = live_completion(handle) else {
+        return false;
+    };
+    let key = turn(handle, stamp);
+    if handle.runtime.next_prompt.expedited_turn.as_ref() == Some(&key) {
+        return false;
+    }
+    handle.runtime.next_prompt.expedited_turn = Some(key);
+    true
+}
+
 pub(crate) fn begin(handle: &mut SessionHandle) -> Option<(String, u64)> {
     handle.runtime.next_prompt.clear();
     // Capture the terminal boundary before inference. Later frames may
@@ -224,6 +248,7 @@ pub(crate) fn finish(
     {
         return;
     }
+    tracing::debug!("Next Prompt available for live projection");
     handle.runtime.next_prompt.pending = Some(Arc::new(Pending {
         suggestion: Suggestion {
             candidate,

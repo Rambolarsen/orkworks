@@ -2651,18 +2651,12 @@ if (process.versions.electron) {
         return;
       } else if (scenario === 'open-session-app') {
         await waitFor('document.querySelector("[data-session-app-trigger]").textContent.includes("Open in")');
-        await waitFor('fixture.nativeInspections.length === 2');
-        assert.equal(await evaluate('!!document.querySelector(".session-app-popover")'), false);
-        assert.deepEqual(await evaluate('fixture.nativeOpened'), [], 'warming never opens an application');
-        await evaluate('fixture.deferNative=true;document.querySelector("[data-session-app-trigger]").click()');
-        await waitFor('document.querySelector(".session-app-menu").textContent.includes("Native ID not captured")');
-        assert.deepEqual(await evaluate('fixture.nativeInspections'), [['/real/test','coding','native'],['/real/test','coding','vscode']]);
-        assert.equal(await evaluate('document.querySelector("[data-session-app-open]").disabled'), true);
-        assert.equal(await evaluate('document.querySelector("[data-session-app-vscode]")'), null, 'VS Code is hidden without installation');
-        await evaluate('fixture.deferNative=false;fixture.vscodeInstalled=true;document.querySelector("[data-session-app-trigger]").click();fixture.setSessionState({cwd:"/tmp/available-vscode"})');
-        await waitFor('!document.querySelector(".session-app-popover")');
+        await evaluate('new Promise(resolve=>setTimeout(resolve,400))');
+        assert.deepEqual(await evaluate('fixture.nativeInspections'), [], 'selection never requests a session inspection');
+        assert.deepEqual(await evaluate('fixture.nativeOpened'), []);
         await evaluate('document.querySelector("[data-session-app-trigger]").click()');
-        await waitFor('document.querySelector("[data-session-app-vscode]")');
+        await waitFor('document.querySelector(".session-app-menu").textContent.includes("not been captured")');
+        assert.equal(await evaluate('document.querySelector("[data-session-app-open]").disabled'), true);
         assert.equal(await evaluate('document.querySelector("[data-session-app-vscode]").disabled'), false, 'folder opening does not require native identity');
         assert.equal(await evaluate('!!document.querySelector("[data-session-app-vscode] svg")'), true);
         assert.equal(await evaluate('!!document.querySelector("[data-session-app-open] svg")'), true);
@@ -2671,81 +2665,25 @@ if (process.versions.electron) {
         assert.deepEqual(await evaluate('fixture.nativeOpened'), [['/real/test','coding','vscode']]);
         await waitFor('!document.querySelector(".session-app-popover")');
 
-        const inspectionsBeforeBinding = await evaluate('fixture.nativeInspections.length');
-        await evaluate('fixture.setSessionState({cwd:"/tmp/available-vscode",worktreeBinding:{root:"/tmp/first-worktree"}})');
-        await waitFor(`fixture.nativeInspections.length === ${inspectionsBeforeBinding + 2}`);
-        const warmedBinding = await evaluate('fixture.nativeInspections.length');
-        await evaluate('fixture.setSessionState({cwd:"",enrichment:{state:"pending",checkedAt:null}})');
-        await evaluate('new Promise(resolve => setTimeout(resolve, 400))');
-        const pendingInspections = await evaluate('fixture.nativeInspections.length');
-        await evaluate('fixture.setSessionState({cwd:"/tmp/available-vscode",worktreeBinding:{root:"/tmp/first-worktree"},enrichment:{state:"unavailable",checkedAt:null}})');
-        await evaluate('new Promise(resolve => setTimeout(resolve, 400))');
-        assert.equal(pendingInspections, warmedBinding, 'a pending location keeps the warm checks');
-        assert.equal(await evaluate('fixture.nativeInspections.length'), warmedBinding, 'restoring the same location keeps the warm checks');
-        await evaluate('fixture.setSessionState({cwd:"/tmp/available-vscode",worktreeBinding:{root:"/tmp/second-worktree"}})');
-        await waitFor(`fixture.nativeInspections.length === ${warmedBinding + 2}`);
-
-        await evaluate('fixture.nativeOpened=[];document.querySelector("[data-session-app-trigger]").click()');
-        await waitFor('document.querySelector("[data-session-app-open]")');
-        await evaluate('fixture.nativeInspectionFailure=true;fixture.setSessionState({cwd:"/tmp/failed-inspection"})');
-        await waitFor('document.querySelector(".session-app-menu [role=alert]")?.textContent.includes("Destination lookup failed")');
-        assert.doesNotMatch(await evaluate('document.querySelector("[data-session-app-open]").textContent'), /Checking/, 'failed inspection leaves loading state');
+        await evaluate('fixture.nativeOpened=[];fixture.setSessionState({cwd:"",enrichment:{state:"pending"}});document.querySelector("[data-session-app-trigger]").click()');
+        await waitFor('document.querySelector("[data-session-app-vscode]")?.disabled');
+        await evaluate('fixture.setSessionState({cwd:"",worktreeBinding:{root:"/tmp/worktree"}})');
+        await waitFor('document.querySelector("[data-session-app-vscode]:enabled")');
+        await evaluate('fixture.setSessionState({harnessId:"claude-code",lifecycle:"alive",resume:{harnessSessionId:"12345678-1234-1234-1234-123456789abc"}})');
+        await waitFor('document.querySelector(".session-app-menu").textContent.includes("Close this session")');
         assert.equal(await evaluate('document.querySelector("[data-session-app-open]").disabled'), true);
-        assert.equal(await evaluate('document.querySelector("[data-session-app-vscode]").disabled'), false, 'native failure does not block folder opening');
-        await evaluate('fixture.nativeInspectionFailure=false;document.querySelector("[data-session-app-trigger]").click()');
-        await waitFor('!document.querySelector(".session-app-popover")');
-        await evaluate('document.querySelector("[data-session-app-trigger]").click()');
-        await waitFor('document.querySelector(".session-app-menu").textContent.includes("Native ID not captured")');
-        await evaluate('fixture.nativeMissing=false;fixture.setSessionState({resume:{harnessSessionId:"12345678-1234-1234-1234-123456789abc"}})');
-        await waitFor('!document.querySelector("[data-session-app-open]").disabled');
-        await evaluate(`
-          fixture.inspectionTimeouts=[];
-          fixture.originalSetTimeout=window.setTimeout;
-          window.setTimeout=(callback,delay,...args)=>{
-            if(delay===15000)fixture.inspectionTimeouts.push(callback);
-            return fixture.originalSetTimeout.call(window,callback,delay,...args);
-          };
-          fixture.deferNative=true;fixture.setSessionState({cwd:'/tmp/hung-inspection'});
-        `);
-        await waitFor('document.querySelector("[data-session-app-open]").textContent.includes("Checking") && !!fixture.finishNative');
-        await evaluate('fixture.inspectionTimeouts.forEach(callback=>callback())');
-        assert.doesNotMatch(await evaluate('document.querySelector("[data-session-app-open]").textContent'), /Checking/, 'hung inspection reaches a terminal state');
-        assert.match(await evaluate('document.querySelector(".session-app-menu [role=alert]")?.textContent'), /timed out/i);
-        await evaluate('fixture.finishNative()');
-        assert.equal(await evaluate('document.querySelector("[data-session-app-open]").disabled'), true, 'late success cannot undo timeout');
-        await evaluate('window.setTimeout=fixture.originalSetTimeout;fixture.deferNative=false;fixture.setSessionState({cwd:"/tmp/recovered-inspection"})');
-        await waitFor('!document.querySelector("[data-session-app-open]").disabled');
-        await evaluate('document.querySelector("[data-session-app-trigger]").click()');
-        await waitFor('!document.querySelector(".session-app-popover")');
-        const warmedInspections = await evaluate('fixture.nativeInspections.length');
-        await evaluate('fixture.finishNative=null;fixture.deferNative=true;document.querySelector("[data-session-app-trigger]").click()');
-        await waitFor('document.querySelector("[data-session-app-open]")');
-        assert.equal(await evaluate('document.querySelector("[data-session-app-open]").disabled'), false, 'reopening uses the warm native result');
-        assert.equal(await evaluate('fixture.nativeInspections.length'), warmedInspections, 'reopening does not repeat fresh checks');
-        await evaluate('document.querySelector("[data-session-app-trigger]").click();fixture.originalNow=Date.now;Date.now=()=>fixture.originalNow()+120000');
-        await waitFor('!document.querySelector(".session-app-popover")');
-        await evaluate('document.querySelector("[data-session-app-trigger]").click()');
-        await waitFor('!!fixture.finishNative');
-        assert.equal(await evaluate('document.querySelector("[data-session-app-open]").disabled'), false, 'stale results stay available during refresh');
-        await evaluate('Date.now=fixture.originalNow');
-        await evaluate('fixture.deferNative=false;fixture.nativeUnavailable=true;fixture.setSessionState({harnessId:"claude-code",lifecycle:"alive"})');
-        await waitFor('document.querySelector(".session-app-menu").textContent.includes("Close this session first")');
-        await evaluate('fixture.finishNative()');
-        assert.equal(await evaluate('document.querySelector("[data-session-app-open]").disabled'), true, 'late inspection cannot restore the previous destination');
-        await evaluate('fixture.nativeUnavailable=false;fixture.setSessionState({harnessId:"claude-code",lifecycle:"dead"})');
-        await waitFor('!document.querySelector("[data-session-app-open]").disabled');
-        await evaluate('fixture.setSessionState({harnessId:"codex",lifecycle:"alive"})');
+        await evaluate('fixture.setSessionState({harnessId:"claude-code",lifecycle:"dead",resume:{harnessSessionId:"12345678-1234-1234-1234-123456789abc"}})');
+        await waitFor('document.querySelector("[data-session-app-open]:enabled")?.textContent.includes("Claude")');
+        await evaluate('fixture.setSessionState({resume:{harnessSessionId:"12345678-1234-1234-1234-123456789abc"}})');
         await waitFor('document.querySelector("[data-session-app-trigger]").textContent.includes("Open in")');
         await waitFor('document.querySelector("[data-session-app-open]:enabled")?.textContent.includes("ChatGPT")');
         await evaluate('document.querySelector("[data-session-app-open]").click()');
         await waitFor('fixture.nativeOpened.length===1');
         assert.deepEqual(await evaluate('fixture.nativeOpened'), [['/real/test','coding','native']]);
-        const inspectionsBeforeSelection = await evaluate('fixture.nativeInspections.length');
         await evaluate('fixture.select("other")');
         await waitFor('document.querySelector(".shell-context h1").textContent==="other"');
-        await waitFor('fixture.nativeInspections.some(([, id]) => id === "other")');
-        assert.deepEqual(await evaluate(`fixture.nativeInspections.slice(${inspectionsBeforeSelection})`),
-          [['/real/test','other','native'],['/real/test','other','vscode']], 'only the newly selected session is warmed');
+        await evaluate('new Promise(resolve=>setTimeout(resolve,400))');
+        assert.deepEqual(await evaluate('fixture.nativeInspections'), []);
         await evaluate('fixture.nativeFailure=true;document.querySelector("[data-session-app-trigger]").click()');
         await waitFor('document.querySelector("[data-session-app-open]")&&!document.querySelector("[data-session-app-open]").disabled');
         await evaluate('document.querySelector("[data-session-app-open]").click()');
@@ -2754,20 +2692,26 @@ if (process.versions.electron) {
         await evaluate('document.querySelector("[data-session-app-trigger]").dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))');
         await waitFor('!document.querySelector(".session-app-popover")');
         assert.equal(await evaluate('document.activeElement.hasAttribute("data-session-app-trigger")'),true);
-        await evaluate('fixture.nativeUnavailable=true;fixture.setSessionState({cwd:"/tmp/unavailable"});document.querySelector("[data-session-app-trigger]").click()');
-        await waitFor('document.querySelector(".session-app-menu").textContent.includes("Close this session first")');
+        await evaluate('fixture.setSessionState({harnessId:"claude-code",lifecycle:"alive",resume:{harnessSessionId:"12345678-1234-1234-1234-123456789abc"}});document.querySelector("[data-session-app-trigger]").click()');
+        await waitFor('document.querySelector(".session-app-menu").textContent.includes("Close this session")');
         assert.equal(await evaluate('document.querySelector("[data-session-app-open]").disabled'),true);
         await evaluate('fixture.advanceWorkspace()');
         await waitFor('!document.querySelector(".session-app-popover")');
         await win.setContentSize(360,700);
         await waitFor('document.querySelector(".shell-layout").dataset.mode==="compact"');
-        await evaluate('fixture.nativeUnavailable=false;document.querySelector("[data-session-app-trigger]").click()');
+        await evaluate('fixture.setSessionState({resume:{harnessSessionId:"12345678-1234-1234-1234-123456789abc"}});document.querySelector("[data-session-app-trigger]").click()');
         await waitFor('document.querySelector("[data-session-app-open]")&&!document.querySelector("[data-session-app-open]").disabled');
         assert.ok(await evaluate('(()=>{const r=document.querySelector(".session-app-popover").getBoundingClientRect();return r.x>=0&&r.right<=innerWidth})()'), 'menu stays within compact viewport');
         if (process.env.ORKWORKS_CAPTURE_SESSION_APP) {
           const {writeFileSync}=await import('node:fs');
           writeFileSync(process.env.ORKWORKS_CAPTURE_SESSION_APP,(await win.webContents.capturePage()).toPNG());
         }
+        await evaluate('window.orkworks.sessionApps.vscode=false;window.orkworks.sessionApps.codex=false;fixture.advanceWorkspace()');
+        await waitFor('!document.querySelector(".session-app-popover")');
+        await evaluate('document.querySelector("[data-session-app-trigger]").click()');
+        await waitFor('document.querySelector(".session-app-menu").textContent.includes("no registered")');
+        assert.equal(await evaluate('document.querySelector("[data-session-app-open]").disabled'), true);
+        assert.equal(await evaluate('document.querySelector("[data-session-app-vscode]")'), null);
         await evaluate('fixture.setCreating(true)');
         await waitFor('!document.querySelector("[data-session-app-trigger]")');
         await evaluate('fixture.setCreating(false);fixture.select(null)');
@@ -2788,7 +2732,17 @@ if (process.versions.electron) {
         };
         await win.setContentSize(483,265);
         await waitFor('document.querySelector(".shell-layout").dataset.mode==="compact"');
-        await evaluate('document.getElementById("root").style.paddingTop="38px";fixture.vscodeInstalled=true;fixture.nativeUnavailable=true;fixture.setSessionState({cwd:"/tmp/available-vscode",label:"Inspect a long session title while keeping all navigation controls"})');
+        await evaluate('document.getElementById("root").style.paddingTop="38px";fixture.setSessionState({cwd:"/tmp/available-vscode",branch:"feature",label:"Inspect a long session title while keeping all navigation controls"})');
+        const openMore = async () => {
+          await waitFor('document.querySelector("[data-toolbar-more]")');
+          await evaluate('document.querySelector("[data-toolbar-more]").focus()');
+          win.webContents.sendInputEvent({type:'keyDown',keyCode:'Enter'});
+          win.webContents.sendInputEvent({type:'char',keyCode:String.fromCharCode(13)});
+          win.webContents.sendInputEvent({type:'keyUp',keyCode:'Enter'});
+          await waitFor('document.querySelector("[data-toolbar-more]").getAttribute("aria-expanded")==="true"');
+          await reachable('.shell-session-controls','[data-shell-command=changes]','[data-toolbar-more]');
+        };
+        await openMore();
         await evaluate('const b=document.querySelector("[data-session-app-trigger]");b.focus();b.click()');
         await waitFor('document.querySelector("[data-session-app-vscode]")');
         await reachable('.session-app-popover','[data-session-app-vscode]','[data-session-app-trigger]');
@@ -2799,6 +2753,8 @@ if (process.versions.electron) {
         await waitFor('!document.querySelector(".session-app-popover")');
         assert.ok(await evaluate('document.activeElement.hasAttribute("data-session-app-trigger")'),'Open in returns focus to its invoker');
 
+        await evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))');
+        await waitFor('document.activeElement.matches("[data-toolbar-more][aria-expanded=false]")');
         await evaluate('document.querySelector(".shell-navigation-menu summary").click()');
         await waitFor('document.querySelector(".shell-navigation-menu").open');
         await reachable('.shell-navigation-popover','.shell-navigation-popover [data-shell-settings]','.shell-navigation-menu summary');
@@ -2811,11 +2767,19 @@ if (process.versions.electron) {
 
         await evaluate('fixture.setSessionState({lifecycle:"dead",status:"ended",memoryState:"resumable",resumeStrategy:"exact",resumeOptions:[{strategy:"exact",available:true,label:"Exact",preferred:true},{strategy:"latest_cwd",available:true,label:"Latest in folder"},{strategy:"latest_repo",available:true,label:"Latest in repo"}]})');
         await waitFor('document.querySelector("[data-resume-toggle]")');
+        const point = await evaluate(`(()=>{const r=document.querySelector('[data-toolbar-more]').getBoundingClientRect();
+          return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)}})()`);
+        win.webContents.sendInputEvent({type:'mouseDown',button:'left',clickCount:1,...point});
+        win.webContents.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,...point});
+        await waitFor('document.querySelector("[data-resume-toggle]").checkVisibility()');
         await evaluate('const b=document.querySelector("[data-resume-toggle]");b.focus();b.click()');
         await waitFor('document.querySelector("[data-resume-options]")');
         await reachable('[data-resume-options]','[data-resume-strategy=latest_repo]','[data-resume-toggle]');
         await evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))');
         assert.ok(await evaluate('document.activeElement.hasAttribute("data-resume-toggle")'),'Resume returns focus to its invoker');
+        await win.setContentSize(1500,700);
+        await waitFor('!document.querySelector("[data-toolbar-more]") && document.querySelector("[data-resume-toggle]").checkVisibility()');
+        assert.ok(await evaluate('document.activeElement.hasAttribute("data-resume-toggle")'),'widening keeps command focus');
         assert.deepEqual(await evaluate('fixture.resumed'),[],'navigation never resumes a session');
         assert.deepEqual(await evaluate('fixture.nativeOpened'),[],'checking reachability never launches another app');
         assert.deepEqual(await evaluate('fixture.errors'),[],'menu positioning produces no renderer errors');
@@ -3074,6 +3038,12 @@ if (process.versions.electron) {
         };
         const tick = (ms = 25) => new Promise(resolve => setTimeout(resolve, ms));
         const tabTo = async (selector, shift = false, maxTabs = 40) => {
+          if (selector.startsWith('.shell-toolbar ') && await evaluate('!!document.querySelector("[data-toolbar-more][aria-expanded=false]")')) {
+            await tabTo('[data-toolbar-more]', shift, maxTabs);
+            await pressKey('Enter');
+            await waitFor('document.querySelector("[data-toolbar-more][aria-expanded=true]")');
+            shift = false;
+          }
           for (let i = 0; i < maxTabs; i += 1) {
             if (await evaluate(`document.activeElement === document.querySelector(${JSON.stringify(selector)})`)) return;
             await evaluate('window.__prevFocus = document.activeElement');
@@ -4304,6 +4274,7 @@ if (process.versions.electron) {
         }
         for (const sample of measurements) {
           const context=sample.surface+' '+sample.viewport.join('x')+' zoom '+sample.zoom;
+          assert.ok(sample.toolbar<=65,context+' keeps one toolbar row: '+sample.toolbar);
           assert.ok(sample.content>0,context+' has central content space: '+JSON.stringify(sample));
           assert.ok(sample.controls.every(control=>control.inBounds),context+' toolbar and notice controls remain in bounds: '+JSON.stringify(sample.controls));
           assert.equal(sample.counts.length,2,context+' keeps both Actions source counts');
@@ -5041,6 +5012,11 @@ if (process.versions.electron) {
           await waitFor('document.querySelector("[data-shell-terminal-focus]")?.textContent==="coding"');
           assert.equal(await evaluate('document.querySelector("[data-shell-terminal-focus]").title'), 'coding', 'the whole selected session title remains available');
           assert.ok(await evaluate(surface('Terminal')), 'initial central surface is explicit');
+          assert.ok(await evaluate(`(()=>{
+            const title=document.querySelector('.shell-context h1').getBoundingClientRect();
+            const scope=document.querySelector('.shell-context-scope').getBoundingClientRect();
+            return scope.left>=title.right && scope.top<title.bottom;
+          })()`),'title and context share one line');
           const scope = () => evaluate('document.querySelector(".shell-context-scope").textContent.trim()');
           const waitForTool = name => waitFor(`document.querySelector(".shell-context-scope")?.textContent.trim()===${javascriptLiteral('Terminal \u00b7 '+name)}`);
           assert.equal(await scope(), 'Terminal \u00b7 Codex', 'registered tool name replaces the backend id');
@@ -5122,7 +5098,9 @@ if (process.versions.electron) {
           await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
           const endedRows = await evaluate('(()=>{const bounds=selector=>{const r=document.querySelector(selector).getBoundingClientRect();return {top:r.top,bottom:r.bottom}};return {actions:bounds("[data-shell-command=actions]"),details:bounds("[data-shell-command=details]"),resume:bounds("[data-shell-resume]")}})()');
           assert.ok(Math.abs((endedRows.details.top+endedRows.details.bottom)-(endedRows.actions.top+endedRows.actions.bottom))<=2,`Details shares the ended-session Actions row: ${JSON.stringify(endedRows)}`);
-          assert.ok(endedRows.actions.top>=endedRows.resume.bottom,'ended-session summary gets a full row below Resume');
+          assert.equal(endedRows.resume.bottom,0,'Resume lives in the closed More menu');
+          assert.ok(await evaluate('document.querySelector("[data-toolbar-more]")?.checkVisibility()'));
+          assert.ok(await evaluate('document.querySelector(".shell-toolbar").offsetHeight<65'),'one row for ended sessions');
           await evaluate('document.querySelector("[data-shell-command=actions]").focus()');
           for (const command of ['next-action','details']) {
             win.webContents.sendInputEvent({type:'keyDown',keyCode:'Tab'});
@@ -5673,6 +5651,9 @@ if (process.versions.electron) {
           assert.equal(await evaluate('document.activeElement.hasAttribute("data-resume-toggle")'),true);
           await win.setContentSize(360,700);
           await waitFor('document.querySelector(".shell-layout").dataset.mode==="compact"');
+          await waitFor('document.querySelector("[data-toolbar-more]")');
+          await evaluate('document.querySelector("[data-toolbar-more][aria-expanded=false]")?.click()');
+          await waitFor('document.querySelector("[data-resume-toggle]").checkVisibility()');
           await evaluate('document.querySelector("[data-resume-toggle]").click()');
           await waitFor('document.querySelector("[data-resume-options]")');
           assert.ok(await evaluate('(()=>{const r=document.querySelector("[data-resume-options]").getBoundingClientRect();return r.x>=0&&r.right<=innerWidth})()'),'choices stay inside compact viewport');
@@ -5717,7 +5698,7 @@ if (process.versions.electron) {
           assert.equal(await evaluate('fixture.resumed.length'),2,'Enter from compact Sessions still requires fallback confirmation');
           win.webContents.sendInputEvent({type:'keyDown',keyCode:'Escape'});
           win.webContents.sendInputEvent({type:'keyUp',keyCode:'Escape'});
-          await waitFor('!document.querySelector("[data-resume-warning]") && document.activeElement.hasAttribute("data-shell-resume")');
+          await waitFor('!document.querySelector("[data-resume-warning]") && document.activeElement.matches("[data-toolbar-more][aria-expanded=false]")');
           assert.equal(await evaluate('fixture.resumed.length'),2,'Escape cancels the requested fallback');
           await click('sessions');
           await waitFor('document.activeElement.id==="sessions-list"');
@@ -6708,14 +6689,9 @@ if (process.versions.electron) {
                 })()`);
                 assert.ok(row?.aligned,'Recommendations title, path and controls share one row at '+width);
                 assert.equal(row.scope,row.full,'the full path remains available on hover');
-                if (width>=1180) assert.equal(row.overflow,false,'the path yields space to controls');
-                if (row.overflow) {
-                  assert.ok(await evaluate(`(()=>{
-                    const details=document.querySelector('.shell-toolbar [data-shell-command=details]');
-                    details.focus();
-                    const r=details.getBoundingClientRect();
-                    return document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)?.closest('button')===details;
-                  })()`),'keyboard focus reveals the last control');
+                assert.equal(row.overflow,false,'no horizontal scroll at '+width);
+                if (width===360 || width===1280) {
+                  assert.equal(await evaluate('!!document.querySelector("[data-toolbar-more]")'),width===360,'More only when needed');
                 }
               } else if (await evaluate('!!document.querySelector("[data-shell-region=utility]")')) {
                 const geometry = await evaluate(`(()=>{
@@ -7568,15 +7544,9 @@ if (process.versions.electron) {
           window.orkworks = {platform:${javascriptLiteral(scenario)}==='terminal-copy-context-menu'?'win32':undefined,copyToClipboard:async text=>{fixture.clipboardWrites.push(text)},pasteIntoTerminal:async()=>{fixture.nativePasteCalls=(fixture.nativePasteCalls||0)+1},getSkillInventory:async()=>({skills:[],diagnostics:[],roots:[],apm:{available:true,compatible:true,path:"/usr/local/bin/apm",version:"0.33.0",executableOverride:null,message:"APM 0.33.0 supports reviewed installation."}}),pickSkillSource:async()=>'/tmp/skill',previewSkillAdd:async request=>{fixture.skillRequest=request;return null},notifyPanelVisibility:()=>{},getBackendUrl:()=>Promise.resolve('http://127.0.0.1:12345'),getWorkspaceHistory:async()=>({pinned:[],recent:['/tmp/test','/tmp/other'],diagnostic:null}),getBrainAnalysis:async ws=>({workspacePath:ws,configured:true,provider:'codex',model:'gpt-5.4',reasoningEffort:'medium',backgroundEnabled:false,unavailableReason:null,bundleVersion:'brain-5',run:null,latestSnapshot:null,previousSnapshot:null,snapshots:[]}),runBrainAnalysis:async()=>({outcome:'unavailable',runId:null,reason:'Stubbed in fixture'}),cancelBrainAnalysis:async()=>({cancelled:false,runId:null})};
           if(${scenario === 'app-skills-picker'}) window.orkworks.getWorkspaceHistory=async()=>new Promise(resolve=>{fixture.finishWorkspaceHistory=resolve});
           if(${scenario === 'app-workspace-picker-connecting'}) window.orkworks.getWorkspaceHistory=async()=>({pinned:[],recent:['/tmp/alpha-project','/tmp/beta-project'],diagnostic:null});
-          fixture.nativeInspections=[];fixture.nativeOpened=[];fixture.nativeMissing=${javascriptLiteral(scenario)}==='open-session-app';
-          window.orkworks.inspectSessionApp=async(workspace,id,destination)=>{
-            fixture.nativeInspections.push([workspace,id,destination]);
-            if(destination==='vscode')return {label:'Visual Studio Code',installed:!!fixture.vscodeInstalled,available:!!fixture.vscodeInstalled};
-            if(fixture.nativeInspectionFailure)throw new Error('Destination lookup failed');
-            const value=fixture.nativeMissing?{label:'ChatGPT',available:false,reason:'Native ID not captured'}:fixture.nativeUnavailable?{label:'Claude',available:false,reason:'Close this session first'}:{label:fixture.nativeHarness==='claude-code'?'Claude':'ChatGPT',available:true};
-            if(fixture.deferNative)await new Promise(resolve=>fixture.finishNative=resolve);
-            return value;
-          };
+          fixture.nativeInspections=[];fixture.nativeOpened=[];
+          window.orkworks.inspectSessionApp=async(...args)=>fixture.nativeInspections.push(args);
+          window.orkworks.sessionApps={codex:true,claude:true,vscode:true,claudeSupported:true};
           window.orkworks.openSessionApp=async(...args)=>{if(fixture.nativeFailure)throw new Error('App refused');fixture.nativeOpened.push(args)};
           fixture.titleRequests=[];
           window.orkworks.sessionTitle=async request=>{fixture.titleRequests.push(request);if(fixture.deferTitle)await new Promise(resolve=>fixture.finishTitle=resolve);if(fixture.failTitle)throw new Error('Could not confirm title');return {title:request.action==='automatic'?'Automatic login topic':request.title,automatic:request.action!=='set'}};
@@ -8205,7 +8175,7 @@ if (process.versions.electron) {
           function Preferences() {const prefs=useShellPreferences();return <ShellPreferencesNotice {...prefs} onCommand={command=>{fixture.noticeCommands.push(command);void prefs.reset()}}/>;}
           function PreferencesHarness() {const [generation,setGeneration]=useState(0);fixture.remountPreferences=()=>setGeneration(n=>n+1);return <Preferences key={generation}/>;}
           function Harness() {
-            const [sessionState,setSessionState]=useState({});fixture.setSessionState=next=>{fixture.nativeHarness=next.harnessId;setSessionState(next)};const [sessionOverrides,setSessionOverrides]=useState({});fixture.setSessionOverrides=setSessionOverrides;fixture.resumed??=[];const [resumingSessionIds,setResumingSessionIds]=useState(new Set());fixture.setResuming=ids=>setResumingSessionIds(new Set(ids));
+            const [sessionState,setSessionState]=useState({});fixture.setSessionState=setSessionState;const [sessionOverrides,setSessionOverrides]=useState({});fixture.setSessionOverrides=setSessionOverrides;fixture.resumed??=[];const [resumingSessionIds,setResumingSessionIds]=useState(new Set());fixture.setResuming=ids=>setResumingSessionIds(new Set(ids));
             const [sessionsSourceStatus,setSessionSourceStatus]=useState('ready');fixture.setSessionSourceStatus=setSessionSourceStatus;
             const [jumpShortcut,setJumpShortcut]=useState('CmdOrCtrl+Alt+P');fixture.setJumpShortcut=setJumpShortcut;
             const [inspector,setInspector]=useState(null);
@@ -8278,7 +8248,7 @@ if (process.versions.electron) {
                 harnesses:${javascriptLiteral(scenario)}==='toolbar-summary' ? [
                   {id:'codex',name:'Codex'}, {id:'generic-shell',name:'Shell'}, {id:'custom-tool',name:'My Coding Tool'},
                   {id:'long-custom',name:'LongCustomToolName'.repeat(16)},
-                ] : [],
+                ] : ['open-session-app','compact-menus'].includes(${javascriptLiteral(scenario)}) ? [{id:'codex',origin:'builtin'},{id:'claude-code',origin:'builtin'}] : [],
                 resumeTick:0,
                 resumingIds:resumingSessionIds,
                 onSelect:id=>{fixture.selections++;if(${javascriptLiteral(scenario)}.endsWith('-main'))setInspector(null);setActiveSessionId(id)},

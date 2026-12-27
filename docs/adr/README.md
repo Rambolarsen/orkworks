@@ -238,3 +238,4 @@ See [ADR 0001](./0001-record-architecture-decisions.md) for the rationale.
 - [Upgrade the bundled SQLite before storage qualification](0158-bundled-sqlite-upgrade.md) — Accepted move to 3.54.0 or later, replacing the 3.46.0 pin in ADR 0119; implemented with SQLite 3.54.1.
 - [Allow one unsigned alpha outside the signed channels](0159-unsigned-alpha.md) — Accepted one-off exception to ADR 0058 for v0.3.0-alpha.1.
 - [Gate orchestrator cross-tool failover on verified handover and explicit grants](0160-gated-orchestrator-cross-tool-failover.md) — Accepted on 2026-12-27 for #3881; offline implementation underway, live dispatch remains gated.
+- [Bound overlapping background work](0161-bound-background-work.md) — Limit observation, package preparation, document discovery and local verification.
