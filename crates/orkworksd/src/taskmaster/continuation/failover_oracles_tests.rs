@@ -388,10 +388,18 @@ fn oracle_02_missing_grant_exited_capped_child_and_pre_reservation_idempotency_r
         409
     );
 
+    // Exact native resume must recheck live-child capacity before restoring an exited child.
+    assert_eq!(
+        machine.authorize_exact_resume("child-codex-0", 4, true, false, 4, 4),
+        Err(FailoverError::CapacityExhausted)
+    );
+    assert_eq!(machine.state(), &FailoverSlotState::Quiescing);
+    assert!(machine.active_session().terminal_exit_observed);
+
     // Without a grant, no destination spawns; exact native resume before reservation restores Active
     // and atomically clears unconsumed PauseOnCap/CommitFailoverHandover entries for slot 0.
     let resumed = machine
-        .authorize_exact_resume("child-codex-0", 4, true, false)
+        .authorize_exact_resume("child-codex-0", 4, true, false, 0, 4)
         .unwrap();
     assert_eq!(resumed.launch_generation, 2);
     assert_eq!(machine.state(), &FailoverSlotState::Active);
@@ -472,7 +480,7 @@ fn oracle_03_valid_failover_post_failover_continuation_and_provenance_learning_e
 
     // Permanent predecessor fencing: exact resume of slot 0 is now permanently forbidden.
     assert_eq!(
-        machine.authorize_exact_resume("child-codex-0", 4, true, false),
+        machine.authorize_exact_resume("child-codex-0", 4, true, false, 0, 4),
         Err(FailoverError::PredecessorResumeForbidden)
     );
 
@@ -1318,7 +1326,7 @@ fn oracle_09_mid_paste_delivery_failure_preserves_state_and_fences_predecessor()
     assert!(!machine.session_at(1).unwrap().capabilities_active);
     assert!(!machine.mixed_tool_failover());
     assert_eq!(
-        machine.authorize_exact_resume("child-codex-0", 4, true, false),
+        machine.authorize_exact_resume("child-codex-0", 4, true, false, 0, 4),
         Err(FailoverError::Conflict(
             "cannot exact-resume while failover slot is blocked"
         ))
@@ -1723,5 +1731,31 @@ fn oracle_12_credential_permission_adapter_pty_paste_and_ownership_boundaries() 
             .unwrap_err()
             .status_code(),
         409
+    );
+
+    // 12g: Live source child blocked on PlanRevokedOrCancelled can still record its terminal exit
+    // to release occupied_capacity_slots() without unblocking the attempt or restoring authority.
+    let mut m4 = new_machine(1, 2);
+    let cap4 = direct_cap_input("child-codex-0", 1, now - 5, now, false);
+    assert_eq!(
+        m4.observe_cap(&cap4, false, true),
+        Err(FailoverError::PlanRevokedOrCancelled)
+    );
+    assert_eq!(
+        m4.state(),
+        &FailoverSlotState::Blocked {
+            reason: FailoverBlockReason::PlanRevokedOrCancelled
+        }
+    );
+    assert_eq!(m4.occupied_capacity_slots(), 1);
+    m4.record_predecessor_exit_and_revoke("child-codex-0", 1)
+        .unwrap();
+    assert_eq!(m4.occupied_capacity_slots(), 0);
+    assert!(!m4.active_session().capabilities_active);
+    assert_eq!(
+        m4.state(),
+        &FailoverSlotState::Blocked {
+            reason: FailoverBlockReason::PlanRevokedOrCancelled
+        }
     );
 }

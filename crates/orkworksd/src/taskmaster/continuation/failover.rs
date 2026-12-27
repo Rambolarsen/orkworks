@@ -1118,7 +1118,9 @@ impl FailoverStateMachine {
 
     /// Records observed predecessor terminal exit and atomic capability revocation for the
     /// exact active `(child_session_id, launch_generation)`.
-    /// Safe when called either while in `PausedOnCap` (before handover commit) or `HandoverCommitted`.
+    /// Safe in `Active`, `SuccessorActive`, `PausedOnCap`, `HandoverCommitted`, or `Blocked`
+    /// (allowing a still-running source child to release live-child capacity occupancy after
+    /// `PlanRevokedOrCancelled` without unblocking the attempt or restoring capabilities).
     pub(crate) fn record_predecessor_exit_and_revoke(
         &mut self,
         child_session_id: &str,
@@ -1130,6 +1132,7 @@ impl FailoverStateMachine {
                 | FailoverSlotState::SuccessorActive
                 | FailoverSlotState::PausedOnCap { .. }
                 | FailoverSlotState::HandoverCommitted
+                | FailoverSlotState::Blocked { .. }
         ) {
             return Err(FailoverError::Conflict(
                 "predecessor exit observation not permitted in current failover slot state",
@@ -1324,14 +1327,18 @@ impl FailoverStateMachine {
     }
 
     /// Permits exact native resume ONLY before `FailoverReserved` (never for fenced predecessors),
-    /// minting a new `launch_generation` on the same slot `k` and clearing unconsumed
+    /// rechecking live-child capacity (including the +1 slot when resuming an exited child),
+    /// minting a new `launch_generation` on the same slot `k`, and clearing unconsumed
     /// pre-reservation idempotency entries so a later cap and handover succeed cleanly.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn authorize_exact_resume(
         &mut self,
         child_session_id: &str,
         sidecar_generation: u64,
         plan_grant_active: bool,
         run_cancelled: bool,
+        other_live_children_and_reservations: usize,
+        live_child_ceiling: usize,
     ) -> Result<&FailoverSlotSession, FailoverError> {
         if matches!(self.state, FailoverSlotState::Blocked { .. }) {
             return Err(FailoverError::Conflict(
@@ -1357,6 +1364,18 @@ impl FailoverStateMachine {
         }
         if !plan_grant_active || run_cancelled {
             return Err(FailoverError::PlanRevokedOrCancelled);
+        }
+        if !(MIN_LIVE_CHILD_CEILING..=MAX_LIVE_CHILD_CEILING).contains(&live_child_ceiling) {
+            return Err(FailoverError::Invalid(
+                "live_child_ceiling out of bounds (1..=16)",
+            ));
+        }
+        let added_slot = usize::from(self.sessions[pos].terminal_exit_observed);
+        let projected_slots = other_live_children_and_reservations
+            .saturating_add(self.occupied_capacity_slots())
+            .saturating_add(added_slot);
+        if projected_slots > live_child_ceiling {
+            return Err(FailoverError::CapacityExhausted);
         }
         let next_gen = self.sessions[pos]
             .launch_generation
