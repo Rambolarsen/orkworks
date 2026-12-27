@@ -508,7 +508,8 @@ impl crate::PeonState {
         entry.runtime_identity = Some(runtime_identity.clone());
         entry.snapshot.scheduler_state = crate::session_types::PeonSchedulerState::InFlight;
         entry.snapshot.reason = None;
-        entry.snapshot.last_attempt_at = Some(iso_now());
+        // The health monitor measures provider time, excluding the slot wait.
+        entry.snapshot.last_attempt_at = None;
         entry.snapshot.attempt_count = Some(
             entry
                 .snapshot
@@ -528,6 +529,24 @@ impl crate::PeonState {
             (attempt.generation, attempt.runtime_identity.clone()),
         );
         Some(attempt)
+    }
+
+    fn mark_dispatched(&self, id: &str, attempt: &PeonDiagnosticAttempt) -> bool {
+        let leases = diagnostic_leases().lock().unwrap();
+        if leases.get(id) != Some(&(attempt.generation, attempt.runtime_identity.clone())) {
+            return false;
+        }
+        let mut diagnostics = self.diagnostics.write().unwrap();
+        let Some(entry) = diagnostics.get_mut(id) else {
+            return false;
+        };
+        if entry.attempt_generation != attempt.generation
+            || entry.snapshot.scheduler_state != crate::session_types::PeonSchedulerState::InFlight
+        {
+            return false;
+        }
+        entry.snapshot.last_attempt_at = Some(iso_now());
+        true
     }
 
     pub(crate) fn diagnostic_attempt_is_current(
@@ -966,11 +985,13 @@ pub(crate) async fn run_single_peon_pass_for_tests(
     before_output_persist: impl Fn(&Arc<AppState>, &str) + Clone + Send + Sync + 'static,
 ) {
     let mut inference_tasks = tokio::task::JoinSet::new();
+    let slots = observation_slots();
     let cancellation = Arc::new(AtomicBool::new(false));
     let mut pending_output: HashMap<String, PendingOutputObservation> = HashMap::new();
     for prepared in prepare_peon_attempts(&state, &mut pending_output, &cancellation, || {}) {
         spawn_prepared_peon_attempt(
             &mut inference_tasks,
+            slots.clone(),
             prepared,
             before_output_persist.clone(),
         );
@@ -1078,8 +1099,13 @@ fn preserve_background_work(inf: &mut peon::PeonInference) {
     }
 }
 
+fn observation_slots() -> Arc<tokio::sync::Semaphore> {
+    Arc::new(tokio::sync::Semaphore::new(2))
+}
+
 fn spawn_prepared_peon_attempt(
     inference_tasks: &mut tokio::task::JoinSet<()>,
+    slots: Arc<tokio::sync::Semaphore>,
     prepared: PreparedPeonAttempt,
     #[cfg(test)] before_output_persist: impl Fn(&Arc<AppState>, &str) + Clone + Send + Sync + 'static,
 ) {
@@ -1101,11 +1127,41 @@ fn spawn_prepared_peon_attempt(
         .map(|h| vec![format!("[User input]: {}", h.text)])
         .unwrap_or_else(|| peon::rejoin_hard_wrapped_lines(&output_snapshot, output_cols));
     inference_tasks.spawn(async move {
+        // Queue outside provider timeouts and all session locks. Each session
+        // already owns at most one attempt, including while queued.
+        let Ok(permit) = slots.acquire_owned().await else {
+            return;
+        };
         if !attempt_context.is_current() {
             return;
         }
         let id = attempt_context.session_id().to_string();
         let provider_state = attempt_context.state().clone();
+        if let Some(range) = &output_boundary {
+            let sessions = provider_state.sessions.lock().unwrap();
+            if !sessions.get(&id).is_some_and(|handle| {
+                range.is_current(
+                    handle.runtime.input_generation,
+                    handle.runtime.min_peon_output_revision,
+                    &handle.runtime.identity(),
+                )
+            }) {
+                return;
+            }
+        }
+        if let Some(label) = &hint {
+            let epochs = provider_state.peon.label_epochs.read().unwrap();
+            if epochs.get(&id).copied().unwrap_or(0) != label.epoch {
+                return;
+            }
+        }
+        if !provider_state
+            .peon
+            .mark_dispatched(&id, attempt_context.attempt())
+        {
+            return;
+        }
+        provider_state.updates.status_changed();
         let provider_output = output_snapshot.clone();
         let title_hint = hint.clone();
         let applied_provider = provider_state.providers.get_applied();
@@ -1129,6 +1185,9 @@ fn spawn_prepared_peon_attempt(
             completed
         });
         let mut provider_task = tokio::task::spawn_blocking(move || {
+            // A cancelled async waiter cannot release capacity while its
+            // blocking provider still owns a child or prepares an image.
+            let _permit = permit;
             let control = providers::InferenceControl::new(
                 std::time::Instant::now() + std::time::Duration::from_secs(120),
                 task_cancel,
@@ -1905,6 +1964,7 @@ async fn peon_loop_until<F>(
     tracing::info!(interval_secs = interval, harness = %state.peon.config.harness, "peon started");
     tokio::pin!(shutdown);
     let mut inference_tasks = tokio::task::JoinSet::new();
+    let slots = observation_slots();
     let cancellation = Arc::new(AtomicBool::new(false));
     let mut pending_output: HashMap<String, PendingOutputObservation> = HashMap::new();
     let mut capture_validation: Option<tokio::task::JoinHandle<()>> = None;
@@ -1913,6 +1973,7 @@ async fn peon_loop_until<F>(
         tokio::select! {
             _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {}
             _ = &mut shutdown => {
+                slots.close();
                 let _ = state.peon.evaluation_capture.revoke_all();
                 shutdown_inference_tasks(&mut inference_tasks, &cancellation).await;
                 return;
@@ -1952,6 +2013,7 @@ async fn peon_loop_until<F>(
         ) {
             spawn_prepared_peon_attempt(
                 &mut inference_tasks,
+                slots.clone(),
                 prepared,
                 #[cfg(test)]
                 before_output_persist.clone(),
@@ -2820,6 +2882,54 @@ mod tests {
                 "now",
             ));
         state
+    }
+
+    #[tokio::test]
+    async fn resource_controls_queue_and_cancel_observations() {
+        let _guard = diagnostic_test_guard();
+        let dir = tempfile::tempdir().unwrap();
+        let id = "queued-observation";
+        let state = output_session_fixture(dir.path(), id);
+        state
+            .sessions
+            .lock()
+            .unwrap()
+            .get_mut(id)
+            .unwrap()
+            .output_buffer
+            .push("ready".into());
+        state.peon.last_output.write().unwrap().insert(
+            id.into(),
+            tokio::time::Instant::now() - std::time::Duration::from_secs(600),
+        );
+        let slots = observation_slots();
+        let busy = slots.clone().try_acquire_many_owned(2).unwrap();
+        assert!(slots.clone().try_acquire_owned().is_err());
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let mut tasks = tokio::task::JoinSet::new();
+        let mut attempts = prepare_peon_attempts(&state, &mut HashMap::new(), &cancelled, || {});
+        assert_eq!(attempts.len(), 1);
+        spawn_prepared_peon_attempt(
+            &mut tasks,
+            slots.clone(),
+            attempts.pop().unwrap(),
+            |_, _| {},
+        );
+        tokio::task::yield_now().await;
+        assert!(state.peon.in_flight.read().unwrap().contains(id));
+        assert!(
+            state.peon.diagnostics.read().unwrap()[id]
+                .snapshot
+                .last_attempt_at
+                .is_none(),
+            "waiting for capacity must not start the health deadline"
+        );
+        slots.close();
+        shutdown_inference_tasks(&mut tasks, &cancelled).await;
+        assert!(tasks.is_empty());
+        assert!(!state.peon.in_flight.read().unwrap().contains(id));
+        assert!(!diagnostic_leases().lock().unwrap().contains_key(id));
+        drop(busy);
     }
 
     fn output_attempt_fixture(
@@ -7708,6 +7818,10 @@ mod tests {
                 assert_eq!(
                     diagnostic.snapshot.scheduler_state,
                     crate::session_types::PeonSchedulerState::InFlight
+                );
+                assert!(
+                    diagnostic.snapshot.last_attempt_at.is_some(),
+                    "dispatch starts the health deadline"
                 );
                 assert_eq!(diagnostic.snapshot.attempt_count, Some(1));
             }
