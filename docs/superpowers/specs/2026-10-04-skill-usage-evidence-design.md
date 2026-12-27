@@ -869,6 +869,28 @@ Only the evidence portion of workspace deletion runs in this model. It
 does not exercise ordinary history, independent correction records, real
 clock changes, delayed first receipts or provisioning a successor.
 
+#### Competing writers
+
+[Contention checks #3979](https://github.com/Rambolarsen/orkworks/issues/3979)
+open two SQLite connections to the same temporary file. While the first
+writer holds its transaction just before commit, the second reads the last
+committed state and attempts a write with a zero busy timeout. It must get
+`SQLITE_BUSY`. After the first writer commits or rolls back, the second
+retries on the same connection.
+
+- Identical submissions return one receipt and advance the revision once.
+  When payload bytes differ, the first committed bytes win. A rolled-back
+  submission reserves nothing.
+- If removal commits first, the blocked submission or replay loses authority.
+  If the receipt commits first, removal clears it. Both orders leave the
+  old stream unable to restore evidence.
+- Two attempts to clear or delete the same generation advance it once and
+  preserve the original fence deadline. A rolled-back removal leaves the
+  previous receipt available.
+
+These checks force specific transaction orders in one process. They do
+not measure scheduler fairness, production retry delays or throughput.
+
 ### Record size and physical comparison
 
 The three state maxima are 29, 155 and 226 bytes. The four columns total

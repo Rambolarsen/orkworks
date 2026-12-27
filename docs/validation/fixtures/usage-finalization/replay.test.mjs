@@ -281,3 +281,116 @@ test('a stale deletion cannot clear a different evidence generation', (t) => {
   assert.deepEqual(inspect(file, 1), before);
   assert.equal(apply(file, { ...steps[2], now: 1 }), receipt);
 });
+
+// Hold one write transaction open while a second connection attempts admission.
+// Retry on that same connection so a stale read cannot hide behind a fresh handle.
+function contend(file, first, second, check, { rollback = false } = {}) {
+  reopen(file, writer => reopen(file, rival => {
+    rival.exec('PRAGMA busy_timeout=0');
+    const before = snapshot(rival);
+    let attempted = false;
+    const run = () => transition(writer, first, point => {
+      if (point !== 'before') return;
+      assert.deepEqual(snapshot(rival), before);
+      assert.throws(() => transition(rival, second), { code: 'ERR_SQLITE_ERROR', errcode: 5 });
+      attempted = true;
+      if (rollback) throw Error('injected rollback');
+    });
+    let result;
+    if (rollback) {
+      assert.throws(run, /injected rollback/);
+      assert.deepEqual(snapshot(rival), before);
+    } else {
+      result = run();
+    }
+    assert.ok(attempted, 'expected the second writer to encounter SQLITE_BUSY');
+    check(result, () => transition(rival, second));
+  }));
+}
+
+test('two identical submissions return the same single committed receipt', (t) => {
+  const file = fixture(t, 2);
+  contend(file, steps[2], steps[2], (first, retry) => {
+    assert.equal(first, receipt);
+    assert.equal(retry(), receipt);
+  });
+  const saved = inspect(file);
+  assert.equal(saved.slots, 1);
+  assert.equal(saved.revision, 3);
+  assert.equal(saved.high, 2);
+  assert.deepEqual(saved.state, states[2]);
+});
+
+const changed = { ...steps[2], payload: payload + ' ' };
+for (const [first, second] of [[steps[2], changed], [changed, steps[2]]]) {
+  test(`first committed bytes win when the payload is ${first.payload.length} bytes`, (t) => {
+    const file = fixture(t, 2);
+    contend(file, first, second, (winner, retry) => {
+      const committed = inspect(file);
+      assert.throws(retry, /conflict/);
+      assert.equal(apply(file, first), winner);
+      assert.deepEqual(inspect(file), committed);
+      assert.equal(committed.revision, 3);
+      assert.equal(committed.slots, 1);
+    });
+  });
+}
+
+test('a rolled-back submission does not reserve the receipt for its bytes', (t) => {
+  const file = fixture(t, 2);
+  contend(file, changed, steps[2], (_, retry) => {
+    assert.equal(retry(), receipt);
+  }, { rollback: true });
+  assert.throws(() => apply(file, changed), /conflict/);
+  assert.equal(inspect(file).revision, 3);
+});
+
+for (const op of ['clear', 'delete']) {
+  const removal = { op, generation: actor.generation, now: 100 };
+  const request = { ...steps[2], now: removal.now };
+  for (const count of [2, 3]) {
+    const action = count === 2 ? 'first receipt' : 'receipt replay';
+    for (const removalFirst of [true, false]) {
+      const order = removalFirst ? 'before' : 'after';
+      test(`${op} commits ${order} ${action} under contention`, (t) => {
+        const file = fixture(t, count);
+        if (removalFirst) {
+          contend(file, removal, request, (_, retry) => assert.throws(retry, /stale/));
+        } else {
+          contend(file, request, removal, (result, retry) => {
+            assert.equal(result, receipt);
+            assert.equal(inspect(file).revision, 3);
+            retry();
+          });
+        }
+        const removed = inspect(file, removal.now);
+        assert.equal(removed.generation, 2);
+        assert.equal(removed.deleted, op === 'delete');
+        assert.equal(removed.slots, 0);
+        assert.equal(removed.actor, null);
+        assert.equal(removed.raw, false);
+        assert.equal(removed.coverage, 'unknown');
+        assert.equal(removed.fenceUntil, removal.now + day);
+        assert.throws(() => apply(file, { ...steps[2], now: 101 }), /stale/);
+        assert.deepEqual(inspect(file, 101), removed);
+      });
+    }
+  }
+
+  test(`competing ${op} retries advance the generation only once`, (t) => {
+    const file = fixture(t, 3);
+    contend(file, removal, { ...removal, now: 200 }, (_, retry) => retry());
+    const saved = inspect(file, 200);
+    assert.equal(saved.generation, 2);
+    assert.equal(saved.fenceUntil, removal.now + day);
+  });
+
+  test(`rolled-back ${op} preserves replay authority`, (t) => {
+    const file = fixture(t, 3);
+    const before = inspect(file);
+    contend(file, removal, request, (_, retry) => {
+      assert.equal(retry(), receipt);
+    }, { rollback: true });
+    assert.deepEqual(inspect(file), before);
+  });
+}
