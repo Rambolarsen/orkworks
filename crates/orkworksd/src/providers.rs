@@ -6312,6 +6312,7 @@ exit 17
         assert_eq!(models.lock().unwrap().as_slice(), &[None]);
     }
 
+    #[derive(Debug)]
     enum OllamaTestServerError {
         LoopbackUnavailable(String),
         Failure(String),
@@ -8216,19 +8217,25 @@ done
 
     #[test]
     fn ollama_apply_uses_the_staged_draft_url() {
-        use std::io::{Read as _, Write as _};
+        use std::io::Write as _;
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
-            for _ in 0..2 {
+            for verify in [true, false] {
                 let (mut stream, _) = listener.accept().unwrap();
-                let mut request = [0u8; 4096];
-                let count = stream.read(&mut request).unwrap();
-                let request = String::from_utf8_lossy(&request[..count]);
-                let body = if request.starts_with("GET /api/tags") {
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let body = if verify {
+                    let (headers, _) = read_ollama_test_request_headers(&mut stream).unwrap();
+                    assert!(headers.starts_with(b"GET /api/tags "));
                     r#"{"models":[{"name":"draft-model"}]}"#
                 } else {
+                    // Consume the full generate request before closing the socket.
+                    let request = read_ollama_test_request_body(&mut stream).unwrap();
+                    let payload: serde_json::Value = serde_json::from_str(&request).unwrap();
+                    assert_eq!(payload["model"], "draft-model");
                     r#"{"response":"{\"observedStatus\":\"working\",\"confidence\":0.9}","done":true}"#
                 };
                 write!(

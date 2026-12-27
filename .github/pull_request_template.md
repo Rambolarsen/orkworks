@@ -11,7 +11,10 @@ Use "Privacy: unchanged - reason" or "Privacy: changed [activity-id, other-id] -
 For removal of an unregistered flow alone, use
 "Privacy: removed-unregistered - reason | Evidence: path/to/changed/test-or-report".
 For registered changes update the register and link tests, notice impact and review decision.
-For priority register changes or an unavailable base comparison, also add after review
+When unchanged and the source or dependency check flags a match or cannot compare, add
+"Privacy assessment: <full PR head SHA> - <why the flagged changes leave processing unchanged>".
+For priority changes (including a review group change or deadline extension)
+or an unavailable base comparison, also add after review
 "Privacy decision: approved <full PR head SHA> | Evidence: <non-sensitive record ID>".
 Maintainers may self-review. Recheck after each push. Keep real data and private assessments out of the PR. -->
 

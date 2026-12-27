@@ -23,9 +23,12 @@ assert 'ORK610_PRIVATE_SENTINEL' not in os.environ
 assert os.getpid() == os.getpgrp()
 cwd = Path.cwd()
 home = Path(os.environ['CODEX_HOME'])
-assert home == cwd.parent / (cwd.name + '-home')
+temp = Path(os.environ['TMPDIR'])
+assert temp == cwd.parent / (cwd.name + '-tmp')
+assert home == temp / 'codex'
+assert home.resolve() == home and temp.resolve() == temp
+assert home.stat().st_mode & 0o777 == temp.stat().st_mode & 0o777 == 0o700
 assert Path.home() == cwd.parent / (cwd.name + '-user')
-assert Path(os.environ['TMPDIR']) == cwd.parent / (cwd.name + '-tmp')
 class Output:
     def write(self, data):
         sys.stdout.buffer.write(data)
@@ -106,11 +109,11 @@ class PacketTests(unittest.TestCase):
         self.approve()
         async def change_decision(connect, root, assignment):
             (self.root / "approval.json").unlink()
-            await connect("parent", root / "parent-home", root / "parent")
+            await connect("parent", root / "parent-tmp" / "codex", root / "parent")
         with patch.object(owner, "exchange", change_decision):
             self.assertEqual(launcher.execute(self.root, self.digest), "stopped")
         expected = dict(packet=self.digest, outcome="stopped", processes=0,
-                        stopReason="validation", groupsGone=True, rootsRemoved=True)
+                        stopReason="validation", lastVerified="fixture-ready", groupsGone=True, rootsRemoved=True)
         self.assertEqual((self.root / "receipt.json").read_bytes(), launcher.canonical(expected))
 
     def test_supervisor_stop_records_cleanup(self):
@@ -126,7 +129,7 @@ class PacketTests(unittest.TestCase):
              patch.object(owner, "exchange", interrupt):
             self.assertEqual(launcher.execute(self.root, self.digest), "stopped")
         expected = dict(packet=self.digest, outcome="stopped", processes=0,
-                        stopReason="interrupted", groupsGone=True, rootsRemoved=True)
+                        stopReason="interrupted", lastVerified="fixture-ready", groupsGone=True, rootsRemoved=True)
         self.assertEqual((self.root / "receipt.json").read_bytes(), launcher.canonical(expected))
 
     def test_expired(self):
@@ -201,6 +204,32 @@ class ProcessTests(unittest.IsolatedAsyncioTestCase):
                                       groupsGone=True, rootsRemoved=True))
         self.assertEqual(list(self.root.iterdir()), [self.exe])
 
+    async def test_same_bytes_substituted_during_shutdown_do_not_join(self):
+        shutdown = owner.shutdown
+        challenge = self.root / "work/child/challenge.txt"
+        async def replace(process):
+            done = await shutdown(process)
+            path = challenge.with_name("other")
+            path.write_bytes(challenge.read_bytes())
+            path.replace(challenge)
+            return done
+        with patch.object(owner, "shutdown", replace):
+            result = await owner.qualify(self.root, lambda: None)
+        self.assertEqual(result, dict(outcome="stopped", processes=2, stopReason="assignment",
+                                      lastVerified="parent-completed", groupsGone=True, rootsRemoved=True))
+
+    async def test_changed_input_at_child_admission_never_starts_child(self):
+        calls = 0
+        def validate():
+            nonlocal calls
+            calls += 1
+            if calls == 3:
+                (self.root / "work/child/challenge.txt").write_bytes(b"changed")
+        result = await owner.qualify(self.root, validate)
+        self.assertEqual(calls, 3)
+        self.assertEqual(result, dict(outcome="stopped", processes=1, stopReason="assignment",
+                                      lastVerified="parent-waiting", groupsGone=True, rootsRemoved=True))
+
     async def test_never_remove_preexisting_work(self):
         work = self.root / "work"
         work.mkdir()
@@ -238,7 +267,8 @@ class ProcessTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(owner.Owner, "cleanup", late_link), patch.object(owner, "exchange", fail):
             result = await owner.qualify(self.root, lambda: None)
         self.assertEqual(result, dict(outcome="stopped", processes=0,
-                                      stopReason="unknown", groupsGone=True, rootsRemoved=True))
+                                      stopReason="unknown", lastVerified="fixture-ready",
+                                      groupsGone=True, rootsRemoved=True))
 
     async def test_missing_executable(self):
         self.exe.unlink()
@@ -269,7 +299,7 @@ class Output:"""))
         with patch.object(owner, "TIMEOUT", 4):
             result = await owner.qualify(self.root, lambda: None)
         self.assertEqual(result, dict(outcome="stopped", processes=1,
-                                      stopReason="storage-symlink",
+                                      stopReason="storage-symlink", lastVerified="fixture-ready",
                                       groupsGone=True, rootsRemoved=True))
         self.assertEqual(list(self.root.iterdir()), [self.exe])
 
@@ -306,7 +336,8 @@ class Output:"""))
         result = await owner.qualify(self.root, validate)
         self.assertEqual(calls, 3)
         self.assertEqual(result, dict(outcome="stopped", processes=1,
-                                      stopReason="validation", groupsGone=True, rootsRemoved=True))
+                                      stopReason="validation", lastVerified="parent-waiting",
+                                      groupsGone=True, rootsRemoved=True))
 
     async def test_uncertain_group_preserves_root(self):
         with patch.object(owner, "gone", return_value=False), patch.object(owner, "GRACE", 0.01), \

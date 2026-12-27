@@ -188,3 +188,28 @@ state (`OrchestrationRunState`) authoritative.
 - **Gate:** Proposed only; grants no runtime implementation or adapter launch
   authority until ADR 0147 and its offline 12-oracle and `#740` qualification
   gates are independently accepted.
+
+## Amendment — 2026-12-27 (proposed gated cross-tool child failover)
+
+[ADR 0160](0160-gated-orchestrator-cross-tool-failover.md) and the
+[orchestrator cross-tool failover design](../superpowers/specs/2026-12-27-orchestrator-cross-tool-failover-design.md)
+([#3881](https://github.com/Rambolarsen/orkworks/issues/3881), parent
+[#3876](https://github.com/Rambolarsen/orkworks/issues/3876)) propose a narrow
+cross-tool child failover extension to ADR 0146 when a live orchestrated child
+hits direct own-session usage-limit evidence.
+
+- **Unchanged baseline:** Exact-plan approval, same-parent continuity,
+  non-transferability of credentials/bearers, permanent predecessor fencing on
+  successor reservation, no implicit retries, and no automatic integration all
+  remain binding. Orchestrator parent rotation stays governed by ADR 0147.
+- **Proposed narrow amendment:** Allows Electron-main
+  (`ORKWORKS_OPEN_PLAN_TOKEN`) issuance of a single-use, digest-bound
+  `FailoverGrantV1` over a committed `ContinuationHandoverV1` to transfer one
+  capped child attempt to another `#740`/`#3533`-qualified coding tool without
+  recreating the logical reservation, gated on fresh capacity/ownership recheck,
+  acyclic visited-tool tracking, verified `DestinationReceiptV1`, and durable
+  restart-safe deduplication.
+- **Gate:** Proposed only; automatic live dispatch remains disabled until ADR
+  0160 is accepted, the offline 12-oracle fault suite passes, and `#3533`
+  native receipt, `#3878` live CLI witness, and `#610` runtime gates are
+  satisfied.

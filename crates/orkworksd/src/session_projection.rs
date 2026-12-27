@@ -3019,13 +3019,23 @@ fn enrich_sessions_with_git_context_using(
         if info.at_usage_limit == Some(true)
             && info.worktree_binding.is_none()
             && info.organization.managed_worktree.is_none()
-            && ctx.repo_root.as_deref().map(Path::new) == Some(Path::new(&info.cwd))
         {
             if let Some(checkpoint) = &mut info.provenance.handover_checkpoint {
-                if let Some(saved) = &checkpoint.head_oid {
-                    let current = heads.entry(info.cwd.clone()).or_insert_with(|| {
-                        crate::metadata::provenance::checkpoint_head(Path::new(&info.cwd))
-                    });
+                if let (Some(saved), Some(root)) = (&checkpoint.head_oid, &ctx.repo_root) {
+                    // Git can resolve a workspace alias (e.g. /var to /private/var).
+                    // Sessions sharing a cwd can still have different effective roots.
+                    let current = heads
+                        .entry((info.cwd.clone(), root.clone()))
+                        .or_insert_with(|| {
+                            let cwd = Path::new(&info.cwd);
+                            let detected = Path::new(root);
+                            if cwd != detected
+                                && cwd.canonicalize().ok()? != detected.canonicalize().ok()?
+                            {
+                                return None;
+                            }
+                            crate::metadata::provenance::checkpoint_head(cwd)
+                        });
                     checkpoint.head_changed = current.as_ref().map(|oid| oid != saved);
                 }
             }
@@ -7225,6 +7235,42 @@ mod tests {
     ) -> crate::session_types::SessionInfo {
         std::fs::create_dir_all(cwd).unwrap();
         crate::test_support::test_session_info(id, id, cwd.display().to_string(), status, "now")
+    }
+
+    #[test]
+    fn checkpoint_head_accepts_root_aliases_but_not_another_sessions_git_context() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("workspace");
+        let repo = warning_repo(&root);
+        let other = temp.path().join("other");
+        warning_repo(&other);
+        let child = root.join("child");
+        std::fs::create_dir(&child).unwrap();
+        let alias = child.join("..");
+        let checkpoint = serde_json::json!({
+            "text": "Tests passed",
+            "kind": "automatic",
+            "observedAt": "now",
+            "headOid": repo.head().unwrap().target().unwrap().to_string()
+        });
+        let mut infos = ["alias", "different"].map(|id| {
+            let mut info = warning_session(id, &alias, "running");
+            info.at_usage_limit = Some(true);
+            info.provenance.handover_checkpoint =
+                Some(serde_json::from_value(checkpoint.clone()).unwrap());
+            info
+        });
+        let effective = [("different".to_owned(), other.display().to_string())].into();
+        super::enrich_sessions_with_git_context(&mut infos, &effective, |path| {
+            crate::git::GitContext {
+                repo_root: Some(path.canonicalize().unwrap().display().to_string()),
+                ..Default::default()
+            }
+        });
+        assert_eq!(
+            infos.map(|info| info.provenance.handover_checkpoint.unwrap().head_changed),
+            [Some(false), None]
+        );
     }
 
     #[test]

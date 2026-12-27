@@ -692,8 +692,13 @@ mutations independently of these renderer checks.
 
 Electron-main denies renderer popup and navigation requests, delegates valid HTTP(S) links to the OS default browser, and keeps same-origin Vite reloads inside Electron during development. xterm's OSC-8 terminal links use the narrow `openExternalLink` preload bridge, so they bypass renderer `window.open()` while still receiving Electron-main URL validation. Renderer load/process failures log bounded diagnostics and show a resource-free local recovery document; its retry returns to the captured original app URL, with only that exact packaged `file:` target allowlisted.
 
-`inspectSessionApp(workspacePath, sessionId, destination?)` and
-`openSessionApp(workspacePath, sessionId, destination?)` expose bounded desktop
+Electron checks ChatGPT, Claude and VS Code protocol registrations once at
+startup. Preload exposes the flags and Claude platform support as `sessionApps`.
+The Open in… menu uses these hints and existing session and coding-tool data.
+Selecting a session or opening the menu requires no sidecar reads or CLI probes.
+Restart OrkWorks to refresh the menu after installing an application.
+
+Only a click invokes `openSessionApp(workspacePath, sessionId, destination?)` for desktop
 opening with a fixed `native` (default) or `vscode` selector. VS Code is a
 project-folder destination: Electron detects its registered URL handler,
 validates the current session's task-worktree root (or cwd without a binding),

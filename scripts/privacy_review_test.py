@@ -257,6 +257,43 @@ class PrivacyReviewTest(unittest.TestCase):
         self.assertEqual(changes["Added activities"], {"new"})
         self.assertEqual(changes["Removed activities"], {"replay"})
 
+    def test_deadline_extension_needs_reassessment_and_decision(self):
+        group = self.ids["replay"]["review"]
+        self.data["reviews"][group].update(reviewed="2000-01-01", next="2000-04-01")
+        after = copy.deepcopy(self.data)
+        row = after["reviews"][group]
+        row["next"] = "2000-07-01"
+        sha = "a" * 40
+        body = "Privacy: unchanged - Reviewed the existing processing."
+        approved = body + f"\nPrivacy decision: approved {sha} | Evidence: PRIV-42"
+        with patch.object(subprocess, "check_output", return_value=json.dumps(self.data).encode()), \
+                patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""}), patch("builtins.print"):
+            def check(text):
+                review(text, self.ids, ["privacy/processing-register.json"], register=after, head=sha)
+
+            with self.assertRaisesRegex(ValueError, "reviewed"):
+                check(approved)
+            row["reviewed"] = "2000-03-31"
+            with self.assertRaisesRegex(ValueError, "Privacy decision"):
+                check(body)
+            check(approved)
+            self.assertIn("replay", priority_changes(self.data, after)["Affected activities"])
+            row.update(reviewed="9999-01-01", next="9999-04-01")
+            with self.assertRaisesRegex(ValueError, "Future review"):
+                check(approved)
+
+    def test_review_group_replacements_require_decisions(self):
+        after = copy.deepcopy(self.data)
+        old = self.ids["replay"]["review"]
+        after["reviews"]["replacement"] = after["reviews"].pop(old)
+        for activity in after["activities"].values():
+            if activity["review"] == old:
+                activity["review"] = "replacement"
+        changes = priority_changes(self.data, after)
+        self.assertIn("replay", changes["activities.review"])
+        self.assertEqual(changes["Added reviews"], {"replacement"})
+        self.assertEqual(changes["Removed reviews"], {old})
+
     def test_administrative_changes_do_not_trigger_priority_review(self):
         after = copy.deepcopy(self.data)
         for row in after["reviews"].values():
@@ -423,6 +460,24 @@ class PrivacyReviewTest(unittest.TestCase):
         self.assertNotIn("::", report)
         self.assertFalse(source_report(patch_lines[:5]))
 
+    def test_electron_messages_and_dynamic_navigation(self):
+        for line in ("ipcRenderer.invoke(channel, payload)", "ipcRenderer.send(channel, id)",
+                     "ipcRenderer.sendSync(channel)", "ipcRenderer.postMessage(channel, data)",
+                     "mainWindow?.webContents.send(channel, data)", "webContents?.sendToFrame(id, channel)",
+                     "window.webContents.postMessage(channel, data)"):
+            with self.subTest(line=line):
+                self.assertEqual(source_signals(line), ["IPC message"])
+        for line in ("shell.openExternal(url)", "options.openExternal(target)",
+                     "mainWindow.loadURL(target)", "webContents?.loadURL(url)"):
+            with self.subTest(line=line):
+                self.assertEqual(source_signals(line), ["Outbound"])
+        for line in ("queue.send(value)", "window.postMessage(payload)", "client.invoke(task)",
+                     "mainWindow.loadFile(path)", "// ipcRenderer.send(channel)"):
+            with self.subTest(line=line):
+                self.assertFalse(source_signals(line))
+        self.assertEqual(source_signals("  .invoke(channel)", "return ipcRenderer"), ["IPC message"])
+        self.assertEqual(source_signals("  ?.send(channel, data)", "win.webContents"), ["IPC message"])
+
     def test_multiline_calls_use_context_without_reporting_unchanged_calls(self):
         report = source_report([
             "diff --git a/file.rs b/file.rs", "+++ b/file.rs",
@@ -442,11 +497,33 @@ class PrivacyReviewTest(unittest.TestCase):
         self.assertIn("x:10", report)
         self.assertNotIn("x:11", report)
 
+    def test_binary_source_preserves_other_findings(self):
+        lines = ["diff --git a/x b/x", "+++ b/x", "@@ -0,0 +1 @@"]
+        mixed = source_report(lines + ["+fetch(url)", "diff --git a/y b/y",
+                                       "Binary files a/private and b/private differ"])
+        self.assertIn("Outbound (1)", mixed)
+        self.assertIn("Binary source", mixed)
+        self.assertNotIn("private", mixed)
+
     def test_source_review_survives_diff_failure(self):
         with patch.object(subprocess, "Popen", side_effect=OSError("private sentinel")), \
                 patch("builtins.print") as output:
-            report_source_changes()
+            self.assertTrue(report_source_changes())
         output.assert_called_once_with("::warning::Source comparison unavailable. Review potential data flows manually.")
+
+    def test_unchanged_assessment_matches_head_and_is_visible(self):
+        sha = "a" * 40
+        body = "Privacy: unchanged - Test fixtures only\n"
+        line = f"Privacy assessment: {sha} - Only synthetic data reaches the mock."
+        self.assertFalse(review(body, self.ids, []))
+        self.assertFalse(review(body + line, self.ids, [], head=sha, findings=True))
+        for invalid in ("", line + "\n" + line, line.replace(sha, "b" * 40),
+                        line.replace(sha, sha[:7]), line.split(" - ")[0] + " - ",
+                        f"<!-- {line} -->", "    " + line, f"~~~\n{line}\n~~~"):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "Privacy assessment"):
+                review(body + invalid, self.ids, [], head=sha, findings=True)
+        with self.assertRaisesRegex(ValueError, "Privacy assessment"):
+            review(body + line, self.ids, [], findings=True)
 
     def test_pr_compares_first_parent_without_leaking_free_text(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -479,6 +556,7 @@ class PrivacyReviewTest(unittest.TestCase):
             summary = root / "summary"
             event = root / "event"
             sha = "a" * 40
+            assessment = f"\nPrivacy assessment: {sha} - Only private sentinel fixtures changed."
             pr = {"body": "Privacy: unchanged - private sentinel", "head": {"sha": sha}}
             command = [sys.executable, "-B", script, "--pr"]
             env = dict(os.environ, GITHUB_EVENT_PATH=str(event), GITHUB_STEP_SUMMARY=str(summary))
@@ -496,6 +574,11 @@ class PrivacyReviewTest(unittest.TestCase):
             summary.write_text("")
             pr["body"] += f"\nPrivacy decision: approved {sha} | Evidence: PRIV-42"
             event.write_text(json.dumps({"pull_request": pr}))
+            blocked = subprocess.run(command, env=env, capture_output=True, text=True)
+            self.assertEqual(blocked.returncode, 1)
+            self.assertIn("Privacy assessment", blocked.stderr)
+            pr["body"] += assessment
+            event.write_text(json.dumps({"pull_request": pr}))
             result = subprocess.run(command, env=env, capture_output=True, text=True, check=True)
             self.assertNotIn("PRIV-42", summary.read_text() + result.stdout + result.stderr)
             pr["body"] = "Privacy: unchanged - private sentinel"
@@ -507,15 +590,36 @@ class PrivacyReviewTest(unittest.TestCase):
             self.assertIn("Edited activities: `replay`", summary.read_text())
             self.assertNotIn("sentinel", summary.read_text() + result.stdout + result.stderr)
 
+            # An unchanged PR with no matches needs only its declaration.
+            (root / "plain.ts").write_text("export const count = 1;\n")
+            git("add", "plain.ts")
+            git("commit", "-qm", "no findings")
+            summary.write_text("")
+            subprocess.run(command, env=env, capture_output=True, text=True, check=True)
+            self.assertNotIn("Potential processing changes", summary.read_text())
+
+            # Git skips a binary source diff even when it exits successfully.
+            (root / "raw.sql").write_bytes(b"private sentinel\x00")
+            git("add", "raw.sql")
+            git("commit", "-qm", "binary source")
+            blocked = subprocess.run(command, env=env, capture_output=True, text=True)
+            self.assertEqual(blocked.returncode, 1)
+            self.assertIn("Privacy assessment", blocked.stderr)
+            self.assertIn("Binary source", summary.read_text())
+            self.assertNotIn("sentinel", summary.read_text() + blocked.stdout + blocked.stderr)
+
             # A dependency alone should surface even when no source or register changed.
             (root / "package.json").write_text('{"dependencies":{"new-sdk":"https://private.invalid"}}')
             git("add", "package.json")
             git("commit", "-qm", "dependency only")
             summary.write_text("")
-            result = subprocess.run(
-                [sys.executable, "-B", script, "--pr"],
-                env=dict(os.environ, GITHUB_EVENT_PATH=str(event), GITHUB_STEP_SUMMARY=str(summary)),
-                capture_output=True, text=True, check=True)
+            blocked = subprocess.run(command, env=env, capture_output=True, text=True)
+            self.assertEqual(blocked.returncode, 1)
+            self.assertIn("Privacy assessment", blocked.stderr)
+            self.assertIn("new-sdk", summary.read_text())
+            pr["body"] += assessment
+            event.write_text(json.dumps({"pull_request": pr}))
+            result = subprocess.run(command, env=env, capture_output=True, text=True, check=True)
             self.assertIn("new-sdk", summary.read_text())
             self.assertIn("::warning::", result.stdout)
             self.assertNotIn("private", summary.read_text() + result.stdout + result.stderr)
@@ -527,20 +631,33 @@ class PrivacyReviewTest(unittest.TestCase):
             (source.parent / "schema.sql").write_text("CREATE TABLE private_data(value TEXT);\n")
             with source.open("a") as f:
                 f.write("console.warn('private sentinel')\nanalytics.track('private sentinel')\n")
+                f.write("ipcRenderer.invoke('private sentinel', data)\nshell.openExternal(target)\n")
             (root / "notes.md").write_text("fetch('example')\n")
             git("add", "apps", "notes.md")
             git("commit", "-qm", "add source only")
             for declaration in ("unchanged - Reason", "changed [replay] - Reason",
                                 "removed-unregistered - private sentinel | Evidence: notes.md"):
                 summary.write_text("")
-                event.write_text(json.dumps({"pull_request": {"body": f"Privacy: {declaration}"}}))
+                pr["body"] = f"Privacy: {declaration}"
+                event.write_text(json.dumps({"pull_request": pr}))
+                if declaration.startswith("unchanged"):
+                    blocked = subprocess.run(command, env=env, capture_output=True, text=True)
+                    self.assertEqual(blocked.returncode, 1)
+                    self.assertIn("Privacy assessment", blocked.stderr)
+                    self.assertIn("IPC message (1)", summary.read_text())
+                    summary.write_text("")
+                    pr["body"] += assessment
+                    event.write_text(json.dumps({"pull_request": pr}))
                 result = subprocess.run(
                     [sys.executable, "-B", script, "--pr"],
                     env=dict(os.environ, GITHUB_EVENT_PATH=str(event), GITHUB_STEP_SUMMARY=str(summary)),
                     capture_output=True, text=True, check=True)
                 report = summary.read_text()
                 self.assertIn("Handler (1)", report)
-                self.assertIn("Outbound (1)", report)
+                self.assertIn("Outbound (2)", report)
+                self.assertIn("IPC message (1)", report)
+                self.assertIn("apps/desktop/electron/new.ts:5", report)
+                self.assertIn("apps/desktop/electron/new.ts:6", report)
                 self.assertIn("apps/desktop/electron/new.ts:2", report)
                 self.assertIn("Storage (1)", report)
                 self.assertIn("Logging (1)", report)

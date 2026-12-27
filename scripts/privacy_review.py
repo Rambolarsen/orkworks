@@ -120,7 +120,17 @@ def require_decision(body, head):
                          "<record ID> after review. See privacy/README.md#priority-privacy-review.")
 
 
-def review(body, activities, paths, *, register=None, head=None):
+def require_assessment(body, head):
+    lines = list(declaration_lines(body, "Privacy assessment:"))
+    assessment = re.fullmatch(
+        r"Privacy assessment: ([0-9a-f]{40}) - \S.*", lines[0]) if len(lines) == 1 else None
+    if not assessment or assessment[1] != head:
+        raise ValueError("Explain the findings on one line: Privacy assessment: "
+                         "<current PR head SHA> - <why processing stays unchanged>. "
+                         "See privacy/README.md#assess-unchanged-processing.")
+
+
+def review(body, activities, paths, *, register=None, head=None, findings=False):
     declared = declaration(body, activities, paths)
     if register is not None and report_impact(register, declared or set(), paths):
         require_decision(body, head)
@@ -130,6 +140,8 @@ def review(body, activities, paths, *, register=None, head=None):
                        "Check for remaining copies and changes to registered activities.")
         return False
     if not declared:
+        if findings:
+            require_assessment(body, head)
         return any(path.startswith(("apps/", "crates/", "scripts/", ".github/", "privacy/",
                                     "docs/.vitepress/", "docs/package.json", "docs/pnpm-lock",
                                     "opencode.json", ".mcp.json")) for path in paths)
@@ -181,11 +193,17 @@ def priority_changes(before, after):
     for section, fields, link in (
         ("recipients", ("destination", "region"), "recipient"),
         ("policies", ("duration", "removal"), "retention"),
-        ("activities", ("recipient", "retention"), None),
+        ("reviews", (), "review"),
+        ("activities", ("recipient", "retention", "review"), None),
     ):
         old, new = before[section], after[section]
         changes = {f"Added {section}": new.keys() - old.keys(),
                    f"Removed {section}": old.keys() - new.keys()}
+        if section == "reviews":
+            changes["Extended deadlines"] = {
+                key for key in old.keys() & new.keys()
+                if datetime.date.fromisoformat(new[key]["next"]) > datetime.date.fromisoformat(old[key]["next"])
+            }
         for field in fields:
             changes[f"{section}.{field}"] = {
                 key for key in old.keys() & new.keys() if old[key][field] != new[key][field]
@@ -205,7 +223,7 @@ def priority_changes(before, after):
 
 def priority_report(reasons):
     rows = ["## Priority privacy review", "",
-            "Review destinations, regions, retention and removal for these changes.",
+            "Review recipients, retention, removal and reassessment evidence for these changes.",
             "Record the decision and evidence privately. Keep personal data out of the PR.", ""]
     for label, ids in reasons.items():
         rows.append(f"- {label}: " + ", ".join(f"`{key}`" for key in sorted(ids)))
@@ -216,6 +234,10 @@ def report_impact(data, declared, paths):
     """Publish review hints and return whether the PR needs a decision."""
     before = data
     if "privacy/processing-register.json" in paths:
+        today = datetime.datetime.now(datetime.timezone.utc).date()
+        for key, row in data["reviews"].items():
+            if datetime.date.fromisoformat(row["reviewed"]) > today:
+                raise ValueError(f"Future review date for {key}")
         try:
             base = subprocess.check_output(
                 ["git", "show", "HEAD^1:privacy/processing-register.json"], cwd=ROOT,
@@ -229,6 +251,10 @@ def report_impact(data, declared, paths):
     priority = priority_changes(before, data)
     if priority:
         publish_report(priority_report(priority))
+        for key in sorted(priority.get("Extended deadlines", ())):
+            previous = datetime.date.fromisoformat(before["reviews"][key]["reviewed"])
+            if datetime.date.fromisoformat(data["reviews"][key]["reviewed"]) <= previous:
+                raise ValueError(f"Extending {key} requires a newer reviewed date after reassessment.")
     report, warn = register_impact(before, data, declared)
     publish_report(report)
     if warn:
@@ -252,8 +278,12 @@ SOURCE_PATTERNS = {
     "Handler": re.compile(
         r"\b(?:ipcMain|ipc|deps)\s*\.\s*(?:handle(?:Once)?|on|once)\s*\("
         r"|\.\s*(?:route|route_service|nest_service)\s*\("),
+    "IPC message": re.compile(
+        r"\bipcRenderer\s*\??\.\s*(?:invoke|send|sendSync|postMessage)\s*\("
+        r"|\bwebContents\s*\??\.\s*(?:send|sendToFrame|postMessage)\s*\("),
     "Outbound": re.compile(
-        r"\b(?:https?|wss?)://|\b(?:fetch|fetcher|fetchImpl|backendFetch|WebSocket|EventSource|connect_async|urlopen)\s*\("
+        r"\.\s*(?:openExternal|loadURL)\s*\("
+        r"|\b(?:https?|wss?)://|\b(?:fetch|fetcher|fetchImpl|backendFetch|WebSocket|EventSource|connect_async|urlopen)\s*\("
         r"|\b(?:TcpStream|UdpSocket)::connect\s*\(|\breqwest::(?:Client|get)\b"
         r"|\b(?:client|http_client|http|https|net|requests|axios)\s*\.\s*"
         r"(?:connect|request|get|post|put|patch|delete)\s*\(", re.IGNORECASE),
@@ -282,7 +312,7 @@ SOURCE_PATTERNS = {
 def source_signals(line, previous=""):
     if line.lstrip().startswith(("//", "# ", "/*", "-- ")):
         return []
-    if line.lstrip().startswith("."):
+    if line.lstrip().startswith((".", "?.")):
         receiver = re.search(r"\b([A-Za-z_]\w*)$", previous.rstrip())
         if receiver:
             line = receiver[1] + line.lstrip()
@@ -292,10 +322,13 @@ def source_signals(line, previous=""):
 def source_report(lines):
     counts = dict.fromkeys(SOURCE_PATTERNS, 0)
     samples = {kind: [] for kind in counts}
+    binary = False
     path, number = None, None
     for line in lines:
         if line.startswith("diff --git "):
             path, number = None, None
+        elif line.startswith("Binary files ") and line.endswith(" differ"):
+            binary = True
         elif line.startswith("+++ ") and number is None:
             # Never echo quoted Git paths, Markdown, workflow commands or code.
             match = re.fullmatch(r"\+\+\+ b/([a-zA-Z0-9_./-]{1,200})", line)
@@ -313,11 +346,13 @@ def source_report(lines):
             previous = line[1:]
             number += 1
 
-    if not any(counts.values()):
+    if not binary and not any(counts.values()):
         return ""
     rows = ["## Potential processing changes", "",
             "Check these added lines against the declared activities and recipients.",
             "Counts include tests and local calls. Up to 10 locations per category.", ""]
+    if binary:
+        rows.append("- Binary source comparison unavailable. Review manually.")
     for kind, count in counts.items():
         if count:
             rows.append(f"- {kind} ({count}): " + ", ".join(samples[kind]))
@@ -325,22 +360,25 @@ def source_report(lines):
 
 
 def report_source_changes():
+    """Return whether source matches or an unavailable diff need assessment."""
     try:
         with subprocess.Popen(
             ["git", "diff", "--no-color", "--no-renames", "--no-ext-diff", "--no-textconv",
              "--unified=1", "--src-prefix=a/", "--dst-prefix=b/", "HEAD^1", "HEAD", "--",
              "*.rs", "*.js", "*.mjs", "*.cjs", "*.ts", "*.tsx", "*.jsx", "*.py", "*.vue", "*.sql"],
-            cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as diff:
+            cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            env=dict(os.environ, LC_ALL="C")) as diff:
             report = source_report(line.decode("utf-8", errors="replace").rstrip("\n")
                                    for line in diff.stdout)
             if diff.wait():
                 raise subprocess.CalledProcessError(diff.returncode, "git diff")
     except (OSError, subprocess.CalledProcessError):
         print("::warning::Source comparison unavailable. Review potential data flows manually.")
-        return
+        return True
     if report:
         publish_report(report)
         print("::warning::Review potential processing changes in the privacy summary.")
+    return bool(report)
 
 
 def quarterly_report(data, today):
@@ -411,12 +449,13 @@ def main():
         changes = list(zip(fields[::2], fields[1::2]))
         paths = [path for _, path in changes]
         head = event["pull_request"].get("head", {}).get("sha")
-        report_source_changes()
+        source_findings = report_source_changes()
         dependencies = dependency_report(changes, read_blob)
         if dependencies:
             publish_report(dependencies)
             print("::warning::Check dependency changes against processing activities and recipients.")
-        if review(body, data["activities"], paths, register=data, head=head):
+        if review(body, data["activities"], paths, register=data, head=head,
+                  findings=source_findings or bool(dependencies)):
             print("::warning::Check the unchanged declaration against runtime, site, tooling "
                   "or configuration edits for new storage, logging or transfers.")
 

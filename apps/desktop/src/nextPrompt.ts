@@ -19,20 +19,28 @@ export function validDraft(text: unknown): text is string {
     && [...text].length <= 240 && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(text);
 }
 
-export function nextPrompt(session: SessionInfo): PromptSuggestion | null {
-  const s = session.promptSuggestion;
+// Counts selected, idle observations, including Codex idle without a confirmed
+// done marker. The marker is mandatory for display, even when a draft exists.
+export function promptIdleAt(session: SessionInfo): string | undefined {
   const hook = session.attentionSource === "agent" && session.attentionOrigin === "harness_hook";
-  const codexDone = s?.codexDone === true && sessionCodingTool(session) === "codex"
+  const codexIdle = sessionCodingTool(session) === "codex"
     && session.attentionSource === "backend_inference" && session.attentionOrigin === "codex_terminal"
     && session.observedStatus === "idle";
-  if (!s || session.lifecycle !== "alive" || session.memoryState !== "live"
+  if (session.lifecycle !== "alive" || session.memoryState !== "live"
     || session.connectivity !== "online" || session.sessionState === "archived"
     || session.sessionState === "closed" || session.startupFailure || session.terminalOutcome
     || session.attention !== "idle" || session.attentionReason || session.needsUserInput
     || session.atUsageLimit || session.capacityCheckPending
-    || !(hook || codexDone)
+    || !(hook || codexIdle)
     || (session.observedStatus !== "done" && session.observedStatus !== "idle")
-    || !s.observedAt || s.observedAt !== session.attentionUpdatedAt
+  ) return undefined;
+  return session.attentionUpdatedAt ?? undefined;
+}
+
+export function nextPrompt(session: SessionInfo): PromptSuggestion | null {
+  const s = session.promptSuggestion;
+  if (!s || !s.observedAt || s.observedAt !== promptIdleAt(session)
+    || (session.attentionOrigin === "codex_terminal" && s.codexDone !== true)
     || !validDraft(s.turn) || !validDraft(s.revision)
     || !Number.isSafeInteger(s.outputCursor) || s.outputCursor < 0
     || !Number.isFinite(s.confidence) || s.confidence < 0.8 || s.confidence > 1
@@ -65,6 +73,16 @@ export function dismissForData(data: string): boolean {
 // Renderer and sidecar use the same machine clock. Reject delayed snapshots
 // even when the user started typing before a suggestion component mounted.
 export class PromptReadiness {
+  readonly promptCounts = { idle: 0, received: 0, displayed: 0 };
+  private readonly lastCounted = { idle: "", received: "", displayed: "" };
+
+  countPrompt(stamp: string, stage: keyof typeof this.promptCounts) {
+    if (this.lastCounted[stage] === stamp) return;
+    this.lastCounted[stage] = stamp;
+    this.promptCounts[stage]++;
+    console.debug("[Next Prompt] selected terminal", { ...this.promptCounts });
+  }
+
   private live = false;
   private lastInput = -Infinity;
   private parsedCursor = 0;

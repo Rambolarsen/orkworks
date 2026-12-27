@@ -14,7 +14,10 @@ pub(crate) struct Store {
     recovery_nonce: String,
     root: PathBuf,
     locks: Mutex<HashMap<String, Weak<Mutex<()>>>>,
+    discovery_locks: Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>,
     scans: Mutex<HashMap<PathBuf, (std::time::Instant, Identity, Option<git2::Oid>, Scan)>>,
+    #[cfg(test)]
+    discoveries: std::sync::atomic::AtomicUsize,
     generation: std::sync::atomic::AtomicU64,
     #[cfg(test)]
     pub(crate) before_scan: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -47,7 +50,10 @@ impl Store {
             recovery_nonce: uuid::Uuid::new_v4().to_string(),
             root: root.join("branch-documents"),
             locks: Mutex::new(HashMap::new()),
+            discovery_locks: Mutex::default(),
             scans: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            discoveries: Default::default(),
             generation: std::sync::atomic::AtomicU64::new(0),
             #[cfg(test)]
             before_scan: Mutex::new(None),
@@ -77,6 +83,22 @@ impl Store {
             .ok_or("Worktree unavailable.")?
             .canonicalize()
             .map_err(|_| "Worktree unavailable.")?;
+        // A simultaneous miss must not start another traversal. Use separate
+        // locks from selection writes and re-read HEAD after any wait.
+        let gate = {
+            let mut locks = self
+                .discovery_locks
+                .lock()
+                .map_err(|_| "Document cache unavailable.")?;
+            locks.retain(|_, lock| lock.strong_count() > 0);
+            let entry = locks.entry(root.clone()).or_default();
+            entry.upgrade().unwrap_or_else(|| {
+                let gate = Arc::new(Mutex::new(()));
+                *entry = Arc::downgrade(&gate);
+                gate
+            })
+        };
+        let _discovery = gate.lock().map_err(|_| "Document discovery unavailable.")?;
         let id = crate::branch_documents::identity_in_repository(&repo)?;
         let head = repo.head().ok().and_then(|h| h.target());
         let now = std::time::Instant::now();
@@ -96,6 +118,9 @@ impl Store {
                 }
             }
         }
+        #[cfg(test)]
+        self.discoveries
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut result = crate::branch_documents::discover_in_repository(&repo)?;
         result.generation = Some(generation);
         let mut scans = self
@@ -511,4 +536,29 @@ mod tests {
             .unwrap();
         assert!(result[0].reference.relative_path.ends_with("known.md"));
     }
+}
+
+#[test]
+fn resource_controls_coalesce_document_discovery() {
+    let dir = tempfile::tempdir().unwrap();
+    git2::Repository::init(dir.path()).unwrap();
+    let store = Store::new(dir.path());
+    let start = std::sync::Barrier::new(8);
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                start.wait();
+                store.scan(dir.path(), false).unwrap();
+            });
+        }
+    });
+    let count = || store.discoveries.load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(count(), 1);
+    store.scan(dir.path(), true).unwrap();
+    assert_eq!(count(), 2);
+    store
+        .generation
+        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    store.scan(dir.path(), false).unwrap();
+    assert_eq!(count(), 3);
 }

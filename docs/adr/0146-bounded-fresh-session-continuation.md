@@ -99,3 +99,9 @@ Introduce **bounded fresh-session continuation** as defined in the
 - Runtime implementation, storage changes, and `#740` adapter initial-context
   delivery qualification remain gated on owner acceptance of this ADR and
   separately scoped follow-up plans.
+- Proposed cross-tool failover after a direct usage cap (switching coding tool
+  under an explicit digest-bound `FailoverGrantV1` and verified destination
+  receipt) is specified separately in
+  [ADR 0160](0160-gated-orchestrator-cross-tool-failover.md)
+  ([#3881](https://github.com/Rambolarsen/orkworks/issues/3881)); this ADR's
+  same-configuration baseline remains binding until ADR 0160 is accepted.

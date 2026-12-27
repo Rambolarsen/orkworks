@@ -26,13 +26,15 @@ interface CenterPanelProps {
   workspaceIdentity?: string | null;
   starting: boolean;
   codingTool?: string;
+  promptEnabled?: boolean;
+  promptIdleStamp?: string;
   suggestion?: PromptSuggestion | null;
   onBackendUnavailable: () => void;
   onRetryBackend: () => void;
   onSelectPlan?: (sessionId: string, path: string) => Promise<void>;
 }
 
-function CenterPanel({ codingTool, suggestion, backendStatus, sessionId, workspaceIdentity = null, starting, onBackendUnavailable, onRetryBackend, onSelectPlan }: CenterPanelProps) {
+function CenterPanel({ codingTool, promptEnabled, promptIdleStamp, suggestion, backendStatus, sessionId, workspaceIdentity = null, starting, onBackendUnavailable, onRetryBackend, onSelectPlan }: CenterPanelProps) {
   const readyTerminal = useSyncExternalStore(
     subscribePromptReadiness,
     () => promptTerminal(sessionId, suggestion?.observedAt, suggestion?.outputCursor),
@@ -324,6 +326,13 @@ function CenterPanel({ codingTool, suggestion, backendStatus, sessionId, workspa
     };
   }, []);
 
+  useEffect(() => {
+    if (!sessionId || !promptIdleStamp || backendStatus !== "connected") return;
+    const gate = getTerminal(sessionId)?.promptReadiness;
+    gate?.countPrompt(promptIdleStamp, "idle");
+    if (suggestion) gate?.countPrompt(promptIdleStamp, "received");
+  }, [sessionId, promptIdleStamp, backendStatus, suggestion]);
+
   if (backendStatus === "picker") {
     return <EmptyState message="Open a workspace to get started." />;
   }
@@ -346,6 +355,7 @@ function CenterPanel({ codingTool, suggestion, backendStatus, sessionId, workspa
   return (
     <div
       className="terminal-shell"
+      data-prompt-row={promptEnabled && workspaceIdentity ? "true" : undefined}
       data-terminal-drop-active={fileDragDepth > 0 && interactive ? "true" : undefined}
       onDragEnter={(event) => {
         if (event.dataTransfer.types.includes("Files")) {
