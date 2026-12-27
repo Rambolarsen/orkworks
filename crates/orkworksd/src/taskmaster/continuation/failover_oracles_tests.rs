@@ -223,7 +223,11 @@ fn advance_to_quiescing(
     let ho_receipt = machine
         .commit_failover_handover(HandoverAuthor::User, &env, 1, 1)
         .unwrap();
-    machine.record_predecessor_exit_and_revoke().unwrap();
+    let active_id = machine.active_session().child_session_id.clone();
+    let active_gen = machine.active_session().launch_generation;
+    machine
+        .record_predecessor_exit_and_revoke(&active_id, active_gen)
+        .unwrap();
     assert_eq!(machine.state(), &FailoverSlotState::Quiescing);
     (
         ho_receipt.handover_id.unwrap(),
@@ -300,7 +304,8 @@ fn oracle_01_direct_cap_vs_inherited_stale_pending_and_session_only_signals() {
     let ho = m_so
         .commit_failover_handover(HandoverAuthor::User, &env, 1, 1)
         .unwrap();
-    m_so.record_predecessor_exit_and_revoke().unwrap();
+    m_so.record_predecessor_exit_and_revoke("child-codex-0", 1)
+        .unwrap();
     let undiscolsed_grant = make_grant(
         &m_so,
         "fg-so",
@@ -349,9 +354,20 @@ fn oracle_02_missing_grant_exited_capped_child_and_pre_reservation_idempotency_r
     // Capped child exits immediately while in PausedOnCap before UserUi commits handover.
     let cap1 = direct_cap_input(1, now - 10, now, false);
     machine.observe_cap(&cap1, true, false).unwrap().unwrap();
-    machine.record_predecessor_exit_and_revoke().unwrap();
+    machine
+        .record_predecessor_exit_and_revoke("child-codex-0", 1)
+        .unwrap();
     assert!(machine.active_session().terminal_exit_observed);
     assert!(!machine.active_session().capabilities_active);
+
+    // Exited child cannot cancel back to Active; exact native resume is required.
+    assert_eq!(
+        machine
+            .cancel_pre_reservation_failover()
+            .unwrap_err()
+            .status_code(),
+        409
+    );
 
     // UserUi handover commit jumps directly PausedOnCap -> Quiescing (no deadlock!).
     let env1 = handover_envelope_bytes(&machine, "ho-1", "Immediate exit on cap");
@@ -360,6 +376,13 @@ fn oracle_02_missing_grant_exited_capped_child_and_pre_reservation_idempotency_r
         .unwrap();
     assert_eq!(machine.state(), &FailoverSlotState::Quiescing);
     assert!(machine.pending_reservation().is_none());
+    assert_eq!(
+        machine
+            .cancel_pre_reservation_failover()
+            .unwrap_err()
+            .status_code(),
+        409
+    );
 
     // Without a grant, no destination spawns; exact native resume before reservation restores Active
     // and atomically clears unconsumed PauseOnCap/CommitFailoverHandover entries for slot 0.
@@ -368,6 +391,19 @@ fn oracle_02_missing_grant_exited_capped_child_and_pre_reservation_idempotency_r
         .unwrap();
     assert_eq!(resumed.launch_generation, 2);
     assert_eq!(machine.state(), &FailoverSlotState::Active);
+
+    // Stale generation-1 cap observation and stale generation-1 exit callback are rejected/ignored
+    // without pausing or revoking the resumed generation-2 session.
+    assert_eq!(machine.observe_cap(&cap1, true, false).unwrap(), None);
+    assert_eq!(machine.state(), &FailoverSlotState::Active);
+    assert_eq!(
+        machine
+            .record_predecessor_exit_and_revoke("child-codex-0", 1)
+            .unwrap_err()
+            .status_code(),
+        409
+    );
+    assert!(machine.active_session().capabilities_active);
 
     // A later cap and replacement handover on the same slot 0 succeed cleanly!
     let cap2 = direct_cap_input(2, now + 60, now + 65, false);
@@ -379,7 +415,7 @@ fn oracle_02_missing_grant_exited_capped_child_and_pre_reservation_idempotency_r
     assert_ne!(ho1.handover_digest, ho2.handover_digest);
     assert_eq!(machine.state(), &FailoverSlotState::HandoverCommitted);
 
-    // Pre-reservation operator cancel also restores Active and clears unconsumed entries.
+    // Pre-reservation operator cancel while child is live restores Active and clears unconsumed entries.
     machine.cancel_pre_reservation_failover().unwrap();
     assert_eq!(machine.state(), &FailoverSlotState::Active);
     let cap3 = direct_cap_input(2, now + 120, now + 125, false);
@@ -482,7 +518,18 @@ fn oracle_03_valid_failover_post_failover_continuation_and_provenance_learning_e
     assert!(!machine.dependency_advanced());
     assert_eq!(machine.validate_active_producer("child-claude-1", 1), Ok(1));
 
-    // Post-failover same-tool continuation: Codex slot 0 -> Claude slot 1 -> Claude slot 2.
+    // Post-failover same-tool continuation: Codex slot 0 -> Claude slot 1 -> Claude slot 2,
+    // superseding slot-1 path-backed candidates and rejecting launchGeneration == 0.
+    machine
+        .register_path_backed_candidate("cand-path-1", "child-claude-1", 1)
+        .unwrap();
+    assert_eq!(
+        machine
+            .record_same_tool_continuation_after_failover("cont-2", "child-claude-2", 0, 4)
+            .unwrap_err()
+            .status_code(),
+        400
+    );
     let slot2 = machine
         .record_same_tool_continuation_after_failover("cont-2", "child-claude-2", 1, 4)
         .unwrap();
@@ -493,6 +540,7 @@ fn oracle_03_valid_failover_post_failover_continuation_and_provenance_learning_e
         slot2.effective_failover_grant_id.as_deref(),
         Some("fg-valid-1")
     );
+    assert!(machine.is_path_backed_candidate_superseded("cand-path-1"));
 
     // Verify #742 report stream acceptance on slot 1 (failover) AND slot 2 (same-tool continuation)
     // anchored on initial Codex configurationDigest, plus unauthorized digest rejection.
@@ -886,7 +934,8 @@ fn oracle_07_tool_switch_loop_prevention_and_budget_cap() {
     assert!(machine.visited_harnesses().contains("claude-code"));
 
     // maxContinuations = 0 task still admits explicit failover slot 0 -> 1 under HARD_MAX_CONTINUATIONS,
-    // then blocks any second failover once plan_max_failover_transfers = 1 is exhausted.
+    // then blocks any second failover once plan_max_failover_transfers = 1 is exhausted (even targeting
+    // an unvisited third harness like "gemini").
     let mut zero_cont_machine = new_machine(1, 0);
     assert_eq!(zero_cont_machine.remaining_continuation_budget(), 1);
     let (hz_id, hz_digest) = advance_to_quiescing(&mut zero_cont_machine, now, "ho-zero");
@@ -906,6 +955,187 @@ fn oracle_07_tool_switch_loop_prevention_and_budget_cap() {
         .reserve_failover(&gz, "cont-1", &healthy_recheck_ctx(now + 1, 4))
         .unwrap();
     assert_eq!(zero_cont_machine.remaining_continuation_budget(), 0);
+    zero_cont_machine
+        .record_destination_spawn_and_delivery("child-claude-z1", 1, 4, now + 2, 30)
+        .unwrap();
+    zero_cont_machine
+        .confirm_destination_receipt(
+            &DestinationReceiptV1 {
+                reservation_id: "res-1".into(),
+                continuation_index: 1,
+                continuation_id: "cont-1".into(),
+                child_session_id: "child-claude-z1".into(),
+                launch_generation: 1,
+                handover_id: hz_id,
+                handover_digest: hz_digest,
+                destination_harness_id: "claude-code".into(),
+                destination_configuration_digest: claude_cfg.clone(),
+                channel_kind: DeliveryChannelKind::QualifiedAdapterReceipt,
+                received_at_unix_secs: now + 3,
+            },
+            now + 3,
+        )
+        .unwrap();
+
+    // Voluntary same-tool continuation remains disallowed when maxContinuations = 0.
+    let mut zero_two_transfers = new_machine(2, 0);
+    let (h2_id, h2_dig) = advance_to_quiescing(&mut zero_two_transfers, now, "ho-zero2");
+    let mut g2_unsigned = make_grant(
+        &zero_two_transfers,
+        "fg-zero2",
+        "claude-code",
+        &claude_cfg,
+        &h2_id,
+        &h2_dig,
+        4,
+        now,
+        now + 900,
+        false,
+    )
+    .unsigned();
+    g2_unsigned.plan_max_failover_transfers = 2;
+    let g2 = FailoverGrantV1::seal(g2_unsigned).unwrap();
+    zero_two_transfers
+        .reserve_failover(&g2, "cont-1", &healthy_recheck_ctx(now + 1, 4))
+        .unwrap();
+    zero_two_transfers
+        .record_destination_spawn_and_delivery("child-claude-z2", 1, 4, now + 2, 30)
+        .unwrap();
+    zero_two_transfers
+        .confirm_destination_receipt(
+            &DestinationReceiptV1 {
+                reservation_id: "res-1".into(),
+                continuation_index: 1,
+                continuation_id: "cont-1".into(),
+                child_session_id: "child-claude-z2".into(),
+                launch_generation: 1,
+                handover_id: h2_id,
+                handover_digest: h2_dig,
+                destination_harness_id: "claude-code".into(),
+                destination_configuration_digest: claude_cfg.clone(),
+                channel_kind: DeliveryChannelKind::QualifiedAdapterReceipt,
+                received_at_unix_secs: now + 3,
+            },
+            now + 3,
+        )
+        .unwrap();
+    assert_eq!(
+        zero_two_transfers
+            .record_same_tool_continuation_after_failover("cont-2", "child-claude-z2b", 1, 4)
+            .unwrap_err()
+            .status_code(),
+        409
+    );
+
+    // Exhausted plan_max_failover_transfers = 1 blocks a second failover to unvisited "gemini".
+    let (hz2_id, hz2_digest) = advance_to_quiescing(&mut zero_cont_machine, now + 40, "ho-zero-2");
+    let gemini_cfg = hex64('9');
+    let mut gz2_unsigned = FailoverGrantUnsigned {
+        schema_version: 1,
+        grant_id: "fg-zero-2".into(),
+        workspace_id: "ws-failover-1".into(),
+        run_id: "run-1".into(),
+        plan_id: "plan-1".into(),
+        plan_revision: 3,
+        task_id: "task-1".into(),
+        reservation_id: "res-1".into(),
+        assignment_task_version: 1,
+        repository_binding_digest: hex64('b'),
+        source_worktree_binding_digest: hex64('c'),
+        source_continuation_index: 1,
+        source_child_session_id: "child-claude-z1".into(),
+        source_launch_generation: 1,
+        source_harness_id: "claude-code".into(),
+        source_configuration_digest: claude_cfg.clone(),
+        destination_harness_id: "gemini".into(),
+        destination_configuration_digest: gemini_cfg.clone(),
+        reviewed_handover_id: hz2_id,
+        reviewed_handover_digest: hz2_digest,
+        remaining_continuation_budget: 1,
+        remaining_retry_limit: 0,
+        plan_max_failover_transfers: 1,
+        sidecar_generation: 4,
+        allow_session_only_failover: false,
+        issued_at_unix_secs: now + 40,
+        expires_at_unix_secs: now + 940,
+    };
+    let gz2 = FailoverGrantV1::seal(gz2_unsigned.clone()).unwrap();
+    let err_exhausted = zero_cont_machine
+        .reserve_failover(&gz2, "cont-2", &healthy_recheck_ctx(now + 41, 4))
+        .unwrap_err();
+    assert_eq!(err_exhausted.status_code(), 409);
+    assert_eq!(
+        zero_cont_machine.state(),
+        &FailoverSlotState::Blocked {
+            reason: FailoverBlockReason::LoopOrBudgetExhausted
+        }
+    );
+
+    // Reaching HARD_MAX_CONTINUATIONS = 4 (1 failover + 3 same-tool continuations) blocks further failover.
+    let mut cap4_machine = new_machine(2, 4);
+    let (hc1_id, hc1_dig) = advance_to_quiescing(&mut cap4_machine, now, "ho-cap4-1");
+    let mut gc1_unsigned = make_grant(
+        &cap4_machine,
+        "fg-cap4-1",
+        "claude-code",
+        &claude_cfg,
+        &hc1_id,
+        &hc1_dig,
+        4,
+        now,
+        now + 900,
+        false,
+    )
+    .unsigned();
+    gc1_unsigned.plan_max_failover_transfers = 2;
+    let gc1 = FailoverGrantV1::seal(gc1_unsigned).unwrap();
+    cap4_machine
+        .reserve_failover(&gc1, "cont-1", &healthy_recheck_ctx(now + 1, 4))
+        .unwrap();
+    cap4_machine
+        .record_destination_spawn_and_delivery("child-c4-1", 1, 4, now + 2, 30)
+        .unwrap();
+    cap4_machine
+        .confirm_destination_receipt(
+            &DestinationReceiptV1 {
+                reservation_id: "res-1".into(),
+                continuation_index: 1,
+                continuation_id: "cont-1".into(),
+                child_session_id: "child-c4-1".into(),
+                launch_generation: 1,
+                handover_id: hc1_id,
+                handover_digest: hc1_dig,
+                destination_harness_id: "claude-code".into(),
+                destination_configuration_digest: claude_cfg,
+                channel_kind: DeliveryChannelKind::QualifiedAdapterReceipt,
+                received_at_unix_secs: now + 3,
+            },
+            now + 3,
+        )
+        .unwrap();
+    cap4_machine
+        .record_same_tool_continuation_after_failover("cont-2", "child-c4-2", 1, 4)
+        .unwrap();
+    cap4_machine
+        .record_same_tool_continuation_after_failover("cont-3", "child-c4-3", 1, 4)
+        .unwrap();
+    cap4_machine
+        .record_same_tool_continuation_after_failover("cont-4", "child-c4-4", 1, 4)
+        .unwrap();
+    assert_eq!(cap4_machine.current_index(), 4);
+    assert_eq!(cap4_machine.remaining_continuation_budget(), 0);
+    // Attempting a 5th slot at HARD_MAX_CONTINUATIONS = 4 is rejected at grant sealing and same-tool rotation.
+    assert_eq!(
+        cap4_machine
+            .record_same_tool_continuation_after_failover("cont-5", "child-c4-5", 1, 4)
+            .unwrap_err()
+            .status_code(),
+        409
+    );
+    gz2_unsigned.source_continuation_index = 4;
+    let err_cap4 = FailoverGrantV1::seal(gz2_unsigned).unwrap_err();
+    assert_eq!(err_cap4.status_code(), 409);
+    assert!(matches!(err_cap4, FailoverError::LoopOrBudgetExhausted(_)));
 }
 
 #[test]
@@ -1110,7 +1340,7 @@ fn oracle_10_crash_and_restart_recovery_with_durable_journal_and_tamper_rejectio
         Err(FailoverError::LateReceiptRejected)
     );
 
-    // 10c: Tampered journal fails closed on load.
+    // 10c: Tampered journal and traversal workspace/reservation IDs fail closed.
     let raw = std::fs::read_to_string(store_b.path()).unwrap();
     let tampered = raw.replace("child-claude-1", "child-tampered");
     std::fs::write(store_b.path(), tampered).unwrap();
@@ -1118,6 +1348,18 @@ fn oracle_10_crash_and_restart_recovery_with_durable_journal_and_tamper_rejectio
         store_b.load(),
         Err(FailoverJournalError::Corrupt(_))
     ));
+    assert!(matches!(
+        FailoverJournalStore::for_workspace_reservation(dir.path(), "../escape", "res-1"),
+        Err(FailoverJournalError::Corrupt(_))
+    ));
+    assert!(matches!(
+        FailoverJournalStore::for_workspace_reservation(dir.path(), "ws-1", ".."),
+        Err(FailoverJournalError::Corrupt(_))
+    ));
+    let scoped =
+        FailoverJournalStore::for_workspace_reservation(dir.path(), "ws-1", "res-ok").unwrap();
+    scoped.save(&recovered_b).unwrap();
+    assert_eq!(scoped.load().unwrap(), recovered_b);
 }
 
 #[test]
@@ -1169,8 +1411,10 @@ fn oracle_11_duplicate_events_across_restart_and_conflicting_payload_409() {
         409
     );
 
-    // ReserveFailover exact replay across restart vs conflicting continuationId.
-    reloaded.record_predecessor_exit_and_revoke().unwrap();
+    // ReserveFailover exact replay across restart vs conflicting continuationId or tampered body.
+    reloaded
+        .record_predecessor_exit_and_revoke("child-codex-0", 1)
+        .unwrap();
     let ho_id = ho_r1.handover_id.unwrap();
     let ho_digest = ho_r1.handover_digest.unwrap();
     let grant = make_grant(
@@ -1186,6 +1430,15 @@ fn oracle_11_duplicate_events_across_restart_and_conflicting_payload_409() {
         false,
     );
     let ctx = healthy_recheck_ctx(now + 1, 4);
+    let mut drifted_ctx = ctx.clone();
+    drifted_ctx.current_task_version = 2;
+    assert_eq!(
+        reloaded
+            .reserve_failover(&grant, "cont-1", &drifted_ctx)
+            .unwrap_err()
+            .status_code(),
+        409
+    );
     let res_r1 = reloaded.reserve_failover(&grant, "cont-1", &ctx).unwrap();
     store.save(&reloaded).unwrap();
     let mut reloaded = store.load().unwrap();
@@ -1196,6 +1449,16 @@ fn oracle_11_duplicate_events_across_restart_and_conflicting_payload_409() {
     assert_eq!(
         reloaded
             .reserve_failover(&grant, "cont-1-other", &ctx)
+            .unwrap_err()
+            .status_code(),
+        409
+    );
+    // Tampered replay preserving grant_id/grant_digest/continuation_id must also fail with 409!
+    let mut tampered_replay = grant.clone();
+    tampered_replay.destination_harness_id = "gemini".into();
+    assert_eq!(
+        reloaded
+            .reserve_failover(&tampered_replay, "cont-1", &ctx)
             .unwrap_err()
             .status_code(),
         409

@@ -1,7 +1,7 @@
 ---
 type: "Design"
 title: "Gated orchestrator cross-tool failover on verified handover and explicit grants"
-description: "Proposed authority, state machine, grant schema, provenance compatibility, receipt verification, and fault-injection oracles for cross-tool orchestrator failover after direct usage-limit caps under #3881."
+description: "Accepted authority, state machine, grant schema, provenance compatibility, receipt verification, and fault-injection oracles for cross-tool orchestrator failover after direct usage-limit caps under #3881."
 tags: ["orkworks", "taskmaster", "orchestration", "failover", "design"]
 status: stable
 workflow_status: accepted

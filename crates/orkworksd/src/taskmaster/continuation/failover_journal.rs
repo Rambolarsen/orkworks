@@ -7,11 +7,11 @@
 #![allow(dead_code)]
 
 use super::failover::FailoverStateMachine;
-use crate::durable_file::{replace as publish_staged_file, sync_directory};
+use crate::durable_file::{open_metadata_file, replace as publish_staged_file, sync_directory};
 use crate::taskmaster::coordinator::{canonical_json_bytes, sha256_hex};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 const FAILOVER_JOURNAL_SCHEMA_VERSION: u8 = 1;
@@ -70,12 +70,32 @@ impl FailoverJournalStore {
         Self { path: path.into() }
     }
 
+    /// Constructs a workspace- and reservation-scoped journal path under `base_dir`,
+    /// rejecting empty segments, `.`, `..`, path separators, or non-ASCII-safe characters.
+    pub(crate) fn for_workspace_reservation(
+        base_dir: impl AsRef<Path>,
+        workspace_id: &str,
+        reservation_id: &str,
+    ) -> Result<Self, FailoverJournalError> {
+        validate_safe_path_segment(workspace_id)?;
+        validate_safe_path_segment(reservation_id)?;
+        Ok(Self {
+            path: base_dir
+                .as_ref()
+                .join(workspace_id)
+                .join(format!("{reservation_id}.failover-journal.json")),
+        })
+    }
+
     pub(crate) fn path(&self) -> &Path {
         &self.path
     }
 
     /// Atomically persists the complete failover state machine via temp-file fsync + replace.
     pub(crate) fn save(&self, machine: &FailoverStateMachine) -> Result<(), FailoverJournalError> {
+        machine
+            .validate_structural_invariants()
+            .map_err(FailoverJournalError::Corrupt)?;
         let digest = compute_envelope_digest(FAILOVER_JOURNAL_SCHEMA_VERSION, machine)?;
         let envelope = FailoverJournalEnvelope {
             schema_version: FAILOVER_JOURNAL_SCHEMA_VERSION,
@@ -90,10 +110,10 @@ impl FailoverJournalStore {
                 limit: MAX_FAILOVER_JOURNAL_BYTES,
             });
         }
-        let parent = self
-            .path
-            .parent()
-            .ok_or(FailoverJournalError::Corrupt("journal path missing parent"))?;
+        let parent = match self.path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => Path::new("."),
+        };
         fs::create_dir_all(parent)?;
         let tmp_name = format!(
             ".{}.{}.tmp",
@@ -122,14 +142,10 @@ impl FailoverJournalStore {
 
     /// Loads and integrity-verifies the persisted failover state machine; fails closed on tamper.
     pub(crate) fn load(&self) -> Result<FailoverStateMachine, FailoverJournalError> {
-        let meta = fs::metadata(&self.path)?;
-        if meta.len() as usize > MAX_FAILOVER_JOURNAL_BYTES {
-            return Err(FailoverJournalError::Oversize {
-                actual: meta.len() as usize,
-                limit: MAX_FAILOVER_JOURNAL_BYTES,
-            });
-        }
-        let bytes = fs::read(&self.path)?;
+        let file = open_metadata_file(&self.path)?;
+        let mut bytes = Vec::new();
+        file.take((MAX_FAILOVER_JOURNAL_BYTES as u64) + 1)
+            .read_to_end(&mut bytes)?;
         if bytes.len() > MAX_FAILOVER_JOURNAL_BYTES {
             return Err(FailoverJournalError::Oversize {
                 actual: bytes.len(),
@@ -149,6 +165,10 @@ impl FailoverJournalStore {
                 "failover journal envelopeDigest mismatch",
             ));
         }
+        envelope
+            .machine
+            .validate_structural_invariants()
+            .map_err(FailoverJournalError::Corrupt)?;
         Ok(envelope.machine)
     }
 
@@ -181,4 +201,21 @@ fn compute_envelope_digest(
     preimage.push(b'\n');
     preimage.extend_from_slice(&canonical);
     Ok(sha256_hex(&preimage))
+}
+
+fn validate_safe_path_segment(segment: &str) -> Result<(), FailoverJournalError> {
+    if segment.is_empty()
+        || segment.len() > 128
+        || segment == "."
+        || segment == ".."
+        || segment.contains("..")
+        || !segment
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return Err(FailoverJournalError::Corrupt(
+            "invalid workspaceId or reservationId path segment",
+        ));
+    }
+    Ok(())
 }

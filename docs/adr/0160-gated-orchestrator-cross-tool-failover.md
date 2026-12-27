@@ -1,7 +1,7 @@
 ---
 type: "Architecture Decision"
 title: "ADR 0160: Gate orchestrator cross-tool failover on verified handover and explicit grants"
-description: "Proposed authority amendment to ADR 0146 and ADR 0077 gating cross-tool orchestrator failover on direct cap evidence, digest-bound grants, verified destination receipts, and loop-free recovery."
+description: "Accepted authority amendment to ADR 0146 and ADR 0077 gating cross-tool orchestrator failover on direct cap evidence, digest-bound grants, verified destination receipts, and loop-free recovery."
 tags: ["orkworks", "architecture", "taskmaster", "orchestration", "failover"]
 status: stable
 ---

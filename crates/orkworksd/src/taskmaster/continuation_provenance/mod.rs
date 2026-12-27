@@ -97,6 +97,11 @@ impl ContinuationProducerProvenance {
         ) {
             (None, None) => {}
             (Some(digest), Some(grant_id)) => {
+                if self.continuation_index == 0 {
+                    return Err(ProvenanceError::InvalidInput(
+                        "continuationIndex 0 cannot carry cross-tool failover provenance".into(),
+                    ));
+                }
                 validate_digest(digest, "producerConfigurationDigest")?;
                 validate_id(grant_id, "failoverGrantId")?;
             }

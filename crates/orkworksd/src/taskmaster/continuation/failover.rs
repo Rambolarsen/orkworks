@@ -692,6 +692,7 @@ pub(crate) struct FailoverAuditEntry {
 pub(crate) struct FailoverStateMachine {
     identity: FailoverAttemptIdentity,
     plan_max_failover_transfers: u8,
+    voluntary_continuation_enabled: bool,
     remaining_continuation_budget: u8,
     remaining_retry_limit: u8,
     failover_count: u8,
@@ -753,11 +754,13 @@ impl FailoverStateMachine {
             ));
         }
         // ADR 0160 maxContinuations=0 compatibility: tasks with voluntary continuation
-        // disabled still receive an explicit failover slot ceiling bounded by HARD_MAX_CONTINUATIONS.
-        let remaining_continuation_budget = if configured_continuation_budget == 0 {
-            plan_max_failover_transfers.min(HARD_MAX_CONTINUATIONS)
-        } else {
+        // disabled still receive an explicit failover slot ceiling bounded by HARD_MAX_CONTINUATIONS,
+        // without enabling voluntary same-tool continuations.
+        let voluntary_continuation_enabled = configured_continuation_budget > 0;
+        let remaining_continuation_budget = if voluntary_continuation_enabled {
             configured_continuation_budget.min(HARD_MAX_CONTINUATIONS)
+        } else {
+            plan_max_failover_transfers.min(HARD_MAX_CONTINUATIONS)
         };
         let initial_session = FailoverSlotSession {
             continuation_index: 0,
@@ -778,6 +781,7 @@ impl FailoverStateMachine {
         Ok(Self {
             identity,
             plan_max_failover_transfers,
+            voluntary_continuation_enabled,
             remaining_continuation_budget,
             remaining_retry_limit: 0,
             failover_count: 0,
@@ -807,6 +811,26 @@ impl FailoverStateMachine {
 
     pub(crate) fn identity(&self) -> &FailoverAttemptIdentity {
         &self.identity
+    }
+
+    /// Validates post-deserialization structural invariants before allowing state-machine
+    /// access on a loaded journal snapshot.
+    pub(crate) fn validate_structural_invariants(&self) -> Result<(), &'static str> {
+        if self.sessions.is_empty() {
+            return Err("failover journal has no sessions");
+        }
+        if usize::from(self.current_index) >= self.sessions.len() {
+            return Err("failover journal currentIndex out of bounds");
+        }
+        if self.plan_max_failover_transfers == 0
+            || self.plan_max_failover_transfers > HARD_MAX_FAILOVER_TRANSFERS
+        {
+            return Err("failover journal planMaxFailoverTransfers out of bounds");
+        }
+        if self.current_index > HARD_MAX_CONTINUATIONS {
+            return Err("failover journal currentIndex exceeds hard cap");
+        }
+        Ok(())
     }
 
     pub(crate) fn state(&self) -> &FailoverSlotState {
@@ -983,6 +1007,10 @@ impl FailoverStateMachine {
         plan_grant_active: bool,
         run_cancelled: bool,
     ) -> Result<Option<FailoverReceipt>, FailoverError> {
+        // Ignore stale cap observations from superseded launch generations (e.g. before exact resume).
+        if input.active_launch_generation != self.active_session().launch_generation {
+            return Ok(None);
+        }
         let classification = classify_cap_evidence(input);
         let (session_only, cap_digest) = match classification {
             CapClassification::None
@@ -1017,11 +1045,23 @@ impl FailoverStateMachine {
             ));
         }
 
+        if !matches!(
+            self.state,
+            FailoverSlotState::Active
+                | FailoverSlotState::SuccessorActive
+                | FailoverSlotState::HandoverCommitted
+                | FailoverSlotState::Quiescing
+        ) {
+            return Err(FailoverError::Conflict(
+                "PauseOnCap not permitted in current failover slot state",
+            ));
+        }
+
         if !plan_grant_active || run_cancelled {
-            self.state = FailoverSlotState::Blocked {
-                reason: FailoverBlockReason::PlanRevokedOrCancelled,
-            };
-            self.revoke_all_unconsumed_grants("plan_revoked_or_cancelled");
+            self.block(
+                FailoverBlockReason::PlanRevokedOrCancelled,
+                "plan_revoked_or_cancelled",
+            );
             return Err(FailoverError::PlanRevokedOrCancelled);
         }
 
@@ -1039,11 +1079,7 @@ impl FailoverStateMachine {
                 self.active_cap_evidence_digest = Some(cap_digest.clone());
                 self.active_cap_session_only = session_only;
             }
-            _ => {
-                return Err(FailoverError::Conflict(
-                    "PauseOnCap not permitted in current failover slot state",
-                ));
-            }
+            _ => unreachable!("checked eligible states above"),
         }
 
         let receipt = FailoverReceipt {
@@ -1069,16 +1105,42 @@ impl FailoverStateMachine {
         Ok(Some(receipt))
     }
 
-    /// Records observed predecessor terminal exit and atomic capability revocation.
+    /// Records observed predecessor terminal exit and atomic capability revocation for the
+    /// exact active `(child_session_id, launch_generation)`.
     /// Safe when called either while in `PausedOnCap` (before handover commit) or `HandoverCommitted`.
-    pub(crate) fn record_predecessor_exit_and_revoke(&mut self) -> Result<(), FailoverError> {
+    pub(crate) fn record_predecessor_exit_and_revoke(
+        &mut self,
+        child_session_id: &str,
+        launch_generation: u64,
+    ) -> Result<(), FailoverError> {
+        if !matches!(
+            self.state,
+            FailoverSlotState::Active
+                | FailoverSlotState::SuccessorActive
+                | FailoverSlotState::PausedOnCap { .. }
+                | FailoverSlotState::HandoverCommitted
+        ) {
+            return Err(FailoverError::Conflict(
+                "predecessor exit observation not permitted in current failover slot state",
+            ));
+        }
         let idx = usize::from(self.current_index);
+        if self.sessions[idx].child_session_id != child_session_id
+            || self.sessions[idx].launch_generation != launch_generation
+        {
+            return Err(FailoverError::Conflict(
+                "stale or mismatched childSessionId/launchGeneration in predecessor exit",
+            ));
+        }
         self.sessions[idx].terminal_exit_observed = true;
         self.sessions[idx].capabilities_active = false;
         if self.state == FailoverSlotState::HandoverCommitted {
             self.state = FailoverSlotState::Quiescing;
         }
-        self.push_audit("predecessor_exit_and_revoked", None);
+        self.push_audit(
+            "predecessor_exit_and_revoked",
+            Some(child_session_id.to_owned()),
+        );
         Ok(())
     }
 
@@ -1172,18 +1234,24 @@ impl FailoverStateMachine {
         Ok(receipt)
     }
 
-    /// Cancels failover before permanent fencing (`FailoverReserved`), returning slot `k`
-    /// to `Active` / `SuccessorActive` and atomically clearing unconsumed pre-reservation
-    /// `PauseOnCap` and `CommitFailoverHandover` idempotency entries while keeping audit history.
+    /// Cancels failover before permanent fencing (`FailoverReserved`) while the active child
+    /// is still live, returning slot `k` to `Active` / `SuccessorActive` and atomically clearing
+    /// unconsumed pre-reservation `PauseOnCap` and `CommitFailoverHandover` idempotency entries
+    /// while keeping audit history. Already-exited/quiesced children must use `authorize_exact_resume`.
     pub(crate) fn cancel_pre_reservation_failover(&mut self) -> Result<(), FailoverError> {
         if !matches!(
             self.state,
-            FailoverSlotState::PausedOnCap { .. }
-                | FailoverSlotState::HandoverCommitted
-                | FailoverSlotState::Quiescing
+            FailoverSlotState::PausedOnCap { .. } | FailoverSlotState::HandoverCommitted
         ) {
             return Err(FailoverError::Conflict(
-                "can only cancel failover before failover_reserved",
+                "can only cancel failover from paused_on_cap or handover_committed while child is live",
+            ));
+        }
+        if self.active_session().terminal_exit_observed
+            || !self.active_session().capabilities_active
+        {
+            return Err(FailoverError::Conflict(
+                "exited or revoked child cannot cancel back to active; exact native resume required",
             ));
         }
         self.clear_pre_reservation_state("operator_cancelled_pre_reservation");
@@ -1254,13 +1322,16 @@ impl FailoverStateMachine {
             continuation_index: source_index,
             operation: FailoverOperation::ReserveFailover,
         };
-        let fingerprint = sha256_hex(
-            format!(
-                "reserve\n{}\n{}\n{}",
-                grant.grant_id, grant.grant_digest, successor_continuation_id
-            )
-            .as_bytes(),
+        let grant_canonical = canonical_json_bytes(grant)
+            .map_err(|_| FailoverError::Invalid("failed to canonicalize FailoverGrantV1"))?;
+        let mut fp_preimage = Vec::with_capacity(
+            "reserve\n".len() + grant_canonical.len() + 1 + successor_continuation_id.len(),
         );
+        fp_preimage.extend_from_slice(b"reserve\n");
+        fp_preimage.extend_from_slice(&grant_canonical);
+        fp_preimage.push(b'\n');
+        fp_preimage.extend_from_slice(successor_continuation_id.as_bytes());
+        let fingerprint = sha256_hex(&fp_preimage);
         if let Some(existing) = self.find_idempotency(&idem_key) {
             if existing.request_fingerprint == fingerprint {
                 return Ok(existing.receipt.clone());
@@ -1285,6 +1356,11 @@ impl FailoverStateMachine {
         if ctx.task_failed_or_blocked {
             return Err(FailoverError::Conflict(
                 "failed or blocked task cannot fail over",
+            ));
+        }
+        if ctx.current_task_version != self.identity.assignment_task_version {
+            return Err(FailoverError::Conflict(
+                "task version drifted from assignmentTaskVersion",
             ));
         }
         if !ctx.forwarded_source_credentials.is_empty() {
@@ -1323,15 +1399,16 @@ impl FailoverStateMachine {
                 "grant is revoked or already consumed",
             ));
         }
-        if ctx.now_unix_secs > grant.expires_at_unix_secs
+        if ctx.now_unix_secs < grant.issued_at_unix_secs
+            || ctx.now_unix_secs > grant.expires_at_unix_secs
             || grant.sidecar_generation != ctx.sidecar_generation
         {
             self.block(
                 FailoverBlockReason::GrantRevokedOrDigestMismatch,
-                "grant_expired_or_sidecar_restarted",
+                "grant_expired_not_yet_valid_or_sidecar_restarted",
             );
             return Err(FailoverError::GrantRevokedOrDigestMismatch(
-                "grant expired or superseded by sidecar restart",
+                "grant expired, not yet valid, or superseded by sidecar restart",
             ));
         }
 
@@ -1378,7 +1455,7 @@ impl FailoverStateMachine {
             ));
         }
 
-        // Exact grant binding check (task, workspace, bindings, source slot, reviewed digest, budgets).
+        // Exact grant binding check (task, workspace, bindings, source slot, reviewed digest).
         if grant.workspace_id != self.identity.workspace_id
             || grant.run_id != self.identity.run_id
             || grant.plan_id != self.identity.plan_id
@@ -1395,7 +1472,6 @@ impl FailoverStateMachine {
             || grant.source_configuration_digest != active.configuration_digest
             || grant.reviewed_handover_id != handover.handover_id
             || grant.reviewed_handover_digest != handover.content_digest
-            || grant.remaining_continuation_budget != self.remaining_continuation_budget
             || grant.remaining_retry_limit != self.remaining_retry_limit
             || grant.plan_max_failover_transfers != self.plan_max_failover_transfers
         {
@@ -1409,6 +1485,8 @@ impl FailoverStateMachine {
         }
 
         // Loop & budget guards: strictly acyclic visitedHarnesses and immutable plan failover ceiling.
+        // Evaluated before grant.remaining_continuation_budget equality so exhausted tasks fail closed
+        // with LoopOrBudgetExhausted rather than GrantRevokedOrDigestMismatch.
         if self
             .visited_harnesses
             .contains(&grant.destination_harness_id)
@@ -1422,6 +1500,16 @@ impl FailoverStateMachine {
             );
             return Err(FailoverError::LoopOrBudgetExhausted(
                 "destination harness already visited or failover/continuation budget exhausted",
+            ));
+        }
+
+        if grant.remaining_continuation_budget != self.remaining_continuation_budget {
+            self.block(
+                FailoverBlockReason::GrantRevokedOrDigestMismatch,
+                "grant_remaining_continuation_budget_mismatch",
+            );
+            return Err(FailoverError::GrantRevokedOrDigestMismatch(
+                "grant remainingContinuationBudget does not match current state",
             ));
         }
 
@@ -1525,6 +1613,9 @@ impl FailoverStateMachine {
         receipt_timeout_secs: u64,
     ) -> Result<u64, FailoverError> {
         validate_id(child_session_id, "childSessionId")?;
+        if launch_generation == 0 {
+            return Err(FailoverError::Invalid("launchGeneration must be >= 1"));
+        }
         if receipt_timeout_secs == 0 {
             return Err(FailoverError::Invalid(
                 "receipt_timeout_secs must be positive",
@@ -1734,9 +1825,17 @@ impl FailoverStateMachine {
     ) -> Result<&FailoverSlotSession, FailoverError> {
         validate_id(next_continuation_id, "nextContinuationId")?;
         validate_id(next_child_session_id, "nextChildSessionId")?;
+        if next_launch_generation == 0 {
+            return Err(FailoverError::Invalid("launchGeneration must be >= 1"));
+        }
         if self.state != FailoverSlotState::SuccessorActive {
             return Err(FailoverError::Conflict(
                 "same-tool post-failover continuation requires successor_active state",
+            ));
+        }
+        if !self.voluntary_continuation_enabled {
+            return Err(FailoverError::LoopOrBudgetExhausted(
+                "voluntary same-tool continuation disabled (maxContinuations=0)",
             ));
         }
         if self.remaining_continuation_budget == 0 || self.current_index >= HARD_MAX_CONTINUATIONS {
@@ -1760,6 +1859,7 @@ impl FailoverStateMachine {
             s.capabilities_active = false;
             s.terminal_exit_observed = true;
         }
+        self.supersede_path_backed_candidates_through(self.current_index);
         self.remaining_continuation_budget -= 1;
         self.sessions.push(FailoverSlotSession {
             continuation_index: next_index,
