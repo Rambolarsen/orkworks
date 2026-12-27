@@ -193,10 +193,10 @@ impl LifecycleMutation {
                 meta.ending_observed_status_snapshot = None;
                 meta.final_observed_status_snapshot = None;
                 meta.observed_status = None;
-                // Agent attention from the previous Antigravity run and any
-                // manual live status override from the previous run cannot
-                // own the empty status of the replacement runtime.
+                // A previous run's owner can block the replacement runtime's
+                // first status update, including Claude's committed input.
                 if (meta.harness == "antigravity" && meta.attention_source() == "agent")
+                    || (meta.harness == "claude-code" && meta.attention_source() == "peon")
                     || meta.attention_source() == "user"
                 {
                     meta.needs_user_input = None;
