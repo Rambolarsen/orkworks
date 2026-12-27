@@ -79,6 +79,7 @@ class Owner:
         self.validate = validate
         self.work = root / "work"
         self.work_fd = None
+        self.assignment = None
         self.children = []
         self.readers = []
         self.failed = stop if stop is not None else asyncio.Event()
@@ -106,6 +107,14 @@ class Owner:
             self.record("validation")
             raise
 
+    def verify_input(self, step):
+        try:
+            check(self.assignment.last_verified == step)
+            self.assignment.read()
+        except (OSError, ValueError):
+            self.record("assignment")
+            raise
+
     def owns_work(self):
         return self.work_fd is not None and os.path.samestat(
             os.fstat(self.work_fd), self.work.lstat())
@@ -129,16 +138,20 @@ class Owner:
 
     async def connect(self, role, home, cwd):
         check((len(self.children), role) in ((0, "parent"), (1, "child")))
-        check(cwd == self.work / role and home == self.work / (role + "-home"))
         user = self.work / (role + "-user")
         temp = self.work / (role + "-tmp")
+        check(cwd == self.work / role and home == temp / "codex")
         user.mkdir(mode=0o700)
-        temp.mkdir(mode=0o700)
         env = dict(HOME=str(user), CODEX_HOME=str(home), TMPDIR=str(temp),
                    PATH="/usr/bin:/bin", LANG="C", LC_ALL="C")
         self.sample_storage()
         self.validate_packet()
         check(self.owns_work() and not self.failed.is_set())
+        if role == "child":
+            check(self.children[0].returncode is None)
+            self.verify_input("parent-waiting")
+        else:
+            self.verify_input("fixture-ready")
         pipe = asyncio.subprocess.PIPE
         spawn = asyncio.create_task(asyncio.create_subprocess_exec(
             str(self.root / "codex"), "app-server", "--stdio", "--strict-config",
@@ -165,30 +178,30 @@ class Owner:
             await asyncio.sleep(0.05)
         check(False)
 
-    async def drive(self):
+    async def drive(self, stack):
         self.work.mkdir(mode=0o700)
         self.work_fd = os.open(self.work, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        stack.callback(os.close, self.work_fd)
         self.validate_packet()
         check(not self.failed.is_set())
         for role in ("parent", "child"):
             (self.work / role).mkdir(mode=0o700)
-        with ExitStack() as stack:
-            assignment = Assignment(stack, self.work / "child")
-            self.sample_storage()
-            trial = asyncio.create_task(exchange(self.connect, self.work, assignment))
-            guard = asyncio.create_task(self.guard())
-            try:
-                done, _ = await asyncio.wait([trial, guard], timeout=TIMEOUT,
-                                             return_when=asyncio.FIRST_COMPLETED)
-                if not done:
-                    self.record("timeout")
-                check(done == {trial})
-                await trial
-                check(len(self.children) == 2)
-            finally:
-                for task in (trial, guard):
-                    task.cancel()
-                await asyncio.gather(trial, guard, return_exceptions=True)
+        self.assignment = Assignment(stack, self.work / "child")
+        self.sample_storage()
+        trial = asyncio.create_task(exchange(self.connect, self.work, self.assignment))
+        guard = asyncio.create_task(self.guard())
+        try:
+            done, _ = await asyncio.wait([trial, guard], timeout=TIMEOUT,
+                                         return_when=asyncio.FIRST_COMPLETED)
+            if not done:
+                self.record("timeout")
+            check(done == {trial})
+            await trial
+            check(len(self.children) == 2)
+        finally:
+            for task in (trial, guard):
+                task.cancel()
+            await asyncio.gather(trial, guard, return_exceptions=True)
 
     async def cleanup(self, joined):
         results = await asyncio.gather(*(shutdown(p) for p in self.children), return_exceptions=True)
@@ -208,6 +221,10 @@ class Owner:
         if removable:
             try:
                 self.sample_storage()
+                # Hold the original file and directory until both groups are
+                # gone. A peer can still change them after its turn ends.
+                if joined:
+                    self.verify_input("parent-completed")
             except (OSError, ValueError):
                 clean = False
             try:
@@ -222,14 +239,16 @@ class Owner:
         if not ok:
             self.record("interrupted" if self.failed.is_set() else "cleanup")
             receipt["stopReason"] = self.reason
+            receipt["lastVerified"] = self.assignment.last_verified if self.assignment else "none"
         return receipt
 
 
 async def qualify(root, validate, stop=None):
     owner = Owner(root, validate, stop)
+    stack = ExitStack()
     joined = False
     try:
-        await owner.drive()
+        await owner.drive(stack)
         joined = True
     except Exception:
         owner.record("interrupted" if owner.failed.is_set() else "unknown")
@@ -241,6 +260,5 @@ async def qualify(root, validate, stop=None):
             await cleanup
             raise
         finally:
-            if owner.work_fd is not None:
-                os.close(owner.work_fd)
+            stack.close()
     return receipt
