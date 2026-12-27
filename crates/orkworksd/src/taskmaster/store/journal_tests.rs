@@ -1,4 +1,3 @@
-#![cfg(any(target_os = "macos", target_os = "linux"))]
 use super::*;
 use crate::workspace_runtime::WorkspaceLease;
 use std::sync::Arc;
@@ -165,6 +164,8 @@ fn anchored_journal_recovers_every_publication_and_sync_boundary_after_restart()
     assert!(reached_success);
 }
 
+// Windows does not let the directory of an open lock file be moved.
+#[cfg(unix)]
 #[test]
 fn anchored_journal_refuses_root_replacement_without_writing_either_root() {
     let (root, store, lease) = fixture();
@@ -212,12 +213,12 @@ fn journal(store: &RecommendationStore, lease: Arc<WorkspaceLease>, committed: b
 }
 #[test]
 fn anchored_journal_discards_partial_drafts_without_rewriting_originals() {
-    use std::os::unix::fs::MetadataExt;
+    let file_id = |path: PathBuf| crate::held_dir::identity(&fs::File::open(path).unwrap());
     for manifest in [false, true] {
         let (_root, store, lease) = fixture();
         let tx = journal(&store, lease.clone(), false);
         let before = fs::read(store.path_for("a")).unwrap();
-        let inode = fs::metadata(store.path_for("a")).unwrap().ino();
+        let id = file_id(store.path_for("a")).unwrap();
         fs::write(tx.join("backups/a.json"), &before[..17]).unwrap();
         fs::remove_file(tx.join("backups/b.json")).unwrap();
         if !manifest {
@@ -227,12 +228,13 @@ fn anchored_journal_discards_partial_drafts_without_rewriting_originals() {
         let receipt = bound.recover_removals().unwrap();
         assert!(receipt.result().is_ok(), "{:?}", receipt.result());
         assert_eq!(fs::read(store.path_for("a")).unwrap(), before);
-        assert_eq!(fs::metadata(store.path_for("a")).unwrap().ino(), inode);
+        assert_eq!(file_id(store.path_for("a")).unwrap(), id);
         assert!(!store.dir.join(ROLLUP_TRANSACTION_DIR).exists());
     }
 }
 #[test]
 fn anchored_journal_refuses_corruption_and_foreign_entries_before_any_deletion() {
+    #[cfg(unix)]
     use std::os::unix::fs::symlink;
     for case in [
         "hash",
@@ -244,10 +246,13 @@ fn anchored_journal_refuses_corruption_and_foreign_entries_before_any_deletion()
         "unknown",
         "extra-backup",
         "staged",
+        #[cfg(unix)]
         "symlink",
         "hardlink",
+        #[cfg(unix)]
         "fifo",
         "oversize",
+        #[cfg(unix)]
         "temp-alias",
         "two",
     ] {
@@ -279,6 +284,7 @@ fn anchored_journal_refuses_corruption_and_foreign_entries_before_any_deletion()
             "unknown" => fs::write(tx.join("foreign"), b"preserve").unwrap(),
             "extra-backup" => fs::write(tx.join("backups/foreign.json"), b"preserve").unwrap(),
             "staged" => fs::write(tx.join("staged/a.json"), b"preserve").unwrap(),
+            #[cfg(unix)]
             "symlink" => {
                 fs::remove_file(tx.join("backups/a.json")).unwrap();
                 symlink(store.path_for("a"), tx.join("backups/a.json")).unwrap();
@@ -287,6 +293,7 @@ fn anchored_journal_refuses_corruption_and_foreign_entries_before_any_deletion()
                 fs::remove_file(tx.join("backups/a.json")).unwrap();
                 fs::hard_link(store.path_for("a"), tx.join("backups/a.json")).unwrap();
             }
+            #[cfg(unix)]
             "fifo" => {
                 use std::os::unix::ffi::OsStrExt;
                 fs::remove_file(tx.join("backups/a.json")).unwrap();
@@ -301,6 +308,7 @@ fn anchored_journal_refuses_corruption_and_foreign_entries_before_any_deletion()
                 .unwrap()
                 .set_len(1024 * 1024 + 1)
                 .unwrap(),
+            #[cfg(unix)]
             "temp-alias" => symlink(store.path_for("keep"), tx.join("manifest.json.tmp")).unwrap(),
             "two" => fs::create_dir(
                 store
@@ -480,6 +488,7 @@ fn anchored_journal_refuses_temporary_manifest_without_any_completed_backup() {
     assert!(store.path_for("b").exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn anchored_journal_refuses_parent_rename_hidden_by_symlink() {
     use std::os::unix::fs::symlink;
@@ -565,6 +574,7 @@ fn anchored_journal_recovers_interruptions_while_discarding_first_manifest_draft
     }
     assert!(reached_success);
 }
+#[cfg(unix)]
 #[test]
 fn anchored_journal_maximum_inventory_uses_bounded_descriptors() {
     let output = std::process::Command::new(std::env::current_exe().unwrap())
@@ -584,6 +594,7 @@ fn anchored_journal_maximum_inventory_uses_bounded_descriptors() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+#[cfg(unix)]
 #[test]
 fn anchored_journal_fd_limit_child() {
     if std::env::var_os("ORKWORKS_JOURNAL_FD_LIMIT_TEST").is_none() {

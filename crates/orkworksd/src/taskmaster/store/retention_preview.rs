@@ -35,11 +35,12 @@ mod capture {
         recommendation_filename, validate_graph_records, validate_recommendation,
     };
     use super::*;
+    use crate::held_dir::{identity, HeldDir, Identity};
     use crate::taskmaster::Recommendation;
     use serde::{de::DeserializeOwned, Serialize};
     use std::{
         collections::BTreeMap,
-        ffi::{OsStr, OsString},
+        ffi::OsStr,
         fs::{self, File},
         io::{self, Read},
         time::SystemTime,
@@ -73,9 +74,9 @@ mod capture {
             self.bytes = self.bytes.checked_sub(size).ok_or_else(unavailable)?;
             Ok(())
         }
-        fn names(&mut self, dir: &File) -> io::Result<Vec<OsString>> {
+        fn names(&mut self, dir: &HeldDir) -> io::Result<Vec<String>> {
             self.check()?;
-            let names = platform::names(dir, self.entries, || self.check())?;
+            let names = dir.names(self.entries, || self.check())?;
             self.entries = self
                 .entries
                 .checked_sub(names.len())
@@ -86,15 +87,14 @@ mod capture {
     }
     #[derive(PartialEq, Eq)]
     struct Stamp {
-        identity: (u64, u64),
+        identity: Identity,
         len: u64,
         modified: SystemTime,
     }
     fn stamp(file: &File) -> io::Result<Stamp> {
-        platform::verify_leaf(file)?;
         let m = file.metadata()?;
         Ok(Stamp {
-            identity: platform::identity(file)?,
+            identity: identity(file)?,
             len: m.len(),
             modified: m.modified()?,
         })
@@ -105,16 +105,14 @@ mod capture {
         bytes: Vec<u8>,
     }
     fn read_leaf(
-        parent: &File,
-        name: &OsStr,
+        parent: &HeldDir,
+        name: &str,
         limit: usize,
         budget: &mut Budget,
     ) -> io::Result<Option<Record>> {
         budget.check()?;
-        let mut file = match platform::child(parent, name, false) {
-            Ok(file) => file,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(e),
+        let Some(mut file) = parent.open_file(name)? else {
+            return Ok(None);
         };
         let before = stamp(&file)?;
         let len = usize::try_from(before.len)
@@ -133,35 +131,35 @@ mod capture {
             bytes,
         }))
     }
-    fn no_cutover(root: &platform::Root, budget: &Budget) -> io::Result<()> {
+    fn no_cutover(root: &HeldDir, budget: &Budget) -> io::Result<()> {
         budget.check()?;
         for name in ["format.json", "session-store"] {
-            if platform::entry_exists(root, OsStr::new(name))? {
+            if root.entry(name)?.is_some() {
                 return Err(unavailable());
             }
         }
         Ok(())
     }
     struct Inventory {
-        records: BTreeMap<OsString, Record>,
-        journal: Option<(u64, u64)>,
+        records: BTreeMap<String, Record>,
+        journal: Option<Identity>,
     }
     impl PartialEq for Inventory {
         fn eq(&self, other: &Self) -> bool {
             self.records == other.records && self.journal == other.journal
         }
     }
-    fn inventory(dir: &File, budget: &mut Budget) -> io::Result<Inventory> {
+    fn inventory(dir: &HeldDir, budget: &mut Budget) -> io::Result<Inventory> {
         let mut records = BTreeMap::new();
         let mut journal = None;
         for name in budget.names(dir)? {
             budget.check()?;
-            if name == OsStr::new(".rollup-transactions") {
-                let bound = platform::child(dir, &name, true)?;
+            if name == ".rollup-transactions" {
+                let bound = dir.child(&name)?.ok_or_else(unavailable)?;
                 if !budget.names(&bound)?.is_empty() {
                     return Err(unavailable());
                 }
-                journal = Some(platform::identity(&bound)?);
+                journal = Some(identity(bound.file())?);
                 continue;
             }
             if Path::new(&name).extension() != Some(OsStr::new("json")) {
@@ -235,16 +233,11 @@ mod capture {
         if fs::canonicalize(root)? != expected {
             return Err(unavailable());
         }
-        let anchor = platform::Root::open(expected, lease)?;
+        let anchor = open_root(expected, lease)?;
         no_cutover(&anchor, &budget)?;
-        let records = platform::child(anchor.file(), OsStr::new("recommendations"), true)?;
-        let records_id = platform::identity(&records)?;
-        let first_report = read_leaf(
-            anchor.file(),
-            OsStr::new("brain-analysis.json"),
-            REPORT_BYTES,
-            &mut budget,
-        )?;
+        let records = anchor.child("recommendations")?.ok_or_else(unavailable)?;
+        let records_id = identity(records.file())?;
+        let first_report = read_leaf(&anchor, "brain-analysis.json", REPORT_BYTES, &mut budget)?;
         let first = inventory(&records, &mut budget)?;
         let mut typed = Vec::with_capacity(first.records.len());
         let mut pins = HashSet::new();
@@ -252,9 +245,7 @@ mod capture {
             budget.check()?;
             let rec: Recommendation = decode(&leaf.bytes, RECORD_BYTES)?;
             validate_recommendation(&rec).map_err(|_| unavailable())?;
-            if rec.workspace_id != workspace_id
-                || *name != OsStr::new(&recommendation_filename(&rec.id))
-            {
+            if rec.workspace_id != workspace_id || *name != recommendation_filename(&rec.id) {
                 return Err(unavailable());
             }
             if let Some(meta) = rec.brain_analysis.as_ref() {
@@ -271,26 +262,19 @@ mod capture {
         // Independent exact reread catches identity/content replacement and
         // incomplete enumeration; all rereads share the original budget.
         if inventory(&records, &mut budget)? != first
-            || read_leaf(
-                anchor.file(),
-                OsStr::new("brain-analysis.json"),
-                REPORT_BYTES,
-                &mut budget,
-            )? != first_report
+            || read_leaf(&anchor, "brain-analysis.json", REPORT_BYTES, &mut budget)? != first_report
         {
             return Err(unavailable());
         }
-        if platform::identity(&platform::child(
-            anchor.file(),
-            OsStr::new("recommendations"),
-            true,
-        )?)? != records_id
-        {
+        if anchor.entry("recommendations")? != Some(records_id) {
             return Err(unavailable());
         }
         no_cutover(&anchor, &budget)?;
         budget.check()?;
-        anchor.revalidate(expected, lease)?;
+        lease.validate_directory(anchor.file())?;
+        if identity(open_root(expected, lease)?.file())? != identity(anchor.file())? {
+            return Err(unavailable());
+        }
         budget.check()?;
         if fs::canonicalize(root)? != expected || !current() {
             return Err(unavailable());
@@ -299,101 +283,10 @@ mod capture {
         Ok((report, pins))
     }
 
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    mod platform {
-        use super::*;
-        use crate::taskmaster::store::deletion_journal::unix;
-        use std::{
-            ffi::CString,
-            os::fd::AsRawFd,
-            os::unix::{
-                ffi::OsStrExt,
-                fs::{MetadataExt, OpenOptionsExt},
-            },
-        };
-        pub(super) struct Root {
-            file: File,
-        }
-        impl Root {
-            pub(super) fn open(path: &Path, lease: &WorkspaceLease) -> io::Result<Self> {
-                let file = fs::OpenOptions::new()
-                    .read(true)
-                    .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-                    .open(path)?;
-                lease.validate_directory(&file)?;
-                let lock = child(&file, OsStr::new(".sidecar.lock"), false)?;
-                verify_leaf(&lock)?;
-                Ok(Self { file })
-            }
-            pub(super) fn file(&self) -> &File {
-                &self.file
-            }
-            pub(super) fn revalidate(&self, path: &Path, lease: &WorkspaceLease) -> io::Result<()> {
-                let fresh = Self::open(path, lease)?;
-                lease.validate_directory(&self.file)?;
-                if identity(&fresh.file)? != identity(&self.file)? {
-                    return Err(unavailable());
-                }
-                Ok(())
-            }
-        }
-        fn c_name(name: &OsStr) -> io::Result<CString> {
-            CString::new(name.as_bytes()).map_err(|_| unavailable())
-        }
-        pub(super) fn child(parent: &File, name: &OsStr, directory: bool) -> io::Result<File> {
-            let name = c_name(name)?;
-            if directory {
-                return unix::open(parent, &name, true);
-            }
-            // Check regular type before open; a special node is not a record.
-            let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
-            // SAFETY: live parent FD, single C basename and valid stat output.
-            if unsafe {
-                libc::fstatat(
-                    parent.as_raw_fd(),
-                    name.as_ptr(),
-                    stat.as_mut_ptr(),
-                    libc::AT_SYMLINK_NOFOLLOW,
-                )
-            } < 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-            // SAFETY: successful fstatat initialized stat.
-            let stat = unsafe { stat.assume_init() };
-            if stat.st_mode & libc::S_IFMT != libc::S_IFREG || stat.st_nlink != 1 {
-                return Err(unavailable());
-            }
-            let file = unix::open(parent, &name, false)?;
-            verify_leaf(&file)?;
-            if identity(&file)? != (stat.st_dev as u64, stat.st_ino as u64) {
-                return Err(unavailable());
-            }
-            Ok(file)
-        }
-        pub(super) fn identity(file: &File) -> io::Result<(u64, u64)> {
-            unix::identity(file)
-        }
-        pub(super) fn entry_exists(root: &Root, name: &OsStr) -> io::Result<bool> {
-            Ok(unix::entry(root.file(), &c_name(name)?)?.is_some())
-        }
-        pub(super) fn verify_leaf(file: &File) -> io::Result<()> {
-            let m = file.metadata()?;
-            if !m.is_file() || m.nlink() != 1 {
-                return Err(unavailable());
-            }
-            Ok(())
-        }
-        pub(super) fn names(
-            dir: &File,
-            limit: usize,
-            check: impl FnMut() -> io::Result<()>,
-        ) -> io::Result<Vec<OsString>> {
-            Ok(unix::names_bounded(dir, limit, check)?
-                .into_iter()
-                .map(|v| OsStr::from_bytes(v.as_bytes()).to_os_string())
-                .collect())
-        }
+    fn open_root(path: &Path, lease: &WorkspaceLease) -> io::Result<HeldDir> {
+        let root = HeldDir::open(path)?;
+        lease.validate_directory(root.file())?;
+        Ok(root)
     }
 }
 

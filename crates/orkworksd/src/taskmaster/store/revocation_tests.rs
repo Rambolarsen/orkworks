@@ -102,7 +102,13 @@ fn sql_revocation_claim_cancellation_busy_precedence_and_retry_are_exact() {
 }
 #[test]
 fn sql_revocation_refuses_missing_root_and_directory_without_creating_them() {
-    for remove_root in [false, true] {
+    // Windows does not remove a folder that holds the lease's open lock file.
+    let cases: &[bool] = if cfg!(windows) {
+        &[false]
+    } else {
+        &[false, true]
+    };
+    for &remove_root in cases {
         let (_outer, store, bound) = fixture();
         let root = store.dir.parent().unwrap().to_path_buf();
         revoke(&bound);
@@ -118,6 +124,7 @@ fn sql_revocation_refuses_missing_root_and_directory_without_creating_them() {
         }
     }
 }
+#[cfg(unix)]
 #[test]
 fn sql_revocation_is_shared_by_aliases_but_not_other_roots_or_future_owners() {
     let (outer, store, bound) = fixture();

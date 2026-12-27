@@ -2,7 +2,6 @@ use super::*;
 use crate::workspace_runtime::WorkspaceLease;
 use std::sync::Arc;
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn fixture() -> (tempfile::TempDir, RecommendationStore, Arc<WorkspaceLease>) {
     let dir = tempfile::tempdir().unwrap();
     let lease = Arc::new(WorkspaceLease::acquire(dir.path()).unwrap());
@@ -11,7 +10,6 @@ fn fixture() -> (tempfile::TempDir, RecommendationStore, Arc<WorkspaceLease>) {
     (dir, store, lease)
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn recommendation_cleanup_inventory_retains_shared_owner_and_original_lease() {
     let (dir, store, lease) = fixture();
@@ -31,7 +29,6 @@ fn recommendation_cleanup_inventory_retains_shared_owner_and_original_lease() {
     WorkspaceLease::acquire(dir.path()).unwrap();
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn recommendation_cleanup_preflight_is_read_only_and_repeatable() {
     let (_dir, store, lease) = fixture();
@@ -50,7 +47,7 @@ fn recommendation_cleanup_preflight_is_read_only_and_repeatable() {
     assert_eq!(binding.inspect().unwrap().records()[0].id, "r");
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(unix)]
 #[test]
 fn recommendation_cleanup_reads_original_root_and_refuses_replaced_recommendation_directory() {
     let (dir, store, lease) = fixture();
@@ -74,7 +71,6 @@ fn recommendation_cleanup_reads_original_root_and_refuses_replaced_recommendatio
     fs::remove_dir_all(moved).unwrap();
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn recommendation_cleanup_absence_never_adopts_a_later_directory() {
     let (_dir, store, lease) = fixture();
@@ -87,7 +83,7 @@ fn recommendation_cleanup_absence_never_adopts_a_later_directory() {
     assert!(fs::read_dir(&store.dir).unwrap().next().is_none());
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(unix)]
 #[test]
 fn recommendation_cleanup_rejects_foreign_lease_and_directory_symlink() {
     let (_dir, store, lease) = fixture();
@@ -100,7 +96,6 @@ fn recommendation_cleanup_rejects_foreign_lease_and_directory_symlink() {
     assert!(other.path().join("records/r.json").exists());
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn recommendation_cleanup_rejects_ambiguous_records_and_releases_owner_on_error() {
     let (_dir, store, lease) = fixture();
@@ -125,7 +120,7 @@ fn recommendation_cleanup_rejects_ambiguous_records_and_releases_owner_on_error(
     assert_eq!(bound.inspect().unwrap().records().len(), 1);
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(unix)]
 #[test]
 fn recommendation_cleanup_rejects_unsafe_leaves_without_following_or_waiting() {
     use std::os::unix::{ffi::OsStrExt, fs::symlink};
@@ -151,7 +146,6 @@ fn recommendation_cleanup_rejects_unsafe_leaves_without_following_or_waiting() {
     assert_eq!(fs::read(foreign).unwrap(), before);
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn recommendation_cleanup_rejects_pending_recovery_unknown_names_and_invalid_graphs() {
     let (_dir, store, lease) = fixture();
@@ -175,7 +169,6 @@ fn recommendation_cleanup_rejects_pending_recovery_unknown_names_and_invalid_gra
     assert!(bound.inspect().is_err());
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn recommendation_cleanup_enforces_finite_entry_and_record_byte_bounds() {
     let (_dir, store, lease) = fixture();
@@ -202,7 +195,6 @@ fn recommendation_cleanup_enforces_finite_entry_and_record_byte_bounds() {
         .contains("entry bound"));
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn recommendation_cleanup_enforces_aggregate_bytes_before_returning_partial_inventory() {
     let (_dir, store, lease) = fixture();
@@ -241,19 +233,7 @@ fn recommendation_cleanup_enforces_aggregate_bytes_before_returning_partial_inve
     assert!(store.try_operation().is_ok());
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-#[test]
-fn recommendation_cleanup_unqualified_platform_fails_before_file_effects() {
-    let dir = tempfile::tempdir().unwrap();
-    let lease = Arc::new(WorkspaceLease::acquire(dir.path()).unwrap());
-    let store = RecommendationStore::open(dir.path().to_path_buf()).unwrap();
-    assert!(
-        matches!(store.capture_cleanup().bind(lease), Err(StoreError::Io(e)) if e.kind() == io::ErrorKind::Unsupported)
-    );
-    assert!(fs::read_dir(&store.dir).unwrap().next().is_none());
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(unix)]
 #[test]
 fn recommendation_cleanup_capture_is_memory_only_and_inspection_rechecks_lease() {
     let (dir, store, lease) = fixture();
