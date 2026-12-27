@@ -949,6 +949,24 @@ These checks assume a single surviving owner and a separately approved
 assignment. They leave durable registration, concurrent file removal, power
 loss and the earliest permitted production recreation time unresolved.
 
+#### Losing the owner process
+
+[Owner restart checks #4007](https://github.com/Rambolarsen/orkworks/issues/4007)
+use a separate file in the temporary fixture directory. A child process
+reads the committed deletion, writes and flushes the generation, deadline
+and checksum, removes the database and terminates abruptly. A fresh process
+receives only the expected generation and recovers the deadline from disk.
+
+Recovery publishes an empty, deleted database. If the process dies before
+removing the record, a retry accepts only a matching deleted generation
+and deadline. A missing, truncated or altered record, an old request, an
+active successor or a different deletion cannot authorize recovery.
+
+This experiment assumes serialized owners and a trusted directory. The
+checksum detects accidental damage. It cannot detect rollback of the
+whole directory or authenticate the record. The tests cover process loss,
+leaving power loss and production registration unresolved.
+
 ### Record size and physical comparison
 
 The three state maxima are 29, 155 and 226 bytes. The four columns total
