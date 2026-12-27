@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 
-// Synthetic milliseconds since the simultaneous terminal and receipt commits.
+// Synthetic milliseconds. The fixture records the receipt at terminal time.
 const replayWindow = 24 * 60 * 60 * 1000;
 const rawLifetime = 30 * replayWindow;
 
@@ -18,7 +18,7 @@ export function open(file, actor) {
       CREATE TABLE evidence (stream BLOB, sequence INTEGER, PRIMARY KEY(stream, sequence));
       CREATE TABLE source (
         stream BLOB PRIMARY KEY, assignment INTEGER NOT NULL, identity BLOB NOT NULL,
-        closed INTEGER, high INTEGER, gap INTEGER, revoked INTEGER
+        closedAt INTEGER, high INTEGER, gap INTEGER, revoked INTEGER
       );
       CREATE TABLE usage_finalizations (
         k BLOB PRIMARY KEY NOT NULL, stream BLOB UNIQUE NOT NULL,
@@ -33,8 +33,10 @@ export function open(file, actor) {
 
 // Start each synthetic launch with accepted sequences 1 and 2.
 export function provision(db, actor, assignment) {
+  const owner = db.prepare('SELECT generation, deleted FROM lifecycle').get();
+  if (owner.deleted || owner.generation !== actor.generation) throw Error('stale binding');
   const stream = encode(actor.stream);
-  db.prepare('INSERT INTO source VALUES (?,?,?,0,2,0,0)').run(stream, assignment, encode(actor));
+  db.prepare('INSERT INTO source VALUES (?,?,?,NULL,2,0,0)').run(stream, assignment, encode(actor));
   db.prepare('INSERT INTO evidence VALUES (?,1),(?,2)').run(stream, stream);
 }
 
@@ -55,8 +57,9 @@ export function snapshot(db, now = 0, stream = 'adapter') {
   const state = row ? decode(row.state) : null;
   return {
     generation, deleted: Boolean(deleted), fenceUntil, fenced: now < fenceUntil,
-    raw, coverage: raw && now < rawLifetime && state?.[0] === 2 ? state[4] : 'unknown',
-    actor, revoked: !source || Boolean(source.revoked), closed: Boolean(source?.closed),
+    closedAt: source?.closedAt,
+    raw, coverage: raw && now < source.closedAt + rawLifetime && state?.[0] === 2 ? state[4] : 'unknown',
+    actor, revoked: !source || Boolean(source.revoked), closed: source?.closedAt != null,
     high: source?.high, gap: Boolean(source?.gap), slots, assignment: source?.assignment, state,
     revision: row ? Number(decode(row.lastCommit).commitSequence) : 0,
   };
@@ -90,14 +93,32 @@ function removeEvidence(db, source, step) {
 function advance(db, source, step) {
   const now = step.now ?? 0;
   if (step.op === 'clear' || step.op === 'delete') return removeEvidence(db, source, step);
+  if (step.op === 'recreate') {
+    // The driver supplies a later approved binding and preserves the generation
+    // advanced by deletion. A duplicate must never reset an active successor.
+    if (step.generation !== source.generation || step.actor.generation !== source.generation) {
+      throw Error('stale binding');
+    }
+    if (!source.deleted) {
+      if (source.assignment !== step.assignment || !encode(source.actor).equals(encode(step.actor))) {
+        throw Error('conflict');
+      }
+      return;
+    }
+    db.exec('UPDATE lifecycle SET deleted=0');
+    provision(db, step.actor, step.assignment);
+    return;
+  }
   if (!source.actor) throw Error('stale binding');
+  if (['close', 'restart', 'expire', 'evict'].includes(step.op) &&
+      step.generation !== source.generation) throw Error('stale binding');
   const streamId = encode(source.actor.stream);
   if (step.op === 'expire' || step.op === 'evict') {
     if (!source.closed) throw Error('not terminal');
-    if (step.op === 'evict' || now >= rawLifetime) {
+    if (step.op === 'evict' || now >= source.closedAt + rawLifetime) {
       db.prepare('DELETE FROM evidence WHERE stream=?').run(streamId);
     }
-    if (now >= replayWindow) {
+    if (now >= source.closedAt + replayWindow) {
       db.prepare(`DELETE FROM usage_finalizations WHERE stream=?
         AND NOT EXISTS (SELECT 1 FROM evidence WHERE stream=?)`).run(streamId, streamId);
     }
@@ -122,7 +143,7 @@ function advance(db, source, step) {
   }
   if (step.op === 'close') {
     if (closed) return source.revoked ? null : state?.[2] ?? null;
-    db.prepare('UPDATE source SET closed=1 WHERE stream=?').run(streamId);
+    db.prepare('UPDATE source SET closedAt=? WHERE stream=?').run(now, streamId);
     if (source.revoked || !state || state[1] < high) return null;
     save([1, state[1], step.nonce, null, null]);
     return step.nonce;
@@ -155,7 +176,7 @@ function advance(db, source, step) {
     return;
   }
   // Eviction permits exact replay only. It cannot justify a new observation.
-  if (step.op === 'record' && (now >= replayWindow || (!source.raw && state?.[0] !== 2))) {
+  if (step.op === 'record' && (now >= source.closedAt + replayWindow || (!source.raw && state?.[0] !== 2))) {
     throw Error('expired');
   }
   if (step.op !== 'record' || !closed || !state?.[2]) throw Error('invalid control');

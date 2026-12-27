@@ -19,7 +19,7 @@ const states = [
 const receipt = JSON.stringify([key, 'adapter', states[2]]);
 const steps = [
   { op: 'declare', boundary: 2, actor },
-  { op: 'close', nonce: 'nonce' },
+  { op: 'close', generation: 1, nonce: 'nonce' },
   { op: 'record', payload, actor },
 ];
 
@@ -179,7 +179,7 @@ test('invalid boundaries cannot reserve a slot', (t) => {
 
 test('adapter restart prevents complete coverage across the interruption', (t) => {
   const file = fixture(t, 1);
-  apply(file, { op: 'restart' });
+  apply(file, { op: 'restart', generation: 1 });
   assert.equal(apply(file, steps[1]), null);
   assert.throws(() => apply(file, steps[2]), /stale/);
   const replacement = { ...actor, stream: 'replacement' };
@@ -194,7 +194,7 @@ test('receipt authority ends before retained evidence expires', (t) => {
   const file = fixture(t, 3);
   assert.equal(apply(file, { ...steps[2], now: day - 1 }), receipt);
   assert.throws(() => apply(file, { ...steps[2], now: day }), /expired/);
-  apply(file, { op: 'expire', now: 30 * day - 1 });
+  apply(file, { op: 'expire', generation: 1, now: 30 * day - 1 });
   const retained = inspect(file, 30 * day - 1);
   assert.equal(retained.coverage, 'complete');
   assert.equal(retained.slots, 1);
@@ -207,7 +207,7 @@ for (const point of ['before', 'after']) {
     test(`writer dies ${point} ${op} commit`, (t) => {
       const file = fixture(t, 3);
       const now = early ? day - 2 : 30 * day;
-      const step = { op, now };
+      const step = { op, generation: 1, now };
       const before = inspect(file, now);
       interrupt(file, step, point);
       const recovered = inspect(file, now);
@@ -223,7 +223,7 @@ for (const point of ['before', 'after']) {
       if (early) {
         assert.equal(apply(file, { ...steps[2], now: day - 1 }), receipt);
         assert.equal(inspect(file, day - 1).coverage, 'unknown');
-        apply(file, { op: 'expire', now: day });
+        apply(file, { op: 'expire', generation: 1, now: day });
       }
       const deadline = early ? day : now;
       assert.equal(inspect(file, deadline).slots, 0);
@@ -268,7 +268,7 @@ for (const point of ['before', 'after']) {
 
 test('eviction before the first receipt cannot create a replayable claim', (t) => {
   const file = fixture(t, 2);
-  apply(file, { op: 'evict', now: 1 });
+  apply(file, { op: 'evict', generation: 1, now: 1 });
   const before = inspect(file, 1);
   assert.throws(() => apply(file, { ...steps[2], now: 2 }), /expired/);
   assert.deepEqual(inspect(file, 2), before);
@@ -407,6 +407,12 @@ const right = launch(1002);
 
 function atCapacity(t, limit) {
   const file = fixture(t, 3);
+  fillToLastSlot(file, limit, 1);
+  return file;
+}
+
+function fillToLastSlot(file, limit, generation) {
+  const producerFor = id => ({ ...launch(id), generation });
   reopen(file, db => {
     db.exec('BEGIN');
     // The recorded fixture receipt belongs to assignment 1. Fill each other
@@ -415,17 +421,16 @@ function atCapacity(t, limit) {
     const blob = value => Buffer.from(JSON.stringify(value));
     const link = blob({ changeDigest: 'c'.repeat(64), commitSequence: '1', storageEpoch: 'd'.repeat(64) });
     for (let i = 1; i <= limit - 2; i++) {
-      const producer = launch(i);
+      const producer = producerFor(i);
       provision(db, producer, limit === 64 ? 1 : 2 + Math.floor((i - 1) / 64));
       seed.run(blob(producer.key), blob(producer.stream), blob(states[0]), link);
     }
-    provision(db, left, limit === 64 ? 1 : 20);
-    provision(db, right, limit === 64 ? 1 : 21);
-    provision(db, launch(1003), 22);
+    provision(db, producerFor(1001), limit === 64 ? 1 : 20);
+    provision(db, producerFor(1002), limit === 64 ? 1 : 21);
+    provision(db, producerFor(1003), 22);
     db.exec('COMMIT');
   });
   assert.equal(inspect(file).slots, limit - 1);
-  return file;
 }
 
 for (const limit of [64, 1000]) {
@@ -478,9 +483,9 @@ for (const limit of [64, 1000]) {
       apply(file, { ...steps[1], stream: left.stream });
       const other = { ...steps[2], actor: left };
       const preserved = apply(file, other);
-      apply(file, { op: 'evict', now: day - 1 });
+      apply(file, { op: 'evict', generation: 1, now: day - 1 });
       assert.throws(() => apply(file, declare(right)), /evidence_capacity/);
-      const release = { op: 'expire', now: day };
+      const release = { op: 'expire', generation: 1, now: day };
       interrupt(file, release, point);
       assert.equal(inspect(file, day).slots, point === 'before' ? limit : limit - 1);
       if (point === 'before') assert.throws(() => apply(file, declare(right)), /evidence_capacity/);
@@ -497,3 +502,117 @@ for (const limit of [64, 1000]) {
     });
   }
 }
+
+// Simulate a later owner-approved assignment after the deletion fence.
+// Reuse the local stream label to expose requests that check only that label.
+const deletion = { op: 'delete', generation: 1, now: 100 };
+const fresh = { ...actor, generation: 2, key: [1, key[1], 'c'.repeat(64)] };
+const recreate = { op: 'recreate', generation: 2, actor: fresh, assignment: 42, now: day + 100 };
+const freshClose = { ...steps[1], generation: 2, now: recreate.now };
+const freshRecord = { ...steps[2], actor: fresh, now: recreate.now };
+
+function deletedWorkspace(t) {
+  const file = atCapacity(t, 1000);
+  apply(file, declare(left));
+  assert.equal(inspect(file).slots, 1000);
+  apply(file, deletion);
+  const empty = inspect(file, recreate.now);
+  assert.equal(empty.deleted, true);
+  assert.equal(empty.slots, 0);
+  assert.equal(empty.fenced, false);
+  return file;
+}
+
+for (const point of ['before', 'after']) {
+  test(`crash ${point} recreation commit leaves capacity recoverable`, (t) => {
+    const file = deletedWorkspace(t);
+    const before = inspect(file, recreate.now);
+    interrupt(file, recreate, point);
+    const recovered = inspect(file, recreate.now);
+    if (point === 'before') assert.deepEqual(recovered, before);
+    apply(file, recreate);
+    const ready = inspect(file, recreate.now);
+    if (point === 'after') assert.deepEqual(ready, recovered);
+    assert.equal(ready.deleted, false);
+    assert.equal(ready.generation, 2);
+    assert.equal(ready.assignment, 42);
+    assert.deepEqual(ready.actor, fresh);
+    assert.equal(ready.slots, 0);
+    assert.equal(ready.state, null);
+    assert.equal(ready.closed, false);
+    assert.throws(() => apply(file, steps[0]), /stale/);
+    apply(file, declare(fresh));
+    apply(file, freshClose);
+    assert.equal(apply(file, freshRecord), JSON.stringify([fresh.key, fresh.stream, states[2]]));
+    assert.equal(inspect(file, recreate.now).slots, 1);
+  });
+}
+
+test('stale producer and lifecycle requests cannot affect a replacement stream', (t) => {
+  const file = deletedWorkspace(t);
+  assert.throws(() => apply(file, { ...recreate, actor }), /stale/);
+  apply(file, recreate);
+  const ready = inspect(file, recreate.now);
+  for (const step of [steps[0], { op: 'event', actor, sequence: 3 }, steps[1],
+    { op: 'restart', generation: 1 }, declare({ ...fresh, generation: 1 })]) {
+    assert.throws(() => apply(file, { ...step, now: recreate.now }), /stale/);
+    assert.deepEqual(inspect(file, recreate.now), ready);
+  }
+  apply(file, declare(fresh));
+  apply(file, freshClose);
+  const issued = apply(file, freshRecord);
+  const recorded = inspect(file, recreate.now);
+  for (const op of ['expire', 'evict', 'restart']) {
+    assert.throws(() => apply(file, { op, generation: 1, now: recreate.now }), /stale/);
+  }
+  assert.throws(() => apply(file, { ...steps[2], now: recreate.now }), /stale/);
+  for (const op of ['clear', 'delete']) apply(file, { op, generation: 1, now: recreate.now });
+  apply(file, recreate);
+  assert.deepEqual(inspect(file, recreate.now), recorded);
+  assert.equal(apply(file, { ...freshRecord, now: recreate.now + day - 1 }), issued);
+  assert.throws(() => apply(file, { ...freshRecord, now: recreate.now + day }), /expired/);
+});
+
+test('a queued deletion retry cannot revoke a recreated workspace', (t) => {
+  const file = deletedWorkspace(t);
+  contend(file, recreate, { ...deletion, now: recreate.now }, (_, retry) => retry());
+  apply(file, declare(fresh));
+  assert.equal(inspect(file, recreate.now).slots, 1);
+  apply(file, { ...deletion, generation: 2, now: recreate.now });
+  assert.throws(() => apply(file, recreate), /stale/);
+  const empty = inspect(file, recreate.now);
+  assert.equal(empty.deleted, true);
+  assert.equal(empty.generation, 3);
+  assert.equal(empty.slots, 0);
+});
+
+test('all 1,000 slots can be reused without reviving an old assignment', (t) => {
+  const file = deletedWorkspace(t);
+  apply(file, recreate);
+  apply(file, declare(fresh));
+  apply(file, freshClose);
+  const issued = apply(file, freshRecord);
+  fillToLastSlot(file, 1000, 2);
+  assert.throws(() => apply(file, declare(left)), /stale/);
+  apply(file, declare({ ...left, generation: 2 }));
+  assert.throws(() => apply(file, declare({ ...right, generation: 2 })), /evidence_capacity/);
+  assert.equal(inspect(file, recreate.now).slots, 1000);
+  assert.equal(apply(file, freshRecord), issued);
+});
+
+test('replacement evidence expires relative to its own terminal transition', (t) => {
+  const file = fixture(t, 3);
+  apply(file, deletion);
+  apply(file, recreate);
+  assert.throws(() => apply(file, { ...recreate, assignment: 43 }), /conflict/);
+  apply(file, declare(fresh));
+  apply(file, freshClose);
+  apply(file, freshRecord);
+  const deadline = recreate.now + 30 * day;
+  const expiry = { op: 'expire', generation: 2 };
+  apply(file, { ...expiry, now: deadline - 1 });
+  assert.equal(inspect(file, deadline - 1).coverage, 'complete');
+  assert.equal(inspect(file, deadline).coverage, 'unknown');
+  apply(file, { ...expiry, now: deadline });
+  assert.equal(inspect(file, deadline).slots, 0);
+});
