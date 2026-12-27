@@ -263,12 +263,7 @@ impl SessionApplication {
         let workspace = self.state.workspace.lock().unwrap();
         let sessions = self.state.sessions.lock().unwrap();
         if !sessions.get(id).is_some_and(|h| {
-            attempt.is_current_with_session(h)
-                && capture.is_current(
-                    h.runtime.input_generation,
-                    h.runtime.min_peon_output_revision,
-                    &h.runtime.identity(),
-                )
+            attempt.is_current_with_session(h) && capture.is_current_for(&h.runtime)
         }) {
             return false;
         };

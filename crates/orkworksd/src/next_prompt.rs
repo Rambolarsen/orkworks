@@ -111,7 +111,7 @@ fn completion(info: &SessionInfo) -> Option<&str> {
 }
 
 // Separate from the terminal input generation, which also advances on focus
-// reports. The general capture and persistence fences remain unchanged.
+// reports. Peon output capture and persistence share this non-focus revision.
 #[derive(Debug)]
 pub(crate) struct PromptSlot<T> {
     pending: Option<T>,

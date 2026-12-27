@@ -99,7 +99,20 @@ pub(crate) struct PeonOutputCaptureIdentity {
 }
 
 impl PeonOutputCaptureIdentity {
-    pub(crate) fn is_current(
+    // Terminal focus reports advance the native input fence, but do not
+    // answer a prompt or supersede the output Peon is already observing.
+    pub(crate) fn is_current_for(
+        &self,
+        runtime: &crate::runtime::session_runtime::SessionRuntime,
+    ) -> bool {
+        self.is_current(
+            runtime.next_prompt.input_revision(),
+            runtime.min_peon_output_revision,
+            &runtime.identity(),
+        )
+    }
+
+    fn is_current(
         &self,
         input_generation: u64,
         min_revision: u64,
@@ -305,11 +318,7 @@ impl AttemptContextView {
         let mut sessions = self.state.sessions.try_lock().ok()?;
         let handle = sessions.get_mut(&self.session_id)?;
         if handle.info.created_at != scope.session_created_at
-            || !range.is_current(
-                handle.runtime.input_generation,
-                handle.runtime.min_peon_output_revision,
-                &handle.runtime.identity(),
-            )
+            || !range.is_current_for(&handle.runtime)
         {
             return None;
         }
@@ -1139,13 +1148,10 @@ fn spawn_prepared_peon_attempt(
         let provider_state = attempt_context.state().clone();
         if let Some(range) = &output_boundary {
             let sessions = provider_state.sessions.lock().unwrap();
-            if !sessions.get(&id).is_some_and(|handle| {
-                range.is_current(
-                    handle.runtime.input_generation,
-                    handle.runtime.min_peon_output_revision,
-                    &handle.runtime.identity(),
-                )
-            }) {
+            if !sessions
+                .get(&id)
+                .is_some_and(|handle| range.is_current_for(&handle.runtime))
+            {
                 return;
             }
         }
@@ -1376,12 +1382,7 @@ fn spawn_prepared_peon_attempt(
             let session_flags = {
                 let sessions = post_context.state().sessions.lock().unwrap();
                 sessions.get(&id).and_then(|handle| {
-                    (capture.is_current(
-                        handle.runtime.input_generation,
-                        handle.runtime.min_peon_output_revision,
-                        &handle.runtime.identity(),
-                    ))
-                    .then_some((
+                    capture.is_current_for(&handle.runtime).then_some((
                         handle
                             .runtime
                             .claude_background
@@ -1514,11 +1515,8 @@ fn spawn_prepared_peon_attempt(
             if output_range_completed {
                 if let Some(capture) = output_boundary {
                     if let Some(handle) = state_clone.sessions.lock().unwrap().get_mut(&id) {
-                        if capture.is_current(
-                            handle.runtime.input_generation,
-                            handle.runtime.min_peon_output_revision,
-                            &handle.runtime.identity(),
-                        ) && post_context.is_current_with_session(handle)
+                        if capture.is_current_for(&handle.runtime)
+                            && post_context.is_current_with_session(handle)
                         {
                             if inference_persisted {
                                 let candidate = inference.and_then(|inf| inf.prompt_suggestion);
@@ -1669,7 +1667,7 @@ fn prepare_peon_attempts(
                 && sessions.get(id).is_some_and(|handle| {
                     handle.info.lifecycle_phase == "active"
                         && handle.runtime.identity() == pending.runtime_identity
-                        && handle.runtime.input_generation == pending.input_generation
+                        && handle.runtime.next_prompt.input_revision() == pending.input_generation
                         && handle.runtime.min_peon_output_revision == pending.min_revision
                         && handle.output_buffer.has_after(pending.min_revision)
                 })
@@ -1693,7 +1691,7 @@ fn prepare_peon_attempts(
                         .entry(id.clone())
                         .or_insert_with(|| PendingOutputObservation {
                             runtime_identity: handle.runtime.identity(),
-                            input_generation: handle.runtime.input_generation,
+                            input_generation: handle.runtime.next_prompt.input_revision(),
                             min_revision: handle.runtime.min_peon_output_revision,
                             since: now,
                         });
@@ -1779,7 +1777,7 @@ fn prepare_peon_attempts(
                                 output_inference_is_current(
                                     capture.input_generation,
                                     capture.min_revision,
-                                    handle.runtime.input_generation,
+                                    handle.runtime.next_prompt.input_revision(),
                                     handle.runtime.min_peon_output_revision,
                                 )
                             });
@@ -1794,7 +1792,7 @@ fn prepare_peon_attempts(
                                 )
                                 .map(|snapshot| peon::PeonOutputCapture {
                                     lines: snapshot.lines,
-                                    input_generation: handle.runtime.input_generation,
+                                    input_generation: handle.runtime.next_prompt.input_revision(),
                                     min_revision: handle.runtime.min_peon_output_revision,
                                     first_revision: snapshot.first_revision,
                                     last_revision: snapshot.last_revision,
@@ -2417,7 +2415,7 @@ mod tests {
             "scheduled".into(),
             PendingOutputObservation {
                 runtime_identity: runtime.identity(),
-                input_generation: runtime.input_generation,
+                input_generation: runtime.next_prompt.input_revision(),
                 min_revision: runtime.min_peon_output_revision,
                 since: tokio::time::Instant::now(),
             },
@@ -2454,6 +2452,68 @@ mod tests {
             .read()
             .unwrap()
             .contains_key("scheduled"));
+    }
+
+    #[tokio::test]
+    async fn next_prompt_focus_preserves_queued_output() {
+        let _lease_guard = diagnostic_test_guard();
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_app_state_with_workspace(dir.path());
+        let id = "prompt-focus-queue";
+        scheduling_fixture(&state, id, false);
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let handle = sessions.get_mut(id).unwrap();
+            handle.runtime.peon_output_revision = handle.output_buffer.revision();
+        }
+        let queued_at = state.peon.last_output.read().unwrap()[id];
+        for frame in ["\x1b[O", "\x1b[I"] {
+            let _ = crate::runtime::terminal_runtime::record_terminal_input(&state, id, frame);
+        }
+        assert_eq!(state.peon.last_output.read().unwrap()[id], queued_at);
+        let attempts = prepare_peon_attempts(
+            &state,
+            &mut HashMap::new(),
+            &Arc::new(AtomicBool::new(false)),
+            || {},
+        );
+        assert_eq!(attempts.len(), 1);
+        assert_eq!(
+            attempts[0].output_snapshot,
+            ["working on the requested change"]
+        );
+    }
+
+    #[test]
+    fn next_prompt_focus_preserves_in_flight_output_until_real_input() {
+        let _lease_guard = diagnostic_test_guard();
+        let dir = tempfile::tempdir().unwrap();
+        let id = "prompt-focus-in-flight";
+        let (state, context) = output_attempt_fixture(dir.path(), id);
+        let capture = test_output_capture(&context.attempt().runtime_identity);
+        let app = crate::session_application::SessionApplication::new(state.clone());
+        let inference = peon::parse_inference(
+            r#"{"confidence":0.95,"promptSuggestion":{
+                "prompt":"Retry the test.","reason":"The test failed.","kind":"debug","confidence":0.9
+            }}"#,
+        ).unwrap();
+        assert!(inference.prompt_suggestion.is_some());
+        let persist = || {
+            app.persist_peon_observation(
+                &context.view(),
+                &capture,
+                Some(&inference),
+                None,
+                None,
+                "2026-11-30T10:00:00Z",
+            )
+        };
+        for frame in ["\x1b[O", "\x1b[I"] {
+            let _ = crate::runtime::terminal_runtime::record_terminal_input(&state, id, frame);
+        }
+        assert!(persist().is_some_and(|result| result.inference_persisted));
+        let _ = crate::runtime::terminal_runtime::record_terminal_input(&state, id, "x");
+        assert!(persist().is_none());
     }
 
     #[tokio::test]
@@ -2741,7 +2801,7 @@ mod tests {
         let runtime = crate::runtime::session_runtime::SessionRuntime::detached(24, 80);
         let identity = runtime.identity();
         let capture = PeonOutputCaptureIdentity {
-            input_generation: runtime.input_generation,
+            input_generation: runtime.next_prompt.input_revision(),
             min_revision: runtime.min_peon_output_revision,
             first_revision: 1,
             last_revision: 2,
@@ -2967,11 +3027,7 @@ mod tests {
         {
             let sessions = state.sessions.lock().unwrap();
             let handle = &sessions[session_id];
-            assert!(capture.is_current(
-                handle.runtime.input_generation,
-                handle.runtime.min_peon_output_revision,
-                &handle.runtime.identity(),
-            ));
+            assert!(capture.is_current_for(&handle.runtime));
         }
 
         crate::runtime::observed_status::mark_committed_input_working(
@@ -2989,13 +3045,9 @@ mod tests {
             let handle = &sessions[session_id];
             assert!(view.is_current_with_session(handle));
             assert_eq!(handle.runtime.committed_input_sequence, 1);
-            assert!(!capture.is_current(
-                handle.runtime.input_generation,
-                handle.runtime.min_peon_output_revision,
-                &handle.runtime.identity(),
-            ));
+            assert!(!capture.is_current_for(&handle.runtime));
             PeonOutputCaptureIdentity {
-                input_generation: handle.runtime.input_generation,
+                input_generation: handle.runtime.next_prompt.input_revision(),
                 min_revision: handle.runtime.min_peon_output_revision,
                 first_revision: 3,
                 last_revision: 4,

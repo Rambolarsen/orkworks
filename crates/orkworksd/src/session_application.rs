@@ -1585,12 +1585,7 @@ impl SessionApplication {
         let current = {
             let sessions = self.state.sessions.lock().unwrap();
             sessions.get(context.session_id()).is_some_and(|handle| {
-                context.is_current_with_session(handle)
-                    && capture.is_current(
-                        handle.runtime.input_generation,
-                        handle.runtime.min_peon_output_revision,
-                        &context.attempt().runtime_identity,
-                    )
+                context.is_current_with_session(handle) && capture.is_current_for(&handle.runtime)
             })
         };
         if !current {
@@ -1645,12 +1640,7 @@ impl SessionApplication {
         let mut sessions_guard = self.state.sessions.lock().unwrap();
         if output_attempt.is_some_and(|(context, capture)| {
             !sessions_guard.get(session_id).is_some_and(|handle| {
-                context.is_current_with_session(handle)
-                    && capture.is_current(
-                        handle.runtime.input_generation,
-                        handle.runtime.min_peon_output_revision,
-                        &context.attempt().runtime_identity,
-                    )
+                context.is_current_with_session(handle) && capture.is_current_for(&handle.runtime)
             })
         }) {
             return None;

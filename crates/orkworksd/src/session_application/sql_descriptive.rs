@@ -380,11 +380,7 @@ pub(super) fn persist_provider_context(
     let (capture, provider) = (capture.clone(), provider.clone());
     let current = move |view: &View<'_>| {
         let runtime = &view.handle.runtime;
-        capture.is_current(
-            runtime.input_generation,
-            runtime.min_peon_output_revision,
-            &runtime.identity(),
-        )
+        capture.is_current_for(runtime)
     };
     writes
         .submit(context.session_id(), runtime, move |view| {

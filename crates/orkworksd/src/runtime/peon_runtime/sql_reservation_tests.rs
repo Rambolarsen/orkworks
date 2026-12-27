@@ -145,7 +145,7 @@ async fn queued_runtime_write_revalidates_changed_input_before_execution() {
             if sequence_only {
                 runtime.committed_input_sequence += 1;
             } else {
-                runtime.input_generation += 1;
+                runtime.next_prompt.input(chrono::Utc::now());
             }
         }
         drop(paused);

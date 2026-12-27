@@ -303,13 +303,8 @@ impl SessionApplication {
         // Work reported or authority changed meanwhile may need another policy.
         let policy = move |view: &View<'_>| {
             let runtime = &view.handle.runtime;
-            (context.is_current_with_session(view.handle)
-                && capture.is_current(
-                    runtime.input_generation,
-                    runtime.min_peon_output_revision,
-                    &runtime.identity(),
-                ))
-            .then(|| peon_policy(&session, view.handle))
+            (context.is_current_with_session(view.handle) && capture.is_current_for(runtime))
+                .then(|| peon_policy(&session, view.handle))
         };
         let (checkpoint, observed_at) = (history_summary.clone(), timestamp.clone());
         let ticket = writes.submit(&id, runtime, move |view| {
