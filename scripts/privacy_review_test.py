@@ -196,6 +196,58 @@ class VendorReviewTest(unittest.TestCase):
         self.assertEqual(self.check()[1], ["hosting"])
 
 
+class ReadinessDashboardTest(unittest.TestCase):
+    def setUp(self):
+        from privacy_dashboard import CHECKS
+        self.evidence = dict.fromkeys(CHECKS)
+        self.data = {"reviews": {"service": {"next": "2027-03-14"}}, "activities": {
+            "updates": {"review": "service"}, "site": {"review": "service"}}}
+        self.vendors = {"host": {"status": "pending", "activities": ["updates"]},
+                        "backup": {"status": "blocked", "activities": ["site"]},
+                        "cdn": {"status": "reviewed", "activities": ["updates"],
+                                "next": "2027-03-20", "contract": "SECRET-123"}}
+
+    def render(self):
+        from privacy_dashboard import dashboard
+        return dashboard(self.data, self.vendors, self.evidence, date(2027, 3, 1))
+
+    def test_clear_dates_leave_missing_evidence_visible(self):
+        page = self.render()
+        for text in ("No deadlines due", "Operator identity", "Operator country",
+                     "Monitored private intake", "Open", "1 pending", "1 blocked",
+                     "1 reviewed", "2027-03-14", "Release decision"):
+            self.assertIn(text, page)
+        self.assertNotIn("SECRET-123", page)
+
+    def test_due_reviews_and_notices_are_ordered_and_counted_separately(self):
+        self.vendors["cdn"]["next"] = "2027-02-27"
+        self.vendors["cdn"]["notice_due"] = "2027-02-28"
+        self.data["reviews"]["service"]["next"] = "2027-03-01"
+        page = self.render()
+        self.assertIn("2 overdue", page)
+        self.assertIn("1 due today", page)
+        self.assertLess(page.index("2027-02-27"), page.index("2027-02-28"))
+        self.assertIn("Vendor notice", page)
+        self.assertIn("Processing review", page)
+        self.assertNotIn("No deadlines due", page)
+
+    def test_record_references_never_become_approval_or_public_output(self):
+        self.evidence = dict.fromkeys(self.evidence, "RESTRICTED-42")
+        page = self.render()
+        self.assertNotIn("RESTRICTED", page)
+        self.assertIn("Reference recorded", page)
+        self.assertIn("does not authorize release", page)
+        self.assertNotIn("Ready to release", page)
+
+    def test_missing_invalid_and_extra_evidence_do_not_disappear(self):
+        for bad in ({}, None, dict(self.evidence, unknown="TEST-42"),
+                    dict(self.evidence, operator="<private>")):
+            self.evidence = bad
+            with self.assertRaises(ValueError) as error:
+                self.render()
+            self.assertNotIn("private", str(error.exception))
+
+
 class PrivacyReviewTest(unittest.TestCase):
     def setUp(self):
         self.data = load_register()
@@ -612,8 +664,11 @@ class PrivacyReviewTest(unittest.TestCase):
             review(body + line, self.ids, [], findings=True)
 
     def write_vendor_fixture(self, root):
+        from privacy_dashboard import CHECKS
+        shutil.copy(Path(__file__).with_name("privacy_dashboard.py"), root / "scripts")
         shutil.copy(Path(__file__).with_name("privacy_vendors.py"), root / "scripts")
         (root / "privacy").mkdir()
+        (root / "privacy/release-readiness.json").write_text(json.dumps(dict.fromkeys(CHECKS)))
         vendors = {}
         for name, activity in self.ids.items():
             recipient = activity["recipient"]
@@ -839,8 +894,41 @@ class PrivacyReviewTest(unittest.TestCase):
             self.assertEqual(result.returncode, 1)
             self.assertIn("Privacy review due for", result.stderr)
             self.assertIn("Overdue", summary.read_text(encoding="utf-8"))
+            self.assertIn("GDPR release readiness", result.stdout)
+            self.assertIn("Operator identity", result.stdout)
             self.assertEqual(summary.read_text(encoding="utf-8"), result.stdout)
             self.assertEqual(json.loads(register.read_text()), self.data)
+            preview = subprocess.run(
+                [sys.executable, "-B", script, "--dashboard"],
+                env=dict(os.environ, GITHUB_STEP_SUMMARY=str(summary)),
+                capture_output=True, text=True, encoding="utf-8", check=True)
+            self.assertTrue(preview.stdout.startswith("<!doctype html>"))
+            self.assertIn("Overdue", preview.stdout)
+            self.assertIn("<details>", preview.stdout)
+            self.assertEqual(summary.read_text(encoding="utf-8"), result.stdout)
+
+            # Corrupt dashboard metadata must not hide an overdue release check.
+            for bad in ('{"private": "sentinel"}', "[" * 10000 + "]" * 10000):
+                (root / "privacy/release-readiness.json").write_text(bad)
+                for row in self.data["reviews"].values():
+                    row["next"] = "2000-04-01"
+                register.write_text(json.dumps(self.data))
+                failed = subprocess.run(
+                    [sys.executable, "-B", script, "--quarterly"],
+                    capture_output=True, text=True, encoding="utf-8")
+                self.assertEqual(failed.returncode, 1)
+                self.assertIn("Privacy review due for", failed.stderr)
+                self.assertIn("Checklist unavailable", failed.stdout)
+                self.assertNotIn("sentinel", failed.stdout + failed.stderr)
+                for row in self.data["reviews"].values():
+                    row["next"] = "9999-01-01"
+                register.write_text(json.dumps(self.data))
+                clear = subprocess.run([sys.executable, "-B", script, "--quarterly"],
+                                       capture_output=True, text=True, check=True)
+                self.assertIn("Checklist unavailable", clear.stdout)
+                invalid = subprocess.run([sys.executable, "-B", script], capture_output=True, text=True)
+                self.assertEqual(invalid.returncode, 1)
+                self.assertNotIn("sentinel", invalid.stderr)
 
     def test_mixed_deadlines_and_future_review(self):
         for row in self.data["reviews"].values():

@@ -183,6 +183,27 @@ Scenario: A supplier announces a new subprocessor
   And the report omits contract and authorization references
 ```
 
+### Release readiness dashboard
+
+The [dashboard](../privacy/README.md#gdpr-release-readiness-dashboard)
+combines the two registers and a sanitized release evidence checklist.
+Show due and overdue deadlines separately from pending vendor scopes
+and missing operator, drill, notice and build evidence. Keep the same
+UTC clock as the deadline checks. Report only the presence of evidence
+references. A reviewer verifies the underlying records and candidate scope.
+
+```gherkin
+Scenario: Release evidence is incomplete
+  Given no deadlines are due and the private intake has no reference
+  When the owner opens the daily report or offline dashboard
+  Then the intake remains open and the report grants no release approval
+
+Scenario: A checklist cannot be read
+  Given a vendor notice is overdue
+  When the release job cannot read the evidence checklist
+  Then it reports the checklist problem and still fails on the overdue notice
+```
+
 ### Proposed procedure for reviewing processing changes
 
 Status — proposal for [#2177](https://github.com/Rambolarsen/orkworks/issues/2177).

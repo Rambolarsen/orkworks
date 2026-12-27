@@ -105,6 +105,11 @@ requires backup coverage, tested private escalation and operator review.
 
 ## Before publishing
 
+Use the [readiness dashboard](README.md#gdpr-release-readiness-dashboard)
+to find open items. Reconcile the candidate scope and restricted records
+before updating public references. A synthetic exercise alone cannot
+verify an operational contact or a packaged build.
+
 - Resolve all pending text in the [draft](notice-draft.md). Confirm operator
   and contact, applicable representative and DPO details, competent authority
   and private delivery. Document the controller or processor for each flow,
