@@ -23,6 +23,7 @@ use crate::taskmaster::child_sources::wire::{commit, domain, identity, reservati
 use crate::taskmaster::root_bootstrap::source;
 use crate::taskmaster::root_bootstrap::wire::{digest, exact, id, number, sealed};
 use crate::workspace_runtime::{WorkspaceIdentity, WorkspaceLease};
+use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::Value;
 use std::sync::Weak;
 
@@ -69,14 +70,36 @@ impl ResearchPreparation {
         lease: &Weak<WorkspaceLease>,
         session_id: &str,
         created_at: &str,
+        launch_cwd: &str,
     ) -> Option<VerifiedAssignment> {
         if !self.adoption.ptr_eq(adoption)
             || !self.lease.ptr_eq(lease)
             || !self.matches(session_id, created_at)
+            || !self.matches_launch_directory(launch_cwd)
         {
             return None;
         }
         Some(VerifiedAssignment(self.member))
+    }
+
+    // matches_allocation has already verified this bounded canonical path
+    // against the approved group. Compare the exact command bytes without
+    // resolving aliases or treating a spelling match as native custody.
+    fn matches_launch_directory(&self, cwd: &str) -> bool {
+        let root = &self.allocation["allocatedWorktree"]["canonicalRoot"];
+        let Some(bytes) = root["base64"]
+            .as_str()
+            .and_then(|s| STANDARD.decode(s).ok())
+        else {
+            return false;
+        };
+        match root["encoding"].as_str() {
+            Some("unix-bytes") if cfg!(unix) => bytes == cwd.as_bytes(),
+            Some("windows-utf16le") if cfg!(windows) => {
+                cwd.encode_utf16().flat_map(u16::to_le_bytes).eq(bytes)
+            }
+            _ => false,
+        }
     }
 
     fn matches(&self, session_id: &str, created_at: &str) -> bool {
@@ -410,15 +433,46 @@ mod tests {
         assert!(!row.matches("prefix-child", row.lineage["createdAt"].as_str().unwrap()));
     }
 
+    #[test]
+    fn research_bridge_requires_exact_native_launch_bytes() {
+        let mut row = fixture();
+        // Independent vectors include a surrogate pair in the Windows path
+        // and an unrepresentable byte in the final Unix path.
+        for (encoding, encoded, cwd, supported) in [
+            (
+                "unix-bytes",
+                "L2ZpeHR1cmUvw6Xwn5SN",
+                "/fixture/å🔍",
+                cfg!(unix),
+            ),
+            (
+                "windows-utf16le",
+                "QwA6AFwA5QA92A3d",
+                r"C:\å🔍",
+                cfg!(windows),
+            ),
+            ("unix-bytes", "L2ZpeHR1cmUv/w==", "/fixture/\u{fffd}", false),
+        ] {
+            let root = json!({"encoding":encoding,"base64":encoded});
+            source::native_path(&root, 4096).unwrap();
+            row.allocation["allocatedWorktree"]["canonicalRoot"] = root;
+            assert_eq!(row.matches_launch_directory(cwd), supported);
+            assert!(!row.matches_launch_directory(&format!("{cwd}/.")));
+            assert!(!row.matches_launch_directory(&cwd.to_uppercase()));
+        }
+    }
+
     // Re-key only the component fixture for the real session admitted in the
     // bridge tests. This is never a store constructor or a persisted outcome.
     pub(crate) fn test_preparation(
         id: &str,
         created: &str,
+        directory: &str,
         adoption: Weak<WorkspaceIdentity>,
         lease: Weak<WorkspaceLease>,
     ) -> ResearchPreparation {
         let mut row = fixture();
+        set_approved_directory(&mut row, directory);
         row.adoption = adoption;
         row.lease = lease;
         row.frozen["childSessionId"] = json!(id);
@@ -433,7 +487,73 @@ mod tests {
         row.authorization["body"]["intent"]["attachment"]["childSessionId"] = json!(id);
         refresh_links(&mut row);
         super::ledger_tests::bind_controls(&mut row);
+        assert!(row.matches(id, created));
         row
+    }
+
+    fn reseal(value: &mut Value, field: &str, label: &str) {
+        value.as_object_mut().unwrap().remove(field);
+        value[field] = json!(domain(label, value).unwrap());
+    }
+
+    // Keep the real admission's cwd intact. Change the synthetic plan and
+    // rebuild its approval, receipt and allocation before linking the child.
+    fn set_approved_directory(row: &mut ResearchPreparation, directory: &str) {
+        let path = if cfg!(windows) {
+            let wide: Vec<_> = directory
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect();
+            json!({"encoding":"windows-utf16le","base64":STANDARD.encode(wide)})
+        } else {
+            json!({"encoding":"unix-bytes","base64":STANDARD.encode(directory)})
+        };
+        let tree = &mut row.allocation["allocatedWorktree"];
+        tree["canonicalRoot"] = path.clone();
+        reseal(
+            tree,
+            "worktreeBindingDigest",
+            "orkworks.worktree-binding.v1",
+        );
+        row.allocation["group"]["absolutePath"] = path.clone();
+        let approved = &mut row.approved;
+        approved.plan["task"]["group"] = row.allocation["group"].clone();
+        reseal(
+            &mut approved.plan,
+            "planDefinitionDigest",
+            "orkworks.research-source-plan.v1",
+        );
+        let plan = &mut row.source["plan"];
+        plan["planDefinitionDigest"] = approved.plan["planDefinitionDigest"].clone();
+        approved.key["plan"] = plan.clone();
+
+        let value = &mut approved.approval;
+        let body = &mut value["body"];
+        body["plan"] = plan.clone();
+        let request = json!({"schemaVersion":1,"action":"orkworks.research-source-plan.approve.v1",
+            "plan":plan,"approvalId":body["approvalId"],"reviewContextId":body["reviewContextId"]});
+        let request_digest = domain("orkworks.research-source-plan-request.v1", &request).unwrap();
+        body["requestDigest"] = json!(request_digest);
+        let digest = domain("orkworks.research-source-plan-approval.v1", body).unwrap();
+        value["digest"] = json!(digest);
+        value["receipt"]["plan"] = plan.clone();
+        value["receipt"]["requestDigest"] = json!(request_digest);
+        value["receipt"]["approvalDigest"] = json!(digest);
+
+        let approval =
+            json!({"plan":plan,"approvalId":approved.key["approvalId"],"approvalDigest":digest});
+        let controls = &mut row.authorization["body"]["intent"]["controls"];
+        controls["run"]["value"]["body"]["currentPlan"] = plan.clone();
+        controls["run"]["value"]["body"]["planReferences"][0] = plan.clone();
+        controls["plan"]["key"] = plan.clone();
+        approved.activated["plan"] = plan.clone();
+        approved.activated["latestApproval"] = approval.clone();
+        controls["plan"]["value"]["body"] = approved.activated.clone();
+        let launch = &mut controls["launch"]["value"]["body"];
+        launch["observedDirectories"][1]["path"] = path;
+        launch["admission"]["approval"] = approval.clone();
+        row.reservation["approval"] = approval.clone();
+        row.source["approval"] = approval;
     }
 
     fn refresh_links(row: &mut ResearchPreparation) {
@@ -482,11 +602,6 @@ mod tests {
 
     #[test]
     fn research_bridge_requires_approved_worktree_despite_consistent_observations() {
-        fn reseal(value: &mut Value, field: &str, label: &str) {
-            value.as_object_mut().unwrap().remove(field);
-            value[field] = json!(domain(label, value).unwrap());
-        }
-
         fn accepted(change: impl FnOnce(&mut Value)) -> bool {
             let mut row = fixture();
             let tree = &mut row.allocation["allocatedWorktree"];
