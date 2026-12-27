@@ -44,7 +44,19 @@ function schema(db) {
   `);
 }
 
-// The fixture serializes owners and keeps one pending deletion per directory.
+// The guard stays at a stable path across database replacement. Closing the
+// connection (including process death) releases its SQLite writer lock.
+function withOwnerLock(file, action) {
+  const guard = new DatabaseSync(file + '.guard');
+  try {
+    // The guard stores no rows. Avoid a leftover rollback journal on SIGKILL.
+    guard.exec('PRAGMA journal_mode=MEMORY; BEGIN IMMEDIATE');
+    return action();
+  } finally {
+    guard.close();
+  }
+}
+
 function deletionState(file) {
   const db = open(file);
   try {
@@ -62,11 +74,18 @@ function ownerRecord({ generation, fenceUntil }) {
   return encode([...fields, checksum]);
 }
 
-export function retainDeletion(file) {
-  writeFileSync(file + '.owner', ownerRecord(deletionState(file)), { flag: 'wx', flush: true });
+export function retainDeletion(file, remove = () => {}) {
+  withOwnerLock(file, () => {
+    writeFileSync(file + '.owner', ownerRecord(deletionState(file)), { flag: 'wx', flush: true });
+    remove();
+  });
 }
 
 export function recoverDeletion(file, expected, checkpoint = () => {}) {
+  withOwnerLock(file, () => recoverLocked(file, expected, checkpoint));
+}
+
+function recoverLocked(file, expected, checkpoint) {
   const bytes = readFileSync(file + '.owner');
   let marker;
   try {
@@ -77,6 +96,7 @@ export function recoverDeletion(file, expected, checkpoint = () => {}) {
   }
   if (!bytes.equals(ownerRecord(marker))) throw Error('invalid deletion marker');
   if (marker.generation !== expected) throw Error('stale recovery');
+  checkpoint('validated');
   try {
     restore(file, marker);
   } catch (error) {
