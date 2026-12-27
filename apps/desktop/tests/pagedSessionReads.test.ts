@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { startPagedSessionReads, type SessionReadEvent } from "../src/pagedSessionReads.ts";
+import { startPagedSessionReads, type PagedSessionReadOptions, type SessionReadEvent } from "../src/pagedSessionReads.ts";
 
 const origin = "http://127.0.0.1:1234";
 const summary = (id: string, title = id) => ({
@@ -41,7 +41,7 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function harness() {
+function harness(historyQuery?: PagedSessionReadOptions["historyQuery"]) {
   const events: SessionReadEvent[] = [];
   const sockets: Array<{
     address: string;
@@ -57,6 +57,7 @@ function harness() {
   function start(workspaceIdentity = "/workspace", sessionReadProtocol: unknown = 2, backendUrl = origin) {
     return startPagedSessionReads({
       binding: { backendUrl, workspaceIdentity, sessionReadProtocol },
+      ...(historyQuery && { historyQuery }),
       onEvent: event => events.push(event),
       createSocket: address => {
         const socket = { address, onmessage: null, onerror: null, onclose: null, closed: false, close() { this.closed = true; } };
@@ -183,6 +184,33 @@ test("a healthy stream aborts a pending fallback from the same workspace", async
   subscription.dispose();
 });
 
+test("a history rejection still being decoded cannot retire a recovered stream", async () => {
+  const fixture = harness();
+  const subscription = fixture.start()!;
+  fixture.sockets[0].onclose!();
+  fixture.reads[0].resolve(Response.json({ rows: [live("fallback")] }));
+  await settle();
+
+  let body!: ReadableStreamDefaultController<Uint8Array>;
+  const response = new Response(new ReadableStream<Uint8Array>({
+    start(controller) { body = controller; },
+  }), { status: 409 });
+  fixture.reads[1].resolve(response);
+  await settle();
+  assert.equal(response.bodyUsed, true);
+
+  fixture.runTimer();
+  fixture.receive(1, snapshot("fresh", "running"));
+  body.enqueue(new TextEncoder().encode(JSON.stringify({
+    reasonCode: "session_read_protocol_mismatch", storageFormat: 1, supportedProtocols: [1],
+  })));
+  body.close();
+  await settle();
+  assert.equal(fixture.sockets[1].closed, false);
+  assert.deepEqual(fixture.events.map(event => event.source), ["unavailable", "stream"]);
+  subscription.dispose();
+});
+
 test("fallback rejects oversized bodies and incomplete pages without publishing an empty snapshot", async () => {
   for (const badHistory of [
     new Response("".padEnd(256 * 1024 + 1, " ")),
@@ -243,36 +271,13 @@ test("invalid history generations leave both the live baseline and the sequence 
 });
 
 test("fallback respects dynamic historyQuery, skips history when null, and surfaces typed history errors", async () => {
-  const events: SessionReadEvent[] = [];
-  const sockets: Array<{ onclose: (() => void) | null; onerror: (() => void) | null; onmessage: ((e: { data: string }) => void) | null; close(): void }> = [];
-  const reads: Array<{ url: URL; resolve(response: Response): void }> = [];
-  const timers = new Map<number, { callback: () => void; delay: number }>();
-  let timerId = 0;
   let activeQuery: { key: string; params: URLSearchParams } | null = {
     key: "archived",
     params: new URLSearchParams({ limit: "50", state: "archived", q: "fix" }),
   };
 
-  const subscription = startPagedSessionReads({
-    binding: { backendUrl: origin, workspaceIdentity: "/workspace", sessionReadProtocol: 2 },
-    onEvent: event => events.push(event),
-    historyQuery: () => activeQuery,
-    createSocket: () => {
-      const socket = { onmessage: null, onerror: null, onclose: null, close() {} };
-      sockets.push(socket);
-      return socket as unknown as WebSocket;
-    },
-    fetch: address => {
-      const pending = deferred<Response>();
-      reads.push({ url: new URL(address), resolve: pending.resolve });
-      return pending.promise;
-    },
-    scheduler: {
-      set(callback, delay) { timers.set(++timerId, { callback, delay }); return timerId; },
-      clear(handle) { timers.delete(handle as number); },
-    },
-  })!;
-
+  const { start, sockets, reads, timers, events } = harness(() => activeQuery);
+  const subscription = start()!;
   sockets[0].onclose!();
   reads[0].resolve(Response.json({ rows: [live("a")] }));
   await settle();
@@ -286,13 +291,25 @@ test("fallback respects dynamic historyQuery, skips history when null, and surfa
     historyQueryKey: "archived",
   });
 
-  activeQuery = null;
-  const pollTimer = [...timers].find(([, t]) => t.delay === 2_000)!;
-  timers.delete(pollTimer[0]);
-  pollTimer[1].callback();
-  reads[2].resolve(Response.json({ rows: [live("b")] }));
+  function poll() {
+    const [id, timer] = [...timers].find(([, t]) => t.delay === 2_000)!;
+    timers.delete(id);
+    timer.callback();
+  }
+  poll();
+  reads[2].resolve(Response.json({ rows: [live("filtered")] }));
   await settle();
-  assert.equal(reads.length, 3);
+  reads[3].resolve(Response.json(page("match")));
+  await settle();
+  assert.deepEqual(events.at(-1), {
+    source: "rest", live: [live("filtered")], history: page("match"), historyQueryKey: "archived",
+  });
+
+  activeQuery = null;
+  poll();
+  reads[4].resolve(Response.json({ rows: [live("b")] }));
+  await settle();
+  assert.equal(reads.length, 5);
   assert.deepEqual(events.at(-1), { source: "rest", live: [live("b")] });
   subscription.dispose();
 });
@@ -359,32 +376,8 @@ test("startPagedSessionReads halts polling and reconnects on 426 upgrade-require
       },
     },
   ]) {
-    const events: SessionReadEvent[] = [];
-    const sockets: Array<{ closed: boolean; onclose: (() => void) | null; onerror: (() => void) | null; onmessage: ((e: { data: string }) => void) | null; close(): void }> = [];
-    const reads: Array<{ url: URL; resolve(response: Response): void }> = [];
-    const timers = new Map<number, { callback: () => void; delay: number }>();
-    let timerId = 0;
-
-    const subscription = startPagedSessionReads({
-      binding: { backendUrl: origin, workspaceIdentity: "/workspace", sessionReadProtocol: 2 },
-      onEvent: event => events.push(event),
-      ...(scenario.historyQuery ? { historyQuery: scenario.historyQuery } : {}),
-      createSocket: () => {
-        const socket = { closed: false, onmessage: null, onerror: null, onclose: null, close() { this.closed = true; } };
-        sockets.push(socket);
-        return socket as unknown as WebSocket;
-      },
-      fetch: address => {
-        const pending = deferred<Response>();
-        reads.push({ url: new URL(address), resolve: pending.resolve });
-        return pending.promise;
-      },
-      scheduler: {
-        set(callback, delay) { timers.set(++timerId, { callback, delay }); return timerId; },
-        clear(handle) { timers.delete(handle as number); },
-      },
-    })!;
-
+    const { start, sockets, reads, timers, events } = harness(scenario.historyQuery);
+    const subscription = start()!;
     sockets[0].onclose!();
     if (scenario.failLive) {
       reads[0].resolve(scenario.response());
@@ -411,31 +404,8 @@ test("startPagedSessionReads halts polling and reconnects on 426 upgrade-require
     Response.json({ reasonCode: "conflict" }, { status: 409 }),
     new Response("not-json", { status: 426 }),
   ]) {
-    const events: SessionReadEvent[] = [];
-    const sockets: Array<{ onclose: (() => void) | null; onerror: (() => void) | null; onmessage: ((e: { data: string }) => void) | null; close(): void }> = [];
-    const reads: Array<{ resolve(response: Response): void }> = [];
-    const timers = new Map<number, { callback: () => void; delay: number }>();
-    let timerId = 0;
-
-    const subscription = startPagedSessionReads({
-      binding: { backendUrl: origin, workspaceIdentity: "/workspace", sessionReadProtocol: 2 },
-      onEvent: event => events.push(event),
-      createSocket: () => {
-        const socket = { onmessage: null, onerror: null, onclose: null, close() {} };
-        sockets.push(socket);
-        return socket as unknown as WebSocket;
-      },
-      fetch: () => {
-        const pending = deferred<Response>();
-        reads.push({ resolve: pending.resolve });
-        return pending.promise;
-      },
-      scheduler: {
-        set(callback, delay) { timers.set(++timerId, { callback, delay }); return timerId; },
-        clear(handle) { timers.delete(handle as number); },
-      },
-    })!;
-
+    const { start, sockets, reads, timers, events } = harness();
+    const subscription = start()!;
     sockets[0].onclose!();
     reads[0].resolve(response);
     await settle();

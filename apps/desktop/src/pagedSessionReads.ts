@@ -109,82 +109,54 @@ export function startPagedSessionReads(options: PagedSessionReadOptions): { disp
       // Retirement clears fallback before stopping it. An active abort is the poll deadline.
       if (!disposed && fallback) options.onEvent({ source: "unavailable" });
     }
+    const active = () => !disposed && !signal.aborted;
+    function publish(event: SessionReadEvent): void {
+      if (active()) options.onEvent(event);
+    }
+    async function requestPage(url: string): Promise<Response | null> {
+      const response = await request(url, init);
+      if (!active()) {
+        void response.body?.cancel().catch(() => {});
+        return null;
+      }
+      if (response.status !== 426 && response.status !== 409) return response;
+
+      const rejection = await readSessionProtocolRejection(response);
+      if (!active()) return null;
+      if (rejection) terminateProtocolError(rejection);
+      else options.onEvent({ source: "unavailable" });
+      return null;
+    }
+
     signal.addEventListener("abort", onAbort, { once: true });
     try {
-      const liveResponse = await request(liveUrl, init);
-      if (disposed || signal.aborted) {
-        void liveResponse.body?.cancel().catch(() => {});
-        return;
-      }
-      if (liveResponse.status === 426 || liveResponse.status === 409) {
-        const rejection = await readSessionProtocolRejection(liveResponse);
-        if (disposed || signal.aborted) return;
-        if (rejection) {
-          terminateProtocolError(rejection);
-          return;
-        }
-        options.onEvent({ source: "unavailable" });
-        return;
-      }
+      const liveResponse = await requestPage(liveUrl);
+      if (!liveResponse) return;
       const live = decodeLiveResponse(await readSessionJson(liveResponse, LIVE_BYTES));
-      if (disposed || signal.aborted) return;
-      if (!options.historyQuery) {
-        const historyResponse = await request(historyUrl.href, init);
-        if (disposed || signal.aborted) {
-          void historyResponse.body?.cancel().catch(() => {});
-          return;
-        }
-        if (historyResponse.status === 426 || historyResponse.status === 409) {
-          const rejection = await readSessionProtocolRejection(historyResponse);
-          if (disposed || signal.aborted) return;
-          if (rejection) {
-            terminateProtocolError(rejection);
-            return;
-          }
-          options.onEvent({ source: "unavailable" });
-          return;
-        }
-        const history = decodeHistoryPage(await readSessionJson(historyResponse, HISTORY_BYTES));
-        if (!disposed && !signal.aborted) options.onEvent({ source: "rest", live, history });
-        return;
-      }
-      const query = options.historyQuery();
+      if (!active()) return;
+
+      // An absent callback means default history. A null result means live rows only.
+      const query = options.historyQuery?.();
       if (query === null) {
-        if (!disposed && !signal.aborted) options.onEvent({ source: "rest", live });
+        publish({ source: "rest", live });
         return;
       }
-      const filteredUrl = new URL("/sessions/history", historyUrl);
-      filteredUrl.search = query.params.toString();
-      const response = await request(filteredUrl.href, init);
-      if (disposed || signal.aborted) {
-        void response.body?.cancel().catch(() => {});
-        return;
-      }
-      if (response.status === 426 || response.status === 409) {
-        const rejection = await readSessionProtocolRejection(response);
-        if (disposed || signal.aborted) return;
-        if (rejection) {
-          terminateProtocolError(rejection);
-          return;
-        }
-        options.onEvent({ source: "unavailable" });
-        return;
-      }
-      if (response.status === 400 || response.status === 413 || response.status === 503) {
+      const url = new URL(historyUrl);
+      if (query) url.search = query.params.toString();
+      const response = await requestPage(url.href);
+      if (!response) return;
+
+      if (query && [400, 413, 503].includes(response.status)) {
         const reason = historyErrorForStatus(response.status, await sessionReadErrorReason(response));
-        if (!disposed && !signal.aborted) {
-          options.onEvent(reason
-            ? { source: "rest", live, historyError: reason, historyQueryKey: query.key }
-            : { source: "unavailable" });
-        }
+        publish(reason
+          ? { source: "rest", live, historyError: reason, historyQueryKey: query.key }
+          : { source: "unavailable" });
         return;
       }
       const history = decodeHistoryPage(await readSessionJson(response, HISTORY_BYTES));
-      if (!disposed && !signal.aborted) {
-        options.onEvent({ source: "rest", live, history, historyQueryKey: query.key });
-      }
+      publish({ source: "rest", live, history, ...(query && { historyQueryKey: query.key }) });
     } catch {
-      if (!disposed && !signal.aborted) options.onEvent({ source: "unavailable" });
+      publish({ source: "unavailable" });
     } finally {
       signal.removeEventListener("abort", onAbort);
     }
