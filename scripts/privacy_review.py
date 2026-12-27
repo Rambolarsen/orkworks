@@ -252,8 +252,12 @@ SOURCE_PATTERNS = {
     "Handler": re.compile(
         r"\b(?:ipcMain|ipc|deps)\s*\.\s*(?:handle(?:Once)?|on|once)\s*\("
         r"|\.\s*(?:route|route_service|nest_service)\s*\("),
+    "IPC message": re.compile(
+        r"\bipcRenderer\s*\??\.\s*(?:invoke|send|sendSync|postMessage)\s*\("
+        r"|\bwebContents\s*\??\.\s*(?:send|sendToFrame|postMessage)\s*\("),
     "Outbound": re.compile(
-        r"\b(?:https?|wss?)://|\b(?:fetch|fetcher|fetchImpl|backendFetch|WebSocket|EventSource|connect_async|urlopen)\s*\("
+        r"\.\s*(?:openExternal|loadURL)\s*\("
+        r"|\b(?:https?|wss?)://|\b(?:fetch|fetcher|fetchImpl|backendFetch|WebSocket|EventSource|connect_async|urlopen)\s*\("
         r"|\b(?:TcpStream|UdpSocket)::connect\s*\(|\breqwest::(?:Client|get)\b"
         r"|\b(?:client|http_client|http|https|net|requests|axios)\s*\.\s*"
         r"(?:connect|request|get|post|put|patch|delete)\s*\(", re.IGNORECASE),
@@ -282,7 +286,7 @@ SOURCE_PATTERNS = {
 def source_signals(line, previous=""):
     if line.lstrip().startswith(("//", "# ", "/*", "-- ")):
         return []
-    if line.lstrip().startswith("."):
+    if line.lstrip().startswith((".", "?.")):
         receiver = re.search(r"\b([A-Za-z_]\w*)$", previous.rstrip())
         if receiver:
             line = receiver[1] + line.lstrip()

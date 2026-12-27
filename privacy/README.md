@@ -148,7 +148,8 @@ and SQL files. Each matching line can appear in multiple categories.
 | Category | Examples to review |
 | --- | --- |
 | Handler | Electron IPC and Rust route registrations |
-| Outbound | HTTP calls including `fetcher`, `fetchImpl` and `backendFetch`, sockets and URL literals |
+| IPC message | Renderer calls through `ipcRenderer` and messages sent through `webContents` |
+| Outbound | Dynamic navigation through `openExternal` or `loadURL`, HTTP calls including `fetcher`, `fetchImpl` and `backendFetch`, sockets and URL literals |
 | Storage | File and session writes, browser storage, cookies, SQL writes and schema changes |
 | Logging | Rust tracing, console output and logger calls |
 | Telemetry | Analytics events, beacons, crash reports and metrics |
@@ -164,7 +165,10 @@ procedures. Inspect diagnostic fields and error paths for session text,
 paths and identifiers. For a new analytics or crash destination, review
 the recipient and its onward transfers before enabling it. Update the
 register and declaration where needed. An IPC handler can forward session
-text through an existing model client without introducing a URL.
+text through an existing model client without introducing a URL. For a new
+IPC message, check the payload and follow the receiving handler. For a
+dynamic URL, check the destination and whether the path or query contains
+session identifiers. Local navigation can also match.
 
 The check is advisory. Rust `write_all` hints use common file variable names.
 Local calls, test fixtures,
