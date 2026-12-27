@@ -3750,6 +3750,8 @@ if (process.versions.electron) {
             assert.equal(await evaluate('document.activeElement === document.querySelector(".skills-settings h2")'),true);
             await click('terminal');
           } else {
+            assert.equal(await evaluate('!!document.querySelector("main [data-shell-region=utility] > .shell-region-header")'),false,'Recommendations has no second header');
+            assert.ok(await evaluate('document.activeElement.matches(".shell-toolbar [data-shell-page-heading]")'));
             await evaluate('document.querySelector("[data-shell-return]").click()');
           }
           await waitFor('document.querySelector("[data-shell-region=terminal]")');
@@ -3767,7 +3769,7 @@ if (process.versions.electron) {
         if (destination === 'skills') {
           await evaluate('fixture.command("skills")');
         } else {
-          assert.equal(await evaluate('document.querySelector("[data-shell-return]").textContent'),'Back to Review');
+          assert.equal(await evaluate('document.querySelector("[data-shell-return]").getAttribute("aria-label")'),'Back to Review');
           await evaluate('document.querySelector("[data-shell-return]").click()');
         }
         await waitFor('document.querySelector("[data-shell-region=review]")');
@@ -5161,7 +5163,7 @@ if (process.versions.electron) {
           await evaluate('document.querySelector("[data-actions-detail] button").click()');
           assert.deepEqual(await evaluate('fixture.openedRecommendations'),['r2']);
           await evaluate('fixture.setSessionState({harnessId:"generic-shell",harness:"generic-shell"});fixture.command("recommendations",true)');
-          await waitFor('document.querySelector("main [data-shell-region=utility] h2")?.textContent==="Recommendations"');
+          await waitFor('document.querySelector("main [data-shell-page-heading]")?.textContent==="Recommendations"');
           await click('actions');
 
           await evaluate('fixture.partial=true;fixture.setBackendStatus("unreachable")');
@@ -6693,7 +6695,29 @@ if (process.versions.electron) {
               await evaluate('fixture.command('+javascriptLiteral(destination)+')');
               await waitFor('document.querySelector("[data-shell-page-heading]")');
               assert.match(await evaluate('document.querySelector("[data-shell-page-heading]").parentElement.textContent'),/Workspace: \/tmp\/test/);
-              if (await evaluate('!!document.querySelector("[data-shell-region=utility]")')) {
+              if (destination === 'recommendations') {
+                const row = await evaluate(`(()=>{
+                  const toolbar=document.querySelector('.shell-toolbar');
+                  const heading=toolbar.querySelector('[data-shell-page-heading]');
+                  if (!heading) return null;
+                  const scope=toolbar.querySelector('.shell-utility-scope');
+                  const center=el=>{const r=el.getBoundingClientRect();return r.top+r.height/2};
+                  const items=[scope,...toolbar.querySelectorAll('button,summary,[data-actions-source]')].filter(el=>el.checkVisibility());
+                  return {aligned:items.every(el=>Math.abs(center(el)-center(heading))<2),
+                    scope:heading.title,full:scope.textContent,overflow:toolbar.scrollWidth>toolbar.clientWidth+1};
+                })()`);
+                assert.ok(row?.aligned,'Recommendations title, path and controls share one row at '+width);
+                assert.equal(row.scope,row.full,'the full path remains available on hover');
+                if (width>=1180) assert.equal(row.overflow,false,'the path yields space to controls');
+                if (row.overflow) {
+                  assert.ok(await evaluate(`(()=>{
+                    const details=document.querySelector('.shell-toolbar [data-shell-command=details]');
+                    details.focus();
+                    const r=details.getBoundingClientRect();
+                    return document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)?.closest('button')===details;
+                  })()`),'keyboard focus reveals the last control');
+                }
+              } else if (await evaluate('!!document.querySelector("[data-shell-region=utility]")')) {
                 const geometry = await evaluate(`(()=>{
                   const heading=document.querySelector('[data-shell-page-heading]');
                   const header=heading.parentElement;

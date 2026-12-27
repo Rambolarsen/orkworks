@@ -277,6 +277,32 @@ function ciFilters() {
   return filters;
 }
 
+test('SQLite qualification runs feature tests for storage and its activation callers', async t => {
+  const yaml = readFileSync(join(scripts, '../.github/workflows/session-storage-qualification.yml'), 'utf8').replaceAll('\r\n', '\n');
+  const paths = yaml.match(/^  pull_request:\n    paths:\n((?:      - .+\n)+)/m)?.[1];
+  assert.ok(paths, 'expected pull_request.paths');
+  const patterns = paths.trimEnd().split('\n').map(line => {
+    const entry = /^      - (['"])([\w./*-]+)\1$/.exec(line);
+    assert.ok(entry, 'unsupported qualification path: ' + line);
+    return entry[2];
+  });
+  const suite = yaml.match(/^  suite:\n((?:    .*\n|\n)+)/m)?.[1];
+  assert.match(suite, /^ +cargo test .*--features sqlite-activation\b/m);
+
+  for (const [file, expected] of [
+    ['session_application.rs', true],
+    ['main.rs', true],
+    ['session_store.rs', true],
+    ['session_store/nested/input.rs', true],
+    ['git_changes.rs', false],
+  ]) {
+    await t.test(file, () => {
+      const path = 'crates/orkworksd/src/' + file;
+      assert.equal(patterns.some(pattern => posix.matchesGlob(path, pattern)), expected);
+    });
+  }
+});
+
 test('shared CI filters are connected to workflow conditions', () => {
   const filters = ciFilters();
   for (const workflow of ['pr', 'main']) {
