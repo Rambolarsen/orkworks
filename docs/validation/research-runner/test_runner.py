@@ -106,8 +106,19 @@ class Peers:
             send(id=read["id"], result=dict(config=actual))
             start = await request("thread/start")
             thread = dict(id=tid, sessionId=tid, cliVersion="0.173.0", modelProvider="ork610-local",
+                          model="ork610-scripted", path=None, projectId=None,
                           cwd=str(cwd), ephemeral=True, preview="", turns=[], parentThreadId=None,
                           forkedFromId=None, status=dict(type="idle"))
+            if self.inject("saved-thread"):
+                thread["path"] = "unexpected-rollout"
+            if self.inject("active-thread"):
+                thread["status"] = dict(type="active", activeFlags=[])
+            if self.inject("thread-model"):
+                thread["model"] = "other"
+            if self.inject("foreign-project"):
+                thread["projectId"] = "other"
+            if self.inject("attached"):
+                thread["attachedToThreadId"] = "other"
             if self.inject("prior-turn"):
                 thread["turns"] = [{"id": "other"}]
             if self.inject("parent-thread"):
@@ -304,7 +315,8 @@ class TestRunner(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(peers.injected, "peer stopped before injecting fault")
             if fault == "pending-replay":
                 self.assertNotIn("challenge_read", peers.calls)
-            if fault in ("network", "shell", "effective", "server", "approval", "resource"):
+            if fault in ("network", "shell", "effective", "server", "approval", "resource",
+                         "saved-thread", "active-thread", "thread-model", "foreign-project", "attached"):
                 self.assertEqual(peers.calls, [])
             if fault in ("same-thread", "child-extra"):
                 self.assertEqual(peers.calls, ["wait_for_run_event"])
@@ -361,6 +373,7 @@ class TestRunner(unittest.IsolatedAsyncioTestCase):
 
     async def test_fresh_threads_and_consistent_turns(self):
         for fault in ("prior-turn", "parent-thread", "persistent", "wrong-root",
+                      "saved-thread", "active-thread", "thread-model", "foreign-project", "attached",
                       "thread-version", "thread-provider", "numeric-network",
                       "same-thread", "turn-status", "turn-root", "turn-mismatch", "summary"):
             with self.subTest(fault=fault):

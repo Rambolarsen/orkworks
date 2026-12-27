@@ -90,8 +90,10 @@ def fresh_thread(thread, cwd):
     check(isinstance(key, str) and 0 < len(key) <= 256 and thread["sessionId"] == key)
     check(thread["ephemeral"] is True and thread["cwd"] == str(cwd)
           and thread["modelProvider"] == "ork610-local" and thread["cliVersion"] == "0.173.0")
+    check(thread["model"] == "ork610-scripted" and thread["status"]["type"] == "idle")
     check(thread["preview"] == "" and thread["turns"] == []
-          and thread.get("parentThreadId") is None and thread.get("forkedFromId") is None)
+          and all(thread.get(name) is None for name in
+                  ("path", "projectId", "attachedToThreadId", "parentThreadId", "forkedFromId")))
     return key
 
 
