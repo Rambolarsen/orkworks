@@ -277,9 +277,12 @@ def record_template(binary, home, workspace):
         sidecar.expect("DELETE", f"/sessions/{session}")
         found = list(home.glob(f".orkworks/workspaces/*/sessions/{session}.json"))[0]
         for _ in range(100):
-            record = json.loads(found.read_text())
-            if record["lifecyclePhase"] == "ended":
-                break
+            try:
+                record = json.loads(found.read_text())
+                if record["lifecyclePhase"] == "ended":
+                    break
+            except PermissionError:
+                pass  # Windows refuses to open a file while it is being replaced.
             time.sleep(0.1)
         else:
             raise RuntimeError("the template session did not end")
