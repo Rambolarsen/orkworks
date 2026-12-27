@@ -847,8 +847,49 @@ slot count, high-water mark and receipt bytes.
 The writer process models storage failure within the same authority generation.
 Observer restart is a separate case that revokes the stream. The control array,
 source flags and commit digests are test inputs. These checks leave production
-authentication, commit proofs, quota accounting across assignments, expiry,
-power loss and failures inside SQLite commit unqualified.
+authentication, commit proofs, quota accounting across assignments, power
+loss and failures inside SQLite commit unqualified.
+
+[Retention checks #3974](https://github.com/Rambolarsen/orkworks/issues/3974)
+use a synthetic clock. Assignment termination and successful recording share
+time zero in the replay cases. The fixture treats the 24-hour and 30-day
+limits as exclusive deadlines and evicts all raw events together.
+
+- Given early eviction, an authorized retry can recover an existing receipt
+  until hour 24. Usage becomes unknown immediately. The fixture refuses a
+  first claim after eviction. At day 30 the reader hides expired coverage
+  even if cleanup has yet to commit.
+- Given a clear or deletion during any finalization phase, a crash before
+  commit preserves the original state. After commit the evidence and stream
+  are gone. Retrying with the original generation neither increments the
+  generation again nor extends the 24-hour fence. The old stream stays
+  unusable when the fence lapses.
+
+Only the evidence portion of workspace deletion runs in this model. It
+does not exercise ordinary history, independent correction records, real
+clock changes, delayed first receipts or provisioning a successor.
+
+#### Competing writers
+
+[Contention checks #3979](https://github.com/Rambolarsen/orkworks/issues/3979)
+open two SQLite connections to the same temporary file. While the first
+writer holds its transaction just before commit, the second reads the last
+committed state and attempts a write with a zero busy timeout. It must get
+`SQLITE_BUSY`. After the first writer commits or rolls back, the second
+retries on the same connection.
+
+- Identical submissions return one receipt and advance the revision once.
+  When payload bytes differ, the first committed bytes win. A rolled-back
+  submission reserves nothing.
+- If removal commits first, the blocked submission or replay loses authority.
+  If the receipt commits first, removal clears it. Both orders leave the
+  old stream unable to restore evidence.
+- Two attempts to clear or delete the same generation advance it once and
+  preserve the original fence deadline. A rolled-back removal leaves the
+  previous receipt available.
+
+These checks force specific transaction orders in one process. They do
+not measure scheduler fairness, production retry delays or throughput.
 
 ### Record size and physical comparison
 

@@ -216,8 +216,11 @@ Place each `CODEX_HOME` one level below that role's `TMPDIR`. Both directories
 use mode 0700. Reject any link the process still creates. This change leaves
 the cause of the December 21 stop unresolved.
 
-The runner follows one ordered assignment. Check each fresh, ephemeral root
-and bind the [turn reply](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/app-server/src/request_processors/turn_processor.rs#L778-L809)
+The runner follows one ordered assignment. A fresh root uses its
+[thread ID as its session ID](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/core/src/session/session.rs#L991-L1015).
+Check that it is idle, uses the configured model and has
+[no saved path](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/app-server/tests/suite/v2/thread_start.rs#L1282-L1316),
+project or attachment. Bind the [turn reply](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/app-server/src/request_processors/turn_processor.rs#L778-L809)
 and [turn notification](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/app-server/src/bespoke_event_handling.rs#L174-L201)
 to the same ID in either order. A live parent must be waiting before child
 admission. Refuse a reused parent thread before requesting a child turn.
