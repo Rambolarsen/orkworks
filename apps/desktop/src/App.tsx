@@ -1020,8 +1020,8 @@ function App() {
                   </div>
                 )}
                 <WorkspaceHistoryList
-                  allowGettingStarted={backendStatus === "picker" && !workspaceHistoryDiagnostic}
                   currentWorkspacePath={null}
+                  allowGettingStarted={backendStatus === "picker" && !workspaceHistoryDiagnostic}
                   isSwitching={isSwitchingWorkspace}
                   onOpenPath={handleOpenRememberedWorkspace}
                   onOpenOtherFolder={handleOpenWorkspace}
