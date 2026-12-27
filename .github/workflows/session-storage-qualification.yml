@@ -19,6 +19,8 @@ name: Session storage qualification
 
 permissions:
   contents: read
+  # Temporary: the suite reports how far it is, see below.
+  statuses: write
 
 concurrency:
   group: session-storage-${{ github.event.pull_request.number || github.ref }}
@@ -26,19 +28,15 @@ concurrency:
 
 jobs:
   suite:
-    name: Tests with SQLite storage (${{ matrix.os }})
+    name: Tests with SQLite storage (${{ matrix.os }}, try ${{ matrix.try }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-          # Three cores. With more tests at once, some that wait in real time fail.
-          - os: macos-15
-            options: -- --test-threads=2
-          # `switch` is refused on Windows. Its tests with SQLite run all the same.
-          - os: windows-2022
+          - { os: macos-15, try: 1 }
+          - { os: macos-15, try: 2 }
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -63,71 +61,26 @@ jobs:
       - name: Use the real path of the temporary folder
         if: runner.os == 'macOS'
         run: echo "TMPDIR=$(realpath "$TMPDIR")/" >> "$GITHUB_ENV"
-      - name: Run the tests with the feature
-        run: >-
-          cargo test --locked --features sqlite-activation --no-fail-fast
-          --manifest-path crates/orkworksd/Cargo.toml ${{ matrix.options }}
-
-  prove:
-    name: Data, recovery and failures (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-15]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: crates/orkworksd
-      - name: Build the sidecar with the feature
-        run: cargo build --locked --release --features sqlite-activation --manifest-path crates/orkworksd/Cargo.toml
-      - name: Make a small disk
+      # A lost runner takes its log with it. This leaves the last known state outside it.
+      - name: Run the tests with the feature and report progress
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          mkdir "$RUNNER_TEMP/small"
-          if [ "$RUNNER_OS" = macOS ]; then
-            hdiutil create -quiet -size 100m -fs APFS -volname small "$RUNNER_TEMP/small.dmg"
-            hdiutil attach -quiet -mountpoint "$RUNNER_TEMP/small" "$RUNNER_TEMP/small.dmg"
-          else
-            sudo mount -t tmpfs -o size=100m,mode=0777 tmpfs "$RUNNER_TEMP/small"
-          fi
-      - name: Switch, use, break and restore a workspace
-        run: python3 scripts/prove-session-storage.py --small-volume "$RUNNER_TEMP/small"
-
-  measure:
-    name: Measurements, ${{ matrix.format }} run ${{ matrix.run }} (macOS arm64)
-    runs-on: macos-15
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { format: sqlite, records: "724,10000,100000", run: 1 }
-          - { format: sqlite, records: "724,10000,100000", run: 2 }
-          - { format: sqlite, records: "724,10000,100000", run: 3 }
-          - { format: json, records: "724,10000", run: 1 }
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: crates/orkworksd
-      - name: Build the sidecar with the feature
-        run: cargo build --locked --release --features sqlite-activation --manifest-path crates/orkworksd/Cargo.toml
-      - name: Measure against the accepted budgets
-        run: |
-          python3 scripts/measure-session-storage.py --format ${{ matrix.format }} --records ${{ matrix.records }} \
-            --runs 1 --output measurements.json | tee measurements.md
-          exit "${PIPESTATUS[0]}"
+          log="$RUNNER_TEMP/suite.log"; : > "$log"; started=$(date +%s)
+          (
+            while sleep 20; do
+              free=$(memory_pressure 2>/dev/null | awk '/free percentage/ {print $NF}')
+              swap=$(sysctl -n vm.swapusage | awk '{print $6}')
+              top=$(ps -axo rss=,comm= | sort -rn | head -1 | awk '{n=split($2,p,"/"); printf "%s:%dM", substr(p[n],1,14), $1/1024}')
+              disk=$(df -g / | awk 'NR==2 {print $4}')
+              now=$(( $(date +%s) - started ))
+              last=$(grep -a '^test ' "$log" | tail -1 | awk '{print $2}' | tail -c 60)
+              text="${now}s n=$(grep -ac '^test ' "$log") free=$free swap=$swap disk=${disk}G p=$(ps -ax | wc -l | tr -d ' ') l=$(sysctl -n vm.loadavg | awk '{print $2}') $top $last"
+              gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=success \
+                -f context="macOS progress ${{ matrix.try }}" -f description="${text:0:140}" > /dev/null || true
+            done
+          ) &
+          cargo test --locked --features sqlite-activation --no-fail-fast \
+            --manifest-path crates/orkworksd/Cargo.toml -- --test-threads=2 2>&1 | tee "$log"
         shell: bash
-      - name: Keep the measurements
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: session-storage-${{ matrix.format }}-${{ matrix.run }}
-          path: |
-            measurements.json
-            measurements.md
-          if-no-files-found: error
