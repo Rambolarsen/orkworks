@@ -1,8 +1,8 @@
 //! Process-local admission and original assignment binding. Report authority
 //! and the report cutoff are separate and remain unavailable.
 use super::{
-    AppState, CreateWorkspaceContext, SessionInfo, WorkspaceIdentity, WorkspaceLease,
-    WorkspaceState,
+    AdmittedCreatedSession, AppState, CreateWorkspaceContext, SessionInfo, WorkspaceIdentity,
+    WorkspaceLease, WorkspaceState,
 };
 use crate::runtime::session_runtime::{RuntimeIdentity, SessionRuntime};
 use crate::taskmaster::hierarchy_storage::connection::research::{
@@ -15,6 +15,7 @@ pub(super) struct OriginalSession {
     lease: Weak<WorkspaceLease>,
     id: String,
     created_at: String,
+    cwd: String,
     runtime: RuntimeIdentity,
 }
 
@@ -32,6 +33,7 @@ impl OriginalSession {
             lease: Arc::downgrade(initial.lease.as_ref()?),
             id: info.id.clone(),
             created_at: info.created_at.clone(),
+            cwd: info.cwd.clone(),
             runtime: runtime.identity(),
         };
         original.matches_workspace(workspace).then_some(original)
@@ -46,6 +48,10 @@ impl OriginalSession {
                 .lease
                 .as_ref()
                 .is_some_and(|current| self.lease.ptr_eq(&Arc::downgrade(current)))
+    }
+
+    fn matches_session(&self, info: &SessionInfo) -> bool {
+        info.id == self.id && info.created_at == self.created_at && info.cwd == self.cwd
     }
 
     /// Point-in-time identity check only. Contention or poison denies the
@@ -64,8 +70,7 @@ impl OriginalSession {
             return false;
         };
         sessions.get(&self.id).is_some_and(|handle| {
-            handle.info.id == self.id
-                && handle.info.created_at == self.created_at
+            self.matches_session(&handle.info)
                 && !handle.resume_in_progress
                 && !matches!(handle.info.lifecycle_phase.as_str(), "ending" | "ended")
                 && !handle.runtime.commands_closed()
@@ -92,25 +97,39 @@ impl BoundLaunch {
     }
 }
 
-impl OriginalSession {
+impl AdmittedCreatedSession {
     // The production store cannot yet supply this proof. Never source it from
     // ordinary metadata or synthesize it on resume.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub(super) fn bind(
-        self,
-        state: &AppState,
+    pub(super) fn bind_research(
+        &mut self,
         proof: Option<ResearchPreparation>,
     ) -> Option<BoundLaunch> {
-        let assignment = proof?.verify(&self.adoption, &self.lease, &self.id, &self.created_at)?;
+        // Take the one original admission even on refusal. A later worktree
+        // report cannot change the command that is about to start.
+        let original = self.original.take()?;
+        if !original.matches_session(&self.info)
+            || self.startup.id != original.id
+            || self.startup.command.cwd != original.cwd
+        {
+            return None;
+        }
+        let assignment = proof?.verify(
+            &original.adoption,
+            &original.lease,
+            &original.id,
+            &original.created_at,
+            &original.cwd,
+        )?;
         // Canonical hashing and OS entropy both precede the final owner check.
         let mut bytes = [0u8; 32];
         getrandom::fill(&mut bytes).ok()?;
         let generation = hex::encode(bytes);
-        if !self.is_current(state) {
+        if !original.is_current(&self.startup.state) {
             return None;
         }
         Some(BoundLaunch {
-            original: self,
+            original,
             assignment,
             generation,
         })
@@ -120,6 +139,8 @@ impl OriginalSession {
 #[cfg(test)]
 mod tests {
     use super::super::{admit_new_session, tests::git_creation_request};
+    use super::{AdmittedCreatedSession, ResearchPreparation};
+    use crate::taskmaster::hierarchy_storage::connection::research::test_preparation;
     use crate::{
         git,
         test_support::test_app_state_with_workspace,
@@ -127,6 +148,17 @@ mod tests {
         AppState,
     };
     use std::sync::Arc;
+
+    fn preparation(admitted: &AdmittedCreatedSession, directory: &str) -> ResearchPreparation {
+        let original = admitted.original.as_ref().unwrap();
+        test_preparation(
+            &original.id,
+            &original.created_at,
+            directory,
+            original.adoption.clone(),
+            original.lease.clone(),
+        )
+    }
 
     fn adopted(root: &std::path::Path) -> Arc<AppState> {
         let state = test_app_state_with_workspace(root);
@@ -267,20 +299,97 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn changing_the_launch_directory_invalidates_the_original_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = adopted(dir.path());
+        let mut admitted =
+            admit_new_session(state.clone(), git_creation_request(&state), git::detect)
+                .await
+                .unwrap();
+        let proof = preparation(&admitted, &admitted.info.cwd);
+        let launch = admitted.bind_research(Some(proof)).unwrap();
+        assert!(launch.current(&state).is_some());
+        state
+            .sessions
+            .lock()
+            .unwrap()
+            .get_mut(&admitted.info.id)
+            .unwrap()
+            .info
+            .cwd
+            .push_str("/.");
+        assert!(launch.current(&state).is_none());
+    }
+
+    #[tokio::test]
+    async fn preparation_for_another_directory_cannot_bind_the_admitted_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let state = adopted(dir.path());
+        let mut admitted =
+            admit_new_session(state.clone(), git_creation_request(&state), git::detect)
+                .await
+                .unwrap();
+        assert!(admitted.original.as_ref().unwrap().is_current(&state));
+        assert_eq!(admitted.info.cwd, admitted.startup.command.cwd);
+        let elsewhere = other.path().to_str().unwrap();
+        assert_ne!(admitted.info.cwd, elsewhere);
+        let proof = preparation(&admitted, elsewhere);
+        let corrected = preparation(&admitted, &admitted.info.cwd);
+        // Moving the reported task worktree cannot repair a wrong launch.
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let handle = sessions.get_mut(&admitted.info.id).unwrap();
+            handle.info.worktree_binding = Some(crate::session_location::WorktreeBinding {
+                root: elsewhere.into(),
+                common_dir: other.path().join(".git").to_str().unwrap().into(),
+            });
+        }
+        assert!(admitted.bind_research(Some(proof)).is_none());
+        assert!(admitted.bind_research(Some(corrected)).is_none());
+        assert!(state
+            .sessions
+            .lock()
+            .unwrap()
+            .contains_key(&admitted.info.id));
+    }
+
+    #[tokio::test]
+    async fn the_command_and_admission_must_both_match_the_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = adopted(dir.path());
+        let changes: &[fn(&mut AdmittedCreatedSession)] = &[
+            |a| a.startup.command.cwd.push_str("/."),
+            |a| a.info.cwd.push_str("/."),
+            |a| a.startup.id.push('x'),
+        ];
+        for change in changes {
+            let mut admitted =
+                admit_new_session(state.clone(), git_creation_request(&state), git::detect)
+                    .await
+                    .unwrap();
+            let proof = preparation(&admitted, &admitted.info.cwd);
+            change(&mut admitted);
+            assert!(admitted.bind_research(Some(proof)).is_none());
+            assert!(admitted.original.is_none());
+        }
+    }
+
+    #[tokio::test]
     async fn launch_generation_is_fresh_and_fenced_by_the_original_owner() {
-        use crate::taskmaster::hierarchy_storage::connection::research::test_preparation;
         let dir = tempfile::tempdir().unwrap();
         let state = adopted(dir.path());
         let mut previous = None;
         for _ in 0..2 {
-            let admitted =
+            let mut admitted =
                 admit_new_session(state.clone(), git_creation_request(&state), git::detect)
                     .await
                     .unwrap();
-            let original = admitted.original.unwrap();
+            let original = admitted.original.as_ref().unwrap();
             let foreign = test_preparation(
                 &original.id,
                 &original.created_at,
+                &admitted.info.cwd,
                 std::sync::Weak::new(),
                 original.lease.clone(),
             );
@@ -289,16 +398,13 @@ mod tests {
                     &original.adoption,
                     &original.lease,
                     &original.id,
-                    &original.created_at
+                    &original.created_at,
+                    &original.cwd,
                 )
                 .is_none());
-            let proof = test_preparation(
-                &original.id,
-                &original.created_at,
-                original.adoption.clone(),
-                original.lease.clone(),
-            );
-            let launch = original.bind(&state, Some(proof)).unwrap();
+            let proof = preparation(&admitted, &admitted.info.cwd);
+            let launch = admitted.bind_research(Some(proof)).unwrap();
+            assert!(admitted.original.is_none());
             let (_, generation) = launch.current(&state).unwrap();
             assert_eq!(generation.len(), 64);
             assert!(generation
@@ -321,29 +427,23 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = adopted(dir.path());
         for stale in [false, true] {
-            let admitted =
+            let mut admitted =
                 admit_new_session(state.clone(), git_creation_request(&state), git::detect)
                     .await
                     .unwrap();
-            let original = admitted.original.unwrap();
             let proof = stale.then(|| {
                 state
                     .sessions
                     .lock()
                     .unwrap()
-                    .get_mut(&original.id)
+                    .get_mut(&admitted.info.id)
                     .unwrap()
                     .runtime
                     .runtime_instance_id
                     .push('x');
-                crate::taskmaster::hierarchy_storage::connection::research::test_preparation(
-                    &original.id,
-                    &original.created_at,
-                    original.adoption.clone(),
-                    original.lease.clone(),
-                )
+                preparation(&admitted, &admitted.info.cwd)
             });
-            assert!(original.bind(&state, proof).is_none());
+            assert!(admitted.bind_research(proof).is_none());
         }
     }
 }
