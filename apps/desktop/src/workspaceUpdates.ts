@@ -136,6 +136,12 @@ function applyDelta(message: Record<string, unknown>, baseline: SessionInfo[], s
   return Array.from(order, id => next.get(id) ?? invalid());
 }
 
+const enrichmentLifetimeMs = 5000;
+
+function canExpire(enrichment: SessionInfo["enrichment"]): enrichment is { state: "ready"; checkedAt: number } {
+  return enrichment?.state === "ready" && Number.isFinite(enrichment.checkedAt);
+}
+
 /** Validate a whole message before committing either its baseline or cursor. */
 export function createStreamState(workspacePath: string) {
   let identity: { instance: string; generation: number } | null = null;
@@ -165,30 +171,24 @@ export function createStreamState(workspacePath: string) {
     sequence++;
     return { sessions: baseline };
   }, expire(now: number): Result {
-    let anyExpired = false;
-    for (const row of baseline) {
-      if (row.enrichment?.state === "ready" && typeof row.enrichment.checkedAt === "number"
-        && Number.isFinite(row.enrichment.checkedAt) && now - row.enrichment.checkedAt >= 5000) {
-        anyExpired = true;
-        break;
+    let next: SessionInfo[] | undefined;
+    for (let i = 0; i < baseline.length; i++) {
+      const row = baseline[i];
+      const { enrichment } = row;
+      if (canExpire(enrichment) && now - enrichment.checkedAt >= enrichmentLifetimeMs) {
+        next ??= baseline.slice();
+        next[i] = { ...row, enrichment: { ...enrichment, state: "stale" } };
       }
     }
-    if (!anyExpired) return {};
-    const next = baseline.map(row => {
-      if (row.enrichment?.state !== "ready" || typeof row.enrichment.checkedAt !== "number"
-        || !Number.isFinite(row.enrichment.checkedAt) || now - row.enrichment.checkedAt < 5000) return row;
-      return { ...row, enrichment: { ...row.enrichment, state: "stale" as const } };
-    });
+    if (!next) return {};
     baseline = next;
     return { sessions: baseline };
   }, nextExpiryAt(): number | null {
     let earliest: number | null = null;
-    for (const row of baseline) {
-      if (row.enrichment?.state === "ready" && typeof row.enrichment.checkedAt === "number"
-        && Number.isFinite(row.enrichment.checkedAt)) {
-        const deadline = row.enrichment.checkedAt + 5000;
-        if (earliest === null || deadline < earliest) earliest = deadline;
-      }
+    for (const { enrichment } of baseline) {
+      if (!canExpire(enrichment)) continue;
+      const deadline = enrichment.checkedAt + enrichmentLifetimeMs;
+      if (earliest === null || deadline < earliest) earliest = deadline;
     }
     return earliest;
   } };

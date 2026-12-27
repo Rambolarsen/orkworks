@@ -308,6 +308,28 @@ test("enrichment delta retains existing row object when fields and freshness are
   assert.equal(updated[0].enrichment?.checkedAt, 2000);
 });
 
+test("expiry replaces only due rows and schedules the next valid timestamp", () => {
+  const state = createStreamState("/workspace");
+  const initial = state.apply({ ...snapshot(), sessions: [
+    { ...row("later"), enrichment: { state: "ready", checkedAt: 1000 } },
+    { ...row("first"), enrichment: { state: "ready", checkedAt: 0 } },
+    { ...row("pending"), enrichment: { state: "pending", checkedAt: 0 } },
+    { ...row("undated"), enrichment: { state: "ready", checkedAt: null } },
+    { ...row("same deadline"), enrichment: { state: "ready", checkedAt: 0 } },
+  ] }).sessions!;
+
+  assert.equal(state.nextExpiryAt(), 5000);
+  assert.deepEqual(state.expire(4999), {});
+  const expired = state.expire(5000).sessions!;
+  assert.deepEqual(expired.map(item => item.enrichment?.state), ["ready", "stale", "pending", "ready", "stale"]);
+  assert.equal(initial[1].enrichment?.state, "ready");
+  for (const index of [0, 2, 3]) assert.equal(expired[index], initial[index]);
+  assert.equal(state.nextExpiryAt(), 6000);
+  assert.deepEqual(state.expire(5000), {});
+  assert.equal(state.expire(6000).sessions?.[0].enrichment?.state, "stale");
+  assert.equal(state.nextExpiryAt(), null);
+});
+
 test("workspace updates only arms an expiry timer while ready rows exist and disarms once stale", async () => {
   const sockets: Array<{
     onmessage: ((event: { data: string }) => void) | null;
