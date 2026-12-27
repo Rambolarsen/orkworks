@@ -1338,7 +1338,7 @@ mod tests {
 
     include!("copilot_attention_tests.rs");
     include!("claude_attention_tests.rs");
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     include!("capped_handover_tests.rs");
 
     #[test]
