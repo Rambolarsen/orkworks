@@ -1227,9 +1227,17 @@ impl FailoverStateMachine {
                 "handover submission envelope exceeds 16 KiB",
             ));
         }
+        // Bind UserUi idempotency lookup to the envelope's original predecessorContinuationIndex
+        // so exact UI retries still return their stored durable receipt after current_index
+        // advances (while Child callers remain bound to the active unfenced slot).
+        let lookup_continuation_index = match author {
+            HandoverAuthor::User => envelope_predecessor_continuation_index(envelope_bytes)
+                .unwrap_or(self.current_index),
+            HandoverAuthor::Child => self.current_index,
+        };
         let idem_key = FailoverIdempotencyKey {
             reservation_id: self.identity.reservation_id.clone(),
-            continuation_index: self.current_index,
+            continuation_index: lookup_continuation_index,
             operation: FailoverOperation::CommitFailoverHandover,
         };
         let author_tag = match author {
@@ -1327,18 +1335,14 @@ impl FailoverStateMachine {
     }
 
     /// Permits exact native resume ONLY before `FailoverReserved` (never for fenced predecessors),
-    /// rechecking live-child capacity (including the +1 slot when resuming an exited child),
-    /// minting a new `launch_generation` on the same slot `k`, and clearing unconsumed
-    /// pre-reservation idempotency entries so a later cap and handover succeed cleanly.
-    #[allow(clippy::too_many_arguments)]
+    /// rechecking run/plan/task/ownership authority and live-child capacity (including the +1 slot
+    /// when resuming an exited child), minting a new `launch_generation` on the same slot `k`,
+    /// and clearing unconsumed pre-reservation idempotency entries so a later cap and handover
+    /// succeed cleanly.
     pub(crate) fn authorize_exact_resume(
         &mut self,
         child_session_id: &str,
-        sidecar_generation: u64,
-        plan_grant_active: bool,
-        run_cancelled: bool,
-        other_live_children_and_reservations: usize,
-        live_child_ceiling: usize,
+        ctx: &FailoverRecheckContext,
     ) -> Result<&FailoverSlotSession, FailoverError> {
         if matches!(self.state, FailoverSlotState::Blocked { .. }) {
             return Err(FailoverError::Conflict(
@@ -1362,19 +1366,18 @@ impl FailoverStateMachine {
         ) {
             return Err(FailoverError::PredecessorResumeForbidden);
         }
-        if !plan_grant_active || run_cancelled {
-            return Err(FailoverError::PlanRevokedOrCancelled);
-        }
-        if !(MIN_LIVE_CHILD_CEILING..=MAX_LIVE_CHILD_CEILING).contains(&live_child_ceiling) {
+        self.validate_run_and_ownership(ctx)?;
+        if !(MIN_LIVE_CHILD_CEILING..=MAX_LIVE_CHILD_CEILING).contains(&ctx.live_child_ceiling) {
             return Err(FailoverError::Invalid(
                 "live_child_ceiling out of bounds (1..=16)",
             ));
         }
         let added_slot = usize::from(self.sessions[pos].terminal_exit_observed);
-        let projected_slots = other_live_children_and_reservations
+        let projected_slots = ctx
+            .other_live_children_and_reservations
             .saturating_add(self.occupied_capacity_slots())
             .saturating_add(added_slot);
-        if projected_slots > live_child_ceiling {
+        if projected_slots > ctx.live_child_ceiling {
             return Err(FailoverError::CapacityExhausted);
         }
         let next_gen = self.sessions[pos]
@@ -1382,7 +1385,7 @@ impl FailoverStateMachine {
             .checked_add(1)
             .ok_or(FailoverError::Conflict("launchGeneration overflow"))?;
         self.sessions[pos].launch_generation = next_gen;
-        self.sessions[pos].sidecar_generation = sidecar_generation;
+        self.sessions[pos].sidecar_generation = ctx.sidecar_generation;
         self.sessions[pos].terminal_exit_observed = false;
         self.sessions[pos].capabilities_active = true;
         self.supersede_path_backed_candidates_through(self.current_index);
@@ -1901,20 +1904,16 @@ impl FailoverStateMachine {
         Ok(())
     }
 
-    /// Advances a post-failover same-tool continuation (`m > k`), rechecking plan/run authority
-    /// and live-child capacity, requiring observed predecessor exit, inheriting the active slot's
-    /// effective `(harness_id, configuration_digest, effective_failover_grant_id)`, and fencing slot `k`.
-    #[allow(clippy::too_many_arguments)]
+    /// Advances a post-failover same-tool continuation (`m > k`), rechecking run/plan/task/ownership
+    /// authority and live-child capacity, requiring observed predecessor exit, inheriting the active
+    /// slot's effective `(harness_id, configuration_digest, effective_failover_grant_id)`, and
+    /// fencing slot `k`.
     pub(crate) fn record_same_tool_continuation_after_failover(
         &mut self,
         next_continuation_id: &str,
         next_child_session_id: &str,
         next_launch_generation: u64,
-        sidecar_generation: u64,
-        plan_grant_active: bool,
-        run_cancelled: bool,
-        other_live_children_and_reservations: usize,
-        live_child_ceiling: usize,
+        ctx: &FailoverRecheckContext,
     ) -> Result<&FailoverSlotSession, FailoverError> {
         validate_id(next_continuation_id, "nextContinuationId")?;
         validate_id(next_child_session_id, "nextChildSessionId")?;
@@ -1926,9 +1925,7 @@ impl FailoverStateMachine {
                 "same-tool post-failover continuation requires successor_active state",
             ));
         }
-        if !plan_grant_active || run_cancelled {
-            return Err(FailoverError::PlanRevokedOrCancelled);
-        }
+        self.validate_run_and_ownership(ctx)?;
         if !self.active_session().terminal_exit_observed
             || self.active_session().capabilities_active
         {
@@ -1946,15 +1943,16 @@ impl FailoverStateMachine {
                 "continuation budget exhausted",
             ));
         }
-        if !(MIN_LIVE_CHILD_CEILING..=MAX_LIVE_CHILD_CEILING).contains(&live_child_ceiling) {
+        if !(MIN_LIVE_CHILD_CEILING..=MAX_LIVE_CHILD_CEILING).contains(&ctx.live_child_ceiling) {
             return Err(FailoverError::Invalid(
                 "live_child_ceiling out of bounds (1..=16)",
             ));
         }
-        let projected_slots = other_live_children_and_reservations
+        let projected_slots = ctx
+            .other_live_children_and_reservations
             .saturating_add(self.occupied_capacity_slots())
             .saturating_add(1);
-        if projected_slots > live_child_ceiling {
+        if projected_slots > ctx.live_child_ceiling {
             return Err(FailoverError::CapacityExhausted);
         }
         if self
@@ -1979,7 +1977,7 @@ impl FailoverStateMachine {
             continuation_id: next_continuation_id.to_owned(),
             child_session_id: next_child_session_id.to_owned(),
             launch_generation: next_launch_generation,
-            sidecar_generation,
+            sidecar_generation: ctx.sidecar_generation,
             harness_id: active.harness_id,
             configuration_digest: active.configuration_digest,
             effective_failover_grant_id: active.effective_failover_grant_id,
@@ -2085,6 +2083,36 @@ impl FailoverStateMachine {
         }
     }
 
+    fn validate_run_and_ownership(
+        &self,
+        ctx: &FailoverRecheckContext,
+    ) -> Result<(), FailoverError> {
+        if !ctx.plan_grant_active || ctx.run_cancelled {
+            return Err(FailoverError::PlanRevokedOrCancelled);
+        }
+        if ctx.task_failed_or_blocked {
+            return Err(FailoverError::Conflict(
+                "failed or blocked task cannot resume or rotate",
+            ));
+        }
+        if ctx.current_task_version != self.identity.assignment_task_version {
+            return Err(FailoverError::Conflict(
+                "task version drifted from assignmentTaskVersion",
+            ));
+        }
+        if ctx.workspace_id != self.identity.workspace_id
+            || ctx.repository_binding_digest != self.identity.repository_binding_digest
+            || ctx.source_worktree_binding_digest != self.identity.source_worktree_binding_digest
+            || ctx.competing_live_session_or_cleanup
+            || !ctx.expected_branch_and_head_match
+        {
+            return Err(FailoverError::OwnershipConflict(
+                "workspace, repository, worktree binding, or exclusive custody check failed",
+            ));
+        }
+        Ok(())
+    }
+
     fn verify_handover_binding(
         &self,
         handover: &ContinuationHandoverV1,
@@ -2150,4 +2178,22 @@ impl FailoverStateMachine {
             detail,
         });
     }
+}
+
+#[derive(Deserialize)]
+struct EnvelopeSlotHint {
+    #[serde(rename = "sourceBinding")]
+    source_binding: SourceBindingSlotHint,
+}
+
+#[derive(Deserialize)]
+struct SourceBindingSlotHint {
+    #[serde(rename = "predecessorContinuationIndex")]
+    predecessor_continuation_index: u8,
+}
+
+fn envelope_predecessor_continuation_index(envelope_bytes: &[u8]) -> Option<u8> {
+    serde_json::from_slice::<EnvelopeSlotHint>(envelope_bytes)
+        .ok()
+        .map(|hint| hint.source_binding.predecessor_continuation_index)
 }

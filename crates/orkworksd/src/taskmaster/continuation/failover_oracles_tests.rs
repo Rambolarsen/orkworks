@@ -388,18 +388,45 @@ fn oracle_02_missing_grant_exited_capped_child_and_pre_reservation_idempotency_r
         409
     );
 
-    // Exact native resume must recheck live-child capacity before restoring an exited child.
+    // Exact native resume must recheck live-child capacity, task state, task version,
+    // and ownership/worktree bindings before restoring an exited child.
+    let mut full_cap_ctx = healthy_recheck_ctx(now + 10, 4);
+    full_cap_ctx.other_live_children_and_reservations = 4;
     assert_eq!(
-        machine.authorize_exact_resume("child-codex-0", 4, true, false, 4, 4),
+        machine.authorize_exact_resume("child-codex-0", &full_cap_ctx),
         Err(FailoverError::CapacityExhausted)
     );
+    let mut failed_task_ctx = healthy_recheck_ctx(now + 10, 4);
+    failed_task_ctx.task_failed_or_blocked = true;
+    assert_eq!(
+        machine
+            .authorize_exact_resume("child-codex-0", &failed_task_ctx)
+            .unwrap_err()
+            .status_code(),
+        409
+    );
+    let mut drifted_ver_ctx = healthy_recheck_ctx(now + 10, 4);
+    drifted_ver_ctx.current_task_version = 2;
+    assert_eq!(
+        machine
+            .authorize_exact_resume("child-codex-0", &drifted_ver_ctx)
+            .unwrap_err()
+            .status_code(),
+        409
+    );
+    let mut drifted_wt_ctx = healthy_recheck_ctx(now + 10, 4);
+    drifted_wt_ctx.source_worktree_binding_digest = hex64('9');
+    assert!(matches!(
+        machine.authorize_exact_resume("child-codex-0", &drifted_wt_ctx),
+        Err(FailoverError::OwnershipConflict(_))
+    ));
     assert_eq!(machine.state(), &FailoverSlotState::Quiescing);
     assert!(machine.active_session().terminal_exit_observed);
 
     // Without a grant, no destination spawns; exact native resume before reservation restores Active
     // and atomically clears unconsumed PauseOnCap/CommitFailoverHandover entries for slot 0.
     let resumed = machine
-        .authorize_exact_resume("child-codex-0", 4, true, false, 0, 4)
+        .authorize_exact_resume("child-codex-0", &healthy_recheck_ctx(now + 10, 4))
         .unwrap();
     assert_eq!(resumed.launch_generation, 2);
     assert_eq!(machine.state(), &FailoverSlotState::Active);
@@ -480,7 +507,7 @@ fn oracle_03_valid_failover_post_failover_continuation_and_provenance_learning_e
 
     // Permanent predecessor fencing: exact resume of slot 0 is now permanently forbidden.
     assert_eq!(
-        machine.authorize_exact_resume("child-codex-0", 4, true, false, 0, 4),
+        machine.authorize_exact_resume("child-codex-0", &healthy_recheck_ctx(now + 2, 4)),
         Err(FailoverError::PredecessorResumeForbidden)
     );
 
@@ -548,18 +575,10 @@ fn oracle_03_valid_failover_post_failover_continuation_and_provenance_learning_e
         .register_path_backed_candidate("cand-path-1", "child-claude-1", 1)
         .unwrap();
     // Advancing while Claude slot 1 is still live fails closed (no fabricated quiescence).
+    let cont_ctx = healthy_recheck_ctx(now + 10, 4);
     assert_eq!(
         machine
-            .record_same_tool_continuation_after_failover(
-                "cont-2",
-                "child-claude-2",
-                1,
-                4,
-                true,
-                false,
-                0,
-                4,
-            )
+            .record_same_tool_continuation_after_failover("cont-2", "child-claude-2", 1, &cont_ctx)
             .unwrap_err()
             .status_code(),
         409
@@ -568,64 +587,53 @@ fn oracle_03_valid_failover_post_failover_continuation_and_provenance_learning_e
     machine
         .record_predecessor_exit_and_revoke("child-claude-1", 1)
         .unwrap();
-    // Capacity ceiling exhaustion and plan revocation must block post-failover continuation.
+    // Capacity ceiling exhaustion, plan revocation, and ownership drift must block post-failover continuation.
+    let mut full_cont_ctx = cont_ctx.clone();
+    full_cont_ctx.other_live_children_and_reservations = 4;
     assert_eq!(
         machine
             .record_same_tool_continuation_after_failover(
                 "cont-2",
                 "child-claude-2",
                 1,
-                4,
-                true,
-                false,
-                4,
-                4,
+                &full_cont_ctx,
             )
             .unwrap_err(),
         FailoverError::CapacityExhausted
     );
+    let mut revoked_cont_ctx = cont_ctx.clone();
+    revoked_cont_ctx.plan_grant_active = false;
     assert_eq!(
         machine
             .record_same_tool_continuation_after_failover(
                 "cont-2",
                 "child-claude-2",
                 1,
-                4,
-                false,
-                false,
-                0,
-                4,
+                &revoked_cont_ctx,
             )
             .unwrap_err(),
         FailoverError::PlanRevokedOrCancelled
     );
+    let mut drifted_cont_ctx = cont_ctx.clone();
+    drifted_cont_ctx.source_worktree_binding_digest = hex64('8');
+    assert!(matches!(
+        machine.record_same_tool_continuation_after_failover(
+            "cont-2",
+            "child-claude-2",
+            1,
+            &drifted_cont_ctx,
+        ),
+        Err(FailoverError::OwnershipConflict(_))
+    ));
     assert_eq!(
         machine
-            .record_same_tool_continuation_after_failover(
-                "cont-2",
-                "child-claude-2",
-                0,
-                4,
-                true,
-                false,
-                0,
-                4,
-            )
+            .record_same_tool_continuation_after_failover("cont-2", "child-claude-2", 0, &cont_ctx)
             .unwrap_err()
             .status_code(),
         400
     );
     let slot2 = machine
-        .record_same_tool_continuation_after_failover(
-            "cont-2",
-            "child-claude-2",
-            1,
-            4,
-            true,
-            false,
-            0,
-            4,
-        )
+        .record_same_tool_continuation_after_failover("cont-2", "child-claude-2", 1, &cont_ctx)
         .unwrap();
     assert_eq!(slot2.continuation_index, 2);
     assert_eq!(slot2.harness_id, "claude-code");
@@ -1122,11 +1130,7 @@ fn oracle_07_tool_switch_loop_prevention_and_budget_cap() {
                 "cont-2",
                 "child-claude-z2b",
                 1,
-                4,
-                true,
-                false,
-                0,
-                4,
+                &healthy_recheck_ctx(now + 10, 4),
             )
             .unwrap_err()
             .status_code(),
@@ -1219,50 +1223,24 @@ fn oracle_07_tool_switch_loop_prevention_and_budget_cap() {
             now + 3,
         )
         .unwrap();
+    let cap4_ctx = healthy_recheck_ctx(now + 10, 4);
     cap4_machine
         .record_predecessor_exit_and_revoke("child-c4-1", 1)
         .unwrap();
     cap4_machine
-        .record_same_tool_continuation_after_failover(
-            "cont-2",
-            "child-c4-2",
-            1,
-            4,
-            true,
-            false,
-            0,
-            4,
-        )
+        .record_same_tool_continuation_after_failover("cont-2", "child-c4-2", 1, &cap4_ctx)
         .unwrap();
     cap4_machine
         .record_predecessor_exit_and_revoke("child-c4-2", 1)
         .unwrap();
     cap4_machine
-        .record_same_tool_continuation_after_failover(
-            "cont-3",
-            "child-c4-3",
-            1,
-            4,
-            true,
-            false,
-            0,
-            4,
-        )
+        .record_same_tool_continuation_after_failover("cont-3", "child-c4-3", 1, &cap4_ctx)
         .unwrap();
     cap4_machine
         .record_predecessor_exit_and_revoke("child-c4-3", 1)
         .unwrap();
     cap4_machine
-        .record_same_tool_continuation_after_failover(
-            "cont-4",
-            "child-c4-4",
-            1,
-            4,
-            true,
-            false,
-            0,
-            4,
-        )
+        .record_same_tool_continuation_after_failover("cont-4", "child-c4-4", 1, &cap4_ctx)
         .unwrap();
     assert_eq!(cap4_machine.current_index(), 4);
     assert_eq!(cap4_machine.remaining_continuation_budget(), 0);
@@ -1277,16 +1255,7 @@ fn oracle_07_tool_switch_loop_prevention_and_budget_cap() {
         .unwrap();
     assert_eq!(
         cap4_machine
-            .record_same_tool_continuation_after_failover(
-                "cont-5",
-                "child-c4-5",
-                1,
-                4,
-                true,
-                false,
-                0,
-                4,
-            )
+            .record_same_tool_continuation_after_failover("cont-5", "child-c4-5", 1, &cap4_ctx)
             .unwrap_err()
             .status_code(),
         409
@@ -1432,7 +1401,7 @@ fn oracle_09_mid_paste_delivery_failure_preserves_state_and_fences_predecessor()
     assert_eq!(machine.occupied_capacity_slots(), 1);
     assert!(!machine.mixed_tool_failover());
     assert_eq!(
-        machine.authorize_exact_resume("child-codex-0", 4, true, false, 0, 4),
+        machine.authorize_exact_resume("child-codex-0", &healthy_recheck_ctx(now + 10, 4)),
         Err(FailoverError::Conflict(
             "cannot exact-resume while failover slot is blocked"
         ))
@@ -1633,8 +1602,8 @@ fn oracle_11_duplicate_events_across_restart_and_conflicting_payload_409() {
     reloaded
         .record_predecessor_exit_and_revoke("child-codex-0", 1)
         .unwrap();
-    let ho_id = ho_r1.handover_id.unwrap();
-    let ho_digest = ho_r1.handover_digest.unwrap();
+    let ho_id = ho_r1.handover_id.clone().unwrap();
+    let ho_digest = ho_r1.handover_digest.clone().unwrap();
     let grant = make_grant(
         &reloaded,
         "fg-idem",
@@ -1716,6 +1685,23 @@ fn oracle_11_duplicate_events_across_restart_and_conflicting_payload_409() {
     assert_eq!(
         reloaded
             .confirm_destination_receipt(&conflict_receipt, now + 9)
+            .unwrap_err()
+            .status_code(),
+        409
+    );
+
+    // Exact UserUi handover retry after confirm_destination_receipt advances current_index to 1
+    // (and after journal reload) still looks up original source slot 0 and returns stored receipt.
+    assert_eq!(reloaded.current_index(), 1);
+    assert_eq!(
+        reloaded
+            .commit_failover_handover(HandoverAuthor::User, &env, 1, 1)
+            .unwrap(),
+        ho_r1
+    );
+    assert_eq!(
+        reloaded
+            .commit_failover_handover(HandoverAuthor::User, &diff_env, 1, 1)
             .unwrap_err()
             .status_code(),
         409
