@@ -69,6 +69,7 @@ jobs:
         run: |
           log="$RUNNER_TEMP/suite.log"; : > "$log"; started=$(date +%s)
           (
+            set +e +o pipefail
             while sleep 20; do
               free=$(memory_pressure 2>/dev/null | awk '/free percentage/ {print $NF}')
               swap=$(sysctl -n vm.swapusage | awk '{print $6}')
