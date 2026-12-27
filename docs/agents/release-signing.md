@@ -16,6 +16,15 @@ available.
 The one-off unsigned `v0.3.0-alpha.1` does not use this workflow, environment or
 credentials. See its [approved exception](../../specs/release-pipeline.md#approved-exception-one-off-unsigned-alpha-2026-12-23).
 
+## Processing review deadlines
+
+Preflight and publication jobs check the pinned register. Before manually
+publishing a stable draft, run `python3 -B scripts/privacy_review.py --quarterly`
+from the exact tagged source. Stop on failure. Follow the
+[reassessment procedure](../../privacy/README.md#processing-review-deadlines)
+and build from the reviewed commit with a new immutable tag. A passing check
+on a newer branch does not clear a stale draft.
+
 ## Release contract
 
 The protected `release` environment is used by every signing or release-write

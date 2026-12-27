@@ -110,10 +110,31 @@ Scenario: A recipient changes region
   When the author pushes another commit
   Then the earlier approval no longer satisfies the check
 
-Scenario: A review date changes
-  Given a PR updates only the date of a register review
+Scenario: A deadline moves earlier
+  Given a PR only shortens a review interval
   When the author supplies a valid privacy declaration
   Then the decision check requires no additional statement
+```
+
+### Processing review deadlines
+
+On 2026-12-27 the owner adopted daily deadline checks and a release check
+against the pinned register. Treat a group as due from the start of its
+`next` date in UTC and identify all linked activities. Keep the review
+schedule independent of the daily check. Follow the
+[release contract](release-pipeline.md#processing-review-deadlines).
+
+Require the same PR decision and evidence reference for adding or removing
+a review group, reassigning an activity to a group or extending a deadline.
+An extension also requires a newer completed review date. Reject future
+review dates. Reviewers verify the private reassessment before merging.
+
+```gherkin
+Scenario: A group becomes due during a build
+  Given preflight passed before the review deadline
+  When the final check runs on the deadline in UTC
+  Then the workflow reports the affected activities and stops publication
+  And a date extension alone cannot clear the deadline in a register PR
 ```
 
 ### Assessment of unchanged processing

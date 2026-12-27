@@ -160,6 +160,19 @@ readable status and a retry path while the existing app remains usable. Never
 silently downgrade or replace user settings/metadata. Diagnostics must omit
 credentials and session content.
 
+### Processing review deadlines
+
+Check the [processing register](gdpr-readiness.md#processing-review-deadlines)
+from the exact release source at preflight and again before the stable draft,
+nightly publication or unsigned alpha draft. A failed check stops that run.
+Keep prior releases intact. After a reassessment, build from the reviewed
+commit using the channel's existing version and approval rules.
+
+Before manually publishing any draft, the owner must repeat
+`python3 -B scripts/privacy_review.py --quarterly` from its exact source
+and hold it if the check fails. This manual step remains outside Actions.
+Passing the deadline check grants no release approval.
+
 ### Delivery and verification
 
 Deliver this increment as separate tracked units:
