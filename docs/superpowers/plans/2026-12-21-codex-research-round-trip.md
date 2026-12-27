@@ -89,7 +89,13 @@ fixture expects one finding marked `established`. Its answer must match the
 including the trailing LF. The fixture rechecks the original directory,
 file and bytes before it publishes the first report in memory.
 
-All 20 file tests passed on macOS with Node 22. A substituted file or root
+The simulated context supplies task version 7 in the
+[normal trace](../specs/2026-11-12-research-input-control-prefix-design.md#proposed-normal-version-trace-and-local-effect-contract).
+When readiness comes first, the fixture supplies version 8. In that case
+the initial version 1, frozen reservation version 2 and earlier version 7
+all fail. The report version starts at 1 in both cases.
+
+All 21 file tests passed on macOS with Node 22. A substituted file or root
 between read and submission left the report version and simulated event
 cursor at zero. An exact retry returned the same report head. A changed
 report with a fresh digest under the same key, a stale task version and

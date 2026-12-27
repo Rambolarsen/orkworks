@@ -12,6 +12,8 @@ const name = 'challenge.txt';
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const supported = ['linux', 'darwin'].includes(process.platform);
 const binding = Object.freeze({ assignment: 1, revision: 1, generation: 1 });
+// Supplied counters for the normal research trace immediately after spawn.
+const afterSpawn = Object.freeze({ runVersion: 10, taskVersion: 7 });
 const denied = { message: 'denied' };
 
 function fixture(t, scope = binding, bytes = randomBytes(16).toString('hex') + '\n', allowRead = true) {
@@ -33,6 +35,7 @@ function fixture(t, scope = binding, bytes = randomBytes(16).toString('hex') + '
 test('denial issues zero launch requests and grants no reader', t => {
   const { run, launches } = fixture(t);
   assert.throws(() => run.start(false), denied);
+  assert.throws(() => run.context(), denied);
   assert.equal(launches.length, 0);
   assert.deepEqual(run.state(), { version: 0, cursor: 0 });
 });
@@ -69,7 +72,7 @@ function reference(plan) {
   };
 }
 
-function submission(plan, answer, changes = {}) {
+function submission(plan, { taskVersion }, answer, changes = {}) {
   const { stream, lineage, questionIds } = profileFor(plan);
   const { workspaceId, ...assignment } = stream;
   const body = {
@@ -82,7 +85,7 @@ function submission(plan, answer, changes = {}) {
   const contentDigest = digest('orkworks.research-report.v1\n' + canonical(body));
   return {
     schemaVersion: 1, operation: 'submitResearchReport', stream,
-    expectedTaskVersion: 1, expectedRunVersion: null, expectedReportHead: null,
+    expectedTaskVersion: taskVersion, expectedRunVersion: null, expectedReportHead: null,
     report: { ...body, contentDigest },
   };
 }
@@ -103,33 +106,40 @@ posix('fresh reads advance once each and a replay cannot advance the next genera
     assert.equal(launches.length, 1);
     assert.throws(() => read(name), denied);
     assert.throws(() => read(undefined), denied);
-    assert.throws(() => run.accept(submission(plan, bytes.trim())), denied);
+    const context = run.context();
+    assert.equal(context.taskVersion, 7);
+    assert.throws(() => run.accept(submission(plan, context, bytes.trim())), denied);
     const answer = read();
     assert.ok(answer === bytes.trim());
-    const request = submission(plan, answer);
+    const request = submission(plan, context, answer);
     for (const key of Object.keys(plan)) {
-      assert.throws(() => run.accept(submission({ ...plan, [key]: null }, answer)), denied);
+      const wrongPlan = { ...plan, [key]: null };
+      assert.throws(() => run.accept(submission(wrongPlan, context, answer)), denied);
     }
-    assert.throws(() => run.accept(submission(plan, '0'.repeat(33))), denied);
+    assert.throws(() => run.accept(submission(plan, context, '0'.repeat(33))), denied);
     if (stale) {
       assert.throws(() => run.accept(stale), denied);
       // Even the correct new answer cannot revive the old launch generation.
       for (const reportId of [stale.report.reportId, 'retry']) {
-        const replay = submission(plan, answer, { reportId, launchGeneration: stale.report.launchGeneration });
+        const launchGeneration = stale.report.launchGeneration;
+        const replay = submission(plan, context, answer, { reportId, launchGeneration });
         assert.throws(() => run.accept(replay), denied);
       }
     }
     assert.deepEqual(run.state(), { version: 0, cursor: 0 });
     const receipt = run.accept(request);
-    assert.deepEqual(receipt, { reportId: 'original', reportVersion: 1, contentDigest: request.report.contentDigest });
     assert.ok(!JSON.stringify(receipt).includes(answer));
+    assert.deepEqual(receipt, {
+      reportId: 'original', reportVersion: 1, contentDigest: request.report.contentDigest,
+    });
     assert.deepEqual(run.accept(structuredClone(request)), receipt);
     assert.throws(() => run.accept({ ...request, limitations: ['Changed'] }), denied);
-    assert.throws(() => run.accept(submission(plan, answer, { limitations: ['Changed'] })), denied);
+    assert.throws(() => run.accept(submission(plan, context, answer, { limitations: ['Changed'] })), denied);
     assert.throws(read, denied);
     if (stale) assert.throws(() => run.accept(stale), denied);
-    assert.throws(() => run.accept(submission(plan, answer, { reportId: 'other' })), denied);
+    assert.throws(() => run.accept(submission(plan, context, answer, { reportId: 'other' })), denied);
     assert.deepEqual(run.state(), { version: 1, cursor: 1 });
+    assert.deepEqual(run.context(), context);
     stale = request;
   }
 });
@@ -138,17 +148,18 @@ posix('a valid answer cannot replace current report authority or evidence', t =>
   const { plan, run } = fixture(t);
   const read = run.start(true);
   const answer = read();
-  const request = submission(plan, answer);
+  const context = run.context();
+  const request = submission(plan, context, answer);
   const otherFile = { ...reference(plan), path: 'other.txt' };
   const unverified = { ...request.report.findings[0], classification: 'unverified' };
   for (const changed of [
     { ...request, expectedTaskVersion: 2 },
     { ...request, report: { ...request.report, contentDigest: digest('wrong') } },
-    submission(plan, answer, { sidecarGeneration: digest('prior') }),
-    submission(plan, answer, { evidenceReferences: [otherFile] }),
-    submission(plan, answer, { findings: [unverified] }),
-    submission(plan, answer, { findings: [] }),
-    submission(plan, answer, { author: { kind: 'user' } }),
+    submission(plan, context, answer, { sidecarGeneration: digest('prior') }),
+    submission(plan, context, answer, { evidenceReferences: [otherFile] }),
+    submission(plan, context, answer, { findings: [unverified] }),
+    submission(plan, context, answer, { findings: [] }),
+    submission(plan, context, answer, { author: { kind: 'user' } }),
   ]) {
     assert.throws(() => run.accept(changed), denied);
     assert.deepEqual(run.state(), { version: 0, cursor: 0 });
@@ -157,6 +168,20 @@ posix('a valid answer cannot replace current report authority or evidence', t =>
   assert.throws(() => run.accept({ ...request, expectedTaskVersion: 2 }), denied);
   const reordered = Object.fromEntries(Object.entries(request).reverse());
   assert.deepEqual(run.accept(reordered), receipt);
+  assert.deepEqual(run.state(), { version: 1, cursor: 1 });
+});
+
+posix('readiness before publication requires the newer live task version', t => {
+  const { plan, run } = fixture(t);
+  const read = run.start(true, { runVersion: 11, taskVersion: 8 });
+  const request = submission(plan, run.context(), read());
+  assert.equal(request.expectedTaskVersion, 8);
+  for (const expectedTaskVersion of [1, 2, 7]) {
+    assert.throws(() => run.accept({ ...request, expectedTaskVersion }), denied);
+    assert.deepEqual(run.state(), { version: 0, cursor: 0 });
+  }
+  run.accept(request);
+  assert.equal(run.context().taskVersion, 8);
   assert.deepEqual(run.state(), { version: 1, cursor: 1 });
 });
 
@@ -192,7 +217,7 @@ for (const [kind, change] of Object.entries({
   posix('reject ' + kind + ' between read and first report', t => {
     const f = fixture(t);
     const read = f.run.start(true);
-    const request = submission(f.plan, read());
+    const request = submission(f.plan, f.run.context(), read());
     change(f);
     assert.throws(() => f.run.accept(request), denied);
     assert.deepEqual(f.run.state(), { version: 0, cursor: 0 });
@@ -266,8 +291,14 @@ function prepare(t, plan, launch, allowRead) {
   let cursor = 0;
   return {
     state: () => ({ version: reports.heads[0]?.head.reportVersion ?? 0, cursor }),
-    start(approved) {
+    context() {
+      requireValid(started);
+      return { taskVersion: reports.taskVersions[0].version };
+    },
+    start(approved, current = afterSpawn) {
       requireValid(approved === true && allowRead && supported && !started);
+      reports.runVersion = current.runVersion;
+      reports.taskVersions[0].version = current.taskVersion;
       started = true;
       launch({
         plan,
@@ -289,7 +320,8 @@ function prepare(t, plan, launch, allowRead) {
     accept(request) {
       requireValid(line && request?.operation === 'submitResearchReport');
       const report = request.report;
-      requireValid(report?.reportVersion === 1 && Array.isArray(report.findings) && report.findings.length === 1);
+      requireValid(report?.reportVersion === 1 && Array.isArray(report.findings));
+      requireValid(report.findings.length === 1);
       const [finding] = report.findings;
       requireValid(finding?.classification === 'established');
       requireValid(finding.answer === line.toString('ascii', 0, 32));
