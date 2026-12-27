@@ -70,7 +70,8 @@ gated cross-tool child failover path** as specified in the
      sourceContinuationIndex, sourceChildSessionId, sourceLaunchGeneration,
      sourceHarnessId, sourceConfigurationDigest, destinationHarnessId,
      destinationConfigurationDigest, reviewedHandoverId,
-     reviewedHandoverDigest, remainingContinuationBudget, remainingRetryLimit,
+     reviewedHandoverDigest, allowSessionOnlyFailover,
+     remainingContinuationBudget, remainingRetryLimit,
      planMaxFailoverTransfers, issuedAt, expiresAt)` sealed by a sidecar-derived
      SHA-256 `grantDigest` (`orkworks.failover-grant.v1\n` + canonical JSON
      excluding `grantDigest`, `deny_unknown_fields`, ≤ 4 KiB).
