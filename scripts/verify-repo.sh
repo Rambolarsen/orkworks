@@ -315,6 +315,19 @@ if [[ "$dry_run" == 0 && -z "${CI:-}" && -z "${GITHUB_ACTIONS:-}" && -e "$repo_r
       exec 9>>"$common/orkworks-verify.lock"
       if command -v flock >/dev/null; then
         flock -n 9 || { echo '[verify] Waiting for local verification in another worktree'; flock 9; }
+      elif [ "$run_desktop" -eq 1 ]; then
+        # Desktop preflight checks the host Node ABI for fs-ext. Desktop-only
+        # verification does not require Python.
+        node -e '
+const { flockSync } = require(process.argv[1]);
+try {
+  flockSync(9, "exnb");
+} catch (error) {
+  if (!["EAGAIN", "EWOULDBLOCK"].includes(error.code)) throw error;
+  console.log("[verify] Waiting for local verification in another worktree");
+  flockSync(9, "ex");
+}
+' "$repo_root/apps/desktop/node_modules/fs-ext"
       else
         python3 -c '
 import fcntl

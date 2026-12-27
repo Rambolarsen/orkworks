@@ -8,7 +8,7 @@ import test from 'node:test';
 
 const scripts = dirname(fileURLToPath(import.meta.url));
 
-function fixture(t) {
+function fixture(t, extraEnv = {}) {
   const root = mkdtempSync(join(tmpdir(), 'orkworks-verifier-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const write = (path, contents) => {
@@ -57,6 +57,7 @@ function fixture(t) {
     encoding: 'utf8',
     env: {
       ...process.env,
+      ...extraEnv,
       PATH: [join(root, 'bin'), process.env.PATH].join(delimiter),
       VERIFIER_CARGO_MARKER: join(root, 'cargo-reached'),
       VERIFIER_PNPM_MARKER: join(root, 'pnpm-reached'),
@@ -207,7 +208,14 @@ test('--docs checks Python without desktop dependencies or Rust tooling', t => {
 });
 
 test('--desktop skips docs dependency and python3 prerequisite checks', t => {
-  const f = fixture(t);
+  const f = fixture(t, { CI: '', GITHUB_ACTIONS: '' });
+  assert.equal(spawnSync('git', ['init', '-q', f.root]).status, 0);
+  f.write('apps/desktop/node_modules/fs-ext/index.js', `
+    exports.flockSync = (fd, mode) => {
+      require('node:assert/strict').equal(mode, 'exnb');
+      require('node:assert/strict').ok(require('node:fs').fstatSync(fd).isFile());
+    };
+  `);
   rmSync(join(f.root, 'docs'), { recursive: true });
   f.write('bin/python3', '#!/bin/sh\nexit 49\n');
   f.write('bin/pnpm', '#!/bin/sh\nif [ "${1:-}" = "--version" ]; then printf "12.18.0\\n"; exit 0; fi\nexit 79\n');
