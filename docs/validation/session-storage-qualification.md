@@ -152,19 +152,25 @@ OrkWorks does not make.
   still used JSON files. The cause is not known. It did not come back in the six runs
   that completed after [#3951](https://github.com/Rambolarsen/orkworks/pull/3951) made the
   test driver read the sidecar's log.
-- **A macOS runner that stops.** The full suite lost several GitHub runners, also on `main`
-  without #3951. About half of twelve runs ended that way. To build and test the main
-  program first did not prevent it: one of six such runs was lost too, the last in
-  [run 51999568676](https://github.com/Rambolarsen/orkworks/actions/runs/51999568676). The
-  cause is not known. OrkWorks is not ruled out. One place in the code can in theory
-  signal a stranger: `finish_child` in `providers.rs` can end a process group by its number
-  after its leader was reaped, when the system may have given the number to another group.
-  Nothing shows that this happened here.
-- **Typing during a search.** In that same run, one of three measurement jobs was over a
+- **A macOS runner that stops.** About half of the full macOS suites that ran for more than
+  a few minutes on 2026-12-26 and 2026-12-27 ended because GitHub lost the runner, on
+  several branches. No test failed in them, and no log is left. Since the
+  build has a step of its own, all of them stopped in the test step. Two reported their progress
+  outside the runner, one of which was cancelled after it had been silent for 20 minutes. Both
+  went silent within half a minute after the build ended. The last report of the other named
+  [a group of 12 tests](https://github.com/Rambolarsen/orkworks/actions/runs/52146736890),
+  two of which start a suspended process and kill it. On ten other runners those tests then ran
+  9,000 rounds, apart and together, without a loss. The cause is not known. Neither OrkWorks nor
+  the hosted runners are ruled out. One place in the code can in theory signal a stranger:
+  `finish_child` in `providers.rs` can end a process group by its number after its leader was
+  reaped, when the system may have given the number to another group. Nothing shows that this
+  happened here.
+- **Typing during a search.** In
+  [run 51999568676](https://github.com/Rambolarsen/orkworks/actions/runs/51999568676), one of three measurement jobs was over a
   budget: with 10,000 sessions the p99 delay of a key during a search grew by 11.86 ms,
   where 10 ms is allowed. The other two jobs met every budget.
 - **Three timing tests on macOS.** #3951 corrected them, and the full suite then passed
-  twice. In the run above it had 4,631 passes and three failures:
+  twice. In the first run it had 4,631 passes and three failures:
   `admit_publication_serializes_result_publication_with_revocation`,
   `process_runner_waits_briefly_for_exit_after_prompt_write_fails` and
   `output_within_startup_grace_is_replayed_without_marking_attention_working`. They are
