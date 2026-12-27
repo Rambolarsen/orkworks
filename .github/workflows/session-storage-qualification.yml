@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arm: [stalled-1, stalled-2, delayed, others-1, others-2]
+        arm: [pair-1, pair-2, pair-3, group-1, group-2]
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -66,11 +66,8 @@ jobs:
           group = names[72:84]
           print("\n".join(group), flush=True)
           pinned = [name for name in group if name.startswith("git::pinned::")]
-          if arm.startswith("others"):
-              tests = [name for name in group if name not in pinned]
-          else:
-              tests = [name for name in pinned if arm.split("-")[0] in name]
-          assert tests
+          assert len(pinned) == 2, pinned
+          tests = pinned if arm.startswith("pair") else group
           started = time.time()
           def say(text):
               text = f"{time.time() - started:.0f}s {text}"[:138]
@@ -79,8 +76,8 @@ jobs:
                               "-f", "state=success", "-f", f"context=loop {arm}", "-f", f"description={text}"],
                              stdout=subprocess.DEVNULL)
           turn = bad = 0
-          while turn < 600 and time.time() - started < 900:
-              if turn % 20 == 0:
+          while turn < 1200 and time.time() - started < 900:
+              if turn % 25 == 0:
                   say(f"from turn {turn}, {len(tests)} tests, {bad} failed turns")
               bad += subprocess.run([binary, "--exact", "--test-threads=2", *tests], cwd=folder,
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0
