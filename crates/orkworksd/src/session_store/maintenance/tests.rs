@@ -335,14 +335,22 @@ fn a_running_agent_stops_every_change() {
 
 #[test]
 fn a_real_process_from_a_session_is_found() {
-    let (program, arguments): (_, &[_]) = match cfg!(windows) {
-        true => ("ping", &["-n", "30", "127.0.0.1"]),
-        false => ("sleep", &["30"]),
-    };
-    let mut child = Command::new(program)
-        .args(arguments)
+    const SESSION: &str = "maintenance-fixture";
+    if std::env::var(SESSION_VARIABLE).as_deref() == Ok(SESSION) {
+        // The parent closes the pipe when it finishes checking our environment.
+        std::io::stdin().read_line(&mut String::new()).unwrap();
+        return;
+    }
+
+    // macOS can hide the environment of system executables such as /bin/sleep.
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "session_store::maintenance::tests::a_real_process_from_a_session_is_found",
+        ])
+        .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
-        .env(SESSION_VARIABLE, "maintenance-fixture")
+        .env(SESSION_VARIABLE, SESSION)
         .spawn()
         .unwrap();
     // The child shows this process's image until it has started its own.
@@ -350,10 +358,10 @@ fn a_real_process_from_a_session_is_found() {
         std::thread::sleep(std::time::Duration::from_millis(20));
         running_agents()
             .iter()
-            .any(|agent| agent.pid == child.id() && agent.session == "maintenance-fixture")
+            .any(|agent| agent.pid == child.id() && agent.session == SESSION)
     });
-    child.kill().unwrap();
-    child.wait().unwrap();
+    // wait closes piped stdin before waiting for the child.
+    assert!(child.wait().unwrap().success());
     assert!(found);
 }
 
