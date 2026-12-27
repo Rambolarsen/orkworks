@@ -48,23 +48,24 @@ there could publish an unsigned stable or nightly build. Moving the existing
 - Another unsigned build needs a new owner decision. Remove the workflow,
   configuration and channel after the exception ends.
 
-## Amendment — 2026-12-27: an unsigned Windows build for the owner
+## Amendment — 2026-12-27: unsigned builds for the owner
 
-The owner approved an unsigned Windows x64 build with the `sqlite-activation`
-feature, for their own use only. They are the only person who runs OrkWorks on
-Windows, and signing credentials are still missing.
+The owner approved unsigned Windows x64 and macOS arm64 builds with the
+`sqlite-activation` feature, for their own use only. Signing credentials are still
+missing, so no signed release can have it yet.
 
-- [A separate manual workflow](../../.github/workflows/personal-windows-build.yml)
-  builds it from `main`. It creates no release, tag or draft, and does not use up the
+- [A separate manual workflow](../../.github/workflows/personal-build.yml)
+  builds them from `main`. It creates no release, tag or draft, and does not use up the
   alpha exception.
-- It uses the unsigned packaging configuration through its own `personal-windows`
+- They use the unsigned packaging configuration through their own `personal`
   channel, which accepts only version `0.3.0-sqlite.1`. That version matches no update
   channel. An update would install a build that cannot open a workspace moved to SQLite.
-- The workflow installs the package and runs `scripts/prove-session-storage.py` against
+- The workflow installs each package and runs `scripts/prove-session-storage.py` against
   the installed sidecar before it keeps the installer.
-- The installer is kept as a workflow artifact for three days. In a public repository
-  anyone signed in to GitHub can download it. It holds no more than the public source.
+- The installers are kept as workflow artifacts for three days. In a public repository
+  anyone signed in to GitHub can download them. They hold no more than the public source.
 - Switching a live workspace still needs separate approval under
   [ADR 0103](0103-sqlite-session-storage.md).
 
-Remove the workflow and channel once a signed Windows release has the feature.
+Remove each build once a signed release for its platform has the feature, and the
+workflow and channel after the last one.
