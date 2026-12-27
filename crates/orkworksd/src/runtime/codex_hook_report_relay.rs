@@ -690,7 +690,7 @@ impl MailboxReader {
         let (failing, id, token) = (self.failing.clone(), id.to_owned(), token.to_owned());
         self.pass = Some(tokio::spawn(async move {
             let pass = relay.consume_ready_sql(state, &id, &token, run, writes, cancelled);
-            note_storage(&failing, &id, &pass.await);
+            note_storage(&failing, &pass.await);
         }));
     }
 
@@ -712,7 +712,7 @@ impl MailboxReader {
                 let relay = &self.relay;
                 let pass = relay.consume_ready_sql(state, id, token, run, writes, cancelled);
                 let outcome = pass.await;
-                note_storage(&self.failing, id, &outcome);
+                note_storage(&self.failing, &outcome);
                 outcome.activity
             }
         };
@@ -738,14 +738,14 @@ fn log_pass(outcome: RelayOutcome, message: &'static str) {
 }
 
 /// Warns once for each run of failing passes; the reports stay in the mailbox.
-fn note_storage(failing: &AtomicBool, id: &str, outcome: &SqlRelayOutcome) {
+fn note_storage(failing: &AtomicBool, outcome: &SqlRelayOutcome) {
     log_pass(outcome.activity, "processed Codex hook report mailbox");
     let failed = outcome.storage_error.is_some();
     if failing.swap(failed, Ordering::AcqRel) == failed {
         return;
     }
-    if let Some(error) = &outcome.storage_error {
-        tracing::warn!(session_id = id, %error, "could not save Codex hook reports");
+    if failed {
+        tracing::warn!("could not save Codex hook reports");
     }
 }
 

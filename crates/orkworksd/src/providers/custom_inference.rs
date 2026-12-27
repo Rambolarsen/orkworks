@@ -206,7 +206,6 @@ impl PreparedCustomInference {
         let outcome = super::ProcessRunner.run_prepared_with_spawn(
             &mut self.command,
             super::PreparedProcessOptions {
-                id: "custom-inference",
                 prompt: &self.stdin,
                 timeout_secs: self.timeout_secs,
                 strict_stdout: true,

@@ -862,7 +862,6 @@ fn execute_peon_cli_transport(
     };
 
     let result = state.providers.run_peon_cli_guarded(
-        &provider_id,
         &mut command,
         &stdin_prompt,
         timeout_secs,

@@ -50,9 +50,22 @@ counts and keeps the detailed file list in the existing storage notice.
 
 Treat captures as sensitive. The [workspace removal contract](../agents/runtime-contracts.md)
 requires the removed metadata directory and record count. Interrupted deletion
-and managed worktree recovery can log a retained worktree path. Runtime and
-provider traces can still include identifiers and raw errors. Review those
-producers before sharing logs. These changes add no collector or deletion job.
+and managed worktree recovery can log a retained worktree path. Retention logs
+can still include session IDs, deletion times and raw errors. Review captures
+before sharing them. These changes add no collector or deletion job.
+
+The Rust provider runner omits provider labels and raw process errors from
+automatic warnings. The caller still receives the process outcome. Peon,
+terminal and final scan messages retain operation names, bounded reasons,
+I/O error kinds, generation numbers or phase where useful. Finalization
+records stages, counts and completion flags without formatting nested replay
+or metadata results. The audit found no explicit prompt, model response or
+credential field in these trace calls. A provider error can contain arbitrary
+text, which is why the failure tests inject synthetic private values.
+
+This review covers application tracing in the provider and runtime paths.
+It does not cover child tools' own logs, persisted evaluation captures,
+returned diagnostics, panic output or extra tracing enabled in dependencies.
 
 Only the first row identified a routinely updated persisted diagnostic record in
 these writer paths. This is a source-slice inventory, not an exhaustive proof

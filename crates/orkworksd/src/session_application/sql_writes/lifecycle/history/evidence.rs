@@ -230,13 +230,16 @@ impl CapturedEndingEvidence {
                     evaluation_scheduled: scheduled,
                 })
             })();
-            if let Err(error) = &execution {
-                tracing::warn!(session_id=%ending.id,%error,"captured workflow evidence was not admitted");
+            if execution.is_err() {
+                tracing::warn!("captured workflow evidence was not admitted");
             }
             if let Ok(outcome) = &execution {
                 for (index, candidate) in outcome.candidates.iter().enumerate() {
-                    if let CandidateResult::Recorded(Err(error)) = candidate {
-                        tracing::warn!(session_id=%ending.id,index,%error,"captured workflow evidence persistence is incomplete");
+                    if let CandidateResult::Recorded(Err(_)) = candidate {
+                        tracing::warn!(
+                            index,
+                            "captured workflow evidence persistence is incomplete"
+                        );
                     }
                 }
             }
@@ -263,10 +266,14 @@ impl CapturedEndingEvidence {
                     .iter()
                     .filter(|r| matches!(r, CandidateResult::Recorded(Err(_))))
                     .count();
-                tracing::info!(session_id=%ending.id, store_instance=writer.instance_id(),
-                    detached=receipt.detached, evaluation_scheduled=receipt.evaluation_scheduled,
-                    accepted, duplicates, failed,
-                    "captured workflow evidence completed without a caller");
+                tracing::info!(
+                    detached = receipt.detached,
+                    evaluation_scheduled = receipt.evaluation_scheduled,
+                    accepted,
+                    duplicates,
+                    failed,
+                    "captured workflow evidence completed without a caller"
+                );
             }
         });
         tokio::select! {

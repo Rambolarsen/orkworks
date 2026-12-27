@@ -20,14 +20,14 @@ pub(crate) struct Completion {
     pub(crate) published: bool,
 }
 impl Completion {
-    fn log_failures(&self, id: &str) {
+    fn log_failures(&self) {
         for (stage, result) in [
             ("replay", &self.replay),
             ("metadata", &self.metadata),
             ("event", &self.event),
         ] {
             if let WriteResult::Failed(error) = result {
-                tracing::warn!(session_id = id, stage, %error,
+                tracing::warn!(stage, error_kind = ?error.kind(),
                     metadata_committed = matches!(self.metadata, WriteResult::Written),
                     live_published = self.published, "session ending persistence is incomplete");
             }
@@ -145,7 +145,7 @@ impl SessionApplication {
                 fallback_snapshot,
                 &fallback_terminal_status,
             );
-            result.log_failures(&id);
+            result.log_failures();
             result
         })
         .await
@@ -165,7 +165,7 @@ impl SessionApplication {
             final_snapshot,
             fallback_terminal_status,
         );
-        result.log_failures(id);
+        result.log_failures();
         result.published
     }
     pub(crate) fn complete_session_ending_result(
@@ -209,7 +209,6 @@ impl SessionApplication {
                     inferred_snapshot
                 } else {
                     tracing::info!(
-                        session_id = %id,
                         reason = crate::privacy_authority::PeonPrivacyBlockReason::DiscardedAfterSend.code(),
                         "discarded final peon scan snapshot before JSON completion after privacy authority changed"
                     );

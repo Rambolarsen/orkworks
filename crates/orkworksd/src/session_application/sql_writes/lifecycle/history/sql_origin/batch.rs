@@ -216,13 +216,13 @@ impl CapturedSqlObservation {
                 })
             })();
             match &execute {
-                Err(error) => {
-                    tracing::warn!(session_id=%ending.id,%error,"captured SQL observation batch refused")
+                Err(_) => {
+                    tracing::warn!("captured SQL observation batch refused")
                 }
                 Ok(receipt) => {
                     for (index, result) in receipt.candidates.iter().enumerate() {
-                        if let SqlCandidateResult::Recorded(Err(error)) = result {
-                            tracing::warn!(session_id=%ending.id,index,?error,"captured SQL observation candidate incomplete");
+                        if let SqlCandidateResult::Recorded(Err(_)) = result {
+                            tracing::warn!(index, "captured SQL observation candidate incomplete");
                         }
                     }
                 }
@@ -253,8 +253,13 @@ impl CapturedSqlObservation {
                     .iter()
                     .filter(|r| matches!(r, SqlCandidateResult::Recorded(Err(_))))
                     .count();
-                tracing::info!(session_id=%ending.id,database_epoch=source.database_epoch(),created_at=source.created_at(),generation,
-                    detached=receipt.detached,accepted,duplicates,failed,"captured SQL observation batch settled after caller loss");
+                tracing::info!(
+                    detached = receipt.detached,
+                    accepted,
+                    duplicates,
+                    failed,
+                    "captured SQL observation batch settled after caller loss"
+                );
             }
             // Original lane, worker, lease, file owner and slot span result delivery.
             drop(writer);
