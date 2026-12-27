@@ -14,6 +14,15 @@ test("snapshot and changed rows/removals share a cursor with recommendation inva
   assert.deepEqual(result.sessions?.map(x => [x.id, x.label]), [["c", "c"], ["a", "new"]]);
 });
 
+test("without an explicit order, replacements stay in place and new rows append", () => {
+  const state = createStreamState("/workspace");
+  state.apply(snapshot());
+  const result = state.apply({ ...header, type: "sessions-delta", base: 0, sequence: 1,
+    changed: [row("c"), row("a", "updated")], removed: [] });
+  assert.deepEqual(result.sessions?.map(({ id, label }) => [id, label]),
+    [["a", "updated"], ["b", "b"], ["c", "c"]]);
+});
+
 test("gaps, wrong identity, malformed deltas and duplicate IDs never partially apply", () => {
   for (const mutation of [
     { base: 9 }, { instance: "old" }, { workspace: "/old" }, { generation: 2 },
@@ -142,6 +151,22 @@ test("heartbeats renew liveness only after the first workspace snapshot", async 
 const splitSnapshot = () => ({ ...snapshot(), capability: "status-enrichment-v1", sessions: [
   { ...row("a"), branch: "main", enrichmentRevision: "r1", enrichment: { state: "ready", checkedAt: 1000 } },
 ] });
+test("rejected status batches preserve membership, enrichment and the cursor for retry", () => {
+  const { cwd: _, ...status } = row("a", "updated");
+  const delta = { ...header, type: "session-status-delta", base: 0, sequence: 1,
+    changed: [{ ...status, enrichmentRevision: "r1" }], removed: [] };
+  const state = createStreamState("/workspace");
+  const initial = splitSnapshot();
+  state.apply({ ...initial, sessions: [...initial.sessions, { ...initial.sessions[0], id: "b", label: "second" }] });
+
+  assert.throws(() => state.apply({ ...delta, removed: ["a"] }));
+  assert.throws(() => state.apply({ ...delta, changed: [{ ...status, enrichmentRevision: "r2" }],
+    removed: ["b"], order: ["missing"] }));
+  const result = state.apply({ ...delta, order: ["b", "a"] });
+  assert.deepEqual(result.sessions?.map(({ id, label, branch }) => [id, label, branch]),
+    [["b", "second", "main"], ["a", "updated", "main"]]);
+});
+
 test("a pending negotiated snapshot establishes status and accepts independently checked enrichment", () => {
   const state = createStreamState("/workspace");
   const { branch: _, ...status } = splitSnapshot().sessions[0];
