@@ -19,8 +19,8 @@ test("ErrorBoundary implements getDerivedStateFromError and componentDidCatch", 
   assert.match(boundarySource, /componentDidCatch/);
 });
 
-test("ErrorBoundary logs the caught error to the console for DevTools visibility", () => {
-  assert.match(boundarySource, /console\.error/);
+test("ErrorBoundary logs only a fixed render failure event", () => {
+  assert.match(boundarySource, /console\.error\("\[ErrorBoundary\] caught render exception"\)/);
 });
 
 test("ErrorBoundary formats the caught error via the shared pure formatter", () => {

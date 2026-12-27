@@ -18,3 +18,7 @@ test("App uses setInterval for the health probe and clears it in cleanup", () =>
 test("App exposes window.__orkworksCaptureRendererHealth for ad-hoc DevTools capture", () => {
   assert.match(appSource, /__orkworksCaptureRendererHealth/);
 });
+
+test("periodic health logging uses aggregate metrics", () => {
+  assert.match(appSource, /setInterval\(\(\) => \{\s*const sample = captureRendererMetrics\(deps\)/);
+});

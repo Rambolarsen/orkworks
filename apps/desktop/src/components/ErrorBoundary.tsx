@@ -31,7 +31,7 @@ export default class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBo
 
   componentDidCatch(error: unknown, errorInfo: ErrorInfo): void {
     const formatted = formatBoundaryError(error, errorInfo);
-    console.error("[ErrorBoundary] caught render exception", error, errorInfo);
+    console.error("[ErrorBoundary] caught render exception");
     this.setState({ caught: formatted });
   }
 
@@ -44,8 +44,8 @@ export default class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBo
     if (!caught) return;
     try {
       await navigator.clipboard.writeText(boundaryErrorText(caught));
-    } catch (err) {
-      console.error("[ErrorBoundary] failed to copy error details", err);
+    } catch {
+      console.error("[ErrorBoundary] failed to copy error details");
       return;
     }
     if (this.copiedResetTimer) clearTimeout(this.copiedResetTimer);

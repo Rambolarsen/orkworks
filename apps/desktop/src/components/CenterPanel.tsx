@@ -309,8 +309,8 @@ function CenterPanel({ codingTool, promptEnabled, promptIdleStamp, suggestion, b
         if (handle.recordedReplayGrid || handle.disposed || !handle.terminalHost.isConnected || handle.terminalHost.clientWidth === 0 || handle.terminalHost.clientHeight === 0) return;
         try {
           handle.fitAddon.fit();
-        } catch (err) {
-          console.warn("[CenterPanel] fit() failed for session", handle.id, err);
+        } catch {
+          console.warn("[CenterPanel] fit() failed");
         }
       });
     };
