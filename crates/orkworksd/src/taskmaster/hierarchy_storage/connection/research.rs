@@ -20,7 +20,8 @@ mod retained;
 mod retained_tests;
 
 use crate::taskmaster::child_sources::wire::{commit, domain, identity, reservation_ref};
-use crate::taskmaster::root_bootstrap::wire::{exact, id, number, sealed};
+use crate::taskmaster::root_bootstrap::source;
+use crate::taskmaster::root_bootstrap::wire::{digest, exact, id, number, sealed};
 use crate::workspace_runtime::{WorkspaceIdentity, WorkspaceLease};
 use serde_json::Value;
 use std::sync::Weak;
@@ -170,6 +171,9 @@ impl ResearchPreparation {
 
     fn matches_allocation(&self) -> bool {
         let row = &self.allocation;
+        let worktree = &row["allocatedWorktree"];
+        let repository = &worktree["repositoryBinding"];
+        let parent = &self.approved.plan["parentPlanBinding"];
         let reference = &self.source["allocation"];
         exact(
             row,
@@ -179,6 +183,15 @@ impl ResearchPreparation {
             && row["schemaVersion"] == 1
             && row["reservation"] == self.allocation_key
             && id(&row["allocationId"]).is_ok()
+            // Join the recorded destination to the original approval. The
+            // allocator still has to prove native ownership and non-aliasing.
+            && source::repository(repository).is_ok()
+            && repository["bindingDigest"] == parent["repositoryBindingDigest"]
+            && source::worktree(worktree, repository).is_ok()
+            && worktree["kind"] == "linked"
+            && worktree["canonicalRoot"] == self.approved.plan["task"]["group"]["absolutePath"]
+            && digest(&parent["sourceWorktreeBindingDigest"]).is_ok()
+            && worktree["worktreeBindingDigest"] != parent["sourceWorktreeBindingDigest"]
             && sealed(
                 row,
                 "allocationDigest",
@@ -465,6 +478,71 @@ mod tests {
             &row.authorization["body"]
         )
         .unwrap());
+    }
+
+    #[test]
+    fn research_bridge_requires_approved_worktree_despite_consistent_observations() {
+        fn reseal(value: &mut Value, field: &str, label: &str) {
+            value.as_object_mut().unwrap().remove(field);
+            value[field] = json!(domain(label, value).unwrap());
+        }
+
+        fn accepted(change: impl FnOnce(&mut Value)) -> bool {
+            let mut row = fixture();
+            let tree = &mut row.allocation["allocatedWorktree"];
+            change(tree);
+            reseal(
+                tree,
+                "worktreeBindingDigest",
+                "orkworks.worktree-binding.v1",
+            );
+            let observed = &mut row.authorization["body"]["intent"]["controls"]["launch"]["value"]
+                ["body"]["observedDirectories"];
+            observed[0]["path"] = tree["canonicalPrivateGitDirectory"].clone();
+            observed[1]["path"] = tree["canonicalRoot"].clone();
+            refresh_links(&mut row);
+            super::ledger_tests::bind_controls(&mut row);
+            row.matches("prefix-child", row.lineage["createdAt"].as_str().unwrap())
+        }
+
+        assert!(accepted(|_| {}));
+        assert!(!accepted(|tree| {
+            tree["canonicalRoot"]["base64"] = json!("L2ZpeHR1cmUvb3RoZXI="); // /fixture/other
+        }));
+        assert!(!accepted(|tree| tree["kind"] = json!("primary")));
+        assert!(!accepted(|tree| {
+            let repo = &mut tree["repositoryBinding"];
+            repo["repositoryId"] = json!(format!("repo-{}", "2".repeat(32)));
+            reseal(repo, "bindingDigest", "orkworks.repository-binding.v1");
+        }));
+        assert!(!accepted(|tree| {
+            tree["repositoryBinding"]["commonDirectoryObject"]["fileId"] = json!("43");
+        }));
+        assert!(!accepted(|tree| {
+            tree["canonicalPrivateGitDirectory"]["base64"] = json!("!");
+        }));
+    }
+
+    #[test]
+    fn research_bridge_rejects_stale_worktree_digest_in_resealed_allocation() {
+        let mut row = fixture();
+        row.allocation["allocatedWorktree"]["worktreeBindingDigest"] = json!("0".repeat(64));
+        refresh_links(&mut row);
+        assert!(!row.matches_allocation());
+    }
+
+    #[test]
+    fn research_bridge_allocation_requires_a_distinct_source_binding() {
+        let mut row = fixture();
+        assert!(row.matches_allocation());
+        for source in [
+            row.allocation["allocatedWorktree"]["worktreeBindingDigest"].clone(),
+            Value::Null,
+            json!("invalid"),
+        ] {
+            row.approved.plan["parentPlanBinding"]["sourceWorktreeBindingDigest"] = source;
+            assert!(!row.matches_allocation());
+        }
     }
 
     #[test]
