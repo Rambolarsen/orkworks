@@ -195,7 +195,7 @@ impl CapturedDeletion {
     }
 }
 
-#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+#[cfg(test)]
 mod grant_tests {
     use super::*;
     use crate::session_application::sql_writes::{

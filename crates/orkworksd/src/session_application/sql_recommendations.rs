@@ -57,6 +57,6 @@ impl SessionApplication {
     }
 }
 
-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[cfg(test)]
 #[path = "sql_recommendations_tests.rs"]
 mod tests;

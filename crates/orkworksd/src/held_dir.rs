@@ -5,6 +5,14 @@ use std::{fs::File, io, path::Path};
 /// Volume and file number. Equal for two handles only when they are the same file.
 pub(crate) type Identity = (u64, u64);
 
+/// Changes when anyone writes, replaces or links the file.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Stamp {
+    pub(crate) identity: Identity,
+    pub(crate) len: u64,
+    times: [i64; 4],
+}
+
 pub(crate) struct HeldDir(File);
 
 impl HeldDir {
@@ -32,7 +40,8 @@ impl HeldDir {
         native::remove_dir(&self.0, name, &dir.0)
     }
 
-    /// The names in this directory, up to `limit`. `check` runs before each one.
+    /// The names in this directory. More than `limit` is the error `FileTooLarge`.
+    /// `check` runs before each one.
     pub(crate) fn names(
         &self,
         limit: usize,
@@ -44,6 +53,11 @@ impl HeldDir {
     /// An ordinary file with one name. A link, a directory or a pipe is an error.
     pub(crate) fn open_file(&self, name: &str) -> io::Result<Option<File>> {
         found(native::open_file(&self.0, name))
+    }
+
+    /// Like `open_file`, but everything written goes to the end.
+    pub(crate) fn open_append(&self, name: &str) -> io::Result<Option<File>> {
+        found(native::open_append(&self.0, name))
     }
 
     /// What has this name now. Links are not followed.
@@ -82,6 +96,10 @@ impl HeldDir {
 
 pub(crate) fn identity(file: &File) -> io::Result<Identity> {
     native::identity(file)
+}
+
+pub(crate) fn stamp(file: &File) -> io::Result<Stamp> {
+    native::stamp(file)
 }
 
 fn invalid(message: &str) -> io::Error {
@@ -153,9 +171,17 @@ mod native {
     }
 
     pub(super) fn open_file(dir: &File, name: &str) -> io::Result<File> {
+        open_regular(dir, name, libc::O_RDONLY)
+    }
+
+    pub(super) fn open_append(dir: &File, name: &str) -> io::Result<File> {
+        open_regular(dir, name, libc::O_RDWR | libc::O_APPEND)
+    }
+
+    fn open_regular(dir: &File, name: &str, access: i32) -> io::Result<File> {
         // A pipe would wait for its other end without O_NONBLOCK.
-        let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC;
-        let file = open(dir, name, flags)?;
+        let flags = libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        let file = open(dir, name, access | flags)?;
         let metadata = file.metadata()?;
         if !metadata.is_file() || metadata.nlink() != 1 {
             return Err(invalid("entry is not an unaliased regular file"));
@@ -267,7 +293,10 @@ mod native {
                 continue;
             }
             if names.len() == limit {
-                return Err(invalid("directory exceeds entry bound"));
+                return Err(io::Error::new(
+                    io::ErrorKind::FileTooLarge,
+                    "directory exceeds entry bound",
+                ));
             }
             names.push(name.to_str().map_err(|_| not_text())?.to_owned());
         }
@@ -291,13 +320,26 @@ mod native {
         let metadata = file.metadata()?;
         Ok((metadata.dev(), metadata.ino()))
     }
+
+    pub(super) fn stamp(file: &File) -> io::Result<Stamp> {
+        let m = file.metadata()?;
+        Ok(Stamp {
+            identity: (m.dev(), m.ino()),
+            len: m.len(),
+            times: [m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec()],
+        })
+    }
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod native {
     use super::*;
     use crate::windows_fs;
-    use std::{ffi::OsStr, os::windows::fs::OpenOptionsExt};
+    use std::{
+        ffi::OsStr,
+        io::{Seek, SeekFrom},
+        os::windows::fs::OpenOptionsExt,
+    };
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
         FILE_GENERIC_WRITE, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
@@ -305,15 +347,13 @@ mod native {
 
     // Windows flushes only what is open for writing, directories included.
     const ACCESS: u32 = FILE_GENERIC_READ | FILE_GENERIC_WRITE;
-    // Nobody can rename or remove the root while it is held.
-    const HELD: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE;
-    const SHARED: u32 = HELD | FILE_SHARE_DELETE;
+    const SHARED: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
 
     pub(super) fn open_root(path: &Path) -> io::Result<File> {
         let dir = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
-            .share_mode(HELD)
+            .share_mode(SHARED)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)?;
         windows_fs::verify_kind(&dir, true)?;
@@ -326,6 +366,12 @@ mod native {
 
     pub(super) fn open_file(dir: &File, name: &str) -> io::Result<File> {
         windows_fs::child_inherited(dir, OsStr::new(name), false, ACCESS, false, SHARED)
+    }
+
+    pub(super) fn open_append(dir: &File, name: &str) -> io::Result<File> {
+        let mut file = open_file(dir, name)?;
+        file.seek(SeekFrom::End(0))?;
+        Ok(file)
     }
 
     pub(super) fn entry(dir: &File, name: &str) -> io::Result<Identity> {
@@ -365,7 +411,8 @@ mod native {
         mut proceed: impl FnMut() -> io::Result<()>,
     ) -> io::Result<Vec<String>> {
         proceed()?;
-        windows_fs::names_up_to(dir, limit)?
+        // Opened again, because handles share their position in the directory.
+        windows_fs::names_up_to(&windows_fs::reopen_directory(dir)?, limit)?
             .into_iter()
             .map(|name| {
                 proceed()?;
@@ -386,6 +433,14 @@ mod native {
         let (volume, index) = windows_fs::file_identity(file)?;
         Ok((volume.into(), index))
     }
+
+    pub(super) fn stamp(file: &File) -> io::Result<Stamp> {
+        Ok(Stamp {
+            identity: identity(file)?,
+            len: file.metadata()?.len(),
+            times: windows_fs::times(file)?,
+        })
+    }
 }
 
 #[cfg(not(any(unix, all(windows, target_arch = "x86_64"))))]
@@ -405,6 +460,9 @@ mod native {
         unsupported()
     }
     pub(super) fn open_file(_: &File, _: &str) -> io::Result<File> {
+        unsupported()
+    }
+    pub(super) fn open_append(_: &File, _: &str) -> io::Result<File> {
         unsupported()
     }
     pub(super) fn entry(_: &File, _: &str) -> io::Result<Identity> {
@@ -437,6 +495,9 @@ mod native {
         unsupported()
     }
     pub(super) fn identity(_: &File) -> io::Result<Identity> {
+        unsupported()
+    }
+    pub(super) fn stamp(_: &File) -> io::Result<Stamp> {
         unsupported()
     }
 }
@@ -491,6 +552,34 @@ mod tests {
         assert!(dir.remove_dir("other", &child).is_err());
         dir.remove_dir("child", &child).unwrap();
         assert_eq!(dir.names(9, || Ok(())).unwrap(), ["other"]);
+    }
+
+    #[test]
+    fn a_stamp_changes_with_the_file_and_not_with_a_reader() {
+        let (root, dir) = held();
+        let mut file = dir.create("one").unwrap();
+        file.write_all(b"first").unwrap();
+        file.sync_all().unwrap();
+        let written = stamp(&file).unwrap();
+        assert_eq!(written.identity, identity(&file).unwrap());
+        assert_eq!(written.len, 5);
+        drop(file);
+        fs::read(root.path().join("one")).unwrap();
+        let mut file = dir.open_append("one").unwrap().unwrap();
+        assert_eq!(stamp(&file).unwrap(), written);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        file.write_all(b" more").unwrap();
+        file.sync_all().unwrap();
+        let appended = stamp(&file).unwrap();
+        assert_eq!(appended.len, 10);
+        drop(file);
+        let file = dir.open_file("one").unwrap().unwrap();
+        assert_eq!(stamp(&file).unwrap(), appended);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(root.path().join("one"), b"other text").unwrap();
+        let changed = stamp(&file).unwrap();
+        assert_eq!(changed.len, 10);
+        assert_ne!(changed, appended);
     }
 
     #[test]

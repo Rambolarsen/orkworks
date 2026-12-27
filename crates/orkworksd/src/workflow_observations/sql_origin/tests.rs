@@ -139,7 +139,6 @@ fn qualified_tombstone_keeps_exact_origin_and_legacy_never_gains_one() {
     );
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn strict_inventory_preserves_copied_bytes_and_original_data_across_reopen() {
     use std::time::Instant;
@@ -147,7 +146,7 @@ fn strict_inventory_preserves_copied_bytes_and_original_data_across_reopen() {
     let bytes = [serde_json::to_vec(&line()).unwrap(), vec![b'\n']].concat();
     std::fs::write(root.path().join("s.ndjson"), &bytes).unwrap();
     std::fs::write(root.path().join("sequence"), b"7").unwrap();
-    let directory = std::fs::File::open(root.path()).unwrap();
+    let directory = crate::held_dir::HeldDir::open(root.path()).unwrap();
     let snapshot =
         ScanRequest::capture(Instant::now() + crate::workflow_observations::OPERATION_BOUND)
             .unwrap()
@@ -158,7 +157,7 @@ fn strict_inventory_preserves_copied_bytes_and_original_data_across_reopen() {
     assert_eq!(snapshot.records()[0].observation().unwrap().id, EPOCH);
     drop(snapshot);
     drop(directory);
-    let reopened = std::fs::File::open(root.path()).unwrap();
+    let reopened = crate::held_dir::HeldDir::open(root.path()).unwrap();
     let snapshot =
         ScanRequest::capture(Instant::now() + crate::workflow_observations::OPERATION_BOUND)
             .unwrap()

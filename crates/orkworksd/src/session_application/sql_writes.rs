@@ -438,11 +438,11 @@ fn enter_replay_gate(gate: &ReplayGate) {
     }
 }
 
-#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+#[cfg(test)]
 mod delete_completion_tests;
-#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+#[cfg(test)]
 mod delete_evidence_tests;
-#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+#[cfg(test)]
 mod delete_workflow_sql_tests;
 
 #[cfg(test)]
@@ -479,5 +479,5 @@ pub(crate) fn reserve_observation_read() -> Result<ObservationReadCapacity, Stor
 pub(crate) mod evidence;
 pub(crate) mod observation_opening;
 
-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[cfg(test)]
 mod observation_files_tests;

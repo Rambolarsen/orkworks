@@ -7600,10 +7600,10 @@ mod sql_ending_evidence_tests;
 #[cfg(test)]
 mod sql_final_scan_tests;
 
-#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+#[cfg(test)]
 mod sql_observation_batch_tests;
-#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+#[cfg(test)]
 mod sql_observation_origin_tests;
 
-#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+#[cfg(test)]
 mod sql_observation_assessment_tests;
