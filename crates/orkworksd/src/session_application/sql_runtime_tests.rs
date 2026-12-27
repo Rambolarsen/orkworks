@@ -48,7 +48,7 @@ impl Fixture {
 
     fn capture(&self) -> PeonOutputCaptureIdentity {
         self.live(|handle| PeonOutputCaptureIdentity {
-            input_generation: handle.runtime.input_generation,
+            input_generation: handle.runtime.next_prompt.input_revision(),
             min_revision: handle.runtime.min_peon_output_revision,
             first_revision: handle.runtime.min_peon_output_revision,
             last_revision: handle.runtime.peon_output_revision,
@@ -314,7 +314,7 @@ async fn peon_findings_overtaken_by_input_or_a_failed_store_publish_nothing() {
         while f.places() < 2 {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        f.live(|handle| handle.runtime.input_generation += 1);
+        f.live(|handle| handle.runtime.next_prompt.input(chrono::Utc::now()));
         drop(lane);
     };
     let (result, ()) = tokio::join!(observe(&f, &view, &capture), overtake);

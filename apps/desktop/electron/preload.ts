@@ -196,7 +196,12 @@ contextBridge.exposeInMainWorld("orkworks", {
     ipcRenderer.invoke("set-harness-command-override", harnessId, commandPath),
   clearHarnessCommandOverride: (harnessId: string): Promise<unknown> =>
     ipcRenderer.invoke("clear-harness-command-override", harnessId),
-  inspectSessionApp: (workspacePath: string, sessionId: string, destination: "native" | "vscode" = "native"): Promise<import("./sessionAppOpener").SessionAppAvailability> => ipcRenderer.invoke("inspect-session-app", workspacePath, sessionId, destination),
+  sessionApps: {
+    codex: process.argv.includes("--orkworks-app-codex"),
+    claude: process.argv.includes("--orkworks-app-claude"),
+    vscode: process.argv.includes("--orkworks-app-vscode"),
+    claudeSupported: process.platform === "darwin" || (process.platform === "win32" && process.arch === "x64"),
+  },
   openSessionApp: (workspacePath: string, sessionId: string, destination: "native" | "vscode" = "native"): Promise<void> => ipcRenderer.invoke("open-session-app", workspacePath, sessionId, destination),
   openExternalLink: (url: string): Promise<void> => ipcRenderer.invoke("open-external-link", url),
   copyToClipboard: (text: string): Promise<void> => ipcRenderer.invoke("copy-to-clipboard", text),

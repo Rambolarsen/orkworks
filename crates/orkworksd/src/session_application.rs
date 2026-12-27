@@ -623,10 +623,10 @@ mod attention_override;
 mod plan_paths;
 pub(crate) mod saved_record;
 pub(crate) mod sql_actions;
-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[cfg(test)]
 pub(crate) use sql_actions::tests as sql_actions_fixture;
 mod sql_attention;
-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[cfg(test)]
 pub(crate) use sql_attention::tests as sql_fixture;
 mod sql_descriptive;
 mod sql_evidence;
@@ -1585,12 +1585,7 @@ impl SessionApplication {
         let current = {
             let sessions = self.state.sessions.lock().unwrap();
             sessions.get(context.session_id()).is_some_and(|handle| {
-                context.is_current_with_session(handle)
-                    && capture.is_current(
-                        handle.runtime.input_generation,
-                        handle.runtime.min_peon_output_revision,
-                        &context.attempt().runtime_identity,
-                    )
+                context.is_current_with_session(handle) && capture.is_current_for(&handle.runtime)
             })
         };
         if !current {
@@ -1645,12 +1640,7 @@ impl SessionApplication {
         let mut sessions_guard = self.state.sessions.lock().unwrap();
         if output_attempt.is_some_and(|(context, capture)| {
             !sessions_guard.get(session_id).is_some_and(|handle| {
-                context.is_current_with_session(handle)
-                    && capture.is_current(
-                        handle.runtime.input_generation,
-                        handle.runtime.min_peon_output_revision,
-                        &context.attempt().runtime_identity,
-                    )
+                context.is_current_with_session(handle) && capture.is_current_for(&handle.runtime)
             })
         }) {
             return None;
@@ -16060,7 +16050,12 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
         } else {
             terminal_status_fixture(id)
         };
-        let (mut runtime, control_rx) = SessionRuntime::live(24, 80);
+        let redraw = antigravity && qualified && matches!(version, "1.5.17" | "1.5.18" | "1.5.25");
+        let ends_idle = redraw && version == "1.5.25";
+        let native = if ends_idle { "idle" } else { "working" };
+        let quota_last = version == "1.5.18";
+        let cols = if redraw { 40 } else { 80 };
+        let (mut runtime, control_rx) = SessionRuntime::live(24, cols);
         runtime.terminal_status_fixture = antigravity && qualified;
         let control = runtime.control_tx.clone();
         let output = runtime.output_tx.clone();
@@ -16073,7 +16068,28 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             handle.kill_tx = kill_tx.clone();
         }
         // Fake emitter only: exercise production ingestion without launching a coding harness.
-        let script = "import os, signal, tty\nsignal.alarm(10)\ntty.setraw(0)\nos.write(1, b'\\x1b]7501;state=blocked:app=codex:kind=permission\\x07BLOCKED')\nos.read(0,1)\nos.write(1, b'\\x1b]7501;state=working:app=codex\\x1b\\\\WORKING')\nos.read(0,1)";
+        let quota = "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 98h27m17s.\r\n";
+        let ran = "\x1b[32m●\x1b[m \x1b[1;33mRan\x1b[m 2 commands \x1b[37m(git status)\x1b[m\r\n";
+        // Both rows exceed the narrow terminal width. A short row flushes
+        // the wrap buffer before the projection reads the retained lines.
+        let mut rows = match (redraw, quota_last) {
+            (true, true) => format!("\r\n{ran}{quota}.\r\n"),
+            (true, false) => format!("\r\n{quota}{ran}.\r\n"),
+            _ => String::new(),
+        };
+        if ends_idle {
+            rows.push_str("\x1b]7501;state=idle:app=antigravity\x07");
+        }
+        let script = format!(
+            r"import os, signal, tty
+signal.alarm(10)
+tty.setraw(0)
+os.write(1, b'\x1b]7501;state=blocked:app=codex:kind=permission\x07BLOCKED')
+os.read(0,1)
+os.write(1, b'\x1b]7501;state=working:app=codex\x1b\\' + {rows}.encode() + b'WORKING')
+os.read(0,1)",
+            rows = serde_json::to_string(&rows).unwrap()
+        );
         let command = if antigravity {
             use std::os::unix::fs::PermissionsExt;
             let executable = root.path().join("fake-native-status");
@@ -16115,7 +16131,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
                 kill_rx,
                 initial_size: portable_pty::PtySize {
                     rows: 24,
-                    cols: 80,
+                    cols,
                     pixel_width: 0,
                     pixel_height: 0,
                 },
@@ -16152,7 +16168,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
         if emitting {
             assert_eq!(
                 state.sessions.lock().unwrap()[id].info.attention.as_deref(),
-                Some("working")
+                Some(native)
             );
             assert_eq!(
                 state
@@ -16166,7 +16182,18 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
                     .unwrap()
                     .attention
                     .as_deref(),
-                Some("working")
+                Some(native)
+            );
+        }
+        if redraw {
+            let listed = crate::session_projection::SessionProjection::new(state.clone())
+                .list()
+                .unwrap();
+            let row = listed.iter().find(|row| row.id == id).unwrap();
+            assert_eq!(row.at_usage_limit, Some(quota_last));
+            assert_eq!(
+                row.attention.as_deref(),
+                Some(if quota_last { "capped" } else { native })
             );
         }
         kill_tx.send(true).unwrap();

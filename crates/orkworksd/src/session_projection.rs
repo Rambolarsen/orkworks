@@ -30,6 +30,7 @@ thread_local! {
     static COLD_BENCH_INITIAL_HOLD: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
     // Manual comparison only. Ordinary tests and all production lists defer misses.
     static EAGER_TOKEN_BENCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static CAPACITY_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static DEFERRED_TOKEN_SETTLEMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static REMEMBERED_SESSION_DISK_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -389,6 +390,9 @@ impl From<io::Error> for ProjectionError {
 
 struct ProjectionSnapshot {
     infos: Vec<SessionInfo>,
+    // Handle-backed rows come first, including ended handles with retained
+    // quota evidence. Disk-only history has no runtime capacity state.
+    handle_count: usize,
     live_ids: HashSet<String>,
     plans: HashMap<String, Option<metadata::PlanReference>>,
     codex_resume_states: HashMap<String, crate::harness::ResumeState>,
@@ -1248,6 +1252,7 @@ impl SessionProjection {
             infos.push(info);
         }
 
+        let handle_count = infos.len();
         for meta in &remembered_sessions {
             if !live_ids.contains(&meta.id) {
                 infos.push(remembered_session_info(
@@ -1262,6 +1267,7 @@ impl SessionProjection {
 
         Ok(ProjectionSnapshot {
             infos,
+            handle_count,
             live_ids,
             plans,
             codex_resume_states,
@@ -1451,7 +1457,8 @@ impl SessionProjection {
         // Capture metadata only under the input fence. Even legacy plan
         // availability can inspect Git and belongs outside that fence.
         let ProjectionSnapshot {
-            infos,
+            mut infos,
+            handle_count,
             live_ids,
             plans,
             codex_resume_states,
@@ -1461,7 +1468,7 @@ impl SessionProjection {
             cold_history.as_mut().filter(|_| prepared_is_current),
             saved.as_ref(),
         )?;
-        let mut infos = self.project_capacity(infos, &prepared)?;
+        self.project_capacity(&mut infos[..handle_count], &prepared);
         #[cfg(test)]
         let defer_tokens = EAGER_TOKEN_BENCH.with(|eager| !eager.get());
         #[cfg(not(test))]
@@ -1682,6 +1689,20 @@ impl SessionProjection {
             let resolved = resolve_harness_or_generic_shell(&registry, harness_id);
             input.fingerprint = capacity_fingerprint(resolved);
             input.patterns = resolved.map(|harness| harness.capacity_patterns().to_vec());
+            if let Some((revision, bytes)) = input.state.antigravity_progress {
+                if matches!(input.patterns.as_deref(), Some([pattern])
+                    if pattern.eq_ignore_ascii_case(crate::peon::ANTIGRAVITY_INDIVIDUAL_QUOTA))
+                {
+                    // Both sources can retain the same historical warning.
+                    // Keep the full terminal history for every other consumer.
+                    input.lines.retain(|(rev, _)| *rev > revision);
+                    let tail = input.state.scan_bytes_seen.saturating_sub(bytes);
+                    let start = input.raw.len().saturating_sub(tail as usize);
+                    if input.raw.is_char_boundary(start) {
+                        input.raw.drain(..start);
+                    }
+                }
+            }
         }
         Ok((
             workspace,
@@ -2053,20 +2074,21 @@ impl SessionProjection {
 
     fn project_capacity(
         &self,
-        projected_infos: Vec<SessionInfo>,
+        infos: &mut [SessionInfo],
         prepared: &HashMap<String, PreparedCapacity>,
-    ) -> io::Result<Vec<SessionInfo>> {
+    ) {
         let registry = self
             .state
             .harness_catalog
             .read()
             .expect("harness catalog lock poisoned")
             .clone();
+        #[cfg(test)]
+        CAPACITY_ROWS.with(|count| count.set(infos.len()));
         // Only immutable references were retained for compute. No text is
         // normalized or copied here, and the input gate is never awaited.
         let mut sessions = self.state.sessions.lock().unwrap();
-        let input_guards =
-            acquire_capacity_input_guards(&sessions, &projected_infos, prepared, &registry);
+        let input_guards = acquire_capacity_input_guards(&sessions, infos, prepared, &registry);
         let live_sessions: Vec<LiveCapacityInput> = sessions
             .values()
             .map(|handle| LiveCapacityInput {
@@ -2076,7 +2098,7 @@ impl SessionProjection {
                 retained_evidence: handle.runtime.usage_limit_evidence.clone(),
             })
             .collect();
-        let durable_harnesses: HashMap<String, String> = projected_infos
+        let durable_harnesses: HashMap<String, String> = infos
             .iter()
             .filter_map(|info| {
                 info.harness_id
@@ -2087,7 +2109,7 @@ impl SessionProjection {
 
         // Keep own-session evidence separate from the harness-wide projection.
         let live_ctx = LiveCapacityContext {
-            projected_infos: &projected_infos,
+            projected_infos: infos,
             durable_harnesses: &durable_harnesses,
             registry: &registry,
             input_guards: &input_guards,
@@ -2100,8 +2122,7 @@ impl SessionProjection {
             pending_transitions,
         } = project_live_session_capacity(&live_ctx, live_sessions);
 
-        let mut infos = projected_infos;
-        merge_live_capacity_into_infos(&mut infos, &capacity_infos);
+        merge_live_capacity_into_infos(infos, &capacity_infos);
         // This session's own capacity evidence, captured before the
         // harness-wide aggregation below overrides it for display. The
         // in-memory latch write-back must use only this own evidence: a peer
@@ -2116,8 +2137,8 @@ impl SessionProjection {
             .map(|info| (info.id.clone(), info.usage_limit_reset_hint.clone()))
             .collect();
 
-        let initial_summary = HarnessCapacitySummary::from_infos(&infos, &session_only_caps);
-        apply_inherited_harness_capacity(&mut infos, &session_only_caps, &initial_summary);
+        let initial_summary = HarnessCapacitySummary::from_infos(infos, &session_only_caps);
+        apply_inherited_harness_capacity(infos, &session_only_caps, &initial_summary);
 
         let write_back_ctx = CapacityWriteBackContext {
             observations: &observations,
@@ -2127,14 +2148,14 @@ impl SessionProjection {
             prepared,
         };
         let write_back =
-            write_back_capacity_observations(&mut sessions, &infos, &input_guards, &write_back_ctx);
+            write_back_capacity_observations(&mut sessions, infos, &input_guards, &write_back_ctx);
         apply_refreshed_capacity_evidence(
-            &mut infos,
+            infos,
             write_back.refreshed_stamps,
             write_back.refreshed_evidence,
         );
 
-        let final_summary = HarnessCapacitySummary::from_infos(&infos, &session_only_caps);
+        let final_summary = HarnessCapacitySummary::from_infos(infos, &session_only_caps);
         self.state.providers.update_session_capping(
             final_summary.capped,
             final_summary.reset_hint,
@@ -2145,7 +2166,6 @@ impl SessionProjection {
             &pending_transitions,
             &write_back.snapshot_ids,
         );
-        Ok(infos)
     }
 }
 
@@ -3019,13 +3039,23 @@ fn enrich_sessions_with_git_context_using(
         if info.at_usage_limit == Some(true)
             && info.worktree_binding.is_none()
             && info.organization.managed_worktree.is_none()
-            && ctx.repo_root.as_deref().map(Path::new) == Some(Path::new(&info.cwd))
         {
             if let Some(checkpoint) = &mut info.provenance.handover_checkpoint {
-                if let Some(saved) = &checkpoint.head_oid {
-                    let current = heads.entry(info.cwd.clone()).or_insert_with(|| {
-                        crate::metadata::provenance::checkpoint_head(Path::new(&info.cwd))
-                    });
+                if let (Some(saved), Some(root)) = (&checkpoint.head_oid, &ctx.repo_root) {
+                    // Git can resolve a workspace alias (e.g. /var to /private/var).
+                    // Sessions sharing a cwd can still have different effective roots.
+                    let current = heads
+                        .entry((info.cwd.clone(), root.clone()))
+                        .or_insert_with(|| {
+                            let cwd = Path::new(&info.cwd);
+                            let detected = Path::new(root);
+                            if cwd != detected
+                                && cwd.canonicalize().ok()? != detected.canonicalize().ok()?
+                            {
+                                return None;
+                            }
+                            crate::metadata::provenance::checkpoint_head(cwd)
+                        });
                     checkpoint.head_changed = current.as_ref().map(|oid| oid != saved);
                 }
             }
@@ -4751,6 +4781,43 @@ mod tests {
     }
 
     #[test]
+    fn antigravity_progress_supersedes_only_earlier_quota_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        let _receiver = insert_live_session(&state, dir.path(), "agy", "antigravity");
+        let projection = SessionProjection::new(state.clone());
+        let quota =
+            "⚠ Individual quota reached. Please upgrade your subscription to increase your limits.";
+        let append = |text: &str, progress: bool| {
+            let mut sessions = state.sessions.lock().unwrap();
+            let h = sessions.get_mut("agy").unwrap();
+            h.info.attention = Some("working".into());
+            h.info.last_output_at = Some("2026-12-19T09:00:00Z".into());
+            let revision = h.output_buffer.push(text.into());
+            h.scan_buf.push_str(text);
+            h.scan_buf.push('\n');
+            if progress {
+                h.capacity
+                    .record_antigravity_progress(revision, h.scan_buf.len() as u64);
+            }
+            h.capacity.record_output(1, text.len() as u64 + 1);
+        };
+        append(quota, false);
+        assert_eq!(projection.list().unwrap()[0].at_usage_limit, Some(true));
+        append("ordinary redraw", false);
+        assert_eq!(projection.list().unwrap()[0].at_usage_limit, Some(true));
+        append("completed", true);
+        let recovered = projection.list().unwrap().remove(0);
+        assert_eq!(recovered.at_usage_limit, Some(false));
+        assert!(recovered.usage_limit_evidence.is_none());
+        assert!(recovered.usage_limit_latched_at.is_none());
+        append("completed", true);
+        append(quota, false);
+        assert_eq!(projection.list().unwrap()[0].at_usage_limit, Some(true));
+        assert_eq!(projection.list().unwrap()[0].at_usage_limit, Some(true));
+    }
+
+    #[test]
     fn antigravity_individual_quota_survives_idle_redraw_without_capping_siblings() {
         let dir = tempfile::tempdir().unwrap();
         let state = crate::test_support::test_app_state_with_workspace(dir.path());
@@ -5008,6 +5075,43 @@ mod tests {
             .unwrap();
         assert_eq!(opencode.effective_state, "capped");
         assert_eq!(opencode.runtime.reset_hint, None);
+    }
+
+    #[test]
+    fn capacity_projection_skips_disk_history_but_keeps_ended_handles() {
+        let (dir, state, _commands) = input_fixture();
+        let _ended = insert_live_session(&state, dir.path(), "ended-handle", "codex");
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let handle = sessions.get_mut("ended-handle").unwrap();
+            handle.info.status = "ended".into();
+            handle.info.lifecycle = "dead".into();
+            handle.info.lifecycle_phase = "ended".into();
+            sessions.refresh_live_membership("ended-handle");
+        }
+        {
+            let workspace = state.workspace.lock().unwrap();
+            let store = &workspace.as_ref().unwrap().metadata;
+            for i in 0..32 {
+                store.write_session(&test_session_metadata(
+                    format!("remembered-{i}"),
+                    "Remembered",
+                    dir.path().display().to_string(),
+                    "ended",
+                    "2026-12-01T00:00:00Z",
+                    "2026-12-01T00:00:00Z",
+                ));
+            }
+        }
+        super::CAPACITY_ROWS.with(|count| count.set(0));
+        let rows = SessionProjection::new(state).list().unwrap();
+        assert_eq!(rows.len(), 34);
+        assert_eq!(super::CAPACITY_ROWS.with(|count| count.get()), 2);
+        for row in rows.iter().filter(|row| row.id.starts_with("remembered-")) {
+            assert_eq!(row.at_usage_limit, None);
+            assert_eq!(row.usage_limit_reset_hint, None);
+            assert_eq!(row.capacity_check_pending, None);
+        }
     }
 
     #[test]
@@ -7225,6 +7329,42 @@ mod tests {
     ) -> crate::session_types::SessionInfo {
         std::fs::create_dir_all(cwd).unwrap();
         crate::test_support::test_session_info(id, id, cwd.display().to_string(), status, "now")
+    }
+
+    #[test]
+    fn checkpoint_head_accepts_root_aliases_but_not_another_sessions_git_context() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("workspace");
+        let repo = warning_repo(&root);
+        let other = temp.path().join("other");
+        warning_repo(&other);
+        let child = root.join("child");
+        std::fs::create_dir(&child).unwrap();
+        let alias = child.join("..");
+        let checkpoint = serde_json::json!({
+            "text": "Tests passed",
+            "kind": "automatic",
+            "observedAt": "now",
+            "headOid": repo.head().unwrap().target().unwrap().to_string()
+        });
+        let mut infos = ["alias", "different"].map(|id| {
+            let mut info = warning_session(id, &alias, "running");
+            info.at_usage_limit = Some(true);
+            info.provenance.handover_checkpoint =
+                Some(serde_json::from_value(checkpoint.clone()).unwrap());
+            info
+        });
+        let effective = [("different".to_owned(), other.display().to_string())].into();
+        super::enrich_sessions_with_git_context(&mut infos, &effective, |path| {
+            crate::git::GitContext {
+                repo_root: Some(path.canonicalize().unwrap().display().to_string()),
+                ..Default::default()
+            }
+        });
+        assert_eq!(
+            infos.map(|info| info.provenance.handover_checkpoint.unwrap().head_changed),
+            [Some(false), None]
+        );
     }
 
     #[test]

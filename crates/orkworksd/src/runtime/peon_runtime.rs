@@ -99,7 +99,20 @@ pub(crate) struct PeonOutputCaptureIdentity {
 }
 
 impl PeonOutputCaptureIdentity {
-    pub(crate) fn is_current(
+    // Terminal focus reports advance the native input fence, but do not
+    // answer a prompt or supersede the output Peon is already observing.
+    pub(crate) fn is_current_for(
+        &self,
+        runtime: &crate::runtime::session_runtime::SessionRuntime,
+    ) -> bool {
+        self.is_current(
+            runtime.next_prompt.input_revision(),
+            runtime.min_peon_output_revision,
+            &runtime.identity(),
+        )
+    }
+
+    fn is_current(
         &self,
         input_generation: u64,
         min_revision: u64,
@@ -305,11 +318,7 @@ impl AttemptContextView {
         let mut sessions = self.state.sessions.try_lock().ok()?;
         let handle = sessions.get_mut(&self.session_id)?;
         if handle.info.created_at != scope.session_created_at
-            || !range.is_current(
-                handle.runtime.input_generation,
-                handle.runtime.min_peon_output_revision,
-                &handle.runtime.identity(),
-            )
+            || !range.is_current_for(&handle.runtime)
         {
             return None;
         }
@@ -508,7 +517,8 @@ impl crate::PeonState {
         entry.runtime_identity = Some(runtime_identity.clone());
         entry.snapshot.scheduler_state = crate::session_types::PeonSchedulerState::InFlight;
         entry.snapshot.reason = None;
-        entry.snapshot.last_attempt_at = Some(iso_now());
+        // The health monitor measures provider time, excluding the slot wait.
+        entry.snapshot.last_attempt_at = None;
         entry.snapshot.attempt_count = Some(
             entry
                 .snapshot
@@ -528,6 +538,24 @@ impl crate::PeonState {
             (attempt.generation, attempt.runtime_identity.clone()),
         );
         Some(attempt)
+    }
+
+    fn mark_dispatched(&self, id: &str, attempt: &PeonDiagnosticAttempt) -> bool {
+        let leases = diagnostic_leases().lock().unwrap();
+        if leases.get(id) != Some(&(attempt.generation, attempt.runtime_identity.clone())) {
+            return false;
+        }
+        let mut diagnostics = self.diagnostics.write().unwrap();
+        let Some(entry) = diagnostics.get_mut(id) else {
+            return false;
+        };
+        if entry.attempt_generation != attempt.generation
+            || entry.snapshot.scheduler_state != crate::session_types::PeonSchedulerState::InFlight
+        {
+            return false;
+        }
+        entry.snapshot.last_attempt_at = Some(iso_now());
+        true
     }
 
     pub(crate) fn diagnostic_attempt_is_current(
@@ -966,11 +994,13 @@ pub(crate) async fn run_single_peon_pass_for_tests(
     before_output_persist: impl Fn(&Arc<AppState>, &str) + Clone + Send + Sync + 'static,
 ) {
     let mut inference_tasks = tokio::task::JoinSet::new();
+    let slots = observation_slots();
     let cancellation = Arc::new(AtomicBool::new(false));
     let mut pending_output: HashMap<String, PendingOutputObservation> = HashMap::new();
     for prepared in prepare_peon_attempts(&state, &mut pending_output, &cancellation, || {}) {
         spawn_prepared_peon_attempt(
             &mut inference_tasks,
+            slots.clone(),
             prepared,
             before_output_persist.clone(),
         );
@@ -1078,8 +1108,13 @@ fn preserve_background_work(inf: &mut peon::PeonInference) {
     }
 }
 
+fn observation_slots() -> Arc<tokio::sync::Semaphore> {
+    Arc::new(tokio::sync::Semaphore::new(2))
+}
+
 fn spawn_prepared_peon_attempt(
     inference_tasks: &mut tokio::task::JoinSet<()>,
+    slots: Arc<tokio::sync::Semaphore>,
     prepared: PreparedPeonAttempt,
     #[cfg(test)] before_output_persist: impl Fn(&Arc<AppState>, &str) + Clone + Send + Sync + 'static,
 ) {
@@ -1101,11 +1136,38 @@ fn spawn_prepared_peon_attempt(
         .map(|h| vec![format!("[User input]: {}", h.text)])
         .unwrap_or_else(|| peon::rejoin_hard_wrapped_lines(&output_snapshot, output_cols));
     inference_tasks.spawn(async move {
+        // Queue outside provider timeouts and all session locks. Each session
+        // already owns at most one attempt, including while queued.
+        let Ok(permit) = slots.acquire_owned().await else {
+            return;
+        };
         if !attempt_context.is_current() {
             return;
         }
         let id = attempt_context.session_id().to_string();
         let provider_state = attempt_context.state().clone();
+        if let Some(range) = &output_boundary {
+            let sessions = provider_state.sessions.lock().unwrap();
+            if !sessions
+                .get(&id)
+                .is_some_and(|handle| range.is_current_for(&handle.runtime))
+            {
+                return;
+            }
+        }
+        if let Some(label) = &hint {
+            let epochs = provider_state.peon.label_epochs.read().unwrap();
+            if epochs.get(&id).copied().unwrap_or(0) != label.epoch {
+                return;
+            }
+        }
+        if !provider_state
+            .peon
+            .mark_dispatched(&id, attempt_context.attempt())
+        {
+            return;
+        }
+        provider_state.updates.status_changed();
         let provider_output = output_snapshot.clone();
         let title_hint = hint.clone();
         let applied_provider = provider_state.providers.get_applied();
@@ -1129,6 +1191,9 @@ fn spawn_prepared_peon_attempt(
             completed
         });
         let mut provider_task = tokio::task::spawn_blocking(move || {
+            // A cancelled async waiter cannot release capacity while its
+            // blocking provider still owns a child or prepares an image.
+            let _permit = permit;
             let control = providers::InferenceControl::new(
                 std::time::Instant::now() + std::time::Duration::from_secs(120),
                 task_cancel,
@@ -1206,6 +1271,15 @@ fn spawn_prepared_peon_attempt(
         }
 
         let provider_result = &guarded_outcome.run_result;
+        if prompt_turn.is_some() {
+            tracing::debug!(
+                candidate = provider_result
+                    .inference
+                    .as_ref()
+                    .is_some_and(|inf| inf.prompt_suggestion.is_some()),
+                "Next Prompt completed-turn observation"
+            );
+        }
         let previous_last_success = attempt_context
             .state()
             .peon
@@ -1304,15 +1378,11 @@ fn spawn_prepared_peon_attempt(
             let Some(capture) = output_boundary.as_ref() else {
                 return;
             };
+            let captured_revision = capture.last_revision;
             let session_flags = {
                 let sessions = post_context.state().sessions.lock().unwrap();
                 sessions.get(&id).and_then(|handle| {
-                    (capture.is_current(
-                        handle.runtime.input_generation,
-                        handle.runtime.min_peon_output_revision,
-                        &handle.runtime.identity(),
-                    ))
-                    .then_some((
+                    capture.is_current_for(&handle.runtime).then_some((
                         handle
                             .runtime
                             .claude_background
@@ -1445,11 +1515,8 @@ fn spawn_prepared_peon_attempt(
             if output_range_completed {
                 if let Some(capture) = output_boundary {
                     if let Some(handle) = state_clone.sessions.lock().unwrap().get_mut(&id) {
-                        if capture.is_current(
-                            handle.runtime.input_generation,
-                            handle.runtime.min_peon_output_revision,
-                            &handle.runtime.identity(),
-                        ) && post_context.is_current_with_session(handle)
+                        if capture.is_current_for(&handle.runtime)
+                            && post_context.is_current_with_session(handle)
                         {
                             if inference_persisted {
                                 let candidate = inference.and_then(|inf| inf.prompt_suggestion);
@@ -1505,6 +1572,15 @@ fn spawn_prepared_peon_attempt(
                 .write()
                 .unwrap()
                 .insert(id.clone(), now_iso);
+
+            // A final response can arrive while a working snapshot is being
+            // analyzed. Leave its timestamp intact for the next ordinary pass.
+            if inference_persisted
+                && output_range_completed
+                && sessions[&id].output_buffer.has_after(captured_revision)
+            {
+                return;
+            }
 
             // Three scheduling outcomes:
             // 1. Persisted + terminal: don't update last_output; lifecycle change removes session.
@@ -1585,13 +1661,13 @@ fn prepare_peon_attempts(
         // Never wait for sessions while retaining either Peon map guard.
         let last_output = state.peon.last_output.read().unwrap().clone();
         let in_flight = state.peon.in_flight.read().unwrap().clone();
-        let sessions = state.sessions.lock().unwrap();
+        let mut sessions = state.sessions.lock().unwrap();
         pending_output.retain(|id, pending| {
             last_output.contains_key(id)
                 && sessions.get(id).is_some_and(|handle| {
                     handle.info.lifecycle_phase == "active"
                         && handle.runtime.identity() == pending.runtime_identity
-                        && handle.runtime.input_generation == pending.input_generation
+                        && handle.runtime.next_prompt.input_revision() == pending.input_generation
                         && handle.runtime.min_peon_output_revision == pending.min_revision
                         && handle.output_buffer.has_after(pending.min_revision)
                 })
@@ -1600,7 +1676,7 @@ fn prepare_peon_attempts(
         last_output
             .iter()
             .filter_map(|(id, &last_chunk)| {
-                let handle = sessions.get(id)?;
+                let handle = sessions.get_mut(id)?;
                 if handle.info.lifecycle_phase != "active"
                     || in_flight.contains(id)
                     || privacy_blocked.contains(id)
@@ -1615,11 +1691,16 @@ fn prepare_peon_attempts(
                         .entry(id.clone())
                         .or_insert_with(|| PendingOutputObservation {
                             runtime_identity: handle.runtime.identity(),
-                            input_generation: handle.runtime.input_generation,
+                            input_generation: handle.runtime.next_prompt.input_revision(),
                             min_revision: handle.runtime.min_peon_output_revision,
                             since: now,
                         });
+                // Never create a new observation or bypass admission. Only
+                // shorten the debounce on already queued, unconsumed output.
                 (last_chunk <= deadline
+                    || (now.duration_since(last_chunk) >= std::time::Duration::from_secs(1)
+                        && handle.runtime.peon_output_capture.is_none()
+                        && crate::next_prompt::expedite(handle))
                     || now.duration_since(pending.since)
                         >= MAX_OUTPUT_OBSERVATION_WAIT
                             .max(std::time::Duration::from_secs(interval)))
@@ -1696,7 +1777,7 @@ fn prepare_peon_attempts(
                                 output_inference_is_current(
                                     capture.input_generation,
                                     capture.min_revision,
-                                    handle.runtime.input_generation,
+                                    handle.runtime.next_prompt.input_revision(),
                                     handle.runtime.min_peon_output_revision,
                                 )
                             });
@@ -1711,7 +1792,7 @@ fn prepare_peon_attempts(
                                 )
                                 .map(|snapshot| peon::PeonOutputCapture {
                                     lines: snapshot.lines,
-                                    input_generation: handle.runtime.input_generation,
+                                    input_generation: handle.runtime.next_prompt.input_revision(),
                                     min_revision: handle.runtime.min_peon_output_revision,
                                     first_revision: snapshot.first_revision,
                                     last_revision: snapshot.last_revision,
@@ -1881,6 +1962,7 @@ async fn peon_loop_until<F>(
     tracing::info!(interval_secs = interval, harness = %state.peon.config.harness, "peon started");
     tokio::pin!(shutdown);
     let mut inference_tasks = tokio::task::JoinSet::new();
+    let slots = observation_slots();
     let cancellation = Arc::new(AtomicBool::new(false));
     let mut pending_output: HashMap<String, PendingOutputObservation> = HashMap::new();
     let mut capture_validation: Option<tokio::task::JoinHandle<()>> = None;
@@ -1889,6 +1971,7 @@ async fn peon_loop_until<F>(
         tokio::select! {
             _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {}
             _ = &mut shutdown => {
+                slots.close();
                 let _ = state.peon.evaluation_capture.revoke_all();
                 shutdown_inference_tasks(&mut inference_tasks, &cancellation).await;
                 return;
@@ -1928,6 +2011,7 @@ async fn peon_loop_until<F>(
         ) {
             spawn_prepared_peon_attempt(
                 &mut inference_tasks,
+                slots.clone(),
                 prepared,
                 #[cfg(test)]
                 before_output_persist.clone(),
@@ -2331,7 +2415,7 @@ mod tests {
             "scheduled".into(),
             PendingOutputObservation {
                 runtime_identity: runtime.identity(),
-                input_generation: runtime.input_generation,
+                input_generation: runtime.next_prompt.input_revision(),
                 min_revision: runtime.min_peon_output_revision,
                 since: tokio::time::Instant::now(),
             },
@@ -2368,6 +2452,122 @@ mod tests {
             .read()
             .unwrap()
             .contains_key("scheduled"));
+    }
+
+    #[tokio::test]
+    async fn next_prompt_focus_preserves_queued_output() {
+        let _lease_guard = diagnostic_test_guard();
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_app_state_with_workspace(dir.path());
+        let id = "prompt-focus-queue";
+        scheduling_fixture(&state, id, false);
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let handle = sessions.get_mut(id).unwrap();
+            handle.runtime.peon_output_revision = handle.output_buffer.revision();
+        }
+        let queued_at = state.peon.last_output.read().unwrap()[id];
+        for frame in ["\x1b[O", "\x1b[I"] {
+            let _ = crate::runtime::terminal_runtime::record_terminal_input(&state, id, frame);
+        }
+        assert_eq!(state.peon.last_output.read().unwrap()[id], queued_at);
+        let attempts = prepare_peon_attempts(
+            &state,
+            &mut HashMap::new(),
+            &Arc::new(AtomicBool::new(false)),
+            || {},
+        );
+        assert_eq!(attempts.len(), 1);
+        assert_eq!(
+            attempts[0].output_snapshot,
+            ["working on the requested change"]
+        );
+    }
+
+    #[test]
+    fn next_prompt_focus_preserves_in_flight_output_until_real_input() {
+        let _lease_guard = diagnostic_test_guard();
+        let dir = tempfile::tempdir().unwrap();
+        let id = "prompt-focus-in-flight";
+        let (state, context) = output_attempt_fixture(dir.path(), id);
+        let capture = test_output_capture(&context.attempt().runtime_identity);
+        let app = crate::session_application::SessionApplication::new(state.clone());
+        let inference = peon::parse_inference(
+            r#"{"confidence":0.95,"promptSuggestion":{
+                "prompt":"Retry the test.","reason":"The test failed.","kind":"debug","confidence":0.9
+            }}"#,
+        ).unwrap();
+        assert!(inference.prompt_suggestion.is_some());
+        let persist = || {
+            app.persist_peon_observation(
+                &context.view(),
+                &capture,
+                Some(&inference),
+                None,
+                None,
+                "2026-11-30T10:00:00Z",
+            )
+        };
+        for frame in ["\x1b[O", "\x1b[I"] {
+            let _ = crate::runtime::terminal_runtime::record_terminal_input(&state, id, frame);
+        }
+        assert!(persist().is_some_and(|result| result.inference_persisted));
+        let _ = crate::runtime::terminal_runtime::record_terminal_input(&state, id, "x");
+        assert!(persist().is_none());
+    }
+
+    #[tokio::test]
+    async fn next_prompt_accelerates_only_fresh_completed_output() {
+        let _lease_guard = diagnostic_test_guard();
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = test_app_state_with_workspace(dir.path());
+        Arc::get_mut(&mut state).unwrap().peon.config.interval_secs = 30;
+        let id = "prompt-timing";
+        scheduling_fixture(&state, id, true);
+        let (runtime, _commands) = crate::runtime::session_runtime::SessionRuntime::live(24, 80);
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let handle = sessions.get_mut(id).unwrap();
+            handle.runtime = runtime;
+            handle.info.attention = Some("idle".into());
+            handle.info.observed_status = Some("done".into());
+            handle.info.provenance.attention_source = Some("agent".into());
+            handle.info.provenance.attention_updated_at = Some(crate::workspace_runtime::iso_now());
+        }
+        state.peon.last_output.write().unwrap().insert(
+            id.into(),
+            tokio::time::Instant::now() - std::time::Duration::from_secs(2),
+        );
+        let mut pending = HashMap::new();
+        let mut prepare = || {
+            prepare_peon_attempts(
+                &state,
+                &mut pending,
+                &Arc::new(AtomicBool::new(false)),
+                || {},
+            )
+        };
+        assert!(
+            prepare().is_empty(),
+            "idle alone must not accelerate a scan"
+        );
+        state
+            .sessions
+            .lock()
+            .unwrap()
+            .get_mut(id)
+            .unwrap()
+            .info
+            .provenance
+            .attention_origin = Some("harness_hook".into());
+        let attempts = prepare();
+        assert_eq!(attempts.len(), 1);
+        assert!(prepare().is_empty(), "never duplicate an in-flight scan");
+        drop(attempts);
+        assert!(
+            prepare().is_empty(),
+            "no accelerated retry for the same turn"
+        );
     }
 
     #[tokio::test]
@@ -2601,7 +2801,7 @@ mod tests {
         let runtime = crate::runtime::session_runtime::SessionRuntime::detached(24, 80);
         let identity = runtime.identity();
         let capture = PeonOutputCaptureIdentity {
-            input_generation: runtime.input_generation,
+            input_generation: runtime.next_prompt.input_revision(),
             min_revision: runtime.min_peon_output_revision,
             first_revision: 1,
             last_revision: 2,
@@ -2744,6 +2944,54 @@ mod tests {
         state
     }
 
+    #[tokio::test]
+    async fn resource_controls_queue_and_cancel_observations() {
+        let _guard = diagnostic_test_guard();
+        let dir = tempfile::tempdir().unwrap();
+        let id = "queued-observation";
+        let state = output_session_fixture(dir.path(), id);
+        state
+            .sessions
+            .lock()
+            .unwrap()
+            .get_mut(id)
+            .unwrap()
+            .output_buffer
+            .push("ready".into());
+        state.peon.last_output.write().unwrap().insert(
+            id.into(),
+            tokio::time::Instant::now() - std::time::Duration::from_secs(600),
+        );
+        let slots = observation_slots();
+        let busy = slots.clone().try_acquire_many_owned(2).unwrap();
+        assert!(slots.clone().try_acquire_owned().is_err());
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let mut tasks = tokio::task::JoinSet::new();
+        let mut attempts = prepare_peon_attempts(&state, &mut HashMap::new(), &cancelled, || {});
+        assert_eq!(attempts.len(), 1);
+        spawn_prepared_peon_attempt(
+            &mut tasks,
+            slots.clone(),
+            attempts.pop().unwrap(),
+            |_, _| {},
+        );
+        tokio::task::yield_now().await;
+        assert!(state.peon.in_flight.read().unwrap().contains(id));
+        assert!(
+            state.peon.diagnostics.read().unwrap()[id]
+                .snapshot
+                .last_attempt_at
+                .is_none(),
+            "waiting for capacity must not start the health deadline"
+        );
+        slots.close();
+        shutdown_inference_tasks(&mut tasks, &cancelled).await;
+        assert!(tasks.is_empty());
+        assert!(!state.peon.in_flight.read().unwrap().contains(id));
+        assert!(!diagnostic_leases().lock().unwrap().contains_key(id));
+        drop(busy);
+    }
+
     fn output_attempt_fixture(
         path: &std::path::Path,
         session_id: &str,
@@ -2779,11 +3027,7 @@ mod tests {
         {
             let sessions = state.sessions.lock().unwrap();
             let handle = &sessions[session_id];
-            assert!(capture.is_current(
-                handle.runtime.input_generation,
-                handle.runtime.min_peon_output_revision,
-                &handle.runtime.identity(),
-            ));
+            assert!(capture.is_current_for(&handle.runtime));
         }
 
         crate::runtime::observed_status::mark_committed_input_working(
@@ -2801,13 +3045,9 @@ mod tests {
             let handle = &sessions[session_id];
             assert!(view.is_current_with_session(handle));
             assert_eq!(handle.runtime.committed_input_sequence, 1);
-            assert!(!capture.is_current(
-                handle.runtime.input_generation,
-                handle.runtime.min_peon_output_revision,
-                &handle.runtime.identity(),
-            ));
+            assert!(!capture.is_current_for(&handle.runtime));
             PeonOutputCaptureIdentity {
-                input_generation: handle.runtime.input_generation,
+                input_generation: handle.runtime.next_prompt.input_revision(),
                 min_revision: handle.runtime.min_peon_output_revision,
                 first_revision: 3,
                 last_revision: 4,
@@ -2882,6 +3122,88 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn next_prompt_keeps_completion_output_that_arrived_during_inference() {
+        let _lease_guard = diagnostic_test_guard();
+        let dir = tempfile::tempdir().unwrap();
+        for persist in [true, false] {
+            check_output_arriving_during_inference(dir.path(), persist).await;
+        }
+    }
+
+    async fn check_output_arriving_during_inference(path: &std::path::Path, persist: bool) {
+        let id = "finishing";
+        let mut state = output_session_fixture(path, id);
+        if !persist {
+            *state.workspace.lock().unwrap() = None;
+        }
+        configure_working_provider(&mut state);
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let handle = sessions.get_mut(id).unwrap();
+            handle.runtime.peon_output_revision =
+                handle.output_buffer.push("Testing the change".into());
+        }
+        let now = tokio::time::Instant::now();
+        state
+            .peon
+            .last_output
+            .write()
+            .unwrap()
+            .insert(id.into(), now - std::time::Duration::from_secs(5));
+        let arrived = now - std::time::Duration::from_secs(2);
+        run_single_peon_pass_for_tests(state.clone(), move |state, id| {
+            let mut sessions = state.sessions.lock().unwrap();
+            let handle = sessions.get_mut(id).unwrap();
+            handle.runtime.peon_output_revision = handle
+                .output_buffer
+                .push("Test failed. Fix refresh.".into());
+            state
+                .peon
+                .last_output
+                .write()
+                .unwrap()
+                .insert(id.into(), arrived);
+        })
+        .await;
+        let sessions = state.sessions.lock().unwrap();
+        let handle = &sessions[id];
+        assert_eq!(handle.runtime.peon_output_revision, 2);
+        let scheduled = state.peon.last_output.read().unwrap()[id];
+        if persist {
+            assert_eq!(handle.runtime.min_peon_output_revision, 1);
+            assert_eq!(scheduled, arrived);
+        } else {
+            assert!(
+                scheduled >= now,
+                "transient hold must restart the retry delay"
+            );
+        }
+    }
+
+    fn configure_working_provider(state: &mut Arc<AppState>) {
+        let mutable = Arc::get_mut(state).unwrap();
+        mutable.peon.config.interval_secs = 1;
+        mutable.providers = providers::ProviderManager::for_tests(
+            providers::ProviderSettingsPayload {
+                providers: vec![providers::ProviderSettingsEntry {
+                    id: "ollama".into(),
+                    enabled: true,
+                    fallback_order: 0,
+                    model: None,
+                    default_state: providers::ProviderCapacityState::Healthy,
+                    override_state: None,
+                }],
+                ..Default::default()
+            },
+            vec![providers::FakeProvider::new("ollama")
+                .stdout(r#"{"observedStatus":"working","summary":"Old output","confidence":0.9}"#)],
+        );
+        mutable
+            .providers
+            .mark_applied_for_tests("ollama", Some("test-model"));
+    }
+
+    #[tokio::test]
     async fn superseded_output_leaves_peon_scheduling_intact() {
         let _lease_guard = diagnostic_test_guard();
         assert_superseded_output_preserves_scheduling(true).await;
@@ -2899,26 +3221,7 @@ mod tests {
         if !workspace_open {
             *state.workspace.lock().unwrap() = None;
         }
-        let mutable = Arc::get_mut(&mut state).unwrap();
-        mutable.peon.config.interval_secs = 1;
-        mutable.providers = providers::ProviderManager::for_tests(
-            providers::ProviderSettingsPayload {
-                providers: vec![providers::ProviderSettingsEntry {
-                    id: "ollama".into(),
-                    enabled: true,
-                    fallback_order: 0,
-                    model: None,
-                    default_state: providers::ProviderCapacityState::Healthy,
-                    override_state: None,
-                }],
-                ..Default::default()
-            },
-            vec![providers::FakeProvider::new("ollama")
-                .stdout(r#"{"status":"working","summary":"Old output","confidence":0.9}"#)],
-        );
-        mutable
-            .providers
-            .mark_applied_for_tests("ollama", Some("test-model"));
+        configure_working_provider(&mut state);
         state
             .sessions
             .lock()
@@ -7568,6 +7871,10 @@ mod tests {
                     diagnostic.snapshot.scheduler_state,
                     crate::session_types::PeonSchedulerState::InFlight
                 );
+                assert!(
+                    diagnostic.snapshot.last_attempt_at.is_some(),
+                    "dispatch starts the health deadline"
+                );
                 assert_eq!(diagnostic.snapshot.attempt_count, Some(1));
             }
         }
@@ -7600,10 +7907,10 @@ mod sql_ending_evidence_tests;
 #[cfg(test)]
 mod sql_final_scan_tests;
 
-#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+#[cfg(test)]
 mod sql_observation_batch_tests;
-#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+#[cfg(test)]
 mod sql_observation_origin_tests;
 
-#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+#[cfg(test)]
 mod sql_observation_assessment_tests;

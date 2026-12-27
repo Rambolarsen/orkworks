@@ -727,3 +727,9 @@ test("before-quit keeps the app alive when sidecar settlement fails", async () =
   assert.equal(attempts, 2);
   assert.equal(finished, 1);
 });
+
+test("Electron keeps readiness stdout and discards raw sidecar diagnostics", () => {
+  const launch = mainSource.slice(mainSource.indexOf("spawnSidecar:"), mainSource.indexOf("validateDestination:"));
+  assert.match(launch, /stdio:\s*\["ignore", "pipe", "ignore"\]/);
+  assert.doesNotMatch(launch, /console\.|child\.stderr/);
+});

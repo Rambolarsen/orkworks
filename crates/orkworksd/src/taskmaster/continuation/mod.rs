@@ -5,9 +5,13 @@
 //! Grants no runtime launch authority and waives no `#610`/`#740` capability gates.
 #![allow(dead_code)]
 
+pub(crate) mod failover;
+pub(crate) mod failover_journal;
 pub(crate) mod handover;
 pub(crate) mod state_machine;
 
+#[cfg(test)]
+mod failover_oracles_tests;
 #[cfg(test)]
 mod oracles_tests;
 
@@ -22,6 +26,16 @@ pub(crate) const HARD_MAX_CONTINUATIONS: u8 = 4;
 pub(crate) const DEFAULT_MAX_CONTINUATIONS: u8 = 0;
 pub(crate) const MIN_LIVE_CHILD_CEILING: usize = 1;
 pub(crate) const MAX_LIVE_CHILD_CEILING: usize = 16;
+
+pub(crate) const FAILOVER_GRANT_SCHEMA_VERSION: u8 = 1;
+pub(crate) const FAILOVER_GRANT_DIGEST_DOMAIN: &str = "orkworks.failover-grant.v1";
+pub(crate) const MAX_FAILOVER_GRANT_CANONICAL_BYTES: usize = 4 * 1024;
+pub(crate) const DEFAULT_MAX_FAILOVER_TRANSFERS: u8 = 1;
+pub(crate) const HARD_MAX_FAILOVER_TRANSFERS: u8 = 2;
+pub(crate) const DEFAULT_GRANT_TTL_SECONDS: u64 = 15 * 60;
+pub(crate) const MAX_GRANT_TTL_SECONDS: u64 = 60 * 60;
+pub(crate) const DEFAULT_CAP_FRESHNESS_SECONDS: u64 = 30 * 60;
+pub(crate) const DEFAULT_RECEIPT_TIMEOUT_SECONDS: u64 = 30;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ContinuationError {

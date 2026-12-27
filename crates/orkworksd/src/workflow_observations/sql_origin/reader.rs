@@ -1,7 +1,8 @@
 //! Descriptor-relative copied data only; a future checked owner must serialize access.
 use super::{decode_line, hex_digest, valid_id, RecordData, Result, StoreError, MAX_LINE_BYTES};
+use crate::held_dir::{stamp, HeldDir, Stamp};
 use crate::session_application::sql_writes::{reserve_observation_read, ObservationReadCapacity};
-use std::{fs::File, time::Instant};
+use std::{fs::File, io, time::Instant};
 const MAX_ENTRIES: usize = 4097;
 const MAX_SEGMENTS: usize = 4096;
 pub(super) const MAX_TOTAL_BYTES: usize = 64 * 1024 * 1024;
@@ -11,7 +12,6 @@ const MAX_SELECTED_BYTES: usize = 768 * 1024;
 #[cfg(test)]
 thread_local! {pub(super) static INVENTORY_SCANS:std::cell::Cell<usize>=const{std::cell::Cell::new(0)};}
 
-pub(super) type Stamp = (u64, u64, u64, i64, i64, i64, i64);
 pub(super) struct Inventory {
     pub(super) sequence: Option<u64>,
     pub(super) bytes: usize,
@@ -64,7 +64,7 @@ impl ScanRequest {
     /// Visits every record, or those of the session `only`.
     pub(super) fn inspect_at(
         self,
-        directory: &File,
+        directory: &HeldDir,
         epoch: &str,
         workspace: &str,
         only: Option<&str>,
@@ -103,7 +103,7 @@ impl ScanRequest {
     /// Expected scope is data from the future original owner, never a current-ID lookup.
     pub(crate) fn read_at(
         self,
-        directory: &File,
+        directory: &HeldDir,
         epoch: &str,
         workspace_hash: &str,
     ) -> Result<Snapshot> {
@@ -126,7 +126,7 @@ impl ScanRequest {
     }
     pub(crate) fn read_workspace_at(
         self,
-        directory: &File,
+        directory: &HeldDir,
         epoch: &str,
         workspace: &str,
     ) -> Result<Vec<super::WorkflowObservation>> {
@@ -153,7 +153,7 @@ impl ScanRequest {
     }
     pub(crate) fn read_session_at(
         self,
-        directory: &File,
+        directory: &HeldDir,
         source: &crate::session_store::ObservationSource,
     ) -> Result<Vec<super::WorkflowObservation>> {
         let (epoch, workspace) = (source.database_epoch(), source.workspace_sha256());
@@ -200,6 +200,15 @@ fn add(count: &mut usize, n: usize, max: usize) -> Result<()> {
         .ok_or(StoreError::TooLarge)?;
     Ok(())
 }
+/// A name or a file that evidence never has is damage, not an I/O error.
+pub(super) fn refused(error: io::Error) -> StoreError {
+    match error.kind() {
+        io::ErrorKind::InvalidData => StoreError::Corrupt,
+        io::ErrorKind::FileTooLarge => StoreError::TooLarge,
+        io::ErrorKind::TimedOut => StoreError::Expired,
+        _ => StoreError::Io(error),
+    }
+}
 #[derive(Default)]
 struct Counts {
     entries: usize,
@@ -208,101 +217,19 @@ struct Counts {
     lines: usize,
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod native {
     use super::*;
     use std::{
         collections::{BTreeMap, HashSet},
-        ffi::{CStr, CString},
         io::Read,
-        os::{
-            fd::{AsRawFd, FromRawFd, IntoRawFd},
-            unix::fs::MetadataExt,
-        },
     };
     #[cfg(test)]
     thread_local! { pub(super) static AFTER_METADATA: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = std::cell::RefCell::new(None); }
-    fn open(directory: &File, name: &CStr, is_directory: bool) -> Result<File> {
-        let flags = libc::O_RDONLY
-            | libc::O_NOFOLLOW
-            | libc::O_CLOEXEC
-            | libc::O_NONBLOCK
-            | if is_directory { libc::O_DIRECTORY } else { 0 };
-        // SAFETY: retained directory descriptor and one NUL-terminated basename.
-        let fd = unsafe { libc::openat(directory.as_raw_fd(), name.as_ptr(), flags) };
-        if fd < 0 {
-            return Err(StoreError::Io(std::io::Error::last_os_error()));
-        }
-        // SAFETY: openat returned a fresh owned descriptor; File closes it exactly once.
-        Ok(unsafe { File::from_raw_fd(fd) })
-    }
-    fn stamp(file: &File) -> Result<(u64, u64, u64, i64, i64, i64, i64)> {
-        Ok(metadata_stamp(&file.metadata()?))
-    }
-    fn metadata_stamp(m: &std::fs::Metadata) -> (u64, u64, u64, i64, i64, i64, i64) {
-        (
-            m.dev(),
-            m.ino(),
-            m.len(),
-            m.mtime(),
-            m.mtime_nsec(),
-            m.ctime(),
-            m.ctime_nsec(),
-        )
-    }
-    struct Names(*mut libc::DIR);
-    impl Drop for Names {
-        fn drop(&mut self) {
-            // SAFETY: this object uniquely owns a successful fdopendir result.
-            unsafe {
-                libc::closedir(self.0);
-            }
-        }
-    }
-    impl Names {
-        fn new(directory: &File) -> Result<Self> {
-            let fd = open(directory, c".", true)?.into_raw_fd();
-            // SAFETY: fresh directory descriptor; ownership transfers on success.
-            let ptr = unsafe { libc::fdopendir(fd) };
-            if ptr.is_null() {
-                let error = std::io::Error::last_os_error();
-                // SAFETY: failed fdopendir did not consume this fresh descriptor.
-                unsafe {
-                    libc::close(fd);
-                }
-                return Err(StoreError::Io(error));
-            }
-            Ok(Self(ptr))
-        }
-        fn next(&mut self) -> Result<Option<CString>> {
-            loop {
-                // SAFETY: errno is thread-local and is reset to distinguish EOF.
-                #[cfg(target_os = "linux")]
-                unsafe {
-                    *libc::__errno_location() = 0;
-                }
-                #[cfg(target_os = "macos")]
-                unsafe {
-                    *libc::__error() = 0;
-                }
-                // SAFETY: live uniquely owned directory stream; copy names before reuse.
-                let item = unsafe { libc::readdir(self.0) };
-                if item.is_null() {
-                    let error = std::io::Error::last_os_error();
-                    return if error.raw_os_error() == Some(0) {
-                        Ok(None)
-                    } else {
-                        Err(StoreError::Io(error))
-                    };
-                }
-                // SAFETY: readdir supplies a live NUL-terminated entry name.
-                let name = unsafe { CStr::from_ptr((*item).d_name.as_ptr()) };
-                if name == c"." || name == c".." {
-                    continue;
-                }
-                return Ok(Some(name.to_owned()));
-            }
-        }
+    fn open(directory: &HeldDir, name: &str) -> Result<File> {
+        directory
+            .open_file(name)
+            .map_err(refused)?
+            .ok_or_else(|| StoreError::Io(io::ErrorKind::NotFound.into()))
     }
     struct Input<'a> {
         file: &'a mut File,
@@ -391,7 +318,7 @@ mod native {
         }
     }
     pub(super) fn scan(
-        directory: &File,
+        directory: &HeldDir,
         deadline: Instant,
         epoch: &str,
         workspace: &str,
@@ -399,11 +326,9 @@ mod native {
         retain: bool,
         mut visit: impl FnMut(&str, &RecordData, u64, usize, Stamp) -> Result<()>,
     ) -> Result<Scanned> {
-        if !directory.metadata()?.is_dir() {
-            return Err(StoreError::Corrupt);
-        }
-        let original = stamp(directory)?;
-        let mut names = Names::new(directory)?;
+        let original = stamp(directory.file())?;
+        let in_time = || check(deadline).map_err(|_| io::ErrorKind::TimedOut.into());
+        let names = directory.names(MAX_ENTRIES, in_time).map_err(refused)?;
         let mut counts = Counts::default();
         let (mut counter, mut highest) = (None, 0);
         let mut selected: BTreeMap<u64, (String, usize)> = BTreeMap::new();
@@ -411,14 +336,13 @@ mod native {
         let mut data: BTreeMap<u64, RecordData> = BTreeMap::new();
         let mut selected_bytes = 2usize; // Compact JSON array, including separators.
         let mut line = Vec::new();
-        while let Some(name) = names.next()? {
+        for name in names {
             check(deadline)?;
             add(&mut counts.entries, 1, MAX_ENTRIES)?;
-            let text = name.to_str().map_err(|_| StoreError::Corrupt)?;
-            let session = if text == "sequence" {
+            let session = if name == "sequence" {
                 None
             } else {
-                let session = text
+                let session = name
                     .strip_suffix(".ndjson")
                     .filter(|id| valid_id(id))
                     .ok_or(StoreError::Corrupt)?;
@@ -428,12 +352,11 @@ mod native {
                 add(&mut counts.segments, 1, MAX_SEGMENTS)?;
                 Some(session)
             };
-            let mut file = open(directory, &name, false)?;
-            let metadata = file.metadata()?;
-            if !metadata.is_file() || metadata.nlink() != 1 {
-                return Err(StoreError::Corrupt);
-            }
-            if session.is_some() && metadata.len() > super::super::super::MAX_SEGMENT_BYTES {
+            let mut file = open(directory, &name)?;
+            // Later changes are found by comparing with this stamp, so the size
+            // check must use it too.
+            let before = stamp(&file)?;
+            if session.is_some() && before.len > super::super::super::MAX_SEGMENT_BYTES {
                 return Err(StoreError::TooLarge);
             }
             #[cfg(test)]
@@ -445,9 +368,6 @@ mod native {
                     }
                 });
             }
-            // Use the same metadata that passed kind/link/size checks: a second
-            // stat here could adopt a change that occurred after validation.
-            let before = metadata_stamp(&metadata);
             {
                 let mut input = Input::new(&mut file, deadline);
                 if let Some(session) = session {
@@ -517,11 +437,11 @@ mod native {
                     counter = Some(input.sequence(&mut counts)?);
                 }
             }
-            if before != stamp(&file)? || before != stamp(&open(directory, &name, false)?)? {
+            if before != stamp(&file)? || before != stamp(&open(directory, &name)?)? {
                 return Err(StoreError::Conflict);
             }
         }
-        if stamp(directory)? != original {
+        if stamp(directory.file())? != original {
             return Err(StoreError::Conflict);
         }
         if counts.entries > 0 && counter.is_none() || counter.is_some_and(|n| n < highest) {
@@ -537,22 +457,6 @@ mod native {
         })
     }
 }
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-mod native {
-    use super::*;
-    pub(super) fn scan(
-        _: &File,
-        _: Instant,
-        _: &str,
-        _: &str,
-        _: Option<&str>,
-        _: bool,
-        _: impl FnMut(&str, &RecordData, u64, usize, Stamp) -> Result<()>,
-    ) -> Result<Scanned> {
-        Err(StoreError::Unsupported)
-    }
-}
-
 #[cfg(test)]
 #[path = "reader_tests.rs"]
 mod tests;

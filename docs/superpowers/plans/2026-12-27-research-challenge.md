@@ -1,0 +1,112 @@
+---
+type: Implementation Plan
+title: Check one research read in the Rust sidecar
+description: Proposed private component for joining the assigned file to one running child and its first report.
+tags: [orkworks, taskmaster, research, rust]
+status: draft
+workflow_status: proposed
+---
+
+# Check one research read in the Rust sidecar
+
+**Owner decision requested.** Approve [ADR 0162](../../adr/0162-one-file-research-qualification.md)
+and its [design](../specs/2026-12-27-research-challenge-design.md) for
+qualification, with implementation limited to this private slice of
+[#610](https://github.com/Rambolarsen/orkworks/issues/610).
+Record approval and open a scoped tracker before changing source.
+Merging this proposal grants no implementation or launch authority.
+
+## Deliverable
+
+Join real disposable files on macOS and Linux to the
+[existing Rust decisions](../../../crates/orkworksd/src/taskmaster/orchestration.rs).
+Register private `mod challenge` there. Put the component and tests in
+`orchestration/challenge.rs` and `orchestration/challenge/tests.rs` relative
+to that file. Reuse [HeldDir](../../../crates/orkworksd/src/held_dir.rs)
+and existing SHA-256 support. Keep `ResearchRun` free of file handles.
+
+One non-cloneable `Trial` owns one private `ResearchRun` and its read state.
+Never expose mutable access to the run. Use these private calls.
+
+```text
+Trial::new(scope: ChallengeScope) -> Result<Self, Refusal>
+Trial::apply(&mut self, event: Event<'_>, root: Option<HeldDir>) -> Result<Decision, Refusal>
+Trial::read(&mut self, admission: ReadAdmission<'_>) -> Result<[u8; 32], Refusal>
+```
+
+`ChallengeScope` supplies the original `Binding` and 33-byte line's digest.
+The fixture supplies the reviewed association. A live owner would need to
+prove it from the distinct approved plan. `ReadAdmission` supplies the
+independently observed binding, original approval ID, child and fresh
+borrowed destination directory for one authorized read. Only the host
+supplies those facts. The child operation has no arguments.
+
+## Transitions
+
+1. Stage events on a copy of the decision state. Only a valid `Step::Spawn`
+   under the exact grant takes the allocated root. Hold the directory and
+   `open_file("challenge.txt")` through first publication. Pin the root
+   identity and file stamp. Require a single regular 33-byte file. On failure
+   discard the staged change. Pinning discloses nothing.
+2. Require active research, current approval, exact binding and observed
+   `Launch::Running` child including assignment, attachment and generation.
+   Match the fresh directory identity to the held one. Open only the fixed
+   name relative to the held directory. Compare entry, file and pinned stamp
+   before and after reading at most 34 bytes. Check 32 lowercase hex digits,
+   LF, EOF and line digest. Return the digits once. Keep their SHA-256 for
+   the answer check. No path fallback or change of process directory.
+3. Require the same active child and prior read for first `Publish`. Stage
+   the existing decision. Compare `Report.value` to the 32 digits' digest.
+   The fixture supplies this projection from the validated answer. Repeat
+   the directory and file checks against a fresh observation before
+   installing the decision. Close the handles. Exact retries use current
+   authority and the original receipt without file access.
+4. Require a root only for spawn intent and first publication. Preserve
+   the existing decisions for other events. End, pause, interrupted launch,
+   cancellation, closure or uncertain identity stops disclosure. A failed
+   file check closes handles and permanently stops this trial's reads and
+   first publication. Preserve run counters, report, occupancy, cancellation
+   and ordinary end handling. Never rearm after loss or restart.
+
+## Acceptance and checks
+
+Start with a failing test using two disposable roots and different random
+values. Exercise the actual transitions through `Trial`, including readiness,
+the same parent's matching result, summary and UI finish. Check both the
+[normal trace](../specs/2026-11-12-research-input-control-prefix-design.md#proposed-normal-version-trace-and-local-effect-contract)
+and readiness before the report.
+
+- Deny missing approval, wrong grant, proposed or unknown launch, changed
+  lease, workspace, source, child, assignment, attachment or generation.
+  Check no disclosure and unchanged run state on refusal.
+- Substitute the root or file before read and again in separate cases
+  before publication. Include equal bytes, missing entries, links,
+  nonregular files, invalid length, syntax and digest. Check handle release,
+  no automatic retry, unchanged originals and fixed errors without secrets.
+  Test unsupported-platform denial independently of the POSIX cases.
+- Deny a second read, a report without a read, stale task version, wrong
+  answer, conflicting retry and cross-run replay. An exact retry returns
+  the same decision. A report cannot change task version or free a slot.
+  Neither readiness nor report alone permits success.
+
+```bash
+cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd taskmaster::orchestration
+node --test docs/validation/research-file.test.mjs docs/validation/research-startup-components.test.mjs
+```
+
+Run the [sidecar checks](../../../crates/orkworksd/AGENTS.md) and
+`bash scripts/verify-repo.sh --rust --docs`.
+
+## Review and recovery
+
+**Ready for owner review.** Dependencies 3/5 for two existing interfaces.
+Blast radius 1/5 with no runtime caller. State 2/5 for temporary handles.
+Reversibility 1/5 as removing the module needs no migration. Uncertainty
+3/5 for filesystem changes between observations. Total 10/25.
+
+A stale directory handle can hide redirection. The independent root check
+and relative reopen address that risk at the observation points. Continuous
+Git custody, real authorization and atomic revocation remain unproved. No
+provider, process, tool registration, Git mutation, storage change, API
+or UI. The [live gates](../specs/2026-12-27-research-challenge-design.md#remaining-gates)
+stay closed.

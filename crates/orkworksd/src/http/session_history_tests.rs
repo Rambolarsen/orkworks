@@ -96,6 +96,28 @@ async fn page(router: &Router, query: &str) -> Value {
 }
 
 #[tokio::test]
+async fn a_page_whose_time_ran_out_is_read_once_more() {
+    let (_root, store, router) = fixture().await;
+    store
+        .create(document("a", "Typing tests", "ended"))
+        .await
+        .unwrap();
+    let paused = crate::session_store::test_worker::pause(&store);
+    let release = async {
+        // The first read expires after two seconds, the second one after four.
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        drop(paused);
+    };
+    let (page, ()) = tokio::join!(page(&router, ""), release);
+    assert_eq!(page["rows"][0]["id"], "a");
+
+    let _paused = crate::session_store::test_worker::pause(&store);
+    let (status, bytes) = request(&router, "/sessions/history", Some(TOKEN), None).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(String::from_utf8_lossy(&bytes).contains("history_unavailable"));
+}
+
+#[tokio::test]
 async fn history_continues_with_an_opaque_cursor_and_reports_a_changed_generation() {
     let (_root, store, router) = fixture().await;
     for (id, title, status) in [

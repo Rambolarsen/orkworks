@@ -1,7 +1,6 @@
 use super::*;
 const EPOCH: &str = "12345678-1234-4234-8234-123456789abc";
 const HASH: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod supported {
     use super::*;
     use crate::workflow_observations::sql_origin::{tests::line, value_digest};
@@ -18,7 +17,7 @@ mod supported {
         r
     }
     fn scan(root: &std::path::Path) -> Result<Snapshot> {
-        request().read_at(&File::open(root).unwrap(), EPOCH, HASH)
+        request().read_at(&HeldDir::open(root).unwrap(), EPOCH, HASH)
     }
     fn write(root: &std::path::Path, session: &str, values: &[Value], counter: u64) {
         let mut bytes = Vec::new();
@@ -161,7 +160,7 @@ mod supported {
         for i in 0..MAX_SEGMENTS {
             File::create(root.path().join(format!("s{i}.ndjson"))).unwrap();
         }
-        let directory = File::open(root.path()).unwrap();
+        let directory = HeldDir::open(root.path()).unwrap();
         assert!(count_request()
             .read_at(&directory, EPOCH, HASH)
             .unwrap()
@@ -191,7 +190,7 @@ mod supported {
             } // Preserve the final LF at the exact aggregate boundary.
             std::fs::write(root.path().join(format!("s{i}.ndjson")), &segment).unwrap();
         }
-        let directory = File::open(root.path()).unwrap();
+        let directory = HeldDir::open(root.path()).unwrap();
         assert!(count_request()
             .read_at(&directory, EPOCH, HASH)
             .unwrap()
@@ -221,7 +220,7 @@ mod supported {
                 .collect();
             write(root.path(), &session, &values, (segment + 1) * 1024);
         }
-        let directory = File::open(root.path()).unwrap();
+        let directory = HeldDir::open(root.path()).unwrap();
         assert!(count_request()
             .read_at(&directory, EPOCH, HASH)
             .unwrap()
@@ -313,7 +312,7 @@ mod supported {
         };
         save(&values);
         let snapshot = count_request()
-            .read_at(&File::open(root.path()).unwrap(), EPOCH, HASH)
+            .read_at(&HeldDir::open(root.path()).unwrap(), EPOCH, HASH)
             .unwrap();
         assert_eq!(
             serde_json::to_vec(snapshot.records()).unwrap().len(),
@@ -327,7 +326,7 @@ mod supported {
         refresh(last);
         save(&values);
         assert!(matches!(
-            count_request().read_at(&File::open(root.path()).unwrap(), EPOCH, HASH),
+            count_request().read_at(&HeldDir::open(root.path()).unwrap(), EPOCH, HASH),
             Err(StoreError::TooLarge)
         ));
     }
@@ -335,7 +334,7 @@ mod supported {
     fn original_deadline_includes_wait_and_foreign_scope_never_becomes_empty() {
         let root = tempfile::tempdir().unwrap();
         write(root.path(), "s", &[observation(1, "s")], 1);
-        let directory = File::open(root.path()).unwrap();
+        let directory = HeldDir::open(root.path()).unwrap();
         assert!(matches!(
             ScanRequest::capture(Instant::now()),
             Err(StoreError::Expired)
@@ -385,7 +384,7 @@ mod supported {
         let root = outer.path().join("root");
         std::fs::create_dir(&root).unwrap();
         write(&root, "s", &[observation(1, "s")], 1);
-        let directory = File::open(&root).unwrap();
+        let directory = HeldDir::open(&root).unwrap();
         std::fs::rename(&root, outer.path().join("original")).unwrap();
         std::fs::create_dir(&root).unwrap();
         write(&root, "s", &[observation(2, "s")], 2);
@@ -395,7 +394,14 @@ mod supported {
     }
     #[test]
     fn links_directories_and_fifos_refuse_without_following_or_blocking() {
-        for kind in ["symlink", "hardlink", "directory", "fifo"] {
+        for kind in [
+            #[cfg(unix)]
+            "symlink",
+            "hardlink",
+            "directory",
+            #[cfg(unix)]
+            "fifo",
+        ] {
             let root = tempfile::tempdir().unwrap();
             let outside = tempfile::tempdir().unwrap();
             std::fs::write(root.path().join("sequence"), b"0").unwrap();
@@ -403,9 +409,11 @@ mod supported {
             let foreign = outside.path().join("foreign");
             std::fs::write(&foreign, b"keep").unwrap();
             match kind {
+                #[cfg(unix)]
                 "symlink" => std::os::unix::fs::symlink(&foreign, &leaf).unwrap(),
                 "hardlink" => std::fs::hard_link(&foreign, &leaf).unwrap(),
                 "directory" => std::fs::create_dir(&leaf).unwrap(),
+                #[cfg(unix)]
                 "fifo" => {
                     use std::os::unix::ffi::OsStrExt;
                     let name = std::ffi::CString::new(leaf.as_os_str().as_bytes()).unwrap();
@@ -433,7 +441,7 @@ mod supported {
             return;
         }
         let root = tempfile::tempdir().unwrap();
-        let directory = File::open(root.path()).unwrap();
+        let directory = HeldDir::open(root.path()).unwrap();
         let mut held: Vec<_> = (0..32)
             .map(|_| request().read_at(&directory, EPOCH, HASH).unwrap())
             .collect();
@@ -450,16 +458,4 @@ mod supported {
         ));
         request().read_at(&directory, EPOCH, HASH).unwrap();
     }
-}
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-#[test]
-fn unqualified_platform_refuses_without_fallback() {
-    let file = tempfile::tempfile().unwrap();
-    let request =
-        ScanRequest::capture(Instant::now() + crate::workflow_observations::OPERATION_BOUND)
-            .unwrap();
-    assert!(matches!(
-        request.read_at(&file, EPOCH, HASH),
-        Err(StoreError::Unsupported)
-    ));
 }

@@ -4,7 +4,7 @@ import { pushToast } from "./feedback.ts";
 export function terminalLinkHandler(openExternal: (url: string) => Promise<void>): ILinkHandler {
   return {
     activate(_event, url) {
-      void openExternal(url).catch((error) => console.error("[terminal] couldn't open external link", error));
+      void openExternal(url).catch(() => console.error("[terminal] couldn't open external link"));
     },
   };
 }
@@ -172,7 +172,7 @@ export function createTerminalPlanLinkProvider(
           range: { start, end },
           activate: () => {
             void onPlanPath(path).catch((error) => {
-              console.error("[terminal] couldn't select plan", error);
+              console.error("[terminal] couldn't select plan");
               pushToast("error", error instanceof Error ? error.message : "Couldn't open this plan.");
             });
           },

@@ -1,5 +1,6 @@
 //! Observation-specific weak shared admission. No filesystem work under registry/state locks.
 use super::*;
+use crate::held_dir::{identity, HeldDir};
 use std::io;
 type SqlResult<T> = std::result::Result<T, crate::session_store::StoreError>;
 #[derive(Default)]
@@ -116,21 +117,13 @@ impl SqlWriter {
         if self.used {
             return Err(crate::session_store::StoreError::Conflict);
         }
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        {
-            sql_origin::trim::trim(
-                &self.candidate.directory,
-                self.admission.source(),
-                request.limit_deadline(self.deadline),
-                protected_ids,
-                now,
-            )
-        }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        {
-            let _ = (request, protected_ids, now);
-            Err(crate::session_store::StoreError::Unsupported)
-        }
+        sql_origin::trim::trim(
+            &self.candidate.directory,
+            self.admission.source(),
+            request.limit_deadline(self.deadline),
+            protected_ids,
+            now,
+        )
     }
 }
 /// Admitted original Workflow deletion; no read/write or second-removal upgrade.
@@ -156,7 +149,7 @@ impl SqlCleanup {
 pub(crate) struct SqlCandidate {
     owner: Arc<Owner>,
     registration: Option<Registration>,
-    directory: fs::File,
+    directory: Arc<HeldDir>,
     admitted: bool,
 }
 impl Owner {
@@ -195,7 +188,7 @@ impl Owner {
             owner: self.clone(),
         })
     }
-    fn sql(self: &Arc<Self>, directory: fs::File) -> SqlResult<SqlCandidate> {
+    fn sql(self: &Arc<Self>, directory: Arc<HeldDir>) -> SqlResult<SqlCandidate> {
         let mut state = self
             .state
             .lock()
@@ -326,49 +319,30 @@ impl SqlCandidate {
         root: &Path,
         lease: &crate::workspace_runtime::WorkspaceLease,
     ) -> SqlResult<()> {
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        {
-            use std::os::unix::fs::MetadataExt;
-            let current = deletion::Anchor::open(root)?.checked_directory(lease)?;
-            let before = self.directory.metadata()?;
-            let after = current.metadata()?;
-            if before.dev() != after.dev() || before.ino() != after.ino() {
-                return Err(crate::session_store::StoreError::Conflict);
-            }
-            Ok(())
+        let current = deletion::Anchor::open(root)?.checked_directory(lease)?;
+        if identity(self.directory.file())? != identity(current.file())? {
+            return Err(crate::session_store::StoreError::Conflict);
         }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        {
-            let _ = (root, lease);
-            Err(crate::session_store::StoreError::Unsupported)
-        }
+        Ok(())
     }
 
     /// The SQL workspace's observation owner. It holds no legacy view: records
     /// are read through SQL scopes, and every legacy operation stays refused.
     #[cfg(any(test, feature = "sqlite-activation"))]
     pub(crate) fn into_store(self, root: &Path) -> SqlResult<WorkflowObservationStore> {
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        {
-            use crate::session_store::StoreError;
-            if !self.admitted {
-                return Err(StoreError::Conflict);
-            }
-            let registration = self.registration.clone().ok_or(StoreError::Conflict)?;
-            let anchor = deletion::Anchor::open(&root_key(root)?)?;
-            registration.check_identity(anchor.physical_identity()?)?;
-            Ok(WorkflowObservationStore::for_sql(
-                self.owner.clone(),
-                registration,
-                root,
-                anchor,
-            ))
+        use crate::session_store::StoreError;
+        if !self.admitted {
+            return Err(StoreError::Conflict);
         }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        {
-            let _ = root;
-            Err(crate::session_store::StoreError::Unsupported)
-        }
+        let registration = self.registration.clone().ok_or(StoreError::Conflict)?;
+        let anchor = deletion::Anchor::open(&root_key(root)?)?;
+        registration.check_identity(anchor.physical_identity()?)?;
+        Ok(WorkflowObservationStore::for_sql(
+            self.owner.clone(),
+            registration,
+            root,
+            anchor,
+        ))
     }
 
     pub(crate) fn settle(self) -> SqlResult<SqlOwner> {
@@ -385,23 +359,15 @@ impl SqlCandidate {
         root: &Path,
         lease: &crate::workspace_runtime::WorkspaceLease,
     ) -> SqlResult<Self> {
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        {
-            let canonical = root_key(root)?;
-            let registration = for_root(&canonical)?;
-            let anchor = deletion::Anchor::open(&canonical)?;
-            registration.check_identity(anchor.physical_identity()?)?;
-            let directory = anchor.checked_directory(lease)?;
-            let registration = registration.checked()?;
-            let mut candidate = registration.owner.sql(directory)?;
-            candidate.registration = Some(registration);
-            Ok(candidate)
-        }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        {
-            let _ = (root, lease);
-            Err(crate::session_store::StoreError::Unsupported)
-        }
+        let canonical = root_key(root)?;
+        let registration = for_root(&canonical)?;
+        let anchor = deletion::Anchor::open(&canonical)?;
+        registration.check_identity(anchor.physical_identity()?)?;
+        let directory = anchor.checked_directory(lease)?;
+        let registration = registration.checked()?;
+        let mut candidate = registration.owner.sql(directory)?;
+        candidate.registration = Some(registration);
+        Ok(candidate)
     }
 
     /// Only a short checked application callback can supply this sealed token.
@@ -524,21 +490,13 @@ impl SqlCandidate {
         if !self.admitted {
             return Err(crate::session_store::StoreError::Conflict);
         }
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        {
-            sql_origin::trim::redundant_sessions(
-                &self.directory,
-                request,
-                epoch,
-                workspace_hash,
-                protected_ids,
-            )
-        }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        {
-            let _ = (request, epoch, workspace_hash, protected_ids);
-            Err(crate::session_store::StoreError::Unsupported)
-        }
+        sql_origin::trim::redundant_sessions(
+            &self.directory,
+            request,
+            epoch,
+            workspace_hash,
+            protected_ids,
+        )
     }
     /// One session's accepted observations. No other session's evidence is read.
     pub(crate) fn read_session(
@@ -640,26 +598,16 @@ impl WorkflowObservationStore {
         &self,
         _lease: &crate::workspace_runtime::WorkspaceLease,
     ) -> SqlResult<SqlCandidate> {
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        {
-            let anchor = self.cleanup_anchor.as_ref().as_ref().map_err(|error| {
-                crate::session_store::StoreError::Io(io::Error::new(
-                    error.kind(),
-                    error.to_string(),
-                ))
-            })?;
-            let directory = anchor.checked_directory(_lease)?;
-            self.registration
-                .check_identity(anchor.physical_identity()?)?;
-            let registration = self.registration.checked()?;
-            let mut candidate = self.owner.sql(directory)?;
-            candidate.registration = Some(registration);
-            Ok(candidate)
-        }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        {
-            Err(crate::session_store::StoreError::Unsupported)
-        }
+        let anchor = self.cleanup_anchor.as_ref().as_ref().map_err(|error| {
+            crate::session_store::StoreError::Io(io::Error::new(error.kind(), error.to_string()))
+        })?;
+        let directory = anchor.checked_directory(_lease)?;
+        self.registration
+            .check_identity(anchor.physical_identity()?)?;
+        let registration = self.registration.checked()?;
+        let mut candidate = self.owner.sql(directory)?;
+        candidate.registration = Some(registration);
+        Ok(candidate)
     }
 }
 mod preflight;
@@ -685,20 +633,25 @@ mod domain_tests {
         })
     }
 
+    fn directory() -> Arc<HeldDir> {
+        let directory = tempfile::tempdir().unwrap();
+        Arc::new(HeldDir::open(directory.path()).unwrap())
+    }
+
     #[test]
     fn independent_legacy_and_sql_admissions_cannot_enter_domain() {
         let owner = owner();
         let legacy = owner.legacy().unwrap();
         assert!(owner.begin_domain().is_err());
         drop(legacy);
-        let sql = owner.sql(tempfile::tempfile().unwrap()).unwrap();
+        let sql = owner.sql(directory()).unwrap();
         assert!(owner.begin_domain().is_err());
         drop(sql);
 
         let domain = owner.begin_domain().unwrap();
         assert!(owner.legacy().is_err());
         assert!(owner.begin_domain().is_err());
-        assert!(owner.sql(tempfile::tempfile().unwrap()).is_err());
+        assert!(owner.sql(directory()).is_err());
         assert!(domain.legacy().is_ok());
     }
 
@@ -726,7 +679,7 @@ mod domain_tests {
         assert!(domain.legacy().is_err());
         assert!(owner.legacy().is_err());
         assert!(owner.begin_domain().is_err());
-        assert!(owner.sql(tempfile::tempfile().unwrap()).is_err());
+        assert!(owner.sql(directory()).is_err());
 
         let replacement = domain.replace().unwrap();
         assert!(replacement.legacy().is_ok());
@@ -741,7 +694,7 @@ mod domain_tests {
     #[test]
     fn established_sql_authority_cannot_be_reopened_as_ordinary_domain() {
         let owner = owner();
-        let mut sql = owner.sql(tempfile::tempfile().unwrap()).unwrap();
+        let mut sql = owner.sql(directory()).unwrap();
         sql.admit_file(&FileClaim::new()).unwrap();
         drop(sql);
         assert!(owner.begin_domain().is_err());

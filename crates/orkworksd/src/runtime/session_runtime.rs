@@ -1640,6 +1640,42 @@ fn drain_persist_records(
     records
 }
 
+// Match only a finished native command row, never plain prose or a spinner.
+fn antigravity_command_row(row: &crate::metadata::TerminalOutputRecord) -> bool {
+    let crate::metadata::TerminalOutputRecord::Raw { text, delimiter } = row else {
+        return false;
+    };
+    let Some(rest) = text.strip_prefix("\x1b[32m●\x1b[m \x1b[1;33mRan\x1b[m ") else {
+        return false;
+    };
+    let detail = rest
+        .split_once(" commands ")
+        .and_then(|(count, detail)| count.parse::<u32>().ok().filter(|n| *n > 1).map(|_| detail))
+        .unwrap_or(rest);
+    !delimiter.is_empty() && detail.starts_with("\x1b[37m(")
+}
+
+fn flush_pending_wrap(handle: &mut crate::SessionHandle) {
+    if let Some(prefix) = handle.runtime.pending_wrap_prefix.take() {
+        handle.runtime.next_prompt.clear();
+        handle.runtime.peon_output_revision = handle.output_buffer.push(prefix);
+    }
+}
+
+fn publish_peon_records(
+    handle: &mut crate::SessionHandle,
+    records: &[crate::metadata::TerminalOutputRecord],
+) {
+    for line in reassemble_peon_records(
+        &mut handle.runtime.pending_wrap_prefix,
+        records,
+        handle.runtime.last_cols,
+    ) {
+        handle.runtime.next_prompt.clear();
+        handle.runtime.peon_output_revision = handle.output_buffer.push(line);
+    }
+}
+
 fn reassemble_peon_records(
     pending: &mut Option<String>,
     records: &[crate::metadata::TerminalOutputRecord],
@@ -2245,10 +2281,7 @@ pub(crate) async fn handle_runtime_exit(
         // ADR 0065: no further rows can arrive once the runtime exits, so a
         // held full-width row must join the logical buffer view before the
         // ending finalizer reads it.
-        if let Some(prefix) = handle.runtime.pending_wrap_prefix.take() {
-            handle.runtime.next_prompt.clear();
-            handle.runtime.peon_output_revision = handle.output_buffer.push(prefix);
-        }
+        flush_pending_wrap(handle);
         handle.runtime.identity()
     };
     crate::session_application::SessionApplication::new(state.clone())
@@ -4572,6 +4605,7 @@ impl SessionDriver {
         text: &str,
         stripped: &str,
         raw_persist_lines: &[crate::metadata::TerminalOutputRecord],
+        command_row: Option<usize>,
         output_at: Option<String>,
     ) -> OutputSessionUpdate {
         let mut update = OutputSessionUpdate {
@@ -4607,15 +4641,24 @@ impl SessionDriver {
         // ADR 0065: reassemble hard-wrapped rows before they enter the shared
         // buffer, so every consumer of `output_buffer` sees logical lines.
         // Physical rows still reach the append-only terminal history below.
-        let reassembled = reassemble_peon_records(
-            &mut handle.runtime.pending_wrap_prefix,
-            raw_persist_lines,
-            handle.runtime.last_cols,
-        );
-        for line in reassembled {
-            handle.runtime.next_prompt.clear();
-            handle.runtime.peon_output_revision = handle.output_buffer.push(line);
+        let mut records = raw_persist_lines;
+        if let Some(index) = command_row {
+            // A row can span reads, but its newline is in this read. Partial
+            // records follow all terminated rows in drain_persist_records.
+            if let Some((offset, _)) = text.match_indices('\n').nth(index) {
+                let (past, later) = records.split_at(index + 1);
+                publish_peon_records(handle, past);
+                // A narrow terminal can hold the quota and command together.
+                // Finish that line so a later short row cannot revive the warning.
+                flush_pending_wrap(handle);
+                handle.capacity.record_antigravity_progress(
+                    handle.output_buffer.revision(),
+                    handle.capacity.scan_bytes_seen + offset as u64 + 1,
+                );
+                records = later;
+            }
         }
+        publish_peon_records(handle, records);
         // Deliberately physical: `output_lines_seen` counts persisted rows,
         // not the fewer logical lines pushed into `output_buffer` above
         // (ADR 0065 Consequences).
@@ -4677,6 +4720,42 @@ impl SessionDriver {
                 });
             });
         }
+    }
+
+    // A single read can include both a command and a later Idle frame.
+    // Evaluate the command under the status in force when its row ended.
+    async fn apply_statuses_in_order(
+        &mut self,
+        data: &[u8],
+        rows: &[crate::metadata::TerminalOutputRecord],
+    ) -> Option<usize> {
+        self.terminal_status_reader.as_ref()?;
+        let mut start = 0;
+        let mut progress = None;
+        let newlines = data
+            .iter()
+            .enumerate()
+            .filter_map(|(i, b)| (*b == b'\n').then_some(i + 1));
+        for (index, (row, end)) in rows.iter().zip(newlines).enumerate() {
+            if !antigravity_command_row(row) {
+                continue;
+            }
+            self.apply_terminal_statuses(&data[start..end]).await;
+            start = end;
+            let profile = super::terminal_status::Profile::Antigravity;
+            let sessions = self.state.sessions.lock().unwrap();
+            if sessions.get(&self.id).is_some_and(|handle| {
+                handle.runtime.run_generation() == self.run_generation
+                    && handle.runtime.terminal_status_profile == Some(profile)
+                    && handle.runtime.terminal_status_active
+                    && handle.info.attention_origin() == Some(profile.origin())
+                    && handle.info.attention.as_deref() == Some("working")
+            }) {
+                progress = Some(index);
+            }
+        }
+        self.apply_terminal_statuses(&data[start..]).await;
+        progress
     }
 
     async fn apply_terminal_statuses(&mut self, data: &[u8]) {
@@ -4765,19 +4844,22 @@ impl SessionDriver {
             self.color_reply_queue
                 .observe(&data, output.read_at, std::time::Instant::now());
         }
-        self.apply_terminal_statuses(&data).await;
+        let raw_persist_lines = drain_persist_records(&mut self.persist_buffer, &data);
+        let command_row = self
+            .apply_statuses_in_order(&data, &raw_persist_lines)
+            .await;
         if let Some(initial) = &mut self.initial_editor {
             initial.observe_output(&data, tokio::time::Instant::now());
         }
         let text = decode_output_chunk(&mut self.pending_utf8, &data);
         let stripped = peon::strip_ansi(&text);
-        let raw_persist_lines = drain_persist_records(&mut self.persist_buffer, &data);
         let output_at = output_recency_timestamp(&data, crate::workspace_runtime::iso_now());
         let update = self.apply_output_to_session_state(
             &data,
             &text,
             &stripped,
             &raw_persist_lines,
+            command_row,
             output_at,
         );
         let promoted_working = update.promoted_working;
@@ -7020,6 +7102,31 @@ mod tests {
             "■monthly usage limit reached"
         );
         assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn antigravity_command_completion_requires_native_styling_and_a_finished_row() {
+        use crate::metadata::TerminalOutputRecord;
+        let prefix = "\x1b[32m●\x1b[m \x1b[1;33mRan\x1b[m ";
+        let detail = "\x1b[37m(git status)\x1b[m";
+        for count in ["", "2 commands "] {
+            let row = format!("{prefix}{count}{detail}");
+            assert!(antigravity_command_row(&TerminalOutputRecord::raw(
+                &row, "\r\n"
+            )));
+            assert!(!antigravity_command_row(&TerminalOutputRecord::raw(
+                &row, ""
+            )));
+            assert!(!antigravity_command_row(&TerminalOutputRecord::raw(
+                format!("> {row}"),
+                "\n"
+            )));
+        }
+        for row in ["● Ran 2 commands (git status)", "Running…", prefix] {
+            assert!(!antigravity_command_row(&TerminalOutputRecord::raw(
+                row, "\n"
+            )));
+        }
     }
 
     pub(super) fn test_state_with_runtime_session(id: &str) -> Arc<crate::AppState> {
@@ -12806,7 +12913,7 @@ mod worktree_instruction_startup_tests {
     }
 }
 
-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[cfg(test)]
 #[path = "session_runtime/agent_reporting_tests.rs"]
 mod agent_reporting_tests;
 

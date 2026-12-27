@@ -171,11 +171,8 @@ impl SessionWrites {
         }
         let mut sessions = self.state.sessions.lock().unwrap();
         let handle = sessions.get_mut(attempt.session_id())?;
-        if !output.is_current(
-            handle.runtime.input_generation,
-            handle.runtime.min_peon_output_revision,
-            &handle.runtime.identity(),
-        ) || handle.info.lifecycle != "alive"
+        if !output.is_current_for(&handle.runtime)
+            || handle.info.lifecycle != "alive"
             || captured.is_some_and(|c| {
                 handle.info.created_at != c.created
                     || !handle.runtime.attention_owner.owns(&c.attention)
@@ -438,11 +435,11 @@ fn enter_replay_gate(gate: &ReplayGate) {
     }
 }
 
-#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+#[cfg(test)]
 mod delete_completion_tests;
-#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+#[cfg(test)]
 mod delete_evidence_tests;
-#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+#[cfg(test)]
 mod delete_workflow_sql_tests;
 
 #[cfg(test)]
@@ -451,7 +448,7 @@ mod delete_image_tests;
 #[cfg(test)]
 mod delete_settings_tests;
 
-#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+#[cfg(test)]
 mod delete_recommendation_tests;
 
 #[cfg(test)]
@@ -479,5 +476,5 @@ pub(crate) fn reserve_observation_read() -> Result<ObservationReadCapacity, Stor
 pub(crate) mod evidence;
 pub(crate) mod observation_opening;
 
-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[cfg(test)]
 mod observation_files_tests;

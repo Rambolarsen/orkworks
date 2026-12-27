@@ -22,6 +22,7 @@ pub(crate) mod inference_approval;
 pub(crate) mod inference_trust;
 #[allow(dead_code)]
 pub(crate) mod knowledge;
+mod orchestration;
 pub(crate) mod proposed_change;
 pub(crate) mod provider_catalog;
 mod publication_authority;

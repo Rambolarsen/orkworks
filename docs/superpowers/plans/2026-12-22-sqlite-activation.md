@@ -498,10 +498,13 @@ Decisions made while building it:
 - Confirmation is words typed at a terminal. No option, variable or file can replace
   it, and it is refused inside a terminal that belongs to an OrkWorks session. A
   program that drives a terminal can still type the words.
-- Any process that carries `ORKWORKS_SESSION_ID` stops every changing command, except
-  undoing an interrupted switch or restore. A process can hide its environment, so
-  when a session was never recorded as ended, the owner must also confirm that its
-  agents have stopped.
+- Before `switch`, `backup`, `restore` or `recover --finish`, the owner must type
+  `agents stopped` and then the requested action. Check all agents, shells and
+  background jobs started by OrkWorks sessions, even when every session is
+  recorded as ended. A child process can outlive its session and hide its
+  environment. OrkWorks lists unfinished sessions and refuses the operation if
+  either scan detects `ORKWORKS_SESSION_ID`. Inspection and discarding an
+  interrupted switch or restore do not require `agents stopped`.
 - `switch` compares the imported records with the backup before it publishes. A record
   that changed between the two stops the switch.
 - When OrkWorks would still import the old `.orkworks/` folder by itself, `switch` asks

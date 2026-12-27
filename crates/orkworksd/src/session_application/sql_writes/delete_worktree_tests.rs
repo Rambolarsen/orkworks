@@ -111,7 +111,6 @@ async fn sql_delete_keeps_a_dirty_worktree_and_names_it_after_closing_a_live_ses
         (ManagedWorktreeCleanupStatus::RetainedDirty, 0x20)
     );
 
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         // The receipt above may never arrive, so completion names the path too.
         super::activated::finish_startup(state.clone(), store.clone(), Vec::new()).await;

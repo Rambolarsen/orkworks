@@ -1,58 +1,35 @@
 //! Durable deletion through the original workflow store and revocation owner.
 
 use super::*;
+use crate::held_dir::{identity, HeldDir, Identity};
 
-#[cfg(unix)]
+const DIRECTORY: &str = "workflow-observations";
+
 pub(super) struct Anchor {
-    root: std::fs::File,
-    directory: std::fs::File,
+    root: HeldDir,
+    directory: Arc<HeldDir>,
 }
-#[cfg(unix)]
 impl Anchor {
     pub(super) fn checked_directory(
         &self,
         lease: &crate::workspace_runtime::WorkspaceLease,
-    ) -> std::io::Result<std::fs::File> {
-        use std::os::{
-            fd::{AsRawFd, FromRawFd},
-            unix::fs::MetadataExt,
-        };
-        lease.validate_directory(&self.root)?;
-        let name = std::ffi::CString::new("workflow-observations").unwrap();
-        // SAFETY: retained root FD, fixed NUL-terminated component, newly owned result.
-        let fd = unsafe {
-            libc::openat(
-                self.root.as_raw_fd(),
-                name.as_ptr(),
-                libc::O_RDONLY
-                    | libc::O_DIRECTORY
-                    | libc::O_NOFOLLOW
-                    | libc::O_NONBLOCK
-                    | libc::O_CLOEXEC,
-            )
-        };
-        if fd < 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        // SAFETY: successful openat returned a fresh descriptor owned exactly once.
-        let current = unsafe { std::fs::File::from_raw_fd(fd) };
-        let original = self.directory.metadata()?;
-        let selected = current.metadata()?;
-        if original.dev() != selected.dev() || original.ino() != selected.ino() {
+    ) -> std::io::Result<Arc<HeldDir>> {
+        lease.validate_directory(self.root.file())?;
+        let original = identity(self.directory.file())?;
+        if self.root.entry(DIRECTORY)? != Some(original) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "original workflow directory replaced",
             ));
         }
-        self.directory.try_clone()
+        Ok(self.directory.clone())
     }
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[allow(dead_code)] // Source-only ordinary domain prerequisite.
-    pub(super) fn physical_identity(&self) -> std::io::Result<((u64, u64), (u64, u64))> {
-        use std::os::unix::fs::MetadataExt;
-        let root = self.root.metadata()?;
-        let directory = self.directory.metadata()?;
-        Ok(((root.dev(), root.ino()), (directory.dev(), directory.ino())))
+
+    pub(super) fn physical_identity(&self) -> std::io::Result<(Identity, Identity)> {
+        Ok((
+            identity(self.root.file())?,
+            identity(self.directory.file())?,
+        ))
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -69,7 +46,7 @@ impl Anchor {
                 "original workflow root or directory replaced",
             ));
         }
-        self.checked_directory(lease)
+        self.checked_directory(lease)?.file().try_clone()
     }
 
     /// Return the original root only after checking the current physical
@@ -81,59 +58,33 @@ impl Anchor {
         lease: &crate::workspace_runtime::WorkspaceLease,
     ) -> std::io::Result<std::fs::File> {
         self.checked_current_directory(canonical_root, lease)?;
-        self.root.try_clone()
+        self.root.file().try_clone()
     }
 
     // Retain original directories for the shared store lifetime, even if their
     // paths are renamed/replaced. An error disables only this new durable path.
     pub(super) fn open(root: &std::path::Path) -> std::io::Result<Self> {
-        Self::from_pinned_root(Self::open_root(root)?)
+        Self::from_pinned_root(HeldDir::open(root)?)
     }
 
-    pub(super) fn open_root(root: &std::path::Path) -> std::io::Result<std::fs::File> {
-        use std::os::unix::fs::OpenOptionsExt;
-        std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-            .open(root)
-    }
-
-    pub(super) fn from_pinned_root(root: std::fs::File) -> std::io::Result<Self> {
-        use std::os::fd::{AsRawFd, FromRawFd};
-        let name = std::ffi::CString::new("workflow-observations").unwrap();
-        // SAFETY: live directory FD and fixed NUL-terminated basename.
-        let fd = unsafe {
-            libc::openat(
-                root.as_raw_fd(),
-                name.as_ptr(),
-                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            )
-        };
-        if fd < 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        // SAFETY: openat returned a new owned FD; File closes it exactly once.
+    pub(super) fn from_pinned_root(root: HeldDir) -> std::io::Result<Self> {
+        let directory = root
+            .child(DIRECTORY)?
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?;
         Ok(Self {
             root,
-            directory: unsafe { std::fs::File::from_raw_fd(fd) },
+            directory: Arc::new(directory),
         })
     }
 }
 
 impl WorkflowObservationStore {
     /// Blocking-only; revoke under the shared mutex and sync before forgetting.
-    #[cfg(unix)]
+    #[cfg(test)]
     pub(crate) fn delete_session_observations_durable(&self, id: &str) -> std::io::Result<()> {
         self.delete_session_observations_with(id, std::fs::File::sync_all)
     }
-    #[cfg(not(unix))]
-    pub(crate) fn delete_session_observations_durable(&self, _id: &str) -> std::io::Result<()> {
-        Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "durable workflow cleanup is not qualified on this platform",
-        ))
-    }
-    #[cfg(unix)]
+    #[cfg(test)]
     fn delete_session_observations_with(
         &self,
         id: &str,
@@ -142,24 +93,14 @@ impl WorkflowObservationStore {
         let _operation = self.owner.legacy()?;
         self.delete_captured(id, sync)
     }
-    #[cfg(unix)]
     pub(super) fn delete_admitted(&self, id: &str) -> std::io::Result<()> {
         self.delete_captured(id, std::fs::File::sync_all)
     }
-    #[cfg(not(unix))]
-    pub(super) fn delete_admitted(&self, _id: &str) -> std::io::Result<()> {
-        Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "workflow cleanup is not qualified on this platform",
-        ))
-    }
-    #[cfg(unix)]
     fn delete_captured(
         &self,
         id: &str,
         sync: impl Fn(&std::fs::File) -> std::io::Result<()>,
     ) -> std::io::Result<()> {
-        use std::os::fd::AsRawFd;
         if id.is_empty()
             || id.len() > 256
             || !id
@@ -179,43 +120,20 @@ impl WorkflowObservationStore {
             .as_ref()
             .map_err(|error| std::io::Error::new(error.kind(), error.to_string()))?;
         let dir = &anchor.directory;
-        // SAFETY: live directory FD and valid component-limit query.
-        let limit = unsafe { libc::fpathconf(dir.as_raw_fd(), libc::_PC_NAME_MAX) };
-        let limit = usize::try_from(limit)
-            .ok()
-            .filter(|n| *n > 0)
-            .ok_or_else(|| {
-                std::io::Error::new(
-                    std::io::ErrorKind::Unsupported,
-                    "workflow directory component limit unavailable",
-                )
-            })?;
-        let name = std::ffi::CString::new(format!("{id}.ndjson")).map_err(|_| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "invalid workflow basename",
-            )
-        })?;
+        let name = format!("{id}.ndjson");
         // Never resolve an impossible exact basename or a truncated alias.
-        if name.as_bytes().len() <= limit {
-            // SAFETY: live directory FD, validated single basename, flags0
-            // removes only the file/link rather than following a link/tree.
-            if unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) } < 0 {
-                let error = std::io::Error::last_os_error();
-                if error.kind() != std::io::ErrorKind::NotFound {
-                    return Err(error);
-                }
-            }
+        if name.len() <= dir.name_limit()? {
+            dir.remove(&name)?;
         }
         // Retries repeat sync even if a previous unlink already succeeded.
-        sync(dir)?;
-        sync(&anchor.root)?;
+        sync(dir.file())?;
+        sync(anchor.root.file())?;
         forget_session(&mut inner, id);
         Ok(())
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::super::*;
     fn seeded() -> (tempfile::TempDir, WorkflowObservationStore, CapturedWriter) {
@@ -298,6 +216,7 @@ mod tests {
         assert!(writer.record_batch(&FileClaim::new(), 2, vec![]).is_ok());
         assert_eq!(store.session_observation_count("s").unwrap(), 1);
     }
+    #[cfg(unix)]
     #[test]
     fn legacy_directory_link_refuses_and_original_root_anchor_stays_nonfollowing() {
         for root_link in [true, false] {
@@ -341,6 +260,7 @@ mod tests {
         assert_eq!(fs::read(store.segment_path("s")).unwrap(), b"replacement");
         assert!(!original.join("s.ndjson").exists());
     }
+    #[cfg(unix)]
     #[test]
     fn durable_delete_never_targets_replacement_workspace_root() {
         let outer = tempfile::tempdir().unwrap();
@@ -372,6 +292,7 @@ mod tests {
         fs::remove_dir_all(store.dir.as_ref()).unwrap();
         store.delete_session_observations_durable("s").unwrap();
     }
+    #[cfg(unix)]
     #[test]
     fn durable_delete_ignores_replacement_directory_and_unlinks_segment_symlink_only() {
         let (_root, store, writer) = seeded();
@@ -389,26 +310,5 @@ mod tests {
             .unwrap();
         store.delete_session_observations_durable("s").unwrap();
         assert_eq!(fs::read(foreign.path().join("s.ndjson")).unwrap(), b"keep");
-    }
-}
-
-#[cfg(all(test, not(unix)))]
-mod unsupported_tests {
-    use super::*;
-    #[test]
-    fn durable_delete_unqualified_platform_has_no_effects() {
-        let root = tempfile::tempdir().unwrap();
-        let store = WorkflowObservationStore::open(root.path().into()).unwrap();
-        let writer = store.capture_writer("s".into(), "created".into());
-        fs::write(store.segment_path("s"), b"keep").unwrap();
-        assert_eq!(
-            store
-                .delete_session_observations_durable("s")
-                .unwrap_err()
-                .kind(),
-            std::io::ErrorKind::Unsupported
-        );
-        assert_eq!(fs::read(store.segment_path("s")).unwrap(), b"keep");
-        assert!(writer.record_batch(&FileClaim::new(), 1, vec![]).is_ok());
     }
 }

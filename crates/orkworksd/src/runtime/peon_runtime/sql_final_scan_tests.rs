@@ -16,7 +16,6 @@ async fn evaluation_scheduled(state: &Arc<AppState>) {
 }
 
 #[tokio::test]
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 async fn sql_runtime_final_scan_persists_provider_and_evidence_before_history() {
     let _guard = diagnostic_test_guard();
     let (_dir, state, store, writes, _, _, _, _commands) = fixture().await;
@@ -148,7 +147,6 @@ async fn stored(store: &crate::session_store::SessionStore) -> crate::metadata::
     serde_json::from_value(store.get(ID.into()).await.unwrap().unwrap()).unwrap()
 }
 #[tokio::test]
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 async fn final_scan_partial_stages_preserve_history_progress_without_retry() {
     let _guard = diagnostic_test_guard();
     for fault in ["provider", "evidence", "grid", "event"] {
@@ -233,7 +231,6 @@ async fn final_scan_partial_stages_preserve_history_progress_without_retry() {
     }
 }
 #[tokio::test]
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 async fn final_scan_fallback_uses_sql_ending_snapshot_and_skips_empty_inference() {
     let _guard = diagnostic_test_guard();
     for mode in ["empty", "timeout", "no-inference", "no-status"] {
@@ -306,7 +303,6 @@ async fn final_scan_fallback_uses_sql_ending_snapshot_and_skips_empty_inference(
     }
 }
 #[tokio::test]
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 async fn final_scan_original_capture_rejects_replacements_across_inference_wait() {
     let _guard = diagnostic_test_guard();
     for change in [
@@ -393,7 +389,6 @@ async fn final_scan_original_capture_rejects_replacements_across_inference_wait(
     }
 }
 #[tokio::test]
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 async fn final_scan_missing_ended_or_unavailable_sql_never_uses_valid_json() {
     let _guard = diagnostic_test_guard();
     for fault in ["missing", "ended", "unavailable"] {
@@ -529,7 +524,6 @@ async fn final_scan_json_missing_metadata_completes_live_handle_with_null_recove
 }
 
 #[tokio::test]
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 async fn final_scan_duplicate_evidence_keeps_original_identity_without_rescheduling() {
     let _guard = diagnostic_test_guard();
     let (_dir, state, store, writes, _, _, _, _) = fixture().await;
@@ -575,7 +569,6 @@ async fn final_scan_duplicate_evidence_keeps_original_identity_without_reschedul
     store.close().await.unwrap();
 }
 #[tokio::test]
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 async fn final_scan_stage_order_is_visible_before_history_admission() {
     use crate::session_application::ending_completion::testing::{hold, Stage};
     let _guard = diagnostic_test_guard();
@@ -615,7 +608,6 @@ async fn final_scan_stage_order_is_visible_before_history_admission() {
     store.close().await.unwrap();
 }
 #[tokio::test]
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 async fn final_scan_cancelled_inference_releases_capture_without_persistence() {
     let _guard = diagnostic_test_guard();
     let (_dir, state, store, writes, _, _, _, _) = fixture().await;
@@ -654,7 +646,6 @@ async fn final_scan_cancelled_inference_releases_capture_without_persistence() {
     store.close().await.unwrap();
 }
 #[tokio::test]
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 async fn final_scan_cancelled_admitted_provider_keeps_definitive_stage_without_later_effects() {
     let _guard = diagnostic_test_guard();
     let (_dir, state, store, writes, _, _, _, _) = fixture().await;
@@ -699,7 +690,6 @@ async fn final_scan_cancelled_admitted_provider_keeps_definitive_stage_without_l
     store.close().await.unwrap();
 }
 #[tokio::test]
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 async fn final_scan_explicit_sql_runtime_entry_finishes_empty_output_without_provider_dispatch() {
     let _guard = diagnostic_test_guard();
     let (_dir, state, store, writes, _, _, _, _) = fixture().await;
@@ -724,7 +714,6 @@ async fn final_scan_explicit_sql_runtime_entry_finishes_empty_output_without_pro
 }
 
 #[tokio::test(flavor = "current_thread")]
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 async fn final_scan_full_pipeline_stall_leaves_other_runtime_input_and_guards_available() {
     use crate::runtime::session_runtime::RuntimeCommand;
     let _guard = diagnostic_test_guard();
@@ -842,7 +831,6 @@ async fn final_scan_full_pipeline_stall_leaves_other_runtime_input_and_guards_av
     store.close().await.unwrap();
 }
 #[test]
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn final_scan_pipeline_finishes_with_only_one_blocking_worker() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -893,7 +881,6 @@ async fn final_scan_production_entry_stays_json_without_activating_sql() {
 }
 
 #[tokio::test]
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 async fn final_scan_stale_output_capture_never_dispatches_inference() {
     let _guard = diagnostic_test_guard();
     let (_dir, state, store, writes, _, _, _, _) = fixture().await;
@@ -924,7 +911,6 @@ async fn final_scan_stale_output_capture_never_dispatches_inference() {
 }
 
 #[tokio::test]
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 async fn final_scan_legacy_retry_collision_refuses_without_upgrade_or_evaluation() {
     let _guard = diagnostic_test_guard();
     let (_dir, state, store, writes, _, _, _, _) = fixture().await;

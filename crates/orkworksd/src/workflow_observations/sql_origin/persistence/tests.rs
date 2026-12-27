@@ -1,8 +1,8 @@
 use super::*;
 use crate::session_store::{ObservationSource as SqlSource, SessionStore};
-use std::{fs::File, time::Instant};
+use std::time::Instant;
 
-pub(super) async fn fixture() -> (tempfile::TempDir, SessionStore, SqlSource, File) {
+pub(super) async fn fixture() -> (tempfile::TempDir, SessionStore, SqlSource, HeldDir) {
     let root = tempfile::tempdir().unwrap();
     let store = SessionStore::initialize(root.path().into(), "/workspace".into())
         .await
@@ -24,7 +24,7 @@ pub(super) async fn fixture() -> (tempfile::TempDir, SessionStore, SqlSource, Fi
         .await
         .unwrap();
     fs::create_dir(root.path().join("workflow-observations")).unwrap();
-    let directory = File::open(root.path().join("workflow-observations")).unwrap();
+    let directory = HeldDir::open(&root.path().join("workflow-observations")).unwrap();
     (root, store, source, directory)
 }
 pub(super) fn candidate() -> ObservationCandidate {
@@ -41,7 +41,7 @@ pub(super) fn now() -> DateTime<Utc> {
     parse_time("2026-11-09T00:00:00Z").unwrap()
 }
 fn write(
-    directory: &File,
+    directory: &HeldDir,
     source: &SqlSource,
     key: &str,
 ) -> std::result::Result<RecordOutcome, WriteError> {
@@ -336,7 +336,7 @@ async fn native_identity_replacement_during_preflight_refuses_before_counter_eff
 }
 #[tokio::test]
 async fn linked_files_and_unknown_inventory_refuse_without_repair_or_sequence_changes() {
-    for variant in 0..4 {
+    for variant in usize::from(!cfg!(unix))..4 {
         let (root, store, source, directory) = fixture().await;
         write(&directory, &source, "key").unwrap();
         let dir = root.path().join("workflow-observations");
@@ -346,6 +346,7 @@ async fn linked_files_and_unknown_inventory_refuse_without_repair_or_sequence_ch
         match variant {
             0 => {
                 fs::remove_file(dir.join("s.ndjson")).unwrap();
+                #[cfg(unix)]
                 std::os::unix::fs::symlink(&outside, dir.join("s.ndjson")).unwrap();
             }
             1 => {
@@ -599,7 +600,7 @@ async fn raw_intent_budget_precedes_normalization_and_candidate_validation() {
 }
 
 fn numeric_write(
-    directory: &File,
+    directory: &HeldDir,
     source: &SqlSource,
     key: &str,
 ) -> std::result::Result<RecordOutcome, WriteError> {

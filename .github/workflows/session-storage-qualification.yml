@@ -1,26 +1,16 @@
-# Evidence for docs/superpowers/plans/2026-12-22-sqlite-activation.md, steps 8a and 9:
-# the SQLite session storage in a build with the `sqlite-activation` feature. Packaged
-# builds do not have it. Only synthetic data in temporary folders is used.
-
 name: Session storage qualification
 
-"on":
-  workflow_dispatch:
-  # No branch filter: pull requests that build on each other need this evidence too.
+# TEMPORARY, not to be merged: finds the tests that stop the macOS runner (#1247).
+# A lost runner takes its log with it. Each small group of tests is therefore named in
+# a commit status before it starts. The last name of a lost runner is the suspect.
+
+on:
   pull_request:
     paths:
-      - ".github/workflows/session-storage-qualification.yml"
-      - "scripts/*session*storage*.py"
-      - "crates/orkworksd/src/held_dir.rs"
-      - "crates/orkworksd/src/main.rs"
-      - "crates/orkworksd/src/session_application.rs"
-      - "crates/orkworksd/src/session_store.rs"
-      - "crates/orkworksd/src/session_store/**"
-      - "crates/orkworksd/Cargo.lock"
+      - '.github/workflows/session-storage-qualification.yml'
 
 permissions:
   contents: read
-  # Temporary: the suite reports how far it is, see below.
   statuses: write
 
 concurrency:
@@ -28,16 +18,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  suite:
-    name: Tests with SQLite storage (${{ matrix.os }}, try ${{ matrix.try }})
-    runs-on: ${{ matrix.os }}
+  hunt:
+    name: First tests in small groups (macos-15, try ${{ matrix.try }})
+    runs-on: macos-15
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: macos-15, try: 1 }
-          - { os: macos-15, try: 2 }
+        try: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -57,43 +45,38 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Build without the feature
         run: cargo build --locked --manifest-path crates/orkworksd/Cargo.toml
-      # Tests compare paths from Git with paths they made. macOS reaches its temporary
-      # folder through a link, which gives one folder two names.
       - name: Use the real path of the temporary folder
-        if: runner.os == 'macOS'
         run: echo "TMPDIR=$(realpath "$TMPDIR")/" >> "$GITHUB_ENV"
-      # A lost runner takes its log with it. This leaves the last known state outside it.
-      - name: Write the progress reporter
+      - name: Build all tests, then run the first ones in groups
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          TRY: ${{ matrix.try }}
         run: |
-          cat > "$RUNNER_TEMP/report.sh" <<'END'
-          # report.sh NAME SECONDS: posts the state of the runner until it is stopped
-          log="$RUNNER_TEMP/suite.log"; started=$(date +%s)
-          while sleep "$2"; do
-            free=$(memory_pressure 2>/dev/null | awk '/free percentage/ {print $NF}')
-            top=$(ps -axo rss=,comm= | sort -rn | head -1 | awk '{n=split($2,p,"/"); printf "%s:%dM", substr(p[n],1,14), $1/1024}')
-            now=$(( $(date +%s) - started ))
-            last=$(grep -a '^test ' "$log" | tail -1 | awk '{print $2}' | tail -c 70)
-            text="${now}s n=$(grep -ac '^test ' "$log") free=$free p=$(ps -ax | wc -l | tr -d ' ') l=$(sysctl -n vm.loadavg | awk '{print $2}') $top $last"
-            gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=success \
-              -f context="macOS $1" -f description="${text:0:140}" > /dev/null || true
-          done
+          cargo test --locked --features sqlite-activation --no-run --message-format=json \
+            --manifest-path crates/orkworksd/Cargo.toml > "$RUNNER_TEMP/build.json"
+          python3 - <<'END'
+          import json, os, subprocess, time
+          binary = [m["executable"] for m in map(json.loads, open(os.environ["RUNNER_TEMP"] + "/build.json"))
+                    if m.get("reason") == "compiler-artifact" and m.get("executable")
+                    and m["target"]["name"] == "orkworksd" and m["profile"]["test"]][-1]
+          folder = "crates/orkworksd"
+          listed = subprocess.run([binary, "--list"], cwd=folder, capture_output=True, text=True).stdout
+          tests = [line[:-6] for line in listed.splitlines() if line.endswith(": test")][:300]
+          started = time.time()
+          def say(text):
+              text = f"{time.time() - started:.0f}s {text}"[:138]
+              print(text, flush=True)
+              subprocess.run(["gh", "api", "-X", "POST", f"repos/{os.environ['GITHUB_REPOSITORY']}/statuses/{os.environ['SHA']}",
+                              "-f", "state=success", "-f", f"context=hunt {os.environ['TRY']}", "-f", f"description={text}"],
+                             stdout=subprocess.DEVNULL)
+          for turn in range(3):
+              for first in range(0, len(tests), 12):
+                  group = tests[first:first + 12]
+                  say(f"round {turn} {first}: {group[0][:52]} .. {group[-1][-52:]}")
+                  result = subprocess.run([binary, "--exact", "--test-threads=2", *group], cwd=folder,
+                                          capture_output=True, text=True)
+                  if result.returncode:
+                      print(result.stdout[-3000:], result.stderr[-1000:], flush=True)
+          say("finished")
           END
-          : > "$RUNNER_TEMP/suite.log"
-      - name: Build the tests with the feature
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          bash "$RUNNER_TEMP/report.sh" "build ${{ matrix.try }}" 15 &
-          cargo test --locked --features sqlite-activation --no-run --manifest-path crates/orkworksd/Cargo.toml
-          kill $!
-        shell: bash
-      - name: Run the tests with the feature
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          bash "$RUNNER_TEMP/report.sh" "tests ${{ matrix.try }}" 6 &
-          cargo test --locked --features sqlite-activation --no-fail-fast \
-            --manifest-path crates/orkworksd/Cargo.toml -- --test-threads=2 2>&1 | tee "$RUNNER_TEMP/suite.log"
-        shell: bash

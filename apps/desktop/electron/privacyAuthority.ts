@@ -175,6 +175,7 @@ interface PrivacyAuthorityIpcDependencies {
   withReady<T>(operation: (context: PrivacyContext) => Promise<T>): Promise<T>;
   enqueueSettingsWrite<T>(operation: () => Promise<T>): Promise<T>;
   assertPeonSettingsRestored(): void;
+  pendingPeonRestore(): Promise<void> | undefined;
   duringPeonAuthorityChange?<T>(operation: () => Promise<T>): Promise<T>;
   fetcher?: SidecarFetchImpl;
 }
@@ -775,7 +776,11 @@ export async function revokePeonBeforePreferenceChange(context: PrivacyContext, 
 export function installPrivacyAuthorityIpc(deps: PrivacyAuthorityIpcDependencies): void {
   const fetcher = deps.fetcher ?? fetch;
   deps.handle("get-privacy-authority", async () => deps.withReady(context => request(context, undefined, fetcher)));
-  deps.handle("get-peon-disclosure", async () => deps.withReady(context => requestPeonDisclosure(context, fetcher)));
+  deps.handle("get-peon-disclosure", async () => deps.withReady(async context => {
+    // The sidecar needs the applied selection, even for a read-only preview.
+    await deps.pendingPeonRestore();
+    return requestPeonDisclosure(context, fetcher);
+  }));
   deps.handle("prepare-peon-disclosure-review", async (_event, updates) =>
     deps.withReady(context => deps.enqueueSettingsWrite(async () => {
       deps.assertPeonSettingsRestored();

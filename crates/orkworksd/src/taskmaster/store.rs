@@ -5,9 +5,8 @@ mod rollup_windows;
 use rollup_windows::{Directory as RollupDirectory, Leaf as RollupLeaf};
 #[cfg(test)]
 mod reopen_tests;
-#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+#[cfg(test)]
 pub(crate) mod sql_cleanup_test_gate;
-#[cfg(any(test, target_os = "macos", target_os = "linux"))]
 mod sql_codec;
 pub(crate) use deletion_journal::{BoundCleanup, JournalReceipt, SqlCleanup};
 mod operation;
@@ -1104,10 +1103,7 @@ impl RecommendationStore {
     /// caller holds the SQL operation, so this must not claim the legacy one. A
     /// pending SQL deletion journal stops before any change, and a failed
     /// lookup before any removal.
-    #[cfg(all(
-        any(test, feature = "sqlite-activation"),
-        any(target_os = "macos", target_os = "linux")
-    ))]
+    #[cfg(any(test, feature = "sqlite-activation"))]
     fn recover_after_restart(
         &self,
         live_session_ids: &HashSet<String>,
@@ -3915,5 +3911,5 @@ mod removal_tests;
 #[cfg(test)]
 mod journal_tests;
 
-#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+#[cfg(test)]
 mod revocation_tests;

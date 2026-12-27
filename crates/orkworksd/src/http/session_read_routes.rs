@@ -242,6 +242,6 @@ async fn updates(
     }
 }
 
-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[cfg(test)]
 #[path = "session_read_routes_tests.rs"]
 mod tests;

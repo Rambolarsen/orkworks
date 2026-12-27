@@ -39,6 +39,8 @@ pub(crate) struct CapacityState {
     /// recheck window was armed.
     pub(crate) resume_scan_origin: Option<(u64, u64)>,
     pub(crate) pending_capacity_visible_once: bool,
+    /// Last native AGY command completion, in logical ring revisions and raw bytes.
+    pub(crate) antigravity_progress: Option<(u64, u64)>,
 }
 
 /// Pure scan-time match provenance for a usage-limit latch.
@@ -119,6 +121,16 @@ impl CapacityState {
     pub(crate) fn record_output(&mut self, lines: u64, bytes: u64) {
         self.output_lines_seen += lines;
         self.scan_bytes_seen += bytes;
+    }
+
+    pub(crate) fn record_antigravity_progress(&mut self, revision: u64, bytes: u64) {
+        self.antigravity_progress = Some((revision, bytes));
+        // Invalidate even an unlatched scan racing a redraw. An older scan
+        // must not commit its quota row after this completion.
+        self.invalidate_analysis();
+        if self.session_only_latch {
+            self.arm_recheck();
+        }
     }
 
     /// Arms the first capacity recheck after a latched session receives

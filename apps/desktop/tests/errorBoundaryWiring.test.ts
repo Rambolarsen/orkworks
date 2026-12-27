@@ -19,8 +19,12 @@ test("ErrorBoundary implements getDerivedStateFromError and componentDidCatch", 
   assert.match(boundarySource, /componentDidCatch/);
 });
 
-test("ErrorBoundary logs the caught error to the console for DevTools visibility", () => {
-  assert.match(boundarySource, /console\.error/);
+test("React overrides default caught error logging with a fixed event", () => {
+  assert.match(mainSource, /createRoot\([^;]*onCaughtError:\s*\(\) => console\.error\("\[ErrorBoundary\] caught render exception"\)/);
+  const handler = boundarySource.slice(boundarySource.indexOf("componentDidCatch("), boundarySource.indexOf("componentWillUnmount("));
+  assert.match(handler, /formatBoundaryError\(error, errorInfo\)/);
+  assert.doesNotMatch(handler, /console\./);
+  assert.match(boundarySource, /clipboard\.writeText\(boundaryErrorText\(caught\)\)/);
 });
 
 test("ErrorBoundary formats the caught error via the shared pure formatter", () => {

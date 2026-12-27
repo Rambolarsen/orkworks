@@ -17,14 +17,13 @@ import json
 import os
 from pathlib import Path
 import shutil
-import signal
 import sqlite3
 import sys
 import time
 
 from session_storage_driver import (
-    RESUMED_BY, ROOT, TOOLS, Sidecar, Terminal, create_project, record_template, storage_command,
-    switch, temporary_home, write_history)
+    DRAWING, RESUMED_BY, ROOT, TOOLS, WINDOWS, OwnerTerminal, Sidecar, Terminal, create_project,
+    identity, record_template, storage_command, switch, temporary_home, write_history)
 
 HISTORY = 300
 KILLED_HISTORY = 3000
@@ -39,7 +38,7 @@ def require(condition, text):
 
 
 def files(folder):
-    return {str(p.relative_to(folder)): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+    return {p.relative_to(folder).as_posix(): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
 
 
 def legacy_tree(data):
@@ -109,6 +108,14 @@ def past(sidecar):
     return found
 
 
+def all_ended(data):
+    try:
+        records = [json.loads(path.read_text()) for path in (data / "sessions").glob("*.json")]
+    except (OSError, ValueError):
+        return False  # A record is being replaced.
+    return all(record["lifecyclePhase"] == "ended" for record in records)
+
+
 def create_json_workspace(binary, home, count):
     """Synthetic history, and one finished session of every tool as this build records it."""
     workspace = create_project(home)
@@ -123,6 +130,8 @@ def create_json_workspace(binary, home, count):
             typing_works(terminal, "json", 3)
             terminal.close()
             sidecar.expect("DELETE", f"/sessions/{session}")
+        # Without this the next start would finish the ending and change the record.
+        until(lambda: all_ended(data), "the finished sessions did not end")
         time.sleep(1)
     finally:
         sidecar.stop()
@@ -143,12 +152,12 @@ def killed_switches(binary):
         for delay in (0, 0.02, 0.1, 0.3):
             code = storage_command(
                 binary, home, "switch", workspace, kill=("Importing the sessions...", delay))[0]
-            require(code == -signal.SIGKILL, "the switch ended before it could be killed")
+            require(code == OwnerTerminal.KILLED, "the switch ended before it could be killed")
             require(legacy_tree(data) == before, "a killed switch changed a JSON file")
             state = storage_of(binary, home, workspace)
             found.append(state)
             if state == "needs a restore":
-                backup = max((home / ".orkworks/backups").glob("*/backups/*"), key=os.path.getmtime)
+                backup = max((home / ".orkworks/backups").resolve().glob("*/backups/*"), key=os.path.getmtime)
                 code, shown = storage_command(binary, home, "restore", workspace, backup)
             elif state == "JSON files, switch interrupted":
                 code, shown = storage_command(binary, home, "recover", workspace, "--discard")
@@ -178,8 +187,8 @@ def compare_data(sidecar, sources, outputs):
 
 def codex_remembers(home, native):
     """The list of sessions that Codex keeps, without which OrkWorks refuses a resume."""
-    rollout = home / ".codex" / f"{native}.jsonl"
-    rollout.parent.mkdir(exist_ok=True)
+    (home / ".codex").mkdir(exist_ok=True)
+    rollout = (home / ".codex").resolve() / f"{native}.jsonl"
     rollout.touch()
     with contextlib.closing(sqlite3.connect(home / ".codex" / "state_5.sqlite")) as database:
         database.execute("CREATE TABLE threads (id TEXT, rollout_path TEXT, name TEXT, title TEXT)")
@@ -201,8 +210,8 @@ def resume(sidecar, tool, session):
             f"{tool}: the title was lost by a resume")
     require("~again" in output(sidecar, session), f"{tool}: the resumed output was not saved")
     if strategy == "exact":
-        lines = [line["text"] for line in json.loads(output(sidecar, session))]
-        started = [line for line in lines if line.startswith("started with:")][-1]
+        shown = "".join(line["text"] for line in json.loads(output(sidecar, session)))
+        started = DRAWING.sub(b"", shown.encode()).decode().rpartition("started with:")[2]
         require(f"native-{session}" in started, f"{tool}: resumed another session of the tool")
 
 
@@ -349,11 +358,11 @@ def prove(args, passed):
 
         code, shown = storage_command(binary, home, "backup", workspace)
         require(code == 0, f"the backup failed:\n{shown}")
-        backup = max((home / ".orkworks/backups").glob("*/backups/*"), key=os.path.getmtime)
+        backup = max((home / ".orkworks/backups").resolve().glob("*/backups/*"), key=os.path.getmtime)
         damage(database)
         sidecar = Sidecar(binary, home, PROTOCOL)
         try:
-            body = {"path": str(workspace), "workspaceIdentity": str(workspace)}
+            body = {"path": str(workspace), "workspaceIdentity": identity(workspace)}
             status, answer, _ = sidecar.call("POST", "/workspace", body)
             require(status >= 400, f"a damaged database opened: {status} {answer[:300]!r}")
         finally:
@@ -380,10 +389,12 @@ def prove(args, passed):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--binary", default=str(ROOT / "crates/orkworksd/target/release/orkworksd"))
+    parser.add_argument("--binary", default=str(ROOT / "crates/orkworksd/target/release/orkworksd") + ".exe" * WINDOWS)
     parser.add_argument("--small-volume", help="a folder on a disk of about 100 MB to fill")
     args = parser.parse_args()
     args.binary = os.path.abspath(args.binary)
+    if args.small_volume and WINDOWS:
+        parser.error("--small-volume does not work on Windows, where the home folder cannot be moved")
     if args.small_volume and shutil.disk_usage(args.small_volume).total > 300 * MIB:
         parser.error("--small-volume is not on a small disk")
 

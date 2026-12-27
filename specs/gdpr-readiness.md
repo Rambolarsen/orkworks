@@ -89,7 +89,7 @@ activity, recipient or retention policy, changes an activity's recipient
 or retention link, edits a recipient destination or region, or changes a
 policy's duration or removal method. Include activities linked before or
 after the edit. If a changed register cannot be compared with the base,
-require a manual decision too. Keep source and dependency hints advisory.
+require a manual decision too.
 
 The maintainer may self-review. Record the decision and evidence privately.
 The public [PR statement](../privacy/README.md#priority-privacy-review)
@@ -110,17 +110,105 @@ Scenario: A recipient changes region
   When the author pushes another commit
   Then the earlier approval no longer satisfies the check
 
-Scenario: A review date changes
-  Given a PR updates only the date of a register review
+Scenario: A deadline moves earlier
+  Given a PR only shortens a review interval
   When the author supplies a valid privacy declaration
   Then the decision check requires no additional statement
+```
+
+### Processing review deadlines
+
+On 2026-12-27 the owner adopted daily deadline checks and a release check
+against the pinned register. Treat a group as due from the start of its
+`next` date in UTC and identify all linked activities. Keep the review
+schedule independent of the daily check. Follow the
+[release contract](release-pipeline.md#processing-review-deadlines).
+
+Require the same PR decision and evidence reference for adding or removing
+a review group, reassigning an activity to a group or extending a deadline.
+An extension also requires a newer completed review date. Reject future
+review dates. Reviewers verify the private reassessment before merging.
+
+```gherkin
+Scenario: A group becomes due during a build
+  Given preflight passed before the review deadline
+  When the final check runs on the deadline in UTC
+  Then the workflow reports the affected activities and stops publication
+  And a date extension alone cannot clear the deadline in a register PR
+```
+
+### Assessment of unchanged processing
+
+On 2026-12-27 the owner adopted an additional check for PRs to main.
+When a PR declares processing unchanged and source or dependency checks
+report findings or cannot compare, require one visible
+[assessment](../privacy/README.md#assess-unchanged-processing) explaining
+why processing stays the same for the current PR head. Reviewers check
+the rationale. Keep the register decision independent. General path
+warnings alone remain advisory. The changed and removal declarations
+retain their existing requirements.
+
+```gherkin
+Scenario: A new call reaches an existing handler
+  Given the PR declares processing unchanged
+  And the source check reports an IPC message
+  When the assessment is missing or refers to a prior commit
+  Then the privacy job fails and still reports the message location
+  When the author explains the match for the current head
+  Then the assessment check passes
+```
+
+### Vendor register checks
+
+The owner adopted an automated vendor and subprocessor register on
+2026-12-27. Link every nonlocal processing activity to at least one
+[service scope](../privacy/README.md#vendor-and-subprocessor-reviews)
+with the same recipient ID. A reviewed scope needs a role, a review
+interval, storage and remote access countries, terms and transfer evidence
+references, and an explicit subprocessor inventory. Each listed subprocessor
+needs its own locations, terms, transfer and authorization references.
+
+Require the existing current-head decision for vendor register edits.
+For initial creation with only pending scopes, require a current-head
+assessment. A PR decision accepts the record change only. Pending and
+blocked scopes remain outside verified deployment claims. Apply the daily
+and release checks to recorded notice deadlines and completed review
+intervals. The operator receives notices and checks restricted evidence.
+
+```gherkin
+Scenario: A supplier announces a new subprocessor
+  Given the owner records the response deadline for an affected service
+  When that date arrives in UTC without a recorded resolution
+  Then the daily and release checks fail and identify the service
+  And the report omits contract and authorization references
+```
+
+### Release readiness dashboard
+
+The [dashboard](../privacy/README.md#gdpr-release-readiness-dashboard)
+combines the two registers and a sanitized release evidence checklist.
+Show due and overdue deadlines separately from pending vendor scopes
+and missing operator, drill, notice and build evidence. Keep the same
+UTC clock as the deadline checks. Report only the presence of evidence
+references. A reviewer verifies the underlying records and candidate scope.
+
+```gherkin
+Scenario: Release evidence is incomplete
+  Given no deadlines are due and the private intake has no reference
+  When the owner opens the daily report or offline dashboard
+  Then the intake remains open and the report grants no release approval
+
+Scenario: A checklist cannot be read
+  Given a vendor notice is overdue
+  When the release job cannot read the evidence checklist
+  Then it reports the checklist problem and still fails on the overdue notice
 ```
 
 ### Proposed procedure for reviewing processing changes
 
 Status — proposal for [#2177](https://github.com/Rambolarsen/orkworks/issues/2177).
 The existing requirement to reassess material changes before enabling them
-stands. The decision rule above is adopted. The remaining proposed steps
+stands. The decision and assessment rules above are adopted. The remaining proposed steps
 and intervals await owner adoption.
 
 #### Decide what changed

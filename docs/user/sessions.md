@@ -258,8 +258,13 @@ for saved ending/history to finish before archiving. **Delete… (close first)**
 asks for confirmation before stopping anything (and explicitly calls out when
 you are deleting a Favorited session), then permanently deletes the record,
 events, and saved terminal scrollback only after Close finishes. If Close fails
-or is still finishing, the second step does not run; refresh and try again.
-Closed sessions can be archived or deleted directly.
+or is still finishing, OrkWorks skips the second step.
+
+In current source builds, if closing takes longer than expected, the Sessions
+list names the session and updates automatically. **Dismiss** hides the warning
+without stopping the close. The warning clears when the session closes.
+If you chose Archive or Delete, find the session under **Closed** and choose
+that action again.
 
 In current source builds, **Settings → Session retention** replaces legacy
 count/age deletion with a staged, enabled-by-default lifecycle:
@@ -340,6 +345,13 @@ Idle offers **Copy continuation** (Copy continuation prompt). It copies
 Paste the prompt and submit when ready. Published installers may lag this
 source behavior.
 
+With Peon enabled and authorized, a source build can also show one suggested
+follow-up below the focused terminal after the coding tool confirms a turn
+has finished. Click the sentence to read the full prompt and edit it. Choose
+**Copy prompt** to copy the draft, then paste and submit it yourself. Use
+**×** to dismiss the suggestion for this turn. You may see no suggestion
+if the tool is waiting for input or Peon finds no specific next step.
+
 ## Resume an ended session
 
 In current source builds, select an ended session and use the Resume split
@@ -357,11 +369,12 @@ may still use the earlier resume controls.
 
 ## Open a session in its desktop app
 
-In current source builds, OrkWorks checks desktop destinations in the background
-for the selected session. **Open in…** uses the cached results and refreshes
-them on open when they are stale. A change to the session's identity, lifecycle,
-or project directory starts a new check. Built-in Codex sessions can open the
-same conversation in **ChatGPT**.
+In current source builds, OrkWorks checks which desktop apps are installed
+when it starts. Restart OrkWorks after installing an app to refresh **Open in…**.
+The menu uses the selected session’s details. OrkWorks verifies the destination
+when you choose it.
+
+Built-in Codex sessions can open the same conversation in **ChatGPT**.
 Built-in Claude Code sessions can open in **Claude** after you explicitly
 **Close** the session in OrkWorks. Opening never closes a running session for you.
 
@@ -387,8 +400,15 @@ In current source builds, **Actions** shows session attention followed by
 workspace recommendations. It opens in the right inspector in a wide window and
 as a temporary page in a narrower window. Session attention and recommendation
 counts stay separate; loading, partial and unavailable information is labeled.
-The toolbar's **Actions** control includes both counts; choose it to open the
-overview. The arrow beside it is **Show next action**.
+The toolbar's **Actions** control includes both counts. Choose it to open the
+overview. The arrow beside it is **Show next action**. In a narrow toolbar,
+the alert icon shows attention and the lightbulb shows recommendations. A
+plus marks a partial count, three dots mean loading, and a question mark means
+unavailable. Hover over **Actions** for the full labels.
+
+The content toolbar stays on one row across views. When session controls
+no longer fit, choose **More commands** (the three dots) to reach them.
+Press Tab to move through the commands and Escape to close the menu.
 Session usage-limit status remains in the session list and Details. The
 unfinished standalone Capacity destination has been removed from current source
 builds; its dashboard is deferred.
@@ -584,6 +604,12 @@ warning marks only the session that saw the banner. Its reset text appears
 in that session's Details when available. While Antigravity is capped, the
 session list uses the detection time when available. Switching to the session
 and redrawing the warning leaves that time unchanged.
+
+When Antigravity reports **Working** through its native terminal integration,
+OrkWorks ignores older individual quota warnings once it sees Antigravity’s
+green-dot **Ran** row for a completed command. A newer quota warning still
+shows **Capped**. This applies to the session only. It doesn’t tell you how
+much account quota remains.
 
 In current source builds, open **Details** on a Capped session to find
 **Continue in fresh session** first in the session menu when available.

@@ -5,6 +5,14 @@ use std::{fs::File, io, path::Path};
 /// Volume and file number. Equal for two handles only when they are the same file.
 pub(crate) type Identity = (u64, u64);
 
+/// Changes when anyone writes, replaces or links the file.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Stamp {
+    pub(crate) identity: Identity,
+    pub(crate) len: u64,
+    times: [i64; 4],
+}
+
 pub(crate) struct HeldDir(File);
 
 impl HeldDir {
@@ -22,9 +30,34 @@ impl HeldDir {
         found(native::open_dir(&self.0, name)).map(|dir| dir.map(Self))
     }
 
+    /// Fails for a name that exists. Open it with `child`.
+    pub(crate) fn create_dir(&self, name: &str) -> io::Result<()> {
+        native::create_dir(&self.0, name)
+    }
+
+    /// Removes `dir`, which must be empty and still have this name.
+    pub(crate) fn remove_dir(&self, name: &str, dir: &Self) -> io::Result<()> {
+        native::remove_dir(&self.0, name, &dir.0)
+    }
+
+    /// The names in this directory. More than `limit` is the error `FileTooLarge`.
+    /// `check` runs before each one.
+    pub(crate) fn names(
+        &self,
+        limit: usize,
+        check: impl FnMut() -> io::Result<()>,
+    ) -> io::Result<Vec<String>> {
+        native::names(&self.0, limit, check)
+    }
+
     /// An ordinary file with one name. A link, a directory or a pipe is an error.
     pub(crate) fn open_file(&self, name: &str) -> io::Result<Option<File>> {
         found(native::open_file(&self.0, name))
+    }
+
+    /// Like `open_file`, but everything written goes to the end.
+    pub(crate) fn open_append(&self, name: &str) -> io::Result<Option<File>> {
+        found(native::open_append(&self.0, name))
     }
 
     /// What has this name now. Links are not followed.
@@ -32,17 +65,17 @@ impl HeldDir {
         found(native::entry(&self.0, name))
     }
 
-    /// Creates a file that only its owner can read, for `replace` or `discard`.
+    /// Creates a file that only its owner can read.
     pub(crate) fn create(&self, name: &str) -> io::Result<File> {
         native::create(&self.0, name)
     }
 
-    /// Gives `file`, which `create` made as `from`, the name `to`.
+    /// Gives `file`, now called `from`, the name `to`.
     pub(crate) fn replace(&self, file: &File, from: &str, to: &str) -> io::Result<()> {
         native::replace(&self.0, file, from, to)
     }
 
-    /// Removes a file that `create` made, unless something else has its name now.
+    /// Removes `file`, unless something else has its name now.
     pub(crate) fn discard(&self, file: &File, name: &str) -> io::Result<()> {
         if self.entry(name)? == Some(identity(file)?) {
             self.remove(name)?;
@@ -65,6 +98,18 @@ pub(crate) fn identity(file: &File) -> io::Result<Identity> {
     native::identity(file)
 }
 
+pub(crate) fn stamp(file: &File) -> io::Result<Stamp> {
+    native::stamp(file)
+}
+
+fn invalid(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+fn not_text() -> io::Error {
+    invalid("directory entry name is not text")
+}
+
 fn found<T>(result: io::Result<T>) -> io::Result<Option<T>> {
     match result {
         Ok(value) => Ok(Some(value)),
@@ -77,9 +122,9 @@ fn found<T>(result: io::Result<T>) -> io::Result<Option<T>> {
 mod native {
     use super::*;
     use std::{
-        ffi::CString,
+        ffi::{CStr, CString},
         os::{
-            fd::{AsRawFd, FromRawFd},
+            fd::{AsRawFd, FromRawFd, IntoRawFd},
             unix::fs::{MetadataExt, OpenOptionsExt},
         },
     };
@@ -104,7 +149,10 @@ mod native {
     }
 
     fn open(dir: &File, name: &str, flags: i32) -> io::Result<File> {
-        let name = component(name)?;
+        open_name(dir, &component(name)?, flags)
+    }
+
+    fn open_name(dir: &File, name: &CStr, flags: i32) -> io::Result<File> {
         // SAFETY: a live directory FD and a NUL-terminated single name.
         let fd = check(unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags, 0o600) })?;
         // SAFETY: openat returned a new FD that only this File owns.
@@ -123,15 +171,20 @@ mod native {
     }
 
     pub(super) fn open_file(dir: &File, name: &str) -> io::Result<File> {
+        open_regular(dir, name, libc::O_RDONLY)
+    }
+
+    pub(super) fn open_append(dir: &File, name: &str) -> io::Result<File> {
+        open_regular(dir, name, libc::O_RDWR | libc::O_APPEND)
+    }
+
+    fn open_regular(dir: &File, name: &str, access: i32) -> io::Result<File> {
         // A pipe would wait for its other end without O_NONBLOCK.
-        let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC;
-        let file = open(dir, name, flags)?;
+        let flags = libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        let file = open(dir, name, access | flags)?;
         let metadata = file.metadata()?;
         if !metadata.is_file() || metadata.nlink() != 1 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "entry is not an unaliased regular file",
-            ));
+            return Err(invalid("entry is not an unaliased regular file"));
         }
         Ok(file)
     }
@@ -172,6 +225,83 @@ mod native {
         check(unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) }).map(|_| ())
     }
 
+    pub(super) fn create_dir(dir: &File, name: &str) -> io::Result<()> {
+        let name = component(name)?;
+        // SAFETY: a live directory FD and a NUL-terminated single name.
+        check(unsafe { libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), 0o700) }).map(|_| ())
+    }
+
+    pub(super) fn remove_dir(parent: &File, name: &str, dir: &File) -> io::Result<()> {
+        if entry(parent, name)? != identity(dir)? {
+            return Err(invalid("directory to remove was replaced"));
+        }
+        let name = component(name)?;
+        let flags = libc::AT_REMOVEDIR;
+        // SAFETY: a live directory FD and a NUL-terminated single name. Only an
+        // empty directory is removed.
+        check(unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), flags) }).map(|_| ())
+    }
+
+    struct Entries(*mut libc::DIR);
+    impl Drop for Entries {
+        fn drop(&mut self) {
+            // SAFETY: fdopendir returned this stream, and only this value closes it.
+            unsafe { libc::closedir(self.0) };
+        }
+    }
+
+    pub(super) fn names(
+        dir: &File,
+        limit: usize,
+        mut proceed: impl FnMut() -> io::Result<()>,
+    ) -> io::Result<Vec<String>> {
+        // Opened again, because handles share their position in the directory.
+        let fd = open_name(dir, c".", libc::O_RDONLY | DIRECTORY)?.into_raw_fd();
+        // SAFETY: a live directory FD that nothing else owns.
+        let stream = unsafe { libc::fdopendir(fd) };
+        if stream.is_null() {
+            let error = io::Error::last_os_error();
+            // SAFETY: fdopendir failed and left the FD to us.
+            unsafe { libc::close(fd) };
+            return Err(error);
+        }
+        let stream = Entries(stream);
+        let mut names = Vec::new();
+        loop {
+            proceed()?;
+            // SAFETY: errno belongs to this thread. Zero tells the end from an error.
+            #[cfg(target_os = "macos")]
+            unsafe {
+                *libc::__error() = 0
+            };
+            #[cfg(target_os = "linux")]
+            unsafe {
+                *libc::__errno_location() = 0
+            };
+            // SAFETY: the stream is live. The name is copied before the next call.
+            let next = unsafe { libc::readdir(stream.0) };
+            if next.is_null() {
+                let error = io::Error::last_os_error();
+                return match error.raw_os_error() {
+                    Some(0) => Ok(names),
+                    _ => Err(error),
+                };
+            }
+            // SAFETY: readdir returned an entry with a NUL-terminated name.
+            let name = unsafe { CStr::from_ptr((*next).d_name.as_ptr()) };
+            if name == c"." || name == c".." {
+                continue;
+            }
+            if names.len() == limit {
+                return Err(io::Error::new(
+                    io::ErrorKind::FileTooLarge,
+                    "directory exceeds entry bound",
+                ));
+            }
+            names.push(name.to_str().map_err(|_| not_text())?.to_owned());
+        }
+    }
+
     pub(super) fn name_limit(dir: &File) -> io::Result<usize> {
         // SAFETY: a live FD and a valid query.
         let limit = unsafe { libc::fpathconf(dir.as_raw_fd(), libc::_PC_NAME_MAX) };
@@ -190,28 +320,40 @@ mod native {
         let metadata = file.metadata()?;
         Ok((metadata.dev(), metadata.ino()))
     }
+
+    pub(super) fn stamp(file: &File) -> io::Result<Stamp> {
+        let m = file.metadata()?;
+        Ok(Stamp {
+            identity: (m.dev(), m.ino()),
+            len: m.len(),
+            times: [m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec()],
+        })
+    }
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod native {
     use super::*;
     use crate::windows_fs;
-    use std::{ffi::OsStr, os::windows::fs::OpenOptionsExt};
+    use std::{
+        ffi::OsStr,
+        io::{Seek, SeekFrom},
+        os::windows::fs::OpenOptionsExt,
+    };
     use windows_sys::Win32::Storage::FileSystem::{
-        DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
         FILE_GENERIC_WRITE, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     };
 
     // Windows flushes only what is open for writing, directories included.
     const ACCESS: u32 = FILE_GENERIC_READ | FILE_GENERIC_WRITE;
-    // Nobody can rename or remove a directory that is held.
-    const HELD: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE;
+    const SHARED: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
 
     pub(super) fn open_root(path: &Path) -> io::Result<File> {
         let dir = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
-            .share_mode(HELD)
+            .share_mode(SHARED)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)?;
         windows_fs::verify_kind(&dir, true)?;
@@ -219,12 +361,17 @@ mod native {
     }
 
     pub(super) fn open_dir(dir: &File, name: &str) -> io::Result<File> {
-        windows_fs::child_inherited(dir, OsStr::new(name), true, ACCESS, false, HELD)
+        windows_fs::child_inherited(dir, OsStr::new(name), true, ACCESS, false, SHARED)
     }
 
     pub(super) fn open_file(dir: &File, name: &str) -> io::Result<File> {
-        let sharing = HELD | FILE_SHARE_DELETE;
-        windows_fs::child_inherited(dir, OsStr::new(name), false, ACCESS, false, sharing)
+        windows_fs::child_inherited(dir, OsStr::new(name), false, ACCESS, false, SHARED)
+    }
+
+    pub(super) fn open_append(dir: &File, name: &str) -> io::Result<File> {
+        let mut file = open_file(dir, name)?;
+        file.seek(SeekFrom::End(0))?;
+        Ok(file)
     }
 
     pub(super) fn entry(dir: &File, name: &str) -> io::Result<Identity> {
@@ -232,12 +379,46 @@ mod native {
     }
 
     pub(super) fn create(dir: &File, name: &str) -> io::Result<File> {
-        let (access, sharing) = (ACCESS | DELETE, HELD | FILE_SHARE_DELETE);
-        windows_fs::child_inherited(dir, OsStr::new(name), false, access, true, sharing)
+        windows_fs::child_inherited(dir, OsStr::new(name), false, ACCESS, true, SHARED)
     }
 
-    pub(super) fn replace(_: &File, file: &File, _: &str, to: &str) -> io::Result<()> {
-        windows_fs::replace_entry(file, OsStr::new(to))
+    /// The entry with this name for a change, if it still is `expected`.
+    fn change(dir: &File, name: &str, expected: &File) -> io::Result<File> {
+        let entry = windows_fs::entry_for_change(dir, OsStr::new(name))?;
+        if identity(&entry)? != identity(expected)? {
+            return Err(invalid("entry to change was replaced"));
+        }
+        Ok(entry)
+    }
+
+    pub(super) fn replace(dir: &File, file: &File, from: &str, to: &str) -> io::Result<()> {
+        windows_fs::replace_entry(&change(dir, from, file)?, OsStr::new(to))
+    }
+
+    pub(super) fn create_dir(dir: &File, name: &str) -> io::Result<()> {
+        windows_fs::child_inherited(dir, OsStr::new(name), true, ACCESS, true, SHARED).map(|_| ())
+    }
+
+    pub(super) fn remove_dir(parent: &File, name: &str, dir: &File) -> io::Result<()> {
+        let entry = change(parent, name, dir)?;
+        windows_fs::verify_kind(&entry, true)?;
+        windows_fs::mark_remove(&entry)
+    }
+
+    pub(super) fn names(
+        dir: &File,
+        limit: usize,
+        mut proceed: impl FnMut() -> io::Result<()>,
+    ) -> io::Result<Vec<String>> {
+        proceed()?;
+        // Opened again, because handles share their position in the directory.
+        windows_fs::names_up_to(&windows_fs::reopen_directory(dir)?, limit)?
+            .into_iter()
+            .map(|name| {
+                proceed()?;
+                name.into_string().map_err(|_| not_text())
+            })
+            .collect()
     }
 
     pub(super) fn remove(dir: &File, name: &str) -> io::Result<()> {
@@ -251,6 +432,14 @@ mod native {
     pub(super) fn identity(file: &File) -> io::Result<Identity> {
         let (volume, index) = windows_fs::file_identity(file)?;
         Ok((volume.into(), index))
+    }
+
+    pub(super) fn stamp(file: &File) -> io::Result<Stamp> {
+        Ok(Stamp {
+            identity: identity(file)?,
+            len: file.metadata()?.len(),
+            times: windows_fs::times(file)?,
+        })
     }
 }
 
@@ -273,6 +462,9 @@ mod native {
     pub(super) fn open_file(_: &File, _: &str) -> io::Result<File> {
         unsupported()
     }
+    pub(super) fn open_append(_: &File, _: &str) -> io::Result<File> {
+        unsupported()
+    }
     pub(super) fn entry(_: &File, _: &str) -> io::Result<Identity> {
         unsupported()
     }
@@ -285,10 +477,27 @@ mod native {
     pub(super) fn remove(_: &File, _: &str) -> io::Result<()> {
         unsupported()
     }
+    pub(super) fn create_dir(_: &File, _: &str) -> io::Result<()> {
+        unsupported()
+    }
+    pub(super) fn remove_dir(_: &File, _: &str, _: &File) -> io::Result<()> {
+        unsupported()
+    }
+    pub(super) fn names(
+        _: &File,
+        _: usize,
+        _: impl FnMut() -> io::Result<()>,
+    ) -> io::Result<Vec<String>> {
+        let _ = not_text;
+        unsupported()
+    }
     pub(super) fn name_limit(_: &File) -> io::Result<usize> {
         unsupported()
     }
     pub(super) fn identity(_: &File) -> io::Result<Identity> {
+        unsupported()
+    }
+    pub(super) fn stamp(_: &File) -> io::Result<Stamp> {
         unsupported()
     }
 }
@@ -319,6 +528,58 @@ mod tests {
         assert_eq!(dir.entry("next").unwrap(), None);
         assert_eq!(dir.entry("kept").unwrap(), Some(identity(&file).unwrap()));
         assert_ne!(identity(&reader).unwrap(), identity(&file).unwrap());
+    }
+
+    #[test]
+    fn a_directory_is_removed_only_when_empty_and_unchanged() {
+        let (root, dir) = held();
+        dir.create_dir("child").unwrap();
+        assert!(dir.create_dir("child").is_err());
+        let child = dir.child("child").unwrap().unwrap();
+        for name in ["a", "b"] {
+            child.create(name).unwrap();
+        }
+        let mut names = child.names(2, || Ok(())).unwrap();
+        names.sort();
+        assert_eq!(names, ["a", "b"]);
+        assert!(child.names(1, || Ok(())).is_err());
+        assert!(child.names(2, || Err(io::Error::other("late"))).is_err());
+        assert!(dir.remove_dir("child", &child).is_err());
+        for name in names {
+            child.remove(&name).unwrap();
+        }
+        fs::create_dir(root.path().join("other")).unwrap();
+        assert!(dir.remove_dir("other", &child).is_err());
+        dir.remove_dir("child", &child).unwrap();
+        assert_eq!(dir.names(9, || Ok(())).unwrap(), ["other"]);
+    }
+
+    #[test]
+    fn a_stamp_changes_with_the_file_and_not_with_a_reader() {
+        let (root, dir) = held();
+        let mut file = dir.create("one").unwrap();
+        file.write_all(b"first").unwrap();
+        file.sync_all().unwrap();
+        let written = stamp(&file).unwrap();
+        assert_eq!(written.identity, identity(&file).unwrap());
+        assert_eq!(written.len, 5);
+        drop(file);
+        fs::read(root.path().join("one")).unwrap();
+        let mut file = dir.open_append("one").unwrap().unwrap();
+        assert_eq!(stamp(&file).unwrap(), written);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        file.write_all(b" more").unwrap();
+        file.sync_all().unwrap();
+        let appended = stamp(&file).unwrap();
+        assert_eq!(appended.len, 10);
+        drop(file);
+        let file = dir.open_file("one").unwrap().unwrap();
+        assert_eq!(stamp(&file).unwrap(), appended);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(root.path().join("one"), b"other text").unwrap();
+        let changed = stamp(&file).unwrap();
+        assert_eq!(changed.len, 10);
+        assert_ne!(changed, appended);
     }
 
     #[test]

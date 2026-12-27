@@ -1,7 +1,7 @@
 //! Private descriptor-based file effects; checked producer composition remains gated.
 use super::*;
-use crate::session_store::ObservationSource as SqlSource;
-use std::{fs::File, time::Instant};
+use crate::{held_dir::HeldDir, session_store::ObservationSource as SqlSource};
+use std::time::Instant;
 
 #[derive(Debug)]
 pub(crate) enum WriteError {
@@ -27,7 +27,7 @@ const MAX_INTENT: usize = 64 * 1024;
 type WriteResult<T> = std::result::Result<T, WriteError>;
 
 pub(in crate::workflow_observations) fn persist(
-    directory: &File,
+    directory: &HeldDir,
     admission: crate::session_application::sql_writes::ObservationWriteAdmission,
     request: ScanRequest,
     origin: ObservationOrigin,
@@ -45,54 +45,37 @@ pub(in crate::workflow_observations) fn persist(
     )
 }
 pub(in crate::workflow_observations) fn persist_batch(
-    directory: &File,
+    directory: &HeldDir,
     admission: &crate::session_application::sql_writes::ObservationWriteAdmission,
     request: ScanRequest,
     generation: u64,
     candidates: Vec<(usize, ObservationCandidate)>,
 ) -> WriteResult<Vec<(usize, WriteResult<RecordOutcome>)>> {
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    {
-        persist_batch_files(
-            directory,
-            request,
-            admission.source(),
-            generation,
-            candidates,
-            Utc::now,
-        )
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    {
-        let _ = (directory, admission, request, generation, candidates);
-        Err(StoreError::Unsupported.into())
-    }
+    persist_batch_files(
+        directory,
+        request,
+        admission.source(),
+        generation,
+        candidates,
+        Utc::now,
+    )
 }
 pub(in crate::workflow_observations) fn persist_reported(
-    directory: &File,
+    directory: &HeldDir,
     admission: &crate::session_application::sql_writes::ObservationWriteAdmission,
     request: ScanRequest,
     evidence: Vec<(ObservationOrigin, String, ObservationCandidate)>,
 ) -> WriteResult<Vec<WriteResult<RecordOutcome>>> {
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    {
-        let intents = evidence
-            .into_iter()
-            .enumerate()
-            .map(|(index, (origin, key, candidate))| (index, origin, key, candidate))
-            .collect();
-        let results = persist_intents(directory, request, admission.source(), intents, Utc::now)?;
-        Ok(results.into_iter().map(|(_, result)| result).collect())
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    {
-        let _ = (directory, admission, request, evidence);
-        Err(StoreError::Unsupported.into())
-    }
+    let intents = evidence
+        .into_iter()
+        .enumerate()
+        .map(|(index, (origin, key, candidate))| (index, origin, key, candidate))
+        .collect();
+    let results = persist_intents(directory, request, admission.source(), intents, Utc::now)?;
+    Ok(results.into_iter().map(|(_, result)| result).collect())
 }
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn persist_files(
-    directory: &File,
+    directory: &HeldDir,
     request: ScanRequest,
     source: &SqlSource,
     origin: ObservationOrigin,
@@ -192,9 +175,8 @@ fn prepare(
     })
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn persist_batch_files(
-    directory: &File,
+    directory: &HeldDir,
     request: ScanRequest,
     source: &SqlSource,
     generation: u64,
@@ -230,9 +212,8 @@ fn persist_batch_files(
     )
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn persist_intents(
-    directory: &File,
+    directory: &HeldDir,
     request: ScanRequest,
     source: &SqlSource,
     intents: Vec<(usize, ObservationOrigin, String, ObservationCandidate)>,
@@ -281,7 +262,7 @@ fn persist_intents(
     let scan_now = clock();
     let name = native::component(directory, source.session_id())?;
     let mut segment = native::Pin::capture(directory, &name)?;
-    let counter = native::Pin::capture(directory, c"sequence")?;
+    let counter = native::Pin::capture(directory, "sequence")?;
     let mut indices = Vec::new();
     let mut retries: Vec<WriteResult<Option<usize>>> = (0..slots.len()).map(|_| Ok(None)).collect();
     let inventory = request.inspect_at(
@@ -392,9 +373,8 @@ fn persist_intents(
     }
     Ok(results)
 }
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 struct Editor<'a> {
-    directory: &'a File,
+    directory: &'a HeldDir,
     source: &'a SqlSource,
     deadline: Instant,
     segment: native::Pin,
@@ -405,7 +385,6 @@ struct Editor<'a> {
     effects_started: bool,
     poisoned: bool,
 }
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 impl Editor<'_> {
     fn write(&mut self, prepared: Prepared, now: DateTime<Utc>) -> WriteResult<RecordOutcome> {
         let Prepared {
@@ -518,7 +497,7 @@ impl Editor<'_> {
         let rewrite = indices.iter().any(|i| i.mode == Mode::Drop || i.evicted)
             || segment
                 .original
-                .is_some_and(|stamp| stamp.2 + line.len() as u64 + 1 > MAX_SEGMENT_BYTES);
+                .is_some_and(|stamp| stamp.len + line.len() as u64 + 1 > MAX_SEGMENT_BYTES);
         if rewrite {
             // Preflight every later source read before counter effects. Copies are streamed.
             let future_reads: usize = indices
@@ -528,9 +507,9 @@ impl Editor<'_> {
                 .sum();
             budget.check(future_reads)?;
         }
-        let old_segment_bytes = usize::try_from(segment.original.map_or(0, |stamp| stamp.2))
+        let old_segment_bytes = usize::try_from(segment.original.map_or(0, |stamp| stamp.len))
             .map_err(|_| StoreError::TooLarge)?;
-        let old_counter_bytes = usize::try_from(counter.original.map_or(0, |stamp| stamp.2))
+        let old_counter_bytes = usize::try_from(counter.original.map_or(0, |stamp| stamp.len))
             .map_err(|_| StoreError::TooLarge)?;
         let new_counter_bytes = sequence.to_string().len();
         let new_segment_bytes = if rewrite {
@@ -636,19 +615,6 @@ impl Editor<'_> {
         Ok(RecordOutcome::Accepted(observation))
     }
 }
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn persist_files(
-    _: &File,
-    _: ScanRequest,
-    _: &SqlSource,
-    _: ObservationOrigin,
-    _: &str,
-    _: ObservationCandidate,
-    _: DateTime<Utc>,
-) -> WriteResult<RecordOutcome> {
-    Err(StoreError::Unsupported.into())
-}
-
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
     Observation,
@@ -735,9 +701,7 @@ fn check_deadline(deadline: Instant) -> Result<()> {
         Ok(())
     }
 }
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod native;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(in crate::workflow_observations) mod trim;
 #[cfg(test)]
 thread_local! {static AFTER_COUNTER:std::cell::RefCell<Option<Box<dyn FnOnce()>>>=std::cell::RefCell::new(None);}
@@ -751,8 +715,8 @@ thread_local! {static AFTER_SCAN:std::cell::RefCell<Option<Box<dyn FnOnce()>>>=s
 pub(crate) fn test_after_scan(callback: impl FnOnce() + 'static) {
     AFTER_SCAN.with(|slot| *slot.borrow_mut() = Some(Box::new(callback)));
 }
-#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+#[cfg(test)]
 mod tests;
 
-#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+#[cfg(test)]
 mod batch_tests;

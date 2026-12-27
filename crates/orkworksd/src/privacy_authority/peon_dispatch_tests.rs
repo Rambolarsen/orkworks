@@ -1013,10 +1013,16 @@ fn peon_capture_access_child() {
         let body: Value =
             serde_json::from_slice(&to_bytes(status.into_body(), 2048).await.unwrap()).unwrap();
         assert_eq!(body["state"], "armed");
+        let in_flight_attempt = state.peon.diagnostic_snapshot_for_tests(sid);
         append("next eligible output");
         crate::runtime::peon_runtime::run_single_peon_pass_for_tests(state.clone(), |_, _| {})
             .await;
-        assert_eq!(server.hits(), 4);
+        assert_eq!(
+            server.hits(),
+            4,
+            "scheduler after the in-flight attempt: {in_flight_attempt:?}; after this pass: {:?}",
+            state.peon.diagnostic_snapshot_for_tests(sid)
+        );
         let preview = main(sid, json!({"action":"preview","captureId":id}))
             .await
             .unwrap();
@@ -1725,7 +1731,7 @@ fn peon_ollama_admitted_and_revoked_child() {
 
         // 8b. JSON FinalScan post-send discard.
         // Wait for the server thread's 8a revocation to finish and drop `.lock`
-        // (Windows uses non-blocking `try_lock_exclusive` in `Owner::acquire`).
+        // (`Owner::acquire` waits only 100ms for it).
         wait_revocations_done(1);
         let rev = store.inspect().unwrap().revision;
         let _ = store.approve(rev, binding_in_flight.clone()).unwrap();
@@ -2001,7 +2007,7 @@ fn in_flight_revocation_helper_retries_past_transient_store_lock_contention() {
         let admitted = holder_store
             .with_admission(&holder_binding, grant, || {
                 locked_tx.send(()).unwrap();
-                // Exceed Unix's 100ms lock wait so both Unix and Windows exercise `Unavailable`
+                // Exceed the 100ms lock wait so that every platform exercises `Unavailable`
                 // directly on `revoke_purpose` after `inspect` has already succeeded.
                 thread::sleep(Duration::from_millis(180));
             })

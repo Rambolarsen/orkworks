@@ -36,12 +36,12 @@ use windows_sys::{
             PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED, TOKEN_QUERY, TOKEN_USER,
         },
         Storage::FileSystem::{
-            FileDispositionInfo, FileDispositionInfoEx, FileIdBothDirectoryInfo,
+            FileBasicInfo, FileDispositionInfo, FileDispositionInfoEx, FileIdBothDirectoryInfo,
             FileIdBothDirectoryRestartInfo, GetDriveTypeW, GetFileInformationByHandle,
             GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetVolumeInformationByHandleW,
             SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ALL_ACCESS,
             FILE_ATTRIBUTE_DEVICE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
-            FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_FLAG_DELETE,
+            FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO, FILE_DISPOSITION_FLAG_DELETE,
             FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX,
             FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_BOTH_DIR_INFO,
             FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
@@ -299,6 +299,21 @@ fn component(name: &OsStr) -> io::Result<Vec<u16>> {
     Ok(name)
 }
 
+/// When the file was written and when anything about it last changed.
+pub(crate) fn times(file: &File) -> io::Result<[i64; 4]> {
+    let mut info = FILE_BASIC_INFO::default();
+    // SAFETY: the live handle and writable information buffer cover the native call.
+    check(unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileBasicInfo,
+            std::ptr::from_mut(&mut info).cast(),
+            size_of_val(&info) as u32,
+        )
+    })?;
+    Ok([info.LastWriteTime, info.ChangeTime, info.CreationTime, 0])
+}
+
 fn file_info(file: &File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: the live handle and writable information buffer cover the native call.
@@ -396,10 +411,14 @@ pub(crate) fn entry(parent: &File, name: &OsStr) -> io::Result<File> {
     open_entry(parent, name, FILE_READ_ATTRIBUTES | SYNCHRONIZE)
 }
 
+/// The entry itself, for a rename or a removal.
+pub(crate) fn entry_for_change(parent: &File, name: &OsStr) -> io::Result<File> {
+    open_entry(parent, name, DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE)
+}
+
 /// Remove a file or a link, never an ordinary directory.
 pub(crate) fn remove_entry(parent: &File, name: &OsStr) -> io::Result<()> {
-    let access = DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
-    let file = open_entry(parent, name, access)?;
+    let file = entry_for_change(parent, name)?;
     let flags = file_info(&file)?.dwFileAttributes;
     if flags & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) == FILE_ATTRIBUTE_DIRECTORY
     {
@@ -413,6 +432,16 @@ fn open_entry(parent: &File, name: &OsStr, access: u32) -> io::Result<File> {
     open_child(parent, name, false, access, FILE_OPEN, None, sharing)
 }
 
+/// Another handle for the same directory, with its own position in the entries.
+pub(crate) fn reopen_directory(directory: &File) -> io::Result<File> {
+    // An empty name stands for the directory itself.
+    let (access, sharing) = (
+        FILE_LIST_DIRECTORY | SYNCHRONIZE,
+        SHARING | FILE_SHARE_DELETE,
+    );
+    open_named(directory, &[], true, access, FILE_OPEN, None, sharing)
+}
+
 fn open_child(
     parent: &File,
     name: &OsStr,
@@ -423,7 +452,19 @@ fn open_child(
     sharing: u32,
 ) -> io::Result<File> {
     let name = component(name)?;
-    let length = size_of_val(name.as_slice()) as u16;
+    open_named(parent, &name, directory, access, disposition, acl, sharing)
+}
+
+fn open_named(
+    parent: &File,
+    name: &[u16],
+    directory: bool,
+    access: u32,
+    disposition: u32,
+    acl: Option<&PrivateAcl>,
+    sharing: u32,
+) -> io::Result<File> {
+    let length = size_of_val(name) as u16;
     let name = UNICODE_STRING {
         Length: length,
         MaximumLength: length,
@@ -465,7 +506,15 @@ fn open_child(
             0,
         )
     };
-    nt_result(status)?;
+    nt_result(status).map_err(|error| {
+        // Nothing has a name in a directory that was itself removed.
+        let removed = error.kind() == io::ErrorKind::PermissionDenied
+            && file_info(parent).is_ok_and(|info| info.nNumberOfLinks == 0);
+        match removed {
+            true => io::ErrorKind::NotFound.into(),
+            false => error,
+        }
+    })?;
     // SAFETY: a synchronous success transfers the uniquely owned file handle.
     Ok(unsafe { File::from_raw_handle(handle) })
 }
@@ -645,7 +694,10 @@ pub(crate) fn names_up_to(directory: &File, limit: usize) -> io::Result<Vec<OsSt
             };
             if name != "." && name != ".." {
                 if entries.len() == limit {
-                    return Err(invalid("Too many entries in private storage directory"));
+                    return Err(io::Error::new(
+                        io::ErrorKind::FileTooLarge,
+                        "Too many entries in directory",
+                    ));
                 }
                 entries.push(name);
             }

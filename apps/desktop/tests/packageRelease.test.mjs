@@ -10,6 +10,11 @@ import {
   electronBuilderInvocation,
 } from "../scripts/packageReleaseConfig.mjs";
 
+// Match a workflow step by action name so a version bump (Dependabot) does not break lookups.
+function usesAction(step, action) {
+  return typeof step.uses === "string" && step.uses.startsWith(`${action}@`);
+}
+
 const desktopRoot = resolve(import.meta.dirname, "..");
 const releaseWorkflowPath = resolve(desktopRoot, "..", "..", ".github", "workflows", "release.yml");
 const mainCiWorkflowPath = resolve(desktopRoot, "..", "..", ".github", "workflows", "main-ci.yml");
@@ -31,7 +36,7 @@ test("Main CI can validate one immutable caller-provided source", () => {
     default: "",
   });
   for (const job of Object.values(workflow.jobs)) {
-    const checkout = job.steps.find((step) => step.uses === "actions/checkout@v4");
+    const checkout = job.steps.find((step) => usesAction(step, "actions/checkout"));
     assert.equal(checkout.with.ref, "${{ inputs.source_sha || github.sha }}");
   }
   assert.doesNotMatch(readFileSync(mainCiWorkflowPath, "utf8"), /git (?:rev-parse|ls-remote).*main/i);
@@ -238,6 +243,33 @@ test("release workflow smoke-tests Windows installers before upload", () => {
   assert.match(findStep(buildJob, "Qualify packaged privacy recovery").run, /pnpm qualify:packaged-privacy/);
 });
 
+test("privacy deadlines run daily and on the pinned source before each release", () => {
+  const workflows = resolve(desktopRoot, "../../.github/workflows");
+  const load = (name) => yamlLoad(readFileSync(resolve(workflows, name), "utf8"));
+  const daily = load("quarterly-privacy.yml");
+  const release = load("release.yml").jobs;
+  const alpha = load("unsigned-alpha.yml").jobs;
+  const command = "python3 -B scripts/privacy_review.py --quarterly";
+  assert.deepEqual(daily.on.schedule, [{ cron: "17 8 * * *" }]);
+  assert.ok(daily.jobs.register.steps.some((step) => step.run === command));
+  for (const [job, boundary, ref] of [
+    [release.preflight, "Install release contract dependencies", "${{ github.sha }}"],
+    [alpha.preflight, "Install release contract dependencies", "${{ github.sha }}"],
+    [release.publish_stable, "Publish draft GitHub Release", "${{ github.sha }}"],
+    [release.publish_nightly, "Mint nightly release token", "${{ needs.preflight.outputs.source_sha }}"],
+    [alpha.draft, "Create draft prerelease", "${{ github.sha }}"],
+  ]) {
+    const checkout = job.steps.find((step) => usesAction(step, "actions/checkout"));
+    assert.equal(checkout.with.ref, ref);
+    const check = job.steps.find((step) => step.run === command);
+    assert.ok(job.steps.indexOf(checkout) < job.steps.indexOf(check));
+    assert.ok(job.steps.indexOf(check) < job.steps.indexOf(findStep(job, boundary)));
+    assert.equal(check.if, undefined);
+    assert.equal(check["continue-on-error"], undefined);
+    assert.equal(check["working-directory"], checkout.with.path);
+  }
+});
+
 test("release workflow freezes and validates stable or nightly sources before signing", () => {
   const source = readFileSync(releaseWorkflowPath, "utf8");
   const workflow = yamlLoad(source);
@@ -256,7 +288,7 @@ test("release workflow freezes and validates stable or nightly sources before si
   assert.equal(workflow.jobs.validate.with.source_sha, "${{ needs.preflight.outputs.source_sha }}");
   assert.deepEqual(workflow.jobs.build.needs, ["preflight", "prepare_nightly", "validate"]);
   assert.equal(
-    workflow.jobs.build.steps.find((step) => step.uses === "actions/checkout@v4").with.ref,
+    workflow.jobs.build.steps.find((step) => usesAction(step, "actions/checkout")).with.ref,
     "${{ needs.preflight.outputs.source_sha }}",
   );
   assert.match(source, /refs\/heads\/main/);
@@ -302,7 +334,7 @@ test("release workflow rejects non-main manual dispatches before checkout or ins
   const workflow = yamlLoad(readFileSync(releaseWorkflowPath, "utf8"));
   const preflight = workflow.jobs.preflight;
   const guard = preflight.steps[0];
-  const checkout = preflight.steps.find((step) => step.uses === "actions/checkout@v4");
+  const checkout = preflight.steps.find((step) => usesAction(step, "actions/checkout"));
 
   assert.equal(preflight.if, undefined);
   assert.match(guard.name, /reject non-main nightly/i);
@@ -472,7 +504,7 @@ test("release workflow verifies real artifacts, creates checksums, and uploads o
   const stablePublish = workflow.jobs.publish_stable;
   assert.equal(stablePublish.needs, "build");
   const publishNames = stablePublish.steps.map((step) => step.name).filter(Boolean);
-  const downloadStep = stablePublish.steps.find((step) => step.uses === "actions/download-artifact@v4");
+  const downloadStep = stablePublish.steps.find((step) => usesAction(step, "actions/download-artifact"));
   const assembleStep = findStep(stablePublish, "Assemble release assets");
   assert.equal(downloadStep.with["merge-multiple"], false);
   assert.match(assembleStep.run, /release-mac-arm64\/SHA256SUMS\.txt/);

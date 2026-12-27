@@ -1,6 +1,6 @@
 use crate::harness;
 use crate::metadata;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// The creation-time placeholder label for a session, before anything has
 /// seeded a real topic (ADR 0029). Single source of truth for both the
@@ -349,7 +349,7 @@ impl SessionInfo {
     }
 }
 
-#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum UsageLimitEvidenceSource {
     LineSnapshot,

@@ -56,7 +56,11 @@ ambiguous ID even when only one copy is running.
 
 ### Local repository verification
 
-Run `bash scripts/verify-repo.sh` from an owned checkout. On Windows, use the
+Run `bash scripts/verify-repo.sh` from an owned checkout. On macOS and Linux,
+local runs in linked worktrees queue before expensive checks. The shell holds
+an advisory lock in the common Git directory until the run exits. Leave the
+lock file in place. Dry runs, prerequisite checks, CI and direct tool commands
+run independently. On Windows, use the
 PowerShell entry point to select installed tools for the verification process.
 
 ```powershell
@@ -264,9 +268,10 @@ GitHub Actions separates validation, releases, documentation and audits into wor
   documents the `macos-15` arm64 label.
 - `.github/workflows/session-storage-qualification.yml` gathers evidence for the
   [SQLite activation plan](../superpowers/plans/2026-12-22-sqlite-activation.md) in builds
-  with the `sqlite-activation` feature: the full suite on Linux and macOS, the store on Windows,
-  `scripts/prove-session-storage.py` (data, recovery, failures) and
-  `scripts/measure-session-storage.py` (the accepted budgets on macOS arm64). It runs on
+  with the `sqlite-activation` feature: the full suite and
+  `scripts/prove-session-storage.py` (data, recovery, failures) on Linux, macOS and Windows, and
+  `scripts/measure-session-storage.py` on macOS arm64 and Windows x64. The budgets it checks
+  were accepted for macOS arm64 only. It runs on
   pull requests to any branch that change the store, those scripts or the workflow, and by
   manual dispatch. It uses synthetic data only and is not a required check.
 - `.github/workflows/main-ci.yml` validates affected desktop and Rust surfaces

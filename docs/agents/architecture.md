@@ -226,7 +226,8 @@ of Peon.
 The separate [GDPR provider authorization design](../../specs/gdpr-provider-controls.md)
 adds the separate `privacy_authority` store. It binds explicit purpose,
 workspace identity and effective route, with bounded durable publication,
-revision-checked revocation and fail-closed recovery. `ProviderManager` shares
+revision-checked revocation and fail-closed recovery. On every platform a check
+waits up to 100 ms for another owner of the store lock, then refuses. `ProviderManager` shares
 one store across its clones; desktop-main-only `GET/POST /settings/privacy/authority`
 allow stored-grant inspection, exact revision-bound removal, explicit empty
 recovery, and single-use reviewed Peon grant approval. The API does not enforce
@@ -692,8 +693,13 @@ mutations independently of these renderer checks.
 
 Electron-main denies renderer popup and navigation requests, delegates valid HTTP(S) links to the OS default browser, and keeps same-origin Vite reloads inside Electron during development. xterm's OSC-8 terminal links use the narrow `openExternalLink` preload bridge, so they bypass renderer `window.open()` while still receiving Electron-main URL validation. Renderer load/process failures log bounded diagnostics and show a resource-free local recovery document; its retry returns to the captured original app URL, with only that exact packaged `file:` target allowlisted.
 
-`inspectSessionApp(workspacePath, sessionId, destination?)` and
-`openSessionApp(workspacePath, sessionId, destination?)` expose bounded desktop
+Electron checks ChatGPT, Claude and VS Code protocol registrations once at
+startup. Preload exposes the flags and Claude platform support as `sessionApps`.
+The Open in… menu uses these hints and existing session and coding-tool data.
+Selecting a session or opening the menu requires no sidecar reads or CLI probes.
+Restart OrkWorks to refresh the menu after installing an application.
+
+Only a click invokes `openSessionApp(workspacePath, sessionId, destination?)` for desktop
 opening with a fixed `native` (default) or `vscode` selector. VS Code is a
 project-folder destination: Electron detects its registered URL handler,
 validates the current session's task-worktree root (or cwd without a binding),
@@ -1538,8 +1544,13 @@ appear in the normal actionable list.
 [ADR 0077](../adr/0077-taskmaster-orchestrated-child-sessions.md) and the
 [#610 scope alignment](../superpowers/specs/2026-10-04-taskmaster-orchestration-scope-design.md)
 describe a proposed replacement for the confined master-runner architecture.
-The current coordinator records/store are data-only; no orchestration launch,
-run/grant, skill-usage or hierarchy runtime is implemented by these documents.
+The existing coordinator records and store are data-only. The separate private
+[`taskmaster/orchestration.rs`](../../crates/orkworksd/src/taskmaster/orchestration.rs)
+models [one research attempt](../superpowers/plans/2026-12-27-research-orchestrator.md)
+from supplied evidence. Reservation consumes the slot. A result can end the
+plan while the child is still running. Only an observed child end frees that
+slot here. The module has no production caller, grant issuer, storage access
+or launch path.
 
 [ADR 0090](../adr/0090-workspace-hierarchy-sqlite-transactions.md) separately
 records the accepted one-workspace SQLite/private-worker DELETE/EXTRA direction

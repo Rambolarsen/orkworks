@@ -4,7 +4,7 @@ export function openWebLink(url: string, openExternal: Shell["openExternal"]): v
   try {
     const protocol = new URL(url).protocol;
     if (protocol === "http:" || protocol === "https:") {
-      void openExternal(url).catch((error) => console.error("[main] couldn't open external link", error));
+      void openExternal(url).catch(() => console.error("[main] couldn't open external link"));
     }
   } catch {
     // Invalid URLs remain denied.

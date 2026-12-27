@@ -1029,7 +1029,7 @@ async fn provider_context_is_saved_only_for_the_current_attempt() {
     let (attempt, view) =
         crate::runtime::peon_runtime::begin_test_attempt(&f.state, f.id, runtime.clone());
     let capture = f.live(|handle| PeonOutputCaptureIdentity {
-        input_generation: handle.runtime.input_generation,
+        input_generation: handle.runtime.next_prompt.input_revision(),
         min_revision: handle.runtime.min_peon_output_revision,
         first_revision: handle.runtime.min_peon_output_revision,
         last_revision: handle.runtime.peon_output_revision,
@@ -1057,7 +1057,7 @@ async fn provider_context_is_saved_only_for_the_current_attempt() {
     assert_eq!(f.revision().await, revision);
     let lane = f.store.session_lane(f.id).unwrap().lock_owned().await;
     assert!(observe("stale").await.is_some());
-    f.live(|handle| handle.runtime.input_generation += 1);
+    f.live(|handle| handle.runtime.next_prompt.input(chrono::Utc::now()));
     drop(lane);
     f.settled().await;
     assert_eq!(f.record().await.provider_id.as_deref(), Some("local"));
