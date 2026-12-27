@@ -53,8 +53,12 @@ export async function checkExceptionOpen({ repository, token, fetchImpl = fetch 
 
 export function verifyUnsignedAlphaArtifact({ platform, arch, version, releaseDir }) {
   assertUnsignedAlphaVersion(version);
+  return verifyArtifactWithoutUpdates({ platform, arch, version, releaseDir });
+}
+
+export function verifyArtifactWithoutUpdates({ platform, arch, version, releaseDir }) {
   const expectation = createReleaseArtifactExpectation(platform, arch, version, releaseDir);
-  if (!statSync(expectation.installerPath).size) throw new Error("unsigned alpha installer is empty");
+  if (!statSync(expectation.installerPath).size) throw new Error("unsigned installer is empty");
   verifyPackagedContents(expectation);
   // electron-builder writes builder-*.yml for debugging; it is never uploaded.
   const updateFiles = readdirSync(releaseDir)
@@ -63,7 +67,7 @@ export function verifyUnsignedAlphaArtifact({ platform, arch, version, releaseDi
     updateFiles.push("app-update.yml");
   }
   if (updateFiles.length) {
-    throw new Error(`unsigned alpha must not contain update files: ${updateFiles.join(", ")}`);
+    throw new Error(`an unsigned build must not contain update files: ${updateFiles.join(", ")}`);
   }
   return expectation;
 }
