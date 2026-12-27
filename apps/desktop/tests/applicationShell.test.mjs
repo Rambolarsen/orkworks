@@ -6222,8 +6222,39 @@ if (process.versions.electron) {
           assert.equal(await evaluate('document.querySelector(".session-state-filter option[value=attention]").textContent'), 'Needs attention');
           const overviewCounts = () => evaluate(`Object.fromEntries([...document.querySelectorAll('.session-status-overview [data-session-status] strong')].map(el=>[el.parentElement.dataset.sessionStatus,Number(el.textContent)]))`);
           assert.deepEqual(await overviewCounts(), {working:0,attention:3,idle:1,capped:1,other:0});
-          await captureReplay('session-overview-wide');
           const overviewButton = 'button[data-session-status=attention]';
+          const assertFilterRow = async () => {
+            const layout = await evaluate(`(()=>{
+              const overview=document.querySelector('.session-status-overview');
+              const select=document.querySelector('.session-state-filter select');
+              const box=select.getBoundingClientRect(), pane=overview.getBoundingClientRect();
+              const center=r=>r.top+r.height/2;
+              const items=[...overview.querySelectorAll('button,select,[data-session-status]')].filter(el=>el.checkVisibility());
+              return {aligned:items.every(el=>Math.abs(center(el.getBoundingClientRect())-center(box))<2),
+                contained:items.every(el=>{const r=el.getBoundingClientRect();return r.left>=pane.left-1&&r.right<=pane.right+1}),
+                overflow:overview.scrollWidth>overview.clientWidth+1, width:box.width};
+            })()`);
+            assert.ok(layout.aligned && layout.contained && !layout.overflow && layout.width>=100,
+              'State, attention and visible counts share one row: '+JSON.stringify(layout));
+          };
+          await evaluate('fixture.setPreferences(old=>({...old,sessionsWidth:200}))');
+          await waitFor('document.querySelector("[data-shell-region=sessions]").getBoundingClientRect().width===200');
+          await assertFilterRow();
+          await captureReplay('session-overview-wide');
+          const key = keyCode => {
+            win.webContents.sendInputEvent({type:'keyDown',keyCode});
+            if (keyCode==='Enter') win.webContents.sendInputEvent({type:'char',keyCode:String.fromCharCode(13)});
+            win.webContents.sendInputEvent({type:'keyUp',keyCode});
+          };
+          await evaluate('document.querySelector("[data-counts-more]").focus()');
+          key('Enter');
+          await waitFor('document.querySelector("[data-session-status=working]").checkVisibility()');
+          await captureReplay('session-counts-open');
+          key('Tab');
+          await waitFor('document.activeElement.matches(".session-status-overview .shell-toolbar-commands")');
+          key('Escape');
+          await waitFor('document.activeElement.matches("[data-counts-more][aria-expanded=false]")');
+          assert.equal(await evaluate('fixture.selections'),0);
           assert.match(await evaluate(`document.querySelector(${javascriptLiteral(overviewButton)}).getAttribute('aria-label')`), /1 needing input.*1 blocked.*1 failed/);
           await evaluate(`document.querySelector(${javascriptLiteral(overviewButton)}).focus()`);
           assert.equal(await evaluate(`document.querySelector(${javascriptLiteral(overviewButton)}).tabIndex`), 0, 'native filter button participates in keyboard traversal');
@@ -6292,7 +6323,20 @@ if (process.versions.electron) {
           await waitFor('document.querySelector(".session-state-filter select")?.value==="attention"');
           assert.deepEqual(await ids(), ['other']);
           assert.equal((await overviewCounts()).attention, 1);
+          await waitFor('document.querySelector("[data-session-status=working]").checkVisibility() && !document.querySelector("[data-counts-more]")');
+          await assertFilterRow();
           await captureReplay('session-overview-compact');
+          win.webContents.setZoomFactor(2);
+          await waitFor('innerWidth===320 && document.querySelector("[data-counts-more]")');
+          await assertFilterRow();
+          assert.ok(await evaluate(`(()=>{
+            const summary=document.querySelector('.shell-actions-counts');
+            return summary.offsetHeight<=26 && summary.scrollWidth<=summary.clientWidth &&
+              summary.querySelectorAll('svg').length===2 && summary.title.includes('Recommendations');
+          })()`),'separate workspace counts fit one row at 200% zoom');
+          await captureReplay('session-overview-zoom');
+          win.webContents.setZoomFactor(1);
+          await waitFor('innerWidth===640');
           assert.equal(await evaluate('fixture.selections'), 0);
           await evaluate('fixture.advanceWorkspace()');
           await waitFor('!document.querySelector("[data-shell-region=sessions]")');
@@ -6305,6 +6349,14 @@ if (process.versions.electron) {
           await evaluate('fixture.setSessionSourceStatus("partial")');
           await waitFor('document.querySelector(".session-status-overview").textContent.includes("Partial")');
           assert.equal((await overviewCounts()).attention, 0, 'zero known only in explicitly partial data');
+          await win.setContentSize(1280,700);
+          await waitFor('document.querySelector(".shell-layout").dataset.mode==="wide"');
+          await evaluate('fixture.setPreferences(old=>({...old,sessionsWidth:200}));fixture.setEmpty(false);fixture.setSessionState({attention:"needs_you"});fixture.setExtraActionCount(120);fixture.setSessionOverrides({})');
+          await waitFor('document.querySelector("button[data-session-status=attention] strong")?.textContent==="122"');
+          await filter('attention');
+          await assertFilterRow();
+          assert.equal(await evaluate('getComputedStyle(document.querySelector("button[data-session-status=attention] strong"),"::after").content'), '"+"');
+          await captureReplay('session-overview-partial');
           assert.deepEqual(await evaluate('fixture.errors'), []);
         } else if (scenario === 'sessions-queued-arrows') {
           await evaluate('fixture.setExtraActionCount(6);fixture.setSessionState({sessionState:"active",sessionActionToken:"fixture-token"})');
