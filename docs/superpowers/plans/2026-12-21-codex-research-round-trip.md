@@ -80,6 +80,26 @@ the POSIX cases. The disabled-reader case runs everywhere. This experiment
 does not qualify a concurrent runtime, Git isolation or a native tool channel.
 No provider or child was started.
 
+## Offline first report on 2026-12-27
+
+The one-file test now submits the full `submitResearchReport` request to the
+[captured report checker](../../validation/r2-report-components.mjs). This
+fixture expects one finding marked `established`. Its answer must match the
+32 hexadecimal digits from the file. The evidence digest covers all 33 bytes,
+including the trailing LF. The fixture rechecks the original directory,
+file and bytes before it publishes the first report in memory.
+
+All 20 file tests passed on macOS with Node 22. A substituted file or root
+between read and submission left the report version and simulated event
+cursor at zero. An exact retry returned the same report head. A changed
+report with a fresh digest under the same key, a stale task version and
+the previous launch generation all failed without advancing either counter.
+
+The fixture supplies synthetic assignment and revision identities. It proves
+no Git provenance, live authority, parent delivery or task completion.
+The [retained-file startup checks](../../validation/research-startup-components.test.mjs)
+still reject live paths.
+
 ## Conditions for a later live trial
 
 Keep the [runtime units](2026-09-26-taskmaster-orchestrated-child-sessions.md#runtime-planning-boundaries)

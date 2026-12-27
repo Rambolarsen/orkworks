@@ -5,6 +5,8 @@ import { createHash, randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { applyCaptured, emptyCapturedState } from './r2-report-components.mjs';
+import { canonical } from './report-publication-components.mjs';
 
 const name = 'challenge.txt';
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -43,6 +45,48 @@ test('unsupported platform fails closed before launch', t => {
 
 const posix = (title, fn) => test(title, { skip: !supported }, fn);
 
+// Synthetic assignment and revision labels. No Git or retained-source admission.
+function profileFor(plan) {
+  return {
+    stream: {
+      workspaceId: 'workspace', runId: 'run', planId: 'plan', planRevision: plan.revision,
+      taskId: 'challenge', reservationId: 'reservation-' + plan.assignment,
+      childSessionId: 'child-' + plan.assignment,
+      configurationDigest: digest(canonical({ root: plan.root, digest: plan.digest })),
+    },
+    lineage: {
+      sidecarGeneration: digest('sidecar'),
+      launchGeneration: digest('launch-' + plan.generation),
+    },
+    questionIds: ['value'],
+  };
+}
+
+function reference(plan) {
+  return {
+    kind: 'file', id: 'challenge', path: name, revision: 'fixture-base',
+    location: 'bytes:0-33', excerptDigest: plan.digest,
+  };
+}
+
+function submission(plan, answer, changes = {}) {
+  const { stream, lineage, questionIds } = profileFor(plan);
+  const { workspaceId, ...assignment } = stream;
+  const body = {
+    schemaVersion: 1, reportId: 'original', reportVersion: 1, ...assignment, ...lineage,
+    questionIds,
+    findings: [{ questionIds, answer, evidenceReferenceIds: ['challenge'], classification: 'established' }],
+    evidenceReferences: [reference(plan)], uncertainties: [], blockers: [], limitations: [],
+    recommendations: [], author: { kind: 'child' }, ...changes,
+  };
+  const contentDigest = digest('orkworks.research-report.v1\n' + canonical(body));
+  return {
+    schemaVersion: 1, operation: 'submitResearchReport', stream,
+    expectedTaskVersion: 1, expectedRunVersion: null, expectedReportHead: null,
+    report: { ...body, contentDigest },
+  };
+}
+
 posix('fresh reads advance once each and a replay cannot advance the next generation', t => {
   const first = fixture(t);
   const second = fixture(t, { ...binding, generation: 2 });
@@ -59,28 +103,61 @@ posix('fresh reads advance once each and a replay cannot advance the next genera
     assert.equal(launches.length, 1);
     assert.throws(() => read(name), denied);
     assert.throws(() => read(undefined), denied);
-    const report = { ...plan, key: 'original', value: bytes.trim() };
-    assert.throws(() => run.accept(report), denied);
-    report.value = read();
-    assert.ok(report.value === bytes.trim());
+    assert.throws(() => run.accept(submission(plan, bytes.trim())), denied);
+    const answer = read();
+    assert.ok(answer === bytes.trim());
+    const request = submission(plan, answer);
     for (const key of Object.keys(plan)) {
-      assert.throws(() => run.accept({ ...report, [key]: null }), denied);
+      assert.throws(() => run.accept(submission({ ...plan, [key]: null }, answer)), denied);
     }
-    assert.throws(() => run.accept({ ...report, value: '0'.repeat(33) }), denied);
+    assert.throws(() => run.accept(submission(plan, '0'.repeat(33))), denied);
     if (stale) {
       assert.throws(() => run.accept(stale), denied);
-      assert.throws(() => run.accept({ ...report, generation: stale.generation }), denied);
-      assert.throws(() => run.accept({ ...stale, key: 'retry' }), denied);
+      // Even the correct new answer cannot revive the old launch generation.
+      for (const reportId of [stale.report.reportId, 'retry']) {
+        const replay = submission(plan, answer, { reportId, launchGeneration: stale.report.launchGeneration });
+        assert.throws(() => run.accept(replay), denied);
+      }
     }
     assert.deepEqual(run.state(), { version: 0, cursor: 0 });
-    run.accept(report);
-    run.accept({ ...report });
+    const receipt = run.accept(request);
+    assert.deepEqual(receipt, { reportId: 'original', reportVersion: 1, contentDigest: request.report.contentDigest });
+    assert.ok(!JSON.stringify(receipt).includes(answer));
+    assert.deepEqual(run.accept(structuredClone(request)), receipt);
+    assert.throws(() => run.accept({ ...request, limitations: ['Changed'] }), denied);
+    assert.throws(() => run.accept(submission(plan, answer, { limitations: ['Changed'] })), denied);
     assert.throws(read, denied);
     if (stale) assert.throws(() => run.accept(stale), denied);
-    assert.throws(() => run.accept({ ...report, key: 'other' }), denied);
+    assert.throws(() => run.accept(submission(plan, answer, { reportId: 'other' })), denied);
     assert.deepEqual(run.state(), { version: 1, cursor: 1 });
-    stale = report;
+    stale = request;
   }
+});
+
+posix('a valid answer cannot replace current report authority or evidence', t => {
+  const { plan, run } = fixture(t);
+  const read = run.start(true);
+  const answer = read();
+  const request = submission(plan, answer);
+  const otherFile = { ...reference(plan), path: 'other.txt' };
+  const unverified = { ...request.report.findings[0], classification: 'unverified' };
+  for (const changed of [
+    { ...request, expectedTaskVersion: 2 },
+    { ...request, report: { ...request.report, contentDigest: digest('wrong') } },
+    submission(plan, answer, { sidecarGeneration: digest('prior') }),
+    submission(plan, answer, { evidenceReferences: [otherFile] }),
+    submission(plan, answer, { findings: [unverified] }),
+    submission(plan, answer, { findings: [] }),
+    submission(plan, answer, { author: { kind: 'user' } }),
+  ]) {
+    assert.throws(() => run.accept(changed), denied);
+    assert.deepEqual(run.state(), { version: 0, cursor: 0 });
+  }
+  const receipt = run.accept(request);
+  assert.throws(() => run.accept({ ...request, expectedTaskVersion: 2 }), denied);
+  const reordered = Object.fromEntries(Object.entries(request).reverse());
+  assert.deepEqual(run.accept(reordered), receipt);
+  assert.deepEqual(run.state(), { version: 1, cursor: 1 });
 });
 
 for (const [kind, change] of Object.entries({
@@ -109,6 +186,15 @@ for (const [kind, change] of Object.entries({
     const before = process.cwd();
     assert.throws(read, denied);
     assert.equal(process.cwd(), before);
+    assert.deepEqual(f.run.state(), { version: 0, cursor: 0 });
+  });
+
+  posix('reject ' + kind + ' between read and first report', t => {
+    const f = fixture(t);
+    const read = f.run.start(true);
+    const request = submission(f.plan, read());
+    change(f);
+    assert.throws(() => f.run.accept(request), denied);
     assert.deepEqual(f.run.state(), { version: 0, cursor: 0 });
   });
 }
@@ -151,7 +237,7 @@ function readChallenge(plan, directory, original) {
       requireValid(fs.readSync(fd, bytes) === 33);
       const line = bytes.subarray(0, 33);
       requireValid(/^[0-9a-f]{32}\n$/.test(line.toString('latin1')) && digest(line) === plan.digest);
-      return line.toString('ascii', 0, 32);
+      return line;
     } finally {
       fs.closeSync(fd);
     }
@@ -173,13 +259,13 @@ function prepare(t, plan, launch, allowRead) {
   const { O_RDONLY, O_DIRECTORY, O_NOFOLLOW } = fs.constants;
   const directory = supported && hold(plan.root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
   const original = supported && hold(join(plan.root, name), O_RDONLY | O_NOFOLLOW);
+  const profile = profileFor(plan);
+  let reports = emptyCapturedState([profile]);
   let started = false;
-  let answer;
-  let acceptedKey;
-  let version = 0;
+  let line;
   let cursor = 0;
   return {
-    state: () => ({ version, cursor }),
+    state: () => ({ version: reports.heads[0]?.head.reportVersion ?? 0, cursor }),
     start(approved) {
       requireValid(approved === true && allowRead && supported && !started);
       started = true;
@@ -195,20 +281,36 @@ function prepare(t, plan, launch, allowRead) {
         ],
       });
       return (...args) => {
-        requireValid(args.length === 0 && version === 0);
-        answer = readChallenge(plan, directory, original);
-        return answer;
+        requireValid(args.length === 0 && reports.heads.length === 0);
+        line = readChallenge(plan, directory, original);
+        return line.toString('ascii', 0, 32);
       };
     },
-    accept(report) {
-      // Validate the current assignment before considering an original-key retry.
-      requireValid(Object.keys(plan).every(key => report[key] === plan[key]));
-      requireValid(answer !== undefined && report.value === answer);
-      requireValid(typeof report.key === 'string' && report.key.length > 0);
-      if (version) return requireValid(report.key === acceptedKey);
-      acceptedKey = report.key;
-      cursor++;
-      version++;
+    accept(request) {
+      requireValid(line && request?.operation === 'submitResearchReport');
+      const report = request.report;
+      requireValid(report?.reportVersion === 1 && Array.isArray(report.findings) && report.findings.length === 1);
+      const [finding] = report.findings;
+      requireValid(finding?.classification === 'established');
+      requireValid(finding.answer === line.toString('ascii', 0, 32));
+      // Supply the original read independently of the submitted answer. The
+      // report checker validates the assignment and evidence before retry lookup.
+      const captures = [{ reference: reference(plan), bytesBase64: line.toString('base64') }];
+      try {
+        const result = applyCaptured(reports, request, { ...profile, captures });
+        if (result.kind === 'accepted') {
+          // Recheck both held identities and all bytes before publishing.
+          // Exact retries only look up the original receipt.
+          requireValid(readChallenge(plan, directory, original).equals(line));
+          cursor++;
+        }
+        reports = result.state;
+        return result.acceptedHead;
+      } catch (error) {
+        // Assertion diffs can contain the generated answer and source bytes.
+        if (error.code !== 'ERR_ASSERTION') throw error;
+        throw new Error('denied');
+      }
     },
   };
 }
