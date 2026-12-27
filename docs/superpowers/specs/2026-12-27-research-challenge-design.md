@@ -1,16 +1,16 @@
 ---
-type: Design Proposal
+type: Design
 title: Verify the file read in a Codex research round trip
 description: Which observations tie a fresh challenge to the original assignment, the first report and the same parent's result.
 tags: [orkworks, research, codex, orchestration]
-status: draft
-workflow_status: proposed
+status: stable
+workflow_status: accepted
 ---
 
 # Verify the file read in a Codex research round trip
 
-[ADR 0162](../../adr/0162-one-file-research-qualification.md) proposes one
-qualification path for the first milestone in the
+On 2026-12-27 the owner accepted [ADR 0162](../../adr/0162-one-file-research-qualification.md)
+and this qualification path for the first milestone in the
 [orchestration extension](../../../specs/taskmaster.md#proposed-ordinary-child-orchestration-extension)
 under [#610](https://github.com/Rambolarsen/orkworks/issues/610). The
 [private reader plan](../plans/2026-12-27-research-challenge.md) covers
@@ -106,4 +106,4 @@ rejects unqualified profiles. Separate review must cover the distinct source,
 configuration, approval and custody records, the live read and report owners,
 [atomic cutoff](2026-11-30-first-research-report-cutoff-design.md#qualification-route-preflight),
 native tool and event evidence, recovery and the [runtime units](../plans/2026-09-26-taskmaster-orchestrated-child-sessions.md#runtime-planning-boundaries).
-This proposal issues no credentials or native budget.
+This design issues no credentials or native budget.

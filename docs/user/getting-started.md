@@ -13,15 +13,16 @@ session, follow its progress, and see when it needs you.
 OrkWorks is in early alpha. These guides follow current source; an older
 installer may not include every feature described here.
 
-The source desktop app starts in the workspace picker, even when history
-contains remembered workspaces. Click a pinned or recent workspace to reopen
-it. Workspaces with the same folder name show their full paths in both Pinned
-and Recent. Choose **Open other folder…** to browse, including while history
-loads or if it can’t be read. If the history request fails, choose **Retry
-history** to reload the list. This idle state does not
-indicate a backend outage and does not offer backend recovery. If workspace
-history is corrupt, the picker reports it and preserves the original history
-file.
+The source desktop app starts in the workspace picker. On first use, choose
+**Open workspace…** under **Getting Started** and select your project folder.
+If you cancel or the folder fails to open, you can try again. Once a workspace
+opens, clearing workspace history won’t bring the guide back.
+
+On later visits, select a pinned or recent workspace to reopen it, or choose
+**Open other folder…** to browse. Pinned and Recent show full paths for
+workspaces with the same folder name. You can browse while history loads or
+choose **Retry history** if the list fails to load. If history is corrupt,
+OrkWorks reports the problem and preserves the original file.
 
 ## Get the app
 

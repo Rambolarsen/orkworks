@@ -151,6 +151,35 @@ test('Windows wrapper preserves the verifier exit status', { skip: !windows }, t
   assert.equal(result.status, 73, result.stdout + result.stderr);
 });
 
+for (const status of [0, 73]) {
+  test('Windows wrapper preserves merged Cargo progress and exit ' + status, { skip: !windows }, t => {
+    const f = fixture(t);
+    writeFileSync(join(f.root, 'scripts', 'verify-repo.sh'), [
+      'echo "Compiling fixture" >&2',
+      'echo "Verifier continued"',
+      'if [ "$VERIFY_WINDOWS_TEST_EXIT" != 0 ]; then echo "Build failed" >&2; fi',
+      'exit "$VERIFY_WINDOWS_TEST_EXIT"',
+      '',
+    ].join('\n'));
+    const result = spawnSync('powershell.exe', [
+      '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command',
+      [
+        "$ErrorActionPreference = 'Stop'",
+        '& .\\scripts\\verify-windows.ps1 -NodeDirectory $env:TEST_NODE_DIR -Surface rust 2>&1 | ForEach-Object { $_.ToString() }',
+        "if ($ErrorActionPreference -ne 'Stop') { exit 99 }",
+        'exit $LASTEXITCODE',
+      ].join('; '),
+    ], {
+      cwd: f.root, encoding: 'utf8',
+      env: { ...f.env, TEST_NODE_DIR: dirname(process.execPath), VERIFY_WINDOWS_TEST_EXIT: String(status) },
+    });
+    assert.equal(result.status, status, result.stdout + result.stderr);
+    assert.match(result.stdout, /Compiling fixture/);
+    assert.match(result.stdout, /Verifier continued/);
+    if (status) assert.match(result.stdout, /Build failed/);
+  });
+}
+
 function preparationFixture(t, pnpmVersion = '12.18.0') {
   const f = fixture(t);
   mkdirSync(join(f.root, 'docs'));

@@ -1,0 +1,88 @@
+name: Personal Windows build
+
+# An unsigned Windows installer with SQLite session storage, for the owner's own use
+# (ADR 0159, amendment of 2026-12-27). It creates no release and cannot sign anything.
+# Pull requests only check that it still builds and works.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/personal-windows-build.yml'
+      - 'apps/desktop/electron-builder*.yml'
+      - 'apps/desktop/scripts/package-release.mjs'
+      - 'apps/desktop/scripts/packageReleaseConfig.mjs'
+      - 'apps/desktop/scripts/personalWindowsBuild.mjs'
+
+concurrency:
+  group: personal-windows-build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    env:
+      ORKWORKS_RELEASE_CHANNEL: personal-windows
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "12.18.0"
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/orkworksd
+      - name: Install frontend deps
+        working-directory: apps/desktop
+        run: pnpm install --frozen-lockfile
+      - name: Stage the personal version
+        working-directory: apps/desktop
+        run: node scripts/personalWindowsBuild.mjs --stage
+      - name: Build frontend
+        working-directory: apps/desktop
+        run: pnpm build
+      - name: Package the installer
+        working-directory: apps/desktop
+        run: pnpm package:release
+      - name: Verify packaged contents and absence of update files
+        working-directory: apps/desktop
+        run: node scripts/personalWindowsBuild.mjs --verify
+      - name: Qualify packaged privacy recovery
+        working-directory: apps/desktop
+        # As in PR CI: PowerShell 7 would pass its module path to Windows PowerShell.
+        shell: bash
+        run: pnpm qualify:packaged-privacy -- --build-id "${{ github.sha }}"
+      - name: Install it and prove the installed sidecar
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $installer = Get-Item apps/desktop/release/OrkWorks-*-win-x64.exe
+          $folder = "$env:RUNNER_TEMP\orkworks"
+          $setup = Start-Process $installer -ArgumentList "/S", "/D=$folder" -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "The installer stopped with $($setup.ExitCode)" }
+          python -m pip install --only-binary=:all: pywinpty==3.0.2
+          if ($LASTEXITCODE -ne 0) { throw "pywinpty was not installed" }
+          python scripts/prove-session-storage.py --binary "$folder\resources\orkworksd.exe"
+          if ($LASTEXITCODE -ne 0) { throw "The proof failed" }
+          Get-FileHash $installer -Algorithm SHA256 | Format-List
+      # Anyone signed in to GitHub can download artifacts of a public repository.
+      - name: Upload the installer
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: orkworks-personal-windows
+          path: apps/desktop/release/OrkWorks-*-win-x64.exe
+          if-no-files-found: error
+          retention-days: 3

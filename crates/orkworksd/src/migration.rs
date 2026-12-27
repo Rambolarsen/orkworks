@@ -18,7 +18,7 @@ pub fn migrate_if_needed(workspace_path: &Path, global_dir: &Path) {
     }
 
     if let Err(error) = std::fs::create_dir_all(&sessions_dir) {
-        tracing::warn!(path = %sessions_dir.display(), %error, "failed to create legacy migration directory");
+        tracing::warn!(error_kind = ?error.kind(), "failed to create legacy migration directory");
     }
 
     for subdir in &["sessions", "events", "capacity"] {
@@ -26,14 +26,14 @@ pub fn migrate_if_needed(workspace_path: &Path, global_dir: &Path) {
         let new_sub = global_dir.join(subdir);
         if old_sub.is_dir() {
             if let Err(error) = std::fs::create_dir_all(&new_sub) {
-                tracing::warn!(path = %new_sub.display(), %error, "failed to create legacy migration directory");
+                tracing::warn!(error_kind = ?error.kind(), "failed to create legacy migration directory");
             }
             if let Ok(entries) = std::fs::read_dir(&old_sub) {
                 for entry in entries.flatten() {
                     let dest = new_sub.join(entry.file_name());
                     let source = entry.path();
                     if let Err(error) = std::fs::copy(&source, &dest) {
-                        tracing::warn!(source = %source.display(), destination = %dest.display(), %error, "failed to copy legacy migration file");
+                        tracing::warn!(error_kind = ?error.kind(), "failed to copy legacy migration file");
                     }
                 }
             }
@@ -44,7 +44,7 @@ pub fn migrate_if_needed(workspace_path: &Path, global_dir: &Path) {
     if old_workspace.exists() {
         let destination = global_dir.join("workspace.json");
         if let Err(error) = std::fs::copy(&old_workspace, &destination) {
-            tracing::warn!(source = %old_workspace.display(), destination = %destination.display(), %error, "failed to copy legacy workspace metadata");
+            tracing::warn!(error_kind = ?error.kind(), "failed to copy legacy workspace metadata");
         }
     }
 }
@@ -171,19 +171,9 @@ mod tests {
             logs.contains("failed to copy legacy migration file"),
             "{logs}"
         );
-        assert!(
-            logs.contains(
-                &workspace
-                    .join(".orkworks")
-                    .join("events")
-                    .join("record.json")
-                    .display()
-                    .to_string()
-            ),
-            "{logs}"
-        );
-        assert!(logs.contains(&destination.display().to_string()), "{logs}");
-        assert!(logs.contains("error="), "{logs}");
+        assert!(logs.contains("error_kind="), "{logs}");
+        assert!(!logs.contains(&root.path().display().to_string()), "{logs}");
+        assert!(!logs.contains("record.json"), "{logs}");
         assert_eq!(
             std::fs::read_to_string(global.join("events/other.json")).unwrap(),
             "other event"
@@ -214,8 +204,9 @@ mod tests {
             logs.contains("failed to create legacy migration directory"),
             "{logs}"
         );
-        assert!(logs.contains(&destination.display().to_string()), "{logs}");
-        assert!(logs.contains("error="), "{logs}");
+        assert!(logs.contains("error_kind="), "{logs}");
+        assert!(!logs.contains(&root.path().display().to_string()), "{logs}");
+        assert!(!logs.contains("record.json"), "{logs}");
         assert_eq!(
             std::fs::read_to_string(&destination).unwrap(),
             "not a directory"
@@ -241,18 +232,9 @@ mod tests {
             logs.contains("failed to copy legacy workspace metadata"),
             "{logs}"
         );
-        assert!(
-            logs.contains(
-                &workspace
-                    .join(".orkworks")
-                    .join("workspace.json")
-                    .display()
-                    .to_string()
-            ),
-            "{logs}"
-        );
-        assert!(logs.contains(&destination.display().to_string()), "{logs}");
-        assert!(logs.contains("error="), "{logs}");
+        assert!(logs.contains("error_kind="), "{logs}");
+        assert!(!logs.contains(&root.path().display().to_string()), "{logs}");
+        assert!(!logs.contains("workspace.json"), "{logs}");
         assert!(destination.is_dir());
     }
 }

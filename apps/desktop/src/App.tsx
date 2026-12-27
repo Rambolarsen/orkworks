@@ -17,6 +17,7 @@ import ModalBackdrop from "./components/ModalBackdrop";
 import type { SettingsSection } from "./components/SettingsModal";
 import ToastRack from "./components/ToastRack";
 import { WorkspaceHistoryDropdown } from "./components/WorkspaceHistoryDropdown";
+import { rememberWorkspaceOpened } from "./gettingStarted";
 import { WorkspaceHistoryList } from "./components/WorkspaceHistoryList";
 import {
   EMPTY_UNREAD_STATE,
@@ -309,6 +310,7 @@ function App() {
       setWorkspaceSwitchDiagnostic(null);
       workspaceSessionController.setPollingEnabled(false);
       void workspaceSessionController.adoptRestoredWorkspace(event.workspace);
+      if (event.workspace) rememberWorkspaceOpened();
       setWorkspaceHistoryDiagnostic(event.historyDiagnostic);
       setBackendStatus("connected");
     } else if (event.state === "picker") {
@@ -1019,6 +1021,7 @@ function App() {
                 )}
                 <WorkspaceHistoryList
                   currentWorkspacePath={null}
+                  allowGettingStarted={backendStatus === "picker" && !workspaceHistoryDiagnostic}
                   isSwitching={isSwitchingWorkspace}
                   onOpenPath={handleOpenRememberedWorkspace}
                   onOpenOtherFolder={handleOpenWorkspace}

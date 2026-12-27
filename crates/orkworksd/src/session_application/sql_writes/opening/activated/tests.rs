@@ -488,16 +488,13 @@ async fn a_read_disturbed_by_writes_is_started_over_but_not_forever() {
 #[test]
 fn busy_storage_is_not_reported_as_damage() {
     for error in [StoreError::Expired, StoreError::QueueFull, StoreError::Busy] {
-        let reported = refused(Path::new("/metadata"), error);
+        let reported = refused(error);
         assert_eq!(
             reported,
             SessionError::Internal("workspace storage is busy; try again")
         );
     }
-    assert_eq!(
-        refused(Path::new("/metadata"), StoreError::Corrupt),
-        REFUSED
-    );
+    assert_eq!(refused(StoreError::Corrupt), REFUSED);
 }
 
 #[cfg(unix)]

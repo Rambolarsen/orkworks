@@ -184,7 +184,8 @@ improvements yet.
 ## Jump between sessions
 
 In current source builds, choose **Jump to Session** in the Sessions header or
-**View** menu to search **All loaded sessions** in the current workspace across
+**View** menu. In a narrow sidebar, use the magnifying glass in the header.
+The picker searches **All loaded sessions** in the current workspace across
 Active, Closed, and Archived states, regardless of the sidebar **State** filter.
 A new installation also assigns **Ctrl+P** on Windows/Linux or **Cmd+P** on
 macOS; change it under **Settings > Hotkeys**. An upgrade leaves that shortcut
@@ -231,15 +232,21 @@ Archived), or **Needs attention** (loaded live sessions needing your input,
 blocked, or failed). This attention view excludes history and usage-limit-only
 states; it follows the same live session attention categories as Actions.
 Filtering preserves your selected terminal or saved history, even
-when its row is hidden. The compact **Live sessions** overview above State
-shows loaded live counts for Working, Needs attention, Idle, Capped, and Other
-(including unknown statuses). Needs attention includes input, blocked, and failed
-sessions; select its count to toggle the filter. Recommendations stay separate
-in Actions. The current ordinary session source reports ready, loading, or
-unavailable; loading or unavailable sources show no numeric totals. If a list
-source explicitly reports partial data through the shared shell contract, the
-overview labels its loaded counts as partial; this change does not introduce
-such a production source signal.
+when its row is hidden.
+
+The alert button beside **State** shows how many loaded live sessions need
+attention. Select it to toggle the **Needs attention** filter. When space is
+tight, choose **Live session counts** (the three dots) for the full breakdown
+of Working, Needs attention, Idle, Capped, and Other (including unknown
+statuses). Press **Escape** to close the breakdown. Wider layouts show the
+counts inline.
+
+A plus after the attention count means the list is partial. The breakdown
+then shows counts for loaded sessions only. A loading list shows three dots
+and an unavailable list shows a question mark. Neither shows a numeric
+total. Recommendations stay separate from live session counts. On the
+compact Sessions page, the alert and lightbulb above the navigation show
+session attention and workspace recommendations, respectively.
 
 Group headers show how many rows are shown in the current loaded State filter,
 not an independent total of all saved history. Hover over a session title to
@@ -489,6 +496,9 @@ focus inside the inspector, **Escape** closes it and restores focus to the
 control that opened it. Clicking outside an unpinned Details
 or Actions overlay hides it without interrupting the clicked control.
 Pinned inspectors stay open. Narrow windows keep the temporary inspector page.
+When a document is open and the header is too narrow for both view buttons,
+choose **More panel views** (the three dots) to switch between **Details** and
+**Document**. Press **Escape** to close the menu and return to its button.
 This describes current source builds; published installers may differ.
 
 Details starts with a session menu: **Changes** and any legacy **Plan** open in the main

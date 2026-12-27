@@ -2,7 +2,8 @@ import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
-import { createReleaseBuildPlan, electronBuilderInvocation } from "./packageReleaseConfig.mjs";
+import { createReleaseBuildPlan, electronBuilderInvocation, sidecarFeatures } from "./packageReleaseConfig.mjs";
+import { assertPersonalWindowsVersion } from "./personalWindowsBuild.mjs";
 import { assertUnsignedAlphaVersion } from "./unsignedAlpha.mjs";
 import { verifyWindowsSidecar } from "./windowsSidecar.mjs";
 
@@ -25,16 +26,15 @@ function stageSidecarBinary(step) {
 }
 
 const channel = process.env.ORKWORKS_RELEASE_CHANNEL ?? "latest";
-if (channel === "unsigned-alpha") {
-  assertUnsignedAlphaVersion(JSON.parse(readFileSync(resolve(appRoot, "package.json"), "utf8")).version);
-}
+const { version } = JSON.parse(readFileSync(resolve(appRoot, "package.json"), "utf8"));
+if (channel === "unsigned-alpha") assertUnsignedAlphaVersion(version);
+if (channel === "personal-windows") assertPersonalWindowsVersion(version);
 
 for (const step of createReleaseBuildPlan(process.platform, process.arch)) {
   const cargoArgs = ["build", "--release", "--manifest-path", sidecarManifestPath, "--target", step.rustTarget];
-  if (step.builderTarget === "mac") {
-    // The packaged sidecar cannot depend on the signing machine's Homebrew libraries.
-    cargoArgs.push("--locked", "--features", "vendored-git");
-  }
+  const features = sidecarFeatures(step, channel);
+  if (features.length > 0) cargoArgs.push("--features", features.join(","));
+  if (step.builderTarget === "mac") cargoArgs.push("--locked");
   if (step.builderTarget === "win") {
     cargoArgs.push("--locked", "--config", "target.x86_64-pc-windows-msvc.rustflags=['-C', 'target-feature=+crt-static']");
   }

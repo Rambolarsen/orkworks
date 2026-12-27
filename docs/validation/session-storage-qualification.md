@@ -1,19 +1,20 @@
 ---
 type: Validation Record
-title: SQLite session storage on macOS arm64
-description: Measured budgets, recovery and failure evidence for the SQLite session storage in a feature build, and what was not proven.
+title: SQLite session storage on macOS arm64 and Windows x64
+description: Measured budgets, recovery and failure evidence for the SQLite session storage in feature builds, and what was not proven.
 tags: [orkworks, sessions, sqlite, performance, recovery, qualification]
 status: stable
 ---
 
-# SQLite session storage on macOS arm64
+# SQLite session storage on macOS arm64 and Windows x64
 
-Tracking: [#1247](https://github.com/Rambolarsen/orkworks/issues/1247). This is the
+Tracking: [#1247](https://github.com/Rambolarsen/orkworks/issues/1247) and, for Windows,
+[#3950](https://github.com/Rambolarsen/orkworks/issues/3950). This is the
 evidence for steps 8a and 9 of the
 [activation plan](../superpowers/plans/2026-12-22-sqlite-activation.md), against the
 budgets of the [accepted design](../superpowers/specs/2026-11-01-sqlite-session-storage-design.md).
 
-The numbers come from
+Except in the [Windows section](#windows-x64), the numbers come from
 [workflow run 51953125004](https://github.com/Rambolarsen/orkworks/actions/runs/51953125004)
 of 2026-12-26 at commit `5b5d3a62`: GitHub's `macos-15` arm64 runners, a release build
 with the `sqlite-activation` feature, and synthetic sessions in temporary folders. No
@@ -71,6 +72,54 @@ sidecar. It showed that:
   goes on;
 - the text of a deleted session leaves the database file.
 
+## Windows x64
+
+Measured on 2026-12-26 and 2026-12-27 on GitHub's `windows-2022` runners with the same
+script, budgets and kind of data. Each cell is the worst of eleven runs at 724 sessions, six at
+10,000 and five at 100,000, from workflow runs
+[52009877684](https://github.com/Rambolarsen/orkworks/actions/runs/52009877684) (cancelled later),
+[52020374273](https://github.com/Rambolarsen/orkworks/actions/runs/52020374273),
+[52050113820](https://github.com/Rambolarsen/orkworks/actions/runs/52050113820),
+[52074170465](https://github.com/Rambolarsen/orkworks/actions/runs/52074170465),
+[52094815948](https://github.com/Rambolarsen/orkworks/actions/runs/52094815948) and
+[52109346132](https://github.com/Rambolarsen/orkworks/actions/runs/52109346132).
+
+| Measure | Budget | 724 | 10,000 | 100,000 |
+| --- | ---: | ---: | ---: | ---: |
+| History page, cold, p95 | 250 | 125 | 133 | 174 |
+| History page, warm, p95 | 100 | 1.4 | 1.6 | 2.1 |
+| Selective search, p95 | 250 | 1.5 | 3.1 | 29.5 |
+| Broad search, p95 | 250 | 1.7 | 3.2 | 26.1 |
+| Typed key until shown, p95 | 50 | 13.4 | 13.2 | 14.1 |
+| Typed key until shown, p99 | 100 | 18.9 | 18.9 | 19.3 |
+| The same while searching, p95 | 50 | 13.4 | 12.8 | 14.4 |
+| The same while searching, p99 | 100 | 18.6 | 18.0 | 21.0 |
+
+From 724 to 100,000 sessions the sidecar's memory grew by at most 2.7 MiB, the p99 of a key
+by at most 1.5 ms, and by at most 5.2 ms during a search. With JSON files on the same kind of
+runner, a refresh of the list took 5 to 6 seconds at 724 sessions and 65 at 10,000.
+
+| Cost without a budget | 724 | 10,000 | 100,000 |
+| --- | ---: | ---: | ---: |
+| Switching a workspace | 36–76 s | 9–14 min | 86–154 min |
+| Opening a switched workspace | 0.2–0.4 s | 2–3 s | 21–41 s |
+
+One of the five runs at 100,000 sessions missed a budget: one of its 20 cold pages waited
+longer than a second for the disk and was stopped with an error, where no failed page is
+allowed. [#3973](https://github.com/Rambolarsen/orkworks/pull/3973) now reads such a page a
+second time. No page waited that long in the two runs after it, so they do not show that this helps.
+
+On 2026-12-27 the owner accepted these speeds for Windows, with the slow switch. A workspace
+of 100,000 sessions is not supported there. The workflow therefore measures Windows up to
+10,000 sessions.
+
+`scripts/prove-session-storage.py` passes on Windows with everything listed above except the
+full disk, which it cannot produce there. In the last run above it stopped at first
+because one key took 119 ms after a session was resumed. The script allows 100 ms for its
+slowest key, which is stricter than the p99 budget. The cause is not known, and a rerun of the job
+passed. The script now
+names the tool and the time of every key when that happens.
+
 ## SQLite version
 
 ADR 0158 moved the bundled SQLite to 3.54.0. Databases written by SQLite 3.46.0, with and
@@ -120,5 +169,5 @@ OrkWorks does not make.
   `process_runner_waits_briefly_for_exit_after_prompt_write_fails` and
   `output_within_startup_grace_is_replayed_without_marking_attention_working`. They are
   outside the storage code and depend on how fast the runner is.
-- **Windows.** The full suite passes there since #3951. The switch is refused. The owner
-  accepted a rollout for macOS only on 2026-12-26. Windows follows in [#3950](https://github.com/Rambolarsen/orkworks/issues/3950).
+- **Windows.** A full disk. The owner's personal build was installed and proved on a hosted
+  runner only. No released build has the feature on any platform.

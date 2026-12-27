@@ -77,7 +77,8 @@ fixture_workspace="$("$kit/launch.py" --prepare-preview)"
 printf '%s\n' "$fixture_workspace"
 ```
 
-1. In the disposable OrkWorks profile, choose **Open other folder…**.
+1. In the disposable OrkWorks profile, choose **Open workspace…** under
+   **Getting Started**, or **Open other folder…** if you’ve opened a workspace before.
    Press **Command-Shift-G** in the folder picker, paste the printed checkout
    path, and press **Return**. Select the `workspace` folder and choose **Open**.
 2. Set the custom tool's launch arguments to

@@ -1,9 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Pin, PinOff } from "lucide-react";
+import { FolderOpen, Pin, PinOff } from "lucide-react";
+import { hasOpenedWorkspace, rememberWorkspaceOpened } from "../gettingStarted";
 import { VOCAB } from "../labels";
 import type { WorkspaceHistorySnapshot } from "../orkworksWindow";
 
 export interface WorkspaceHistoryListProps {
+  allowGettingStarted?: boolean;
   currentWorkspacePath: string | null;
   isSwitching: boolean;
   onOpenPath: (path: string) => void;
@@ -16,12 +18,14 @@ function workspaceLabel(path: string): string {
 }
 
 export function WorkspaceHistoryList({
+  allowGettingStarted = false,
   currentWorkspacePath,
   isSwitching,
   onOpenPath,
   onOpenOtherFolder,
   onError,
 }: WorkspaceHistoryListProps) {
+  const [firstUse, setFirstUse] = useState(false);
   const [snapshot, setSnapshot] = useState<WorkspaceHistorySnapshot | null>(null);
   const [readPhase, setReadPhase] = useState<"loading" | "retrying" | "failed" | "ready">("loading");
   const retryHistory = useRef<HTMLButtonElement>(null);
@@ -39,6 +43,11 @@ export function WorkspaceHistoryList({
         if (invoker && document.activeElement === invoker) {
           focusAfterChange.current = { invoker };
         }
+        // Existing profiles may predate the completion flag.
+        if (currentWorkspacePath === null && !hasOpenedWorkspace()) {
+          if (next.pinned.length || next.recent.length) rememberWorkspaceOpened();
+          else setFirstUse(true);
+        }
         setSnapshot(next);
         setReadPhase("ready");
       })
@@ -48,7 +57,7 @@ export function WorkspaceHistoryList({
         onError("Couldn't load workspace history.");
       });
     return () => { cancelled = true; };
-  }, [onError, readPhase]);
+  }, [currentWorkspacePath, onError, readPhase]);
 
   const updateHistory = (
     operation: Promise<WorkspaceHistorySnapshot>,
@@ -129,6 +138,7 @@ export function WorkspaceHistoryList({
   };
 
   const isEmpty = snapshot !== null && pinned.length === 0 && recent.length === 0;
+  const gettingStarted = allowGettingStarted && firstUse && isEmpty && !diagnostic;
 
   return (
     <div ref={list} className="workspace-history-list">
@@ -147,7 +157,17 @@ export function WorkspaceHistoryList({
           <ul className="workspace-history-rows">{recent.map((path) => renderRow(path, false))}</ul>
         </>
       )}
-      {isEmpty && !diagnostic && (
+      {gettingStarted ? (
+        <section className="getting-started" aria-labelledby="getting-started-title">
+          <h1 id="getting-started-title">Getting Started</h1>
+          <p>OrkWorks keeps your coding sessions together by project.</p>
+          <ol>
+            <li>Open your project folder as a <strong>workspace</strong>.</li>
+            <li>In <strong>{VOCAB.newSession}</strong>, choose an installed coding tool.</li>
+            <li>Describe your task and select <strong>Start session</strong>.</li>
+          </ol>
+        </section>
+      ) : isEmpty && !diagnostic && (
         <p className="workspace-history-empty">{VOCAB.workspaceHistoryEmpty}</p>
       )}
       {(readPhase === "failed" || readPhase === "retrying") && (
@@ -170,7 +190,8 @@ export function WorkspaceHistoryList({
         disabled={isSwitching}
         onClick={onOpenOtherFolder}
       >
-        {VOCAB.workspaceHistoryOpenOtherFolder}
+        {gettingStarted && <FolderOpen size={16} aria-hidden="true" />}
+        {gettingStarted ? VOCAB.openWorkspace : VOCAB.workspaceHistoryOpenOtherFolder}
       </button>
     </div>
   );

@@ -56,7 +56,7 @@ impl SessionReader {
     /// yields no record, so do not use this to conclude a session was deleted.
     pub(crate) fn read(&self, id: &str) -> Option<SessionMetadata> {
         self.try_read(id).unwrap_or_else(|error| {
-            tracing::error!(session_id = id, %error, "session record read refused");
+            tracing::error!(error_kind = ?error.kind(), "session record read refused");
             None
         })
     }
@@ -77,8 +77,12 @@ impl SessionReader {
                 testing::before_rename(path);
                 let quarantine = super::corrupt_session_path(path);
                 match std::fs::rename(path, &quarantine) {
-                    Ok(()) => tracing::warn!("session file {:?} is corrupt ({error}); quarantined to {:?}", path, quarantine),
-                    Err(rename_error) => tracing::warn!("session file {:?} is corrupt ({error}) and could not be quarantined: {rename_error}", path),
+                    Ok(()) => {
+                        tracing::warn!(category = ?error.classify(), "corrupt session file quarantined")
+                    }
+                    Err(rename_error) => {
+                        tracing::warn!(category = ?error.classify(), error_kind = ?rename_error.kind(), "corrupt session file could not be quarantined")
+                    }
                 }
             });
         })

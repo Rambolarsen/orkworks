@@ -584,7 +584,7 @@ pub(crate) fn write_origin_file_if_absent(global_dir: &Path, canonical_path: &Pa
     let result = std::fs::write(&tmp, &contents).and_then(|()| std::fs::rename(&tmp, &target));
     if let Err(error) = result {
         let _ = std::fs::remove_file(&tmp);
-        tracing::warn!(path = %global_dir.display(), %error, "failed to write workspace origin file");
+        tracing::warn!(error_kind = ?error.kind(), "failed to write workspace origin file");
     }
 }
 
