@@ -847,8 +847,27 @@ slot count, high-water mark and receipt bytes.
 The writer process models storage failure within the same authority generation.
 Observer restart is a separate case that revokes the stream. The control array,
 source flags and commit digests are test inputs. These checks leave production
-authentication, commit proofs, quota accounting across assignments, expiry,
-power loss and failures inside SQLite commit unqualified.
+authentication, commit proofs, quota accounting across assignments, power
+loss and failures inside SQLite commit unqualified.
+
+[Retention checks #3974](https://github.com/Rambolarsen/orkworks/issues/3974)
+use a synthetic clock. Assignment termination and successful recording share
+time zero in the replay cases. The fixture treats the 24-hour and 30-day
+limits as exclusive deadlines and evicts all raw events together.
+
+- Given early eviction, an authorized retry can recover an existing receipt
+  until hour 24. Usage becomes unknown immediately. The fixture refuses a
+  first claim after eviction. At day 30 the reader hides expired coverage
+  even if cleanup has yet to commit.
+- Given a clear or deletion during any finalization phase, a crash before
+  commit preserves the original state. After commit the evidence and stream
+  are gone. Retrying with the original generation neither increments the
+  generation again nor extends the 24-hour fence. The old stream stays
+  unusable when the fence lapses.
+
+Only the evidence portion of workspace deletion runs in this model. It
+does not exercise ordinary history, independent correction records, real
+clock changes, delayed first receipts or provisioning a successor.
 
 ### Record size and physical comparison
 

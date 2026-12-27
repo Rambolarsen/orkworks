@@ -42,9 +42,9 @@ function reopen(file, fn) {
 }
 
 const apply = (file, step) => reopen(file, db => transition(db, step));
-const inspect = file => reopen(file, db => {
+const inspect = (file, now = 0) => reopen(file, db => {
   assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
-  return snapshot(db);
+  return snapshot(db, now);
 });
 
 function interrupt(file, step, point) {
@@ -185,4 +185,99 @@ test('adapter restart prevents complete coverage across the interruption', (t) =
   const replacement = { ...actor, stream: 'replacement' };
   assert.throws(() => apply(file, { ...steps[2], actor: replacement }), /stale/);
   assert.equal(inspect(file).state[4], null);
+});
+
+// The fixture closes the assignment and records the receipt at time zero.
+const day = 86_400_000;
+
+test('receipt authority ends before retained evidence expires', (t) => {
+  const file = fixture(t, 3);
+  assert.equal(apply(file, { ...steps[2], now: day - 1 }), receipt);
+  assert.throws(() => apply(file, { ...steps[2], now: day }), /expired/);
+  apply(file, { op: 'expire', now: 30 * day - 1 });
+  const retained = inspect(file, 30 * day - 1);
+  assert.equal(retained.coverage, 'complete');
+  assert.equal(retained.slots, 1);
+  assert.equal(inspect(file, 30 * day).coverage, 'unknown');
+});
+
+for (const point of ['before', 'after']) {
+  for (const early of [true, false]) {
+    const op = early ? 'evict' : 'expire';
+    test(`writer dies ${point} ${op} commit`, (t) => {
+      const file = fixture(t, 3);
+      const now = early ? day - 2 : 30 * day;
+      const step = { op, now };
+      const before = inspect(file, now);
+      interrupt(file, step, point);
+      const recovered = inspect(file, now);
+      if (point === 'before') assert.deepEqual(recovered, before);
+      apply(file, step);
+      const saved = inspect(file, now);
+      if (point === 'after') assert.deepEqual(saved, recovered);
+      assert.equal(saved.raw, false);
+      assert.equal(saved.coverage, 'unknown');
+      assert.equal(saved.high, 2);
+      assert.equal(saved.closed, true);
+      assert.equal(saved.slots, early ? 1 : 0);
+      if (early) {
+        assert.equal(apply(file, { ...steps[2], now: day - 1 }), receipt);
+        assert.equal(inspect(file, day - 1).coverage, 'unknown');
+        apply(file, { op: 'expire', now: day });
+      }
+      const deadline = early ? day : now;
+      assert.equal(inspect(file, deadline).slots, 0);
+      assert.throws(() => apply(file, { ...steps[2], now: deadline }), /expired/);
+      assert.throws(() => apply(file, { ...steps[0], now: deadline }), /closed/);
+    });
+  }
+
+  for (const op of ['clear', 'delete']) {
+    for (const count of [1, 2, 3]) {
+      test(`writer dies ${point} ${op} commit after ${steps[count - 1].op}`, (t) => {
+        const file = fixture(t, count);
+        const step = { op, generation: actor.generation, now: 100 };
+        const before = inspect(file, step.now);
+        interrupt(file, step, point);
+        const recovered = inspect(file, step.now);
+        if (point === 'before') {
+          assert.deepEqual(recovered, before);
+          apply(file, step);
+        }
+        const saved = inspect(file, step.now);
+        assert.equal(saved.generation, 2);
+        assert.equal(saved.deleted, op === 'delete');
+        assert.equal(saved.fenceUntil, step.now + day);
+        assert.equal(saved.actor, null);
+        assert.equal(saved.slots, 0);
+        assert.equal(saved.raw, false);
+        assert.equal(saved.coverage, 'unknown');
+        apply(file, { ...step, now: 200 });
+        assert.deepEqual(inspect(file, 200), saved);
+        for (const now of [200, saved.fenceUntil - 1, saved.fenceUntil]) {
+          for (const request of [steps[0], steps[2], { op: 'event', actor, sequence: 3 }]) {
+            assert.throws(() => apply(file, { ...request, now }), /stale/);
+          }
+          assert.equal(inspect(file, now).slots, 0);
+          assert.equal(inspect(file, now).fenced, now < saved.fenceUntil);
+        }
+      });
+    }
+  }
+}
+
+test('eviction before the first receipt cannot create a replayable claim', (t) => {
+  const file = fixture(t, 2);
+  apply(file, { op: 'evict', now: 1 });
+  const before = inspect(file, 1);
+  assert.throws(() => apply(file, { ...steps[2], now: 2 }), /expired/);
+  assert.deepEqual(inspect(file, 2), before);
+});
+
+test('a stale deletion cannot clear a different evidence generation', (t) => {
+  const file = fixture(t, 3);
+  const before = inspect(file);
+  apply(file, { op: 'delete', generation: 0, now: 1 });
+  assert.deepEqual(inspect(file, 1), before);
+  assert.equal(apply(file, { ...steps[2], now: 1 }), receipt);
 });
