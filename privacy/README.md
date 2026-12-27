@@ -128,12 +128,13 @@ activity is declared. It highlights these register edits.
 | --- | --- |
 | Recipient added, removed, or destination or region edited | Confirm who receives data, transfer arrangements and what happens to prior copies. |
 | Policy added, removed, or duration or removal edited | Verify timers, deletion, recovery and the effect on existing copies. |
-| Activity added, removed or linked to another recipient or policy | Trace the old and new routes, defaults, notice and rights procedures. |
+| Activity added, removed or linked to another recipient, policy or review group | Trace the old and new routes, defaults, notice and rights procedures. |
+| Review group added or removed, or deadline extended | Check coverage and the restricted reassessment record for every linked activity. |
 
 The summary lists linked activities on **both sides** of the diff. If a
 recipient changes region and an activity stops using it in the same PR,
 review the earlier copies too. An unused new recipient still appears.
-Review-date and owner edits alone do not trigger this section.
+Owner changes and earlier deadlines alone do not trigger this section.
 
 Record the rationale, tests, notice impact and any unresolved risks in
 the restricted review record. Maintainers may self-review. If the base
@@ -221,10 +222,10 @@ Record the decision privately and update the sanitized entry. Verify
 [release matrix](https://github.com/Rambolarsen/orkworks/issues/2171)
 separately before activation.
 
-## Quarterly review
+## Processing review deadlines
 
-[Quarterly privacy review](https://github.com/Rambolarsen/orkworks/actions/workflows/quarterly-privacy.yml)
-runs on March 14, June 14, September 14 and December 14 at 08:17 UTC.
+[Processing review deadlines](https://github.com/Rambolarsen/orkworks/actions/workflows/quarterly-privacy.yml)
+is scheduled daily at 08:17 UTC. Each group's `next` date sets its deadline.
 Use **Run workflow** on main after a material change or to recheck a decision.
 For a local preview run `python3 -B scripts/privacy_review.py --quarterly`.
 
@@ -238,9 +239,17 @@ The operator compares each group with the deployed services and restricted
 records. Verify vendor terms, subprocessors, transfers, retention and rights
 handling. Record the decision and unresolved risks privately. Update the
 sanitized evidence, `reviewed` and `next` in a PR after completing the review.
-Keep unresolved groups due. Arrange earlier reviews separately if deadlines
-fall between runs. Check Actions notifications for failures and use the manual
-run if a scheduled review was missed.
+Keep unresolved groups due. Extending a deadline requires a later `reviewed`
+date no later than today UTC and a [decision for the PR head](#priority-privacy-review)
+with a reference to the restricted record. Reviewers must verify that record.
+Check Actions notifications for failures and rerun missed checks manually.
+
+Stable, nightly and unsigned alpha workflows check the pinned source during
+preflight and again before creating drafts or publishing nightlies. If a
+group is due, complete the review and build from the updated commit. Rerunning
+an old tag still checks its old register. Before manually publishing a draft,
+repeat the command above on its exact source. Hold the draft if the check
+fails. GitHub's manual publish button does not run this check.
 
 ## Local checks
 

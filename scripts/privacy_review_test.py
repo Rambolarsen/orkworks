@@ -257,6 +257,43 @@ class PrivacyReviewTest(unittest.TestCase):
         self.assertEqual(changes["Added activities"], {"new"})
         self.assertEqual(changes["Removed activities"], {"replay"})
 
+    def test_deadline_extension_needs_reassessment_and_decision(self):
+        group = self.ids["replay"]["review"]
+        self.data["reviews"][group].update(reviewed="2000-01-01", next="2000-04-01")
+        after = copy.deepcopy(self.data)
+        row = after["reviews"][group]
+        row["next"] = "2000-07-01"
+        sha = "a" * 40
+        body = "Privacy: unchanged - Reviewed the existing processing."
+        approved = body + f"\nPrivacy decision: approved {sha} | Evidence: PRIV-42"
+        with patch.object(subprocess, "check_output", return_value=json.dumps(self.data).encode()), \
+                patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""}), patch("builtins.print"):
+            def check(text):
+                review(text, self.ids, ["privacy/processing-register.json"], register=after, head=sha)
+
+            with self.assertRaisesRegex(ValueError, "reviewed"):
+                check(approved)
+            row["reviewed"] = "2000-03-31"
+            with self.assertRaisesRegex(ValueError, "Privacy decision"):
+                check(body)
+            check(approved)
+            self.assertIn("replay", priority_changes(self.data, after)["Affected activities"])
+            row.update(reviewed="9999-01-01", next="9999-04-01")
+            with self.assertRaisesRegex(ValueError, "Future review"):
+                check(approved)
+
+    def test_review_group_replacements_require_decisions(self):
+        after = copy.deepcopy(self.data)
+        old = self.ids["replay"]["review"]
+        after["reviews"]["replacement"] = after["reviews"].pop(old)
+        for activity in after["activities"].values():
+            if activity["review"] == old:
+                activity["review"] = "replacement"
+        changes = priority_changes(self.data, after)
+        self.assertIn("replay", changes["activities.review"])
+        self.assertEqual(changes["Added reviews"], {"replacement"})
+        self.assertEqual(changes["Removed reviews"], {old})
+
     def test_administrative_changes_do_not_trigger_priority_review(self):
         after = copy.deepcopy(self.data)
         for row in after["reviews"].values():

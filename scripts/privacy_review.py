@@ -193,11 +193,17 @@ def priority_changes(before, after):
     for section, fields, link in (
         ("recipients", ("destination", "region"), "recipient"),
         ("policies", ("duration", "removal"), "retention"),
-        ("activities", ("recipient", "retention"), None),
+        ("reviews", (), "review"),
+        ("activities", ("recipient", "retention", "review"), None),
     ):
         old, new = before[section], after[section]
         changes = {f"Added {section}": new.keys() - old.keys(),
                    f"Removed {section}": old.keys() - new.keys()}
+        if section == "reviews":
+            changes["Extended deadlines"] = {
+                key for key in old.keys() & new.keys()
+                if datetime.date.fromisoformat(new[key]["next"]) > datetime.date.fromisoformat(old[key]["next"])
+            }
         for field in fields:
             changes[f"{section}.{field}"] = {
                 key for key in old.keys() & new.keys() if old[key][field] != new[key][field]
@@ -217,7 +223,7 @@ def priority_changes(before, after):
 
 def priority_report(reasons):
     rows = ["## Priority privacy review", "",
-            "Review destinations, regions, retention and removal for these changes.",
+            "Review recipients, retention, removal and reassessment evidence for these changes.",
             "Record the decision and evidence privately. Keep personal data out of the PR.", ""]
     for label, ids in reasons.items():
         rows.append(f"- {label}: " + ", ".join(f"`{key}`" for key in sorted(ids)))
@@ -228,6 +234,10 @@ def report_impact(data, declared, paths):
     """Publish review hints and return whether the PR needs a decision."""
     before = data
     if "privacy/processing-register.json" in paths:
+        today = datetime.datetime.now(datetime.timezone.utc).date()
+        for key, row in data["reviews"].items():
+            if datetime.date.fromisoformat(row["reviewed"]) > today:
+                raise ValueError(f"Future review date for {key}")
         try:
             base = subprocess.check_output(
                 ["git", "show", "HEAD^1:privacy/processing-register.json"], cwd=ROOT,
@@ -241,6 +251,10 @@ def report_impact(data, declared, paths):
     priority = priority_changes(before, data)
     if priority:
         publish_report(priority_report(priority))
+        for key in sorted(priority.get("Extended deadlines", ())):
+            previous = datetime.date.fromisoformat(before["reviews"][key]["reviewed"])
+            if datetime.date.fromisoformat(data["reviews"][key]["reviewed"]) <= previous:
+                raise ValueError(f"Extending {key} requires a newer reviewed date after reassessment.")
     report, warn = register_impact(before, data, declared)
     publish_report(report)
     if warn:
