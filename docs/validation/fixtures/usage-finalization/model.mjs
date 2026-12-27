@@ -2,6 +2,10 @@
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 
+// Synthetic milliseconds since the simultaneous terminal and receipt commits.
+const replayWindow = 24 * 60 * 60 * 1000;
+const rawLifetime = 30 * replayWindow;
+
 const encode = value => Buffer.from(JSON.stringify(value));
 const decode = bytes => JSON.parse(Buffer.from(bytes).toString());
 
@@ -10,6 +14,9 @@ export function open(file, actor) {
   db.exec('PRAGMA journal_mode=DELETE; PRAGMA synchronous=EXTRA;');
   if (actor) {
     db.exec(`
+      CREATE TABLE lifecycle (generation INTEGER, deleted INTEGER, fenceUntil INTEGER);
+      CREATE TABLE evidence (sequence INTEGER PRIMARY KEY);
+      INSERT INTO evidence VALUES (1), (2);
       CREATE TABLE source (identity BLOB, closed INTEGER, high INTEGER, gap INTEGER, revoked INTEGER);
       CREATE TABLE usage_finalizations (
         k BLOB PRIMARY KEY NOT NULL, stream BLOB UNIQUE NOT NULL,
@@ -17,24 +24,30 @@ export function open(file, actor) {
       );
     `);
     // Start with accepted sequences 1 and 2.
+    db.prepare('INSERT INTO lifecycle VALUES (?,0,0)').run(actor.generation);
     db.prepare('INSERT INTO source VALUES (?,0,2,0,0)').run(encode(actor));
   }
   return db;
 }
 
-export function snapshot(db) {
+export function snapshot(db, now = 0) {
+  const { generation, deleted, fenceUntil } = db.prepare('SELECT * FROM lifecycle').get();
+  const raw = Boolean(db.prepare('SELECT 1 FROM evidence LIMIT 1').get());
   const source = db.prepare('SELECT * FROM source').get();
   const rows = db.prepare('SELECT * FROM usage_finalizations').all();
   const row = rows[0];
-  const actor = decode(source.identity);
-  if (rows.length > 1 || (row && (!encode(actor.key).equals(row.k) ||
+  const actor = source ? decode(source.identity) : null;
+  if (actor && actor.generation !== generation) throw Error('broken binding');
+  if (rows.length > 1 || (row && (!actor || !encode(actor.key).equals(row.k) ||
       !encode(actor.stream).equals(row.stream)))) {
     throw Error('broken binding');
   }
+  const state = row ? decode(row.state) : null;
   return {
-    actor, revoked: Boolean(source.revoked), closed: Boolean(source.closed),
-    high: source.high, gap: Boolean(source.gap), slots: rows.length,
-    state: row ? decode(row.state) : null,
+    generation, deleted: Boolean(deleted), fenceUntil, fenced: now < fenceUntil,
+    raw, coverage: raw && now < rawLifetime && state?.[0] === 2 ? state[4] : 'unknown',
+    actor, revoked: !source || Boolean(source.revoked), closed: Boolean(source?.closed),
+    high: source?.high, gap: Boolean(source?.gap), slots: rows.length, state,
     revision: row ? Number(decode(row.lastCommit).commitSequence) : 0,
   };
 }
@@ -43,7 +56,8 @@ export function transition(db, step, checkpoint = () => {}) {
   db.exec('BEGIN IMMEDIATE');
   let result;
   try {
-    result = advance(db, snapshot(db), step);
+    const source = snapshot(db, step.now);
+    result = advance(db, source, step);
     checkpoint('before');
     db.exec('COMMIT');
   } catch (error) {
@@ -54,7 +68,27 @@ export function transition(db, step, checkpoint = () => {}) {
   return result;
 }
 
+// These operations come from the fixture owner, never the simulated producer.
+function removeEvidence(db, source, step) {
+  // A retry names the old generation. Never extend its fence or clear a successor.
+  if (step.generation !== source.generation || source.deleted) return;
+  db.exec('DELETE FROM usage_finalizations; DELETE FROM evidence; DELETE FROM source;');
+  db.prepare('UPDATE lifecycle SET generation=generation+1, deleted=?, fenceUntil=?')
+    .run(Number(step.op === 'delete'), step.now + replayWindow);
+}
+
 function advance(db, source, step) {
+  const now = step.now ?? 0;
+  if (step.op === 'clear' || step.op === 'delete') return removeEvidence(db, source, step);
+  if (!source.actor) throw Error('stale binding');
+  if (step.op === 'expire' || step.op === 'evict') {
+    if (!source.closed) throw Error('not terminal');
+    if (step.op === 'evict' || now >= rawLifetime) db.exec('DELETE FROM evidence');
+    if (now >= replayWindow) {
+      db.exec('DELETE FROM usage_finalizations WHERE NOT EXISTS (SELECT 1 FROM evidence)');
+    }
+    return;
+  }
   const { actor, state, high, closed, revision } = source;
   const { key, stream } = actor;
   // Placeholder digests. Only the finalization revision is modeled.
@@ -86,6 +120,7 @@ function advance(db, source, step) {
   if (step.op === 'event') {
     if (closed) throw Error('closed');
     if (step.sequence <= high) throw Error('invalid sequence');
+    db.prepare('INSERT INTO evidence VALUES (?)').run(step.sequence);
     db.prepare('UPDATE source SET high=?, gap=?')
       .run(step.sequence, Number(source.gap || step.sequence !== high + 1));
     return;
@@ -98,6 +133,10 @@ function advance(db, source, step) {
     if (state && step.boundary !== state[1]) throw Error('conflict');
     if (!state) save([0, step.boundary, null, null, null]);
     return;
+  }
+  // Eviction permits exact replay only. It cannot justify a new observation.
+  if (step.op === 'record' && (now >= replayWindow || (!source.raw && state?.[0] !== 2))) {
+    throw Error('expired');
   }
   if (step.op !== 'record' || !closed || !state?.[2]) throw Error('invalid control');
   const claim = validateControl(step.payload, state);
