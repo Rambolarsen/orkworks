@@ -1,15 +1,15 @@
 ---
 type: "Design"
 title: "Gated orchestrator cross-tool failover on verified handover and explicit grants"
-description: "Proposed authority, state machine, grant schema, provenance compatibility, receipt verification, and fault-injection oracles for cross-tool orchestrator failover after direct usage-limit caps under #3881."
+description: "Accepted authority, state machine, grant schema, provenance compatibility, receipt verification, and fault-injection oracles for cross-tool orchestrator failover after direct usage-limit caps under #3881."
 tags: ["orkworks", "taskmaster", "orchestration", "failover", "design"]
-status: draft
-workflow_status: proposed
+status: stable
+workflow_status: accepted
 ---
 
 # Gated orchestrator cross-tool failover on verified handover and explicit grants
 
-- Status: proposed architecture and authority review; **live dispatch remains disabled**
+- Status: accepted on 2026-12-27 (ADR 0160); Slice 2 offline implementation underway, **live dispatch remains disabled**
 - Date: 2026-12-27
 - Tracking: [#3881](https://github.com/Rambolarsen/orkworks/issues/3881), parent [#3876](https://github.com/Rambolarsen/orkworks/issues/3876)
 - Related contracts: [ADR 0160](../../adr/0160-gated-orchestrator-cross-tool-failover.md), [ADR 0146](../../adr/0146-bounded-fresh-session-continuation.md), [ADR 0077](../../adr/0077-taskmaster-orchestrated-child-sessions.md), [bounded fresh-session continuation design](2026-12-16-bounded-fresh-session-continuation-design.md), [continuation provenance contracts](2026-12-16-continuation-provenance-contracts-design.md), [manual worktree transfer](../../agents/runtime-contracts.md#manual-worktree-transfer)
