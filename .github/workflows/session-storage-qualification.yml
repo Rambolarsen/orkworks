@@ -63,6 +63,11 @@ jobs:
       - name: Use the real path of the temporary folder
         if: runner.os == 'macOS'
         run: echo "TMPDIR=$(realpath "$TMPDIR")/" >> "$GITHUB_ENV"
+      # Its own step, so a runner that GitHub loses shows whether it was compiling.
+      - name: Build the tests with the feature
+        run: >-
+          cargo test --locked --features sqlite-activation --no-run
+          --manifest-path crates/orkworksd/Cargo.toml
       - name: Run the tests with the feature
         run: >-
           cargo test --locked --features sqlite-activation --no-fail-fast
