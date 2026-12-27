@@ -1206,6 +1206,15 @@ fn spawn_prepared_peon_attempt(
         }
 
         let provider_result = &guarded_outcome.run_result;
+        if prompt_turn.is_some() {
+            tracing::debug!(
+                candidate = provider_result
+                    .inference
+                    .as_ref()
+                    .is_some_and(|inf| inf.prompt_suggestion.is_some()),
+                "Next Prompt completed-turn observation"
+            );
+        }
         let previous_last_success = attempt_context
             .state()
             .peon
@@ -1304,6 +1313,7 @@ fn spawn_prepared_peon_attempt(
             let Some(capture) = output_boundary.as_ref() else {
                 return;
             };
+            let captured_revision = capture.last_revision;
             let session_flags = {
                 let sessions = post_context.state().sessions.lock().unwrap();
                 sessions.get(&id).and_then(|handle| {
@@ -1506,6 +1516,15 @@ fn spawn_prepared_peon_attempt(
                 .unwrap()
                 .insert(id.clone(), now_iso);
 
+            // A final response can arrive while a working snapshot is being
+            // analyzed. Leave its timestamp intact for the next ordinary pass.
+            if inference_persisted
+                && output_range_completed
+                && sessions[&id].output_buffer.has_after(captured_revision)
+            {
+                return;
+            }
+
             // Three scheduling outcomes:
             // 1. Persisted + terminal: don't update last_output; lifecycle change removes session.
             // 2. Permanent hold (user source) + terminal: remove from pool entirely; new PTY
@@ -1585,7 +1604,7 @@ fn prepare_peon_attempts(
         // Never wait for sessions while retaining either Peon map guard.
         let last_output = state.peon.last_output.read().unwrap().clone();
         let in_flight = state.peon.in_flight.read().unwrap().clone();
-        let sessions = state.sessions.lock().unwrap();
+        let mut sessions = state.sessions.lock().unwrap();
         pending_output.retain(|id, pending| {
             last_output.contains_key(id)
                 && sessions.get(id).is_some_and(|handle| {
@@ -1600,7 +1619,7 @@ fn prepare_peon_attempts(
         last_output
             .iter()
             .filter_map(|(id, &last_chunk)| {
-                let handle = sessions.get(id)?;
+                let handle = sessions.get_mut(id)?;
                 if handle.info.lifecycle_phase != "active"
                     || in_flight.contains(id)
                     || privacy_blocked.contains(id)
@@ -1619,7 +1638,12 @@ fn prepare_peon_attempts(
                             min_revision: handle.runtime.min_peon_output_revision,
                             since: now,
                         });
+                // Never create a new observation or bypass admission. Only
+                // shorten the debounce on already queued, unconsumed output.
                 (last_chunk <= deadline
+                    || (now.duration_since(last_chunk) >= std::time::Duration::from_secs(1)
+                        && handle.runtime.peon_output_capture.is_none()
+                        && crate::next_prompt::expedite(handle))
                     || now.duration_since(pending.since)
                         >= MAX_OUTPUT_OBSERVATION_WAIT
                             .max(std::time::Duration::from_secs(interval)))
@@ -2371,6 +2395,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn next_prompt_accelerates_only_fresh_completed_output() {
+        let _lease_guard = diagnostic_test_guard();
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = test_app_state_with_workspace(dir.path());
+        Arc::get_mut(&mut state).unwrap().peon.config.interval_secs = 30;
+        let id = "prompt-timing";
+        scheduling_fixture(&state, id, true);
+        let (runtime, _commands) = crate::runtime::session_runtime::SessionRuntime::live(24, 80);
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let handle = sessions.get_mut(id).unwrap();
+            handle.runtime = runtime;
+            handle.info.attention = Some("idle".into());
+            handle.info.observed_status = Some("done".into());
+            handle.info.provenance.attention_source = Some("agent".into());
+            handle.info.provenance.attention_updated_at = Some(crate::workspace_runtime::iso_now());
+        }
+        state.peon.last_output.write().unwrap().insert(
+            id.into(),
+            tokio::time::Instant::now() - std::time::Duration::from_secs(2),
+        );
+        let mut pending = HashMap::new();
+        let mut prepare = || {
+            prepare_peon_attempts(
+                &state,
+                &mut pending,
+                &Arc::new(AtomicBool::new(false)),
+                || {},
+            )
+        };
+        assert!(
+            prepare().is_empty(),
+            "idle alone must not accelerate a scan"
+        );
+        state
+            .sessions
+            .lock()
+            .unwrap()
+            .get_mut(id)
+            .unwrap()
+            .info
+            .provenance
+            .attention_origin = Some("harness_hook".into());
+        let attempts = prepare();
+        assert_eq!(attempts.len(), 1);
+        assert!(prepare().is_empty(), "never duplicate an in-flight scan");
+        drop(attempts);
+        assert!(
+            prepare().is_empty(),
+            "no accelerated retry for the same turn"
+        );
+    }
+
+    #[tokio::test]
     async fn peon_candidate_and_cleanup_only_dirty_status_not_enrichment() {
         let _lease_guard = diagnostic_test_guard();
         let dir = tempfile::tempdir().unwrap();
@@ -2882,6 +2960,88 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn next_prompt_keeps_completion_output_that_arrived_during_inference() {
+        let _lease_guard = diagnostic_test_guard();
+        let dir = tempfile::tempdir().unwrap();
+        for persist in [true, false] {
+            check_output_arriving_during_inference(dir.path(), persist).await;
+        }
+    }
+
+    async fn check_output_arriving_during_inference(path: &std::path::Path, persist: bool) {
+        let id = "finishing";
+        let mut state = output_session_fixture(path, id);
+        if !persist {
+            *state.workspace.lock().unwrap() = None;
+        }
+        configure_working_provider(&mut state);
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let handle = sessions.get_mut(id).unwrap();
+            handle.runtime.peon_output_revision =
+                handle.output_buffer.push("Testing the change".into());
+        }
+        let now = tokio::time::Instant::now();
+        state
+            .peon
+            .last_output
+            .write()
+            .unwrap()
+            .insert(id.into(), now - std::time::Duration::from_secs(5));
+        let arrived = now - std::time::Duration::from_secs(2);
+        run_single_peon_pass_for_tests(state.clone(), move |state, id| {
+            let mut sessions = state.sessions.lock().unwrap();
+            let handle = sessions.get_mut(id).unwrap();
+            handle.runtime.peon_output_revision = handle
+                .output_buffer
+                .push("Test failed. Fix refresh.".into());
+            state
+                .peon
+                .last_output
+                .write()
+                .unwrap()
+                .insert(id.into(), arrived);
+        })
+        .await;
+        let sessions = state.sessions.lock().unwrap();
+        let handle = &sessions[id];
+        assert_eq!(handle.runtime.peon_output_revision, 2);
+        let scheduled = state.peon.last_output.read().unwrap()[id];
+        if persist {
+            assert_eq!(handle.runtime.min_peon_output_revision, 1);
+            assert_eq!(scheduled, arrived);
+        } else {
+            assert!(
+                scheduled >= now,
+                "transient hold must restart the retry delay"
+            );
+        }
+    }
+
+    fn configure_working_provider(state: &mut Arc<AppState>) {
+        let mutable = Arc::get_mut(state).unwrap();
+        mutable.peon.config.interval_secs = 1;
+        mutable.providers = providers::ProviderManager::for_tests(
+            providers::ProviderSettingsPayload {
+                providers: vec![providers::ProviderSettingsEntry {
+                    id: "ollama".into(),
+                    enabled: true,
+                    fallback_order: 0,
+                    model: None,
+                    default_state: providers::ProviderCapacityState::Healthy,
+                    override_state: None,
+                }],
+                ..Default::default()
+            },
+            vec![providers::FakeProvider::new("ollama")
+                .stdout(r#"{"observedStatus":"working","summary":"Old output","confidence":0.9}"#)],
+        );
+        mutable
+            .providers
+            .mark_applied_for_tests("ollama", Some("test-model"));
+    }
+
+    #[tokio::test]
     async fn superseded_output_leaves_peon_scheduling_intact() {
         let _lease_guard = diagnostic_test_guard();
         assert_superseded_output_preserves_scheduling(true).await;
@@ -2899,26 +3059,7 @@ mod tests {
         if !workspace_open {
             *state.workspace.lock().unwrap() = None;
         }
-        let mutable = Arc::get_mut(&mut state).unwrap();
-        mutable.peon.config.interval_secs = 1;
-        mutable.providers = providers::ProviderManager::for_tests(
-            providers::ProviderSettingsPayload {
-                providers: vec![providers::ProviderSettingsEntry {
-                    id: "ollama".into(),
-                    enabled: true,
-                    fallback_order: 0,
-                    model: None,
-                    default_state: providers::ProviderCapacityState::Healthy,
-                    override_state: None,
-                }],
-                ..Default::default()
-            },
-            vec![providers::FakeProvider::new("ollama")
-                .stdout(r#"{"status":"working","summary":"Old output","confidence":0.9}"#)],
-        );
-        mutable
-            .providers
-            .mark_applied_for_tests("ollama", Some("test-model"));
+        configure_working_provider(&mut state);
         state
             .sessions
             .lock()

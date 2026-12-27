@@ -1,7 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import { PromptDismissals, validDraft, type PromptSuggestion } from "../nextPrompt";
-import { promptPlacement } from "../promptPlacement";
+import { promptRowState, promptPlacement } from "../promptPlacement";
 import { promptTerminal, type TerminalHandle } from "../terminalStore";
 
 const dismissed = new PromptDismissals();
@@ -15,53 +14,38 @@ interface Props {
 
 export default function NextPrompt({ handle, codingTool, workspace, suggestion }: Props) {
   const { id, terminal, terminalHost } = handle;
-  const preview = useRef<HTMLButtonElement>(null);
+  const row = useRef<HTMLDivElement>(null);
   const editor = useRef<HTMLDialogElement>(null);
   const [draft, setDraft] = useState(suggestion.prompt);
   const [failed, setFailed] = useState(false);
   const [hidden, setHidden] = useState(() => dismissed.has(workspace, id, suggestion.turn));
-  const [available, setAvailable] = useState(false);
-  const toolbar = terminalHost.closest(".shell-main")?.querySelector(".shell-toolbar .shell-context-scope");
+  const { observedAt, outputCursor, turn } = suggestion;
 
   function eligible() {
-    return promptTerminal(id, suggestion.observedAt, suggestion.outputCursor) === handle && !terminal.options.disableStdin
+    return promptTerminal(id, observedAt, outputCursor) === handle && !terminal.options.disableStdin
       && document.hasFocus() && !dismissed.has(workspace, id, suggestion.turn)
       && promptPlacement(terminal, codingTool) !== null;
   }
 
   useLayoutEffect(() => {
-    const button = preview.current;
+    const controls = row.current;
     const dialog = editor.current;
-    if (hidden || !button || !dialog) return;
+    if (hidden || !controls || !dialog) return;
+    function onBlur(event: FocusEvent) {
+      refresh(event.relatedTarget instanceof Node ? event.relatedTarget : null);
+    }
     function update() {
-      if (!button || !dialog) return;
-      const position = promptPlacement(terminal, codingTool);
-      const focused = document.hasFocus();
-      setAvailable(focused && position !== null);
-      dialog.style.visibility = focused ? "" : "hidden";
-      if (!position && dialog.open) dialog.close();
-      button.hidden = true;
-      if (!focused || !position || position === "toolbar" || dialog.open
-        || !terminalHost.contains(document.activeElement)) return;
-      const screen = terminalHost.querySelector(".xterm-screen")?.getBoundingClientRect();
-      const shell = button.parentElement?.getBoundingClientRect();
-      if (!screen?.width || !screen.height || !shell) return;
-      // A column refit can trail a pane resize by a frame. Never paint
-      // against the old grid outside the visible terminal.
-      const host = terminalHost.getBoundingClientRect();
-      if (screen.right > host.right + 1 || screen.bottom > host.bottom + 1) return;
-      const width = screen.width / terminal.cols;
-      const height = screen.height / terminal.rows;
-      Object.assign(button.style, {
-        left: screen.left - shell.left + position.column * width + "px",
-        top: screen.top - shell.top + position.row * height + "px",
-        maxWidth: position.columns * width + "px",
-        height: height + "px",
-        lineHeight: height + "px",
-        fontSize: terminal.options.fontSize + "px",
-        fontFamily: terminal.options.fontFamily,
-      });
-      button.hidden = false;
+      refresh(document.activeElement);
+    }
+    function refresh(target: Node | null) {
+      if (!controls || !dialog) return;
+      const ready = eligible();
+      dialog.style.visibility = document.hasFocus() ? "" : "hidden";
+      if (!ready && document.hasFocus() && dialog.open) dialog.close();
+      const state = promptRowState(ready && !dialog.open, terminalHost, controls, target);
+      controls.hidden = state === "hidden";
+      controls.dataset.visibility = state;
+      if (state === "visible") handle.promptReadiness.countPrompt(observedAt, "displayed");
     }
     const subscriptions = [
       terminal.onRender(update), terminal.onScroll(update), terminal.onResize(update),
@@ -70,18 +54,18 @@ export default function NextPrompt({ handle, codingTool, workspace, suggestion }
     const observer = new ResizeObserver(update);
     observer.observe(terminalHost);
     window.addEventListener("focus", update, true);
-    window.addEventListener("blur", update, true);
+    window.addEventListener("blur", onBlur, true);
     dialog.addEventListener("close", update);
     update();
     return () => {
       subscriptions.forEach(item => item.dispose());
       observer.disconnect();
       window.removeEventListener("focus", update, true);
-      window.removeEventListener("blur", update, true);
+      window.removeEventListener("blur", onBlur, true);
       dialog.removeEventListener("close", update);
       dialog.close();
     };
-  }, [terminal, terminalHost, hidden, codingTool]);
+  }, [handle, terminal, terminalHost, hidden, codingTool, observedAt, outputCursor, turn, workspace, id]);
 
   if (hidden) return null;
 
@@ -110,14 +94,13 @@ export default function NextPrompt({ handle, codingTool, workspace, suggestion }
 
   return (
     <div className="next-prompt" onClick={event => event.stopPropagation()}>
-      {toolbar && available && createPortal(
-        <button type="button" className="next-prompt-toolbar" aria-haspopup="dialog"
-          aria-label="Edit next prompt" title={suggestion.prompt} onClick={edit}>
-          Next ↗ {suggestion.prompt}
-        </button>, toolbar)}
-      <button ref={preview} type="button" className="next-prompt-inline" tabIndex={-1}
-        title={suggestion.prompt} aria-haspopup="dialog" onMouseDown={event => event.preventDefault()}
-        onClick={edit}>↗ {suggestion.prompt}</button>
+      <div className="next-prompt-row" ref={row} hidden>
+        <button type="button" aria-haspopup="dialog" title={suggestion.prompt}
+          aria-label={`Edit next prompt: ${suggestion.prompt}`} onClick={edit}>
+          <span aria-hidden="true">↗</span> {suggestion.prompt}
+        </button>
+        <button type="button" aria-label="Dismiss next prompt" onClick={dismiss}>×</button>
+      </div>
       <dialog ref={editor} aria-label="Edit next prompt" onKeyDown={event => event.stopPropagation()}
         onClose={() => { if (editor.current?.isConnected && eligible()) terminal.focus(); }}>
         <strong>Next prompt</strong>

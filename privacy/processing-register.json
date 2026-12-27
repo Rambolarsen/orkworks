@@ -233,8 +233,8 @@
     "diagnostics": {
       "purpose": "Troubleshoot startup and runtime",
       "people": "Operators and people referenced in workspace data",
-      "fields": "Failure details, paths, bounded output and a Claude clear pair debug message with process and inventory match flags plus delegated work and idle conflict flags without identifiers",
-      "trigger": "Startup, errors, optional health sampling and debug-level comparison of Claude clear and delegated work events",
+      "fields": "Failure details, paths, bounded output and a Claude clear pair debug message with process and inventory match flags plus delegated work and idle conflict flags without identifiers. Next Prompt records local idle, received and displayed counts and candidate validation and availability flags without prompt text or identifiers",
+      "trigger": "Startup, errors, optional health sampling and debug-level comparison of Claude clear and delegated work events, and Next Prompt processing and display",
       "route": "Process memory and console streams",
       "access": "Device user and authorized local processes",
       "recipient": "local",
