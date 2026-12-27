@@ -61,6 +61,7 @@ fn new_machine(plan_max_failover_transfers: u8, configured_budget: u8) -> Failov
 }
 
 fn direct_cap_input(
+    child_session_id: &str,
     active_launch_gen: u64,
     latched_at: u64,
     now: u64,
@@ -76,12 +77,14 @@ fn direct_cap_input(
         cap_state,
         false,
         Some(EagerCapProvenance {
+            child_session_id: child_session_id.to_owned(),
             latched_at_unix_secs: latched_at,
             launch_generation: active_launch_gen,
             source: UsageLimitEvidenceSource::LineSnapshot,
             matched_pattern: "You've hit your usage limit".into(),
             session_only_latch: session_only,
         }),
+        child_session_id,
         active_launch_gen,
         now,
     )
@@ -213,6 +216,7 @@ fn advance_to_quiescing(
     handover_id: &str,
 ) -> (String, String) {
     let cap = direct_cap_input(
+        &machine.active_session().child_session_id,
         machine.active_session().launch_generation,
         now - 5,
         now,
@@ -241,7 +245,7 @@ fn oracle_01_direct_cap_vs_inherited_stale_pending_and_session_only_signals() {
     let now = 1_766_820_000;
 
     // Inherited peer hint: ignored, state unchanged.
-    let mut inherited = direct_cap_input(1, now - 5, now, false);
+    let mut inherited = direct_cap_input("child-codex-0", 1, now - 5, now, false);
     inherited.usage_limit_inherited = true;
     assert_eq!(
         classify_cap_evidence(&inherited),
@@ -251,7 +255,7 @@ fn oracle_01_direct_cap_vs_inherited_stale_pending_and_session_only_signals() {
     assert_eq!(machine.state(), &FailoverSlotState::Active);
 
     // Pending capacity check: ignored even when latched.
-    let mut pending = direct_cap_input(1, now - 5, now, false);
+    let mut pending = direct_cap_input("child-codex-0", 1, now - 5, now, false);
     pending.capacity_state.capacity_check_pending = true;
     assert_eq!(
         classify_cap_evidence(&pending),
@@ -260,7 +264,7 @@ fn oracle_01_direct_cap_vs_inherited_stale_pending_and_session_only_signals() {
     assert_eq!(machine.observe_cap(&pending, true, false).unwrap(), None);
 
     // Unconfirmed post-input armed resume_scan_origin: ignored even when capacity_check_pending=false.
-    let mut armed = direct_cap_input(1, now - 5, now, false);
+    let mut armed = direct_cap_input("child-codex-0", 1, now - 5, now, false);
     assert!(armed.capacity_state.arm_recheck());
     assert!(!armed.capacity_state.capacity_check_pending);
     assert_eq!(
@@ -270,12 +274,12 @@ fn oracle_01_direct_cap_vs_inherited_stale_pending_and_session_only_signals() {
     assert_eq!(machine.observe_cap(&armed, true, false).unwrap(), None);
 
     // Stale latch beyond freshness window or superseded launchGeneration: ignored.
-    let stale = direct_cap_input(1, now - 3600, now, false);
+    let stale = direct_cap_input("child-codex-0", 1, now - 3600, now, false);
     assert_eq!(
         classify_cap_evidence(&stale),
         CapClassification::IgnoredPendingOrStale
     );
-    let mut wrong_gen = direct_cap_input(1, now - 5, now, false);
+    let mut wrong_gen = direct_cap_input("child-codex-0", 1, now - 5, now, false);
     wrong_gen.active_launch_generation = 2;
     assert_eq!(
         classify_cap_evidence(&wrong_gen),
@@ -284,7 +288,7 @@ fn oracle_01_direct_cap_vs_inherited_stale_pending_and_session_only_signals() {
     assert_eq!(machine.observe_cap(&wrong_gen, true, false).unwrap(), None);
 
     // Session-only cap pauses for manual review and blocks cross-tool grant unless disclosed.
-    let session_only = direct_cap_input(1, now - 5, now, true);
+    let session_only = direct_cap_input("child-codex-0", 1, now - 5, now, true);
     assert!(matches!(
         classify_cap_evidence(&session_only),
         CapClassification::SessionOnlyManualReview { .. }
@@ -334,7 +338,7 @@ fn oracle_01_direct_cap_vs_inherited_stale_pending_and_session_only_signals() {
     );
 
     // Broad direct own-session cap pauses into PausedOnCap { session_only: false }.
-    let direct = direct_cap_input(1, now - 5, now, false);
+    let direct = direct_cap_input("child-codex-0", 1, now - 5, now, false);
     let receipt = machine.observe_cap(&direct, true, false).unwrap().unwrap();
     assert_eq!(receipt.operation, FailoverOperation::PauseOnCap);
     assert!(matches!(
@@ -352,7 +356,7 @@ fn oracle_02_missing_grant_exited_capped_child_and_pre_reservation_idempotency_r
     let now = 1_766_820_100;
 
     // Capped child exits immediately while in PausedOnCap before UserUi commits handover.
-    let cap1 = direct_cap_input(1, now - 10, now, false);
+    let cap1 = direct_cap_input("child-codex-0", 1, now - 10, now, false);
     machine.observe_cap(&cap1, true, false).unwrap().unwrap();
     machine
         .record_predecessor_exit_and_revoke("child-codex-0", 1)
@@ -406,7 +410,7 @@ fn oracle_02_missing_grant_exited_capped_child_and_pre_reservation_idempotency_r
     assert!(machine.active_session().capabilities_active);
 
     // A later cap and replacement handover on the same slot 0 succeed cleanly!
-    let cap2 = direct_cap_input(2, now + 60, now + 65, false);
+    let cap2 = direct_cap_input("child-codex-0", 2, now + 60, now + 65, false);
     machine.observe_cap(&cap2, true, false).unwrap().unwrap();
     let env2 = handover_envelope_bytes(&machine, "ho-2", "Second cap after exact resume");
     let ho2 = machine
@@ -418,7 +422,7 @@ fn oracle_02_missing_grant_exited_capped_child_and_pre_reservation_idempotency_r
     // Pre-reservation operator cancel while child is live restores Active and clears unconsumed entries.
     machine.cancel_pre_reservation_failover().unwrap();
     assert_eq!(machine.state(), &FailoverSlotState::Active);
-    let cap3 = direct_cap_input(2, now + 120, now + 125, false);
+    let cap3 = direct_cap_input("child-codex-0", 2, now + 120, now + 125, false);
     machine.observe_cap(&cap3, true, false).unwrap().unwrap();
     let env3 = handover_envelope_bytes(&machine, "ho-3", "Third cap after cancel");
     machine
@@ -518,10 +522,34 @@ fn oracle_03_valid_failover_post_failover_continuation_and_provenance_learning_e
     assert!(!machine.dependency_advanced());
     assert_eq!(machine.validate_active_producer("child-claude-1", 1), Ok(1));
 
+    // Replaying slot 0's cap observation (same launch_generation = 1, different child_session_id)
+    // after failover MUST be ignored so it never pauses the healthy Claude successor.
+    let stale_predecessor_cap = direct_cap_input("child-codex-0", 1, now - 5, now + 6, false);
+    assert_eq!(
+        machine
+            .observe_cap(&stale_predecessor_cap, true, false)
+            .unwrap(),
+        None
+    );
+    assert_eq!(machine.state(), &FailoverSlotState::SuccessorActive);
+
     // Post-failover same-tool continuation: Codex slot 0 -> Claude slot 1 -> Claude slot 2,
-    // superseding slot-1 path-backed candidates and rejecting launchGeneration == 0.
+    // requiring observed predecessor exit before advancing, superseding slot-1 path-backed
+    // candidates, and rejecting launchGeneration == 0.
     machine
         .register_path_backed_candidate("cand-path-1", "child-claude-1", 1)
+        .unwrap();
+    // Advancing while Claude slot 1 is still live fails closed (no fabricated quiescence).
+    assert_eq!(
+        machine
+            .record_same_tool_continuation_after_failover("cont-2", "child-claude-2", 1, 4)
+            .unwrap_err()
+            .status_code(),
+        409
+    );
+    assert_eq!(machine.occupied_capacity_slots(), 1);
+    machine
+        .record_predecessor_exit_and_revoke("child-claude-1", 1)
         .unwrap();
     assert_eq!(
         machine
@@ -1019,6 +1047,9 @@ fn oracle_07_tool_switch_loop_prevention_and_budget_cap() {
             now + 3,
         )
         .unwrap();
+    zero_two_transfers
+        .record_predecessor_exit_and_revoke("child-claude-z2", 1)
+        .unwrap();
     assert_eq!(
         zero_two_transfers
             .record_same_tool_continuation_after_failover("cont-2", "child-claude-z2b", 1, 4)
@@ -1114,17 +1145,34 @@ fn oracle_07_tool_switch_loop_prevention_and_budget_cap() {
         )
         .unwrap();
     cap4_machine
+        .record_predecessor_exit_and_revoke("child-c4-1", 1)
+        .unwrap();
+    cap4_machine
         .record_same_tool_continuation_after_failover("cont-2", "child-c4-2", 1, 4)
         .unwrap();
     cap4_machine
+        .record_predecessor_exit_and_revoke("child-c4-2", 1)
+        .unwrap();
+    cap4_machine
         .record_same_tool_continuation_after_failover("cont-3", "child-c4-3", 1, 4)
+        .unwrap();
+    cap4_machine
+        .record_predecessor_exit_and_revoke("child-c4-3", 1)
         .unwrap();
     cap4_machine
         .record_same_tool_continuation_after_failover("cont-4", "child-c4-4", 1, 4)
         .unwrap();
     assert_eq!(cap4_machine.current_index(), 4);
     assert_eq!(cap4_machine.remaining_continuation_budget(), 0);
+    // Slot 4 (HARD_MAX_CONTINUATIONS = 4) is a valid terminal slot that persists and reloads cleanly.
+    let cap4_dir = tempfile::tempdir().unwrap();
+    let cap4_store = FailoverJournalStore::new(cap4_dir.path().join("cap4.json"));
+    cap4_store.save(&cap4_machine).unwrap();
+    assert_eq!(cap4_store.load().unwrap(), cap4_machine);
     // Attempting a 5th slot at HARD_MAX_CONTINUATIONS = 4 is rejected at grant sealing and same-tool rotation.
+    cap4_machine
+        .record_predecessor_exit_and_revoke("child-c4-4", 1)
+        .unwrap();
     assert_eq!(
         cap4_machine
             .record_same_tool_continuation_after_failover("cont-5", "child-c4-5", 1, 4)
@@ -1205,6 +1253,32 @@ fn oracle_08_receipt_timeout_zero_pre_receipt_capabilities_and_late_receipt_reje
         &FailoverSlotState::Blocked {
             reason: FailoverBlockReason::FailoverReceiptTimeout
         }
+    );
+
+    // Observing termination of the blocked destination releases live-child capacity occupancy
+    // without unblocking the attempt, lifting predecessor fencing, or accepting late receipts.
+    assert_eq!(
+        machine
+            .record_blocked_destination_exit("child-claude-1", 2)
+            .unwrap_err()
+            .status_code(),
+        409
+    );
+    machine
+        .record_blocked_destination_exit("child-claude-1", 1)
+        .unwrap();
+    assert_eq!(machine.occupied_capacity_slots(), 0);
+    assert!(!machine.unverified_destination_termination_required());
+    assert_eq!(
+        machine.state(),
+        &FailoverSlotState::Blocked {
+            reason: FailoverBlockReason::FailoverReceiptTimeout
+        }
+    );
+    assert!(machine.session_at(0).unwrap().resume_forbidden);
+    assert_eq!(
+        machine.confirm_destination_receipt(&late, deadline + 6),
+        Err(FailoverError::LateReceiptRejected)
     );
 }
 
@@ -1340,6 +1414,24 @@ fn oracle_10_crash_and_restart_recovery_with_durable_journal_and_tamper_rejectio
         Err(FailoverError::LateReceiptRejected)
     );
 
+    // Recording exit of the retained destination after restart recovery releases occupancy
+    // while keeping InterruptedFailoverRecovery blocked and late receipts rejected.
+    recovered_b
+        .record_blocked_destination_exit("child-claude-1", 1)
+        .unwrap();
+    assert_eq!(recovered_b.occupied_capacity_slots(), 0);
+    assert!(!recovered_b.unverified_destination_termination_required());
+    assert_eq!(
+        recovered_b.state(),
+        &FailoverSlotState::Blocked {
+            reason: FailoverBlockReason::InterruptedFailoverRecovery
+        }
+    );
+    assert_eq!(
+        recovered_b.confirm_destination_receipt(&late, now + 6),
+        Err(FailoverError::LateReceiptRejected)
+    );
+
     // 10c: Tampered journal and traversal workspace/reservation IDs fail closed.
     let raw = std::fs::read_to_string(store_b.path()).unwrap();
     let tampered = raw.replace("child-claude-1", "child-tampered");
@@ -1370,7 +1462,7 @@ fn oracle_11_duplicate_events_across_restart_and_conflicting_payload_409() {
     let claude_cfg = hex64('e');
 
     let mut machine = new_machine(1, 2);
-    let cap = direct_cap_input(1, now - 5, now, false);
+    let cap = direct_cap_input("child-codex-0", 1, now - 5, now, false);
     let cap_r1 = machine.observe_cap(&cap, true, false).unwrap().unwrap();
     store.save(&machine).unwrap();
 
@@ -1380,7 +1472,7 @@ fn oracle_11_duplicate_events_across_restart_and_conflicting_payload_409() {
         reloaded.observe_cap(&cap, true, false).unwrap(),
         Some(cap_r1)
     );
-    let diff_cap = direct_cap_input(1, now - 4, now, false);
+    let diff_cap = direct_cap_input("child-codex-0", 1, now - 4, now, false);
     assert_eq!(
         reloaded
             .observe_cap(&diff_cap, true, false)
@@ -1608,7 +1700,7 @@ fn oracle_12_credential_permission_adapter_pty_paste_and_ownership_boundaries() 
 
     // 12f: Live predecessor (not yet exited/quiesced) rejected before reservation.
     let mut m3 = new_machine(1, 2);
-    let cap = direct_cap_input(1, now - 5, now, false);
+    let cap = direct_cap_input("child-codex-0", 1, now - 5, now, false);
     m3.observe_cap(&cap, true, false).unwrap().unwrap();
     let env = handover_envelope_bytes(&m3, "ho-live", "Still live");
     let ho3 = m3

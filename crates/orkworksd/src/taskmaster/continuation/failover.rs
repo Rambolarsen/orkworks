@@ -122,6 +122,7 @@ impl From<ContinuationError> for FailoverError {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct EagerCapProvenance {
+    pub child_session_id: String,
     pub latched_at_unix_secs: u64,
     pub launch_generation: u64,
     pub source: UsageLimitEvidenceSource,
@@ -135,6 +136,7 @@ pub(crate) struct CapObservationInput {
     pub capacity_state: CapacityState,
     pub usage_limit_inherited: bool,
     pub provenance: Option<EagerCapProvenance>,
+    pub active_child_session_id: String,
     pub active_launch_generation: u64,
     pub now_unix_secs: u64,
     pub freshness_window_secs: u64,
@@ -145,6 +147,7 @@ impl CapObservationInput {
         capacity_state: CapacityState,
         usage_limit_inherited: bool,
         provenance: Option<EagerCapProvenance>,
+        active_child_session_id: impl Into<String>,
         active_launch_generation: u64,
         now_unix_secs: u64,
     ) -> Self {
@@ -152,6 +155,7 @@ impl CapObservationInput {
             capacity_state,
             usage_limit_inherited,
             provenance,
+            active_child_session_id: active_child_session_id.into(),
             active_launch_generation,
             now_unix_secs,
             freshness_window_secs: DEFAULT_CAP_FRESHNESS_SECONDS,
@@ -184,7 +188,9 @@ pub(crate) fn classify_cap_evidence(input: &CapObservationInput) -> CapClassific
     let Some(provenance) = input.provenance.as_ref() else {
         return CapClassification::IgnoredPendingOrStale;
     };
-    if provenance.launch_generation != input.active_launch_generation
+    if provenance.child_session_id.trim().is_empty()
+        || provenance.child_session_id != input.active_child_session_id
+        || provenance.launch_generation != input.active_launch_generation
         || provenance.matched_pattern.trim().is_empty()
         || provenance.latched_at_unix_secs > input.now_unix_secs
         || input
@@ -827,6 +833,9 @@ impl FailoverStateMachine {
         {
             return Err("failover journal planMaxFailoverTransfers out of bounds");
         }
+        if self.sessions.len() > usize::from(HARD_MAX_CONTINUATIONS) + 1 {
+            return Err("failover journal session count exceeds hard cap");
+        }
         if self.current_index > HARD_MAX_CONTINUATIONS {
             return Err("failover journal currentIndex exceeds hard cap");
         }
@@ -1007,8 +1016,10 @@ impl FailoverStateMachine {
         plan_grant_active: bool,
         run_cancelled: bool,
     ) -> Result<Option<FailoverReceipt>, FailoverError> {
-        // Ignore stale cap observations from superseded launch generations (e.g. before exact resume).
-        if input.active_launch_generation != self.active_session().launch_generation {
+        // Ignore stale or cross-session cap observations from prior children or superseded generations.
+        if input.active_child_session_id != self.active_session().child_session_id
+            || input.active_launch_generation != self.active_session().launch_generation
+        {
             return Ok(None);
         }
         let classification = classify_cap_evidence(input);
@@ -1139,6 +1150,60 @@ impl FailoverStateMachine {
         }
         self.push_audit(
             "predecessor_exit_and_revoked",
+            Some(child_session_id.to_owned()),
+        );
+        Ok(())
+    }
+
+    /// Records observed terminal exit for an exact retained destination session while the attempt
+    /// is `Blocked` (for example after `FailoverReceiptTimeout` or `InterruptedFailoverRecovery`).
+    /// Releases live-child capacity occupancy once observed without unblocking the attempt,
+    /// lifting predecessor fencing, or accepting late destination receipts.
+    pub(crate) fn record_blocked_destination_exit(
+        &mut self,
+        child_session_id: &str,
+        launch_generation: u64,
+    ) -> Result<(), FailoverError> {
+        if !matches!(self.state, FailoverSlotState::Blocked { .. }) {
+            return Err(FailoverError::Conflict(
+                "blocked destination exit accounting requires blocked failover state",
+            ));
+        }
+        let matches_retained = self.retained_blocked_reservations.iter().any(|r| {
+            r.attached_child_session_id.as_deref() == Some(child_session_id)
+                && r.attached_launch_generation == Some(launch_generation)
+        });
+        if !matches_retained {
+            return Err(FailoverError::Conflict(
+                "childSessionId/launchGeneration does not match any retained blocked destination",
+            ));
+        }
+        let Some(session) = self.sessions.iter_mut().find(|s| {
+            s.child_session_id == child_session_id && s.launch_generation == launch_generation
+        }) else {
+            return Err(FailoverError::Conflict(
+                "retained blocked destination session not found",
+            ));
+        };
+        session.terminal_exit_observed = true;
+        session.capabilities_active = false;
+        let any_unexited_retained = self.retained_blocked_reservations.iter().any(|r| {
+            r.attached_child_session_id
+                .as_deref()
+                .zip(r.attached_launch_generation)
+                .is_some_and(|(cid, gen)| {
+                    self.sessions.iter().any(|s| {
+                        s.child_session_id == cid
+                            && s.launch_generation == gen
+                            && !s.terminal_exit_observed
+                    })
+                })
+        });
+        if !any_unexited_retained {
+            self.unverified_destination_termination_required = false;
+        }
+        self.push_audit(
+            "blocked_destination_exit_observed",
             Some(child_session_id.to_owned()),
         );
         Ok(())
@@ -1833,6 +1898,13 @@ impl FailoverStateMachine {
                 "same-tool post-failover continuation requires successor_active state",
             ));
         }
+        if !self.active_session().terminal_exit_observed
+            || self.active_session().capabilities_active
+        {
+            return Err(FailoverError::Conflict(
+                "predecessor terminal exit and capability revocation required before same-tool continuation",
+            ));
+        }
         if !self.voluntary_continuation_enabled {
             return Err(FailoverError::LoopOrBudgetExhausted(
                 "voluntary same-tool continuation disabled (maxContinuations=0)",
@@ -1857,7 +1929,6 @@ impl FailoverStateMachine {
         for s in &mut self.sessions {
             s.resume_forbidden = true;
             s.capabilities_active = false;
-            s.terminal_exit_observed = true;
         }
         self.supersede_path_backed_candidates_through(self.current_index);
         self.remaining_continuation_budget -= 1;
