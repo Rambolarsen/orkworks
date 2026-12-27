@@ -1463,7 +1463,7 @@ export default function ApplicationShell(props: Readonly<Props>) {
           </ToolbarCommands>
           <div className="shell-context-controls">
             <div className="shell-actions-controls" role="group" aria-label="Workspace actions">
-              <button type="button" data-shell-command="actions" aria-label="Actions"
+              <button type="button" data-shell-command="actions"
                 title={`Actions - ${actionsModel.sessionCountLabel}; ${actionsModel.recommendationCountLabel}`}
                 aria-description={`${actionsModel.sessionCountLabel}; ${actionsModel.recommendationCountLabel}`}
                 aria-expanded={inspector === "actions"} onClick={() => runCommand("actions")}>

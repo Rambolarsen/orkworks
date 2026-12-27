@@ -3424,8 +3424,15 @@ button.settings-config-item {
   .shell-toolbar [data-actions-source] strong::before { content: attr(data-compact); font-size: 11px; }
 }
 @container toolbar (max-width: 500px) {
-  .shell-toolbar .shell-navigation-menu summary > :not(:first-child),
-  .shell-toolbar [data-shell-command=actions] > span:first-child { display: none; }
+  .shell-toolbar .shell-navigation-menu summary > :not(:first-child) { display: none; }
+  /* Keep the button's content name available to assistive technology. */
+  .shell-toolbar [data-shell-command=actions] > span:first-child {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
   .shell-toolbar .shell-navigation-menu summary > svg:first-child { display: block; }
   .shell-toolbar > [data-shell-command], .shell-toolbar .shell-context-controls button,
   .shell-toolbar :is([data-shell-return], [data-toolbar-more], .shell-navigation-menu summary) { padding-inline: var(--space-1); }
