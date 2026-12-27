@@ -973,16 +973,13 @@ async fn final_scan_legacy_retry_collision_refuses_without_upgrade_or_evaluation
 }
 
 #[tokio::test]
-#[cfg(not(unix))]
-async fn private_sql_final_scan_refuses_unsupported_root_backend() {
+async fn opening_a_sql_final_scan_changes_nothing() {
     let _guard = diagnostic_test_guard();
     let (_dir, state, store, writes, _, _, _, _) = fixture().await;
     let generation = ending(&state, &writes, true).await;
     let before = store.get(ID.into()).await.unwrap();
-    assert!(matches!(
-        FinalScanPersistence::sql(state.clone(), writes, ID.into(), generation).await,
-        Err(StoreError::Unsupported)
-    ));
+    let opened = FinalScanPersistence::sql(state.clone(), writes, ID.into(), generation).await;
+    assert!(opened.is_ok());
     assert_eq!(store.get(ID.into()).await.unwrap(), before);
     assert!(!files(&state)
         .root_path()
