@@ -268,3 +268,25 @@ these cases offline before seeking another trial.
 
 This stopped trial counts as zero ordinary-child runs. The approval is spent.
 Any further native attempt needs a fresh sealed packet and explicit approval.
+
+### Reading shutdown failures
+
+New stopped receipts include `cleanupFailures` only when a process or reader
+failed to shut down cleanly. The first `stopReason` and the `lastVerified`
+step still describe the trial. A denied child can leave the waiting parent
+with a nonzero exit, for example. The original admission failure stays first.
+
+| Key | Value | What the owner observed |
+| --- | --- | --- |
+| `parent` or `child` | `nonzero-exit` | The peer returned an error before escalation. |
+| `parent` or `child` | `signal-exit` | A signal ended the peer before escalation. |
+| `parent` or `child` | `forced-shutdown` | The initial grace period elapsed. The group disappeared after escalation, even if the peer then exited successfully. |
+| `parent` or `child` | `group-unconfirmed` | The owner could not confirm shutdown. It preserved the work directory. |
+| `readers` | `timeout` | At least one output reader missed the drain deadline. |
+
+The [offline controls](../../validation/research-runner/test_launcher.py)
+use disposable Python peers. They check simultaneous failures, an overdue
+reader in a spent packet and a forced stop after the matching parent answer.
+Successful receipts stay unchanged. These diagnostics omit raw exit codes,
+signal numbers, identifiers and stream content. They cannot recover the
+cause of the earlier native stop.
