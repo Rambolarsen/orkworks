@@ -15063,16 +15063,18 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
     }
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn antigravity_exact_resume_accepts_working_after_previous_agent_attention() {
-        use crate::runtime::terminal_status::{Profile, Status};
-
+    async fn resume_with_previous_attention(
+        id: &str,
+        harness_id: &str,
+        source: &str,
+        origin: &str,
+    ) -> (tempfile::TempDir, Arc<AppState>, SessionApplication) {
         let root = tempfile::tempdir().unwrap();
         let state = crate::test_support::test_app_state_with_workspace(root.path());
         state
             .harness_store
             .mutate(&state.harness_catalog, |document| {
-                let overrides = document.overrides.entry("antigravity".into()).or_default();
+                let overrides = document.overrides.entry(harness_id.into()).or_default();
                 overrides.resume = Some(Some(harness::definition::ResumePatch {
                     exact: Some(Some(harness::CommandTemplate {
                         command: "/bin/sh".into(),
@@ -15083,25 +15085,24 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
                 Ok(())
             })
             .unwrap();
-        let id = "antigravity-resume-agent-attention";
         let mut meta = crate::test_support::test_session_metadata(
             id,
-            "Antigravity resume",
+            "Resume fixture",
             root.path().display().to_string(),
             "ended",
             "before",
             "before",
         );
-        meta.harness = "antigravity".into();
+        meta.harness = harness_id.into();
         meta.resume = Some(harness::ResumeMemory {
             state: harness::ResumeState::Available,
             preferred_strategy: harness::ResumeStrategy::Exact,
-            harness_session_id: Some("antigravity-fixture-conversation".into()),
+            harness_session_id: Some("fixture-conversation".into()),
             latest_fallback: false,
             last_seen_at: None,
         });
-        meta.provenance.attention_source = Some("agent".into());
-        meta.provenance.attention_origin = Some("direct_agent".into());
+        meta.provenance.attention_source = Some(source.into());
+        meta.provenance.attention_origin = Some(origin.into());
         state
             .workspace
             .lock()
@@ -15115,6 +15116,45 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
         app.resume_session(id, Some(harness::ResumeStrategy::Exact), None)
             .await
             .unwrap();
+        (root, state, app)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn claude_exact_resume_accepts_committed_input_after_previous_peon_attention() {
+        use crate::runtime::observed_status::{mark_committed_input_working, CommittedInput};
+
+        let id = "claude-resume-peon-attention";
+        let (_root, state, app) =
+            resume_with_previous_attention(id, "claude-code", "peon", "peon").await;
+        let before = stored_observed_status(&state, id);
+        mark_committed_input_working(
+            &state,
+            id,
+            CommittedInput {
+                output_boundary: None,
+                line_completed: true,
+                printable_keystroke: false,
+                mouse_button_event: false,
+            },
+        );
+        let observed = stored_observed_status(&state, id);
+        let live = state.sessions.lock().unwrap()[id].info.attention.clone();
+        app.delete_session(id).await.unwrap();
+
+        assert_eq!(before, None);
+        assert_eq!(observed.as_deref(), Some("working"));
+        assert_eq!(live.as_deref(), Some("working"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn antigravity_exact_resume_accepts_working_after_previous_agent_attention() {
+        use crate::runtime::terminal_status::{Profile, Status};
+
+        let id = "antigravity-resume-agent-attention";
+        let (_root, state, app) =
+            resume_with_previous_attention(id, "antigravity", "agent", "direct_agent").await;
         let generation = {
             let mut sessions = state.sessions.lock().unwrap();
             let handle = sessions.get_mut(id).unwrap();
