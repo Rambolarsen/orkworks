@@ -110,6 +110,92 @@ class DependencyReviewTest(unittest.TestCase):
                                  '{"scripts":{"dev":"tool"}, "dependencies": {"lib":"1"}}'))
 
 
+class VendorReviewTest(unittest.TestCase):
+    def setUp(self):
+        self.activity = {"updates": {"recipient": "distribution"}}
+        self.sub = {"storage": ["NO"], "access": ["SE"], "contract": "DPA-2",
+                    "transfer": "TRA-2", "authorization": "AUTH-2"}
+        self.row = {"recipient": "distribution", "activities": ["updates"],
+                    "status": "reviewed", "role": "processor",
+                    "storage": ["NO"], "access": ["SE"], "contract": "DPA-1",
+                    "transfer": "TRA-1", "subprocessors": {"delivery": self.sub},
+                    "reviewed": "2026-10-01", "next": "2027-01-01"}
+
+    def check(self, day=date(2026, 12, 27)):
+        from privacy_vendors import vendor_report
+        return vendor_report({"hosting": self.row}, self.activity, day)
+
+    def test_processor_chain_and_deadlines(self):
+        summary, due = self.check()
+        self.assertEqual(due, [])
+        for value in ("hosting", "updates", "delivery", "2027-01-01"):
+            self.assertIn(value, summary)
+        for value in ("TRA-", "DPA-", "AUTH-"):
+            self.assertNotIn(value, summary)
+        for day in (date(2027, 1, 1), date(2027, 1, 2)):
+            self.assertEqual(self.check(day)[1], ["hosting"])
+        self.row["notice_due"] = "2026-12-27"
+        self.assertEqual(self.check()[1], ["hosting"])
+
+    def test_incomplete_and_invalid_reviews_fail_without_echoing_evidence(self):
+        for row, key in [(self.row, "storage"), (self.row, "contract"),
+                         (self.row, "transfer"), (self.row, "subprocessors"),
+                         (self.sub, "contract"), (self.sub, "authorization"),
+                         (self.sub, "access"), (self.sub, "transfer")]:
+            with self.subTest(key=key):
+                value = row[key]
+                row[key] = None
+                with self.assertRaises(ValueError):
+                    self.check()
+                row[key] = value
+        for key, value in (("activities", ["unknown"]), ("recipient", "wrong"),
+                           ("role", "unresolved"), ("reviewed", "2026-12-30"),
+                           ("notice_due", "bad"), ("contract", "https://private.invalid"),
+                           ("access", ["private"]), ("status", "approved")):
+            old = self.row.get(key)
+            self.row[key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError) as error:
+                self.check()
+            self.assertNotIn("private", str(error.exception))
+            if old is None:
+                del self.row[key]
+            else:
+                self.row[key] = old
+
+    def test_locations_require_assigned_country_codes(self):
+        for record in (self.row, self.sub):
+            with self.subTest(record=record), self.assertRaisesRegex(ValueError, "locations"):
+                record["access"] = ["SE", "ZZ"]
+                self.check()
+            record["access"] = ["SE"]
+
+    def test_pending_scope_cannot_list_an_incomplete_subprocessor(self):
+        self.row["status"] = "pending"
+        del self.row["reviewed"], self.row["next"]
+        self.sub["authorization"] = None
+        with self.assertRaisesRegex(ValueError, "authorization"):
+            self.check()
+        self.row["subprocessors"] = None
+        self.assertIn("unknown", self.check()[0])
+
+    def test_renewal_requires_a_new_review_date(self):
+        from privacy_vendors import vendor_changes
+        after = dict(self.row, next="2027-03-01")
+        with self.assertRaisesRegex(ValueError, "newer"):
+            vendor_changes({"hosting": self.row}, {"hosting": after})
+        after["reviewed"] = "2026-12-24"
+        self.assertIn("next, reviewed", vendor_changes({"hosting": self.row}, {"hosting": after}))
+
+    def test_pending_is_visible_without_inventing_evidence(self):
+        self.row = dict.fromkeys(("storage", "access", "contract", "transfer", "subprocessors"))
+        self.row.update(recipient="distribution", activities=["updates"], role="unresolved", status="pending")
+        summary, due = self.check()
+        self.assertIn("pending", summary)
+        self.assertFalse(due)
+        self.row["notice_due"] = "2026-12-26"
+        self.assertEqual(self.check()[1], ["hosting"])
+
+
 class PrivacyReviewTest(unittest.TestCase):
     def setUp(self):
         self.data = load_register()
@@ -525,6 +611,18 @@ class PrivacyReviewTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Privacy assessment"):
             review(body + line, self.ids, [], findings=True)
 
+    def write_vendor_fixture(self, root):
+        shutil.copy(Path(__file__).with_name("privacy_vendors.py"), root / "scripts")
+        (root / "privacy").mkdir()
+        vendors = {}
+        for name, activity in self.ids.items():
+            recipient = activity["recipient"]
+            if recipient != "local":
+                vendors[name] = dict(recipient=recipient, activities=[name], role="unresolved",
+                                     status="pending", contract=None, transfer=None, access=None,
+                                     storage=None, subprocessors=None)
+        (root / "privacy/vendor-reviews.json").write_text(json.dumps(vendors))
+
     def test_pr_compares_first_parent_without_leaking_free_text(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -532,8 +630,8 @@ class PrivacyReviewTest(unittest.TestCase):
             script.parent.mkdir()
             shutil.copyfile(Path(__file__).with_name(script.name), script)
             shutil.copy(Path(__file__).with_name("privacy_review_dependencies.py"), script.parent)
+            self.write_vendor_fixture(root)
             register = root / "privacy/processing-register.json"
-            register.parent.mkdir()
             (root / "source.md").touch()
             for row in self.ids.values():
                 row["evidence"] = "source.md"
@@ -607,6 +705,45 @@ class PrivacyReviewTest(unittest.TestCase):
             self.assertIn("Privacy assessment", blocked.stderr)
             self.assertIn("Binary source", summary.read_text())
             self.assertNotIn("sentinel", summary.read_text() + blocked.stdout + blocked.stderr)
+
+            # An external activity cannot silently go live without a vendor scope.
+            self.ids["new-transfer"] = self.ids["updates"].copy()
+            register.write_text(json.dumps(self.data))
+            git("add", "privacy")
+            git("commit", "-qm", "unmapped activity")
+            pr["body"] += f"\nPrivacy decision: approved {sha} | Evidence: PRIV-42"
+            event.write_text(json.dumps({"pull_request": pr}))
+            blocked = subprocess.run(command, env=env, capture_output=True, text=True)
+            self.assertEqual(blocked.returncode, 1)
+            self.assertIn("Missing vendor coverage", blocked.stderr)
+            pr["body"] = "Privacy: unchanged - private sentinel"
+            event.write_text(json.dumps({"pull_request": pr}))
+            del self.ids["new-transfer"]
+            register.write_text(json.dumps(self.data))
+            git("add", "privacy")
+            git("commit", "-qm", "restore fixture")
+
+            vendor_file = root / "privacy/vendor-reviews.json"
+            vendors = json.loads(vendor_file.read_text())
+            vendors["updates"].update(access=["NO"], contract="TEST-999", notice_due="2000-01-01")
+            vendor_file.write_text(json.dumps(vendors))
+            git("add", "privacy")
+            git("commit", "-qm", "changed vendor")
+            summary.write_text("")
+            blocked = subprocess.run(command, env=env, capture_output=True, text=True)
+            self.assertEqual(blocked.returncode, 1)
+            self.assertIn("Privacy decision", blocked.stderr)
+            self.assertIn("access, contract, notice_due", summary.read_text())
+            self.assertNotIn("TEST-999", summary.read_text() + blocked.stdout + blocked.stderr)
+            original = pr["body"]
+            pr["body"] += f"\nPrivacy decision: approved {sha} | Evidence: PRIV-42"
+            event.write_text(json.dumps({"pull_request": pr}))
+            subprocess.run(command, env=env, capture_output=True, text=True, check=True)
+            pr["body"] = original
+            event.write_text(json.dumps({"pull_request": pr}))
+            due = subprocess.run([*command[:-1], "--quarterly"], env=env, capture_output=True, text=True)
+            self.assertEqual(due.returncode, 1)
+            self.assertIn("vendor/updates", due.stderr)
 
             # A dependency alone should surface even when no source or register changed.
             (root / "package.json").write_text('{"dependencies":{"new-sdk":"https://private.invalid"}}')
@@ -682,10 +819,10 @@ class PrivacyReviewTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "scripts").mkdir()
-            (root / "privacy").mkdir()
             script = root / "scripts/privacy_review.py"
             shutil.copyfile(Path(__file__).with_name(script.name), script)
             shutil.copy(Path(__file__).with_name("privacy_review_dependencies.py"), script.parent)
+            self.write_vendor_fixture(root)
             (root / "source.md").write_text("Synthetic evidence")
             for activity in self.ids.values():
                 activity["evidence"] = "source.md"

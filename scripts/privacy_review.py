@@ -8,6 +8,7 @@ import re
 import subprocess
 
 from privacy_review_dependencies import dependency_report
+from privacy_vendors import vendor_changes, vendor_report
 
 ROOT = Path(__file__).resolve().parents[1]
 REGISTER = ROOT / "privacy/processing-register.json"
@@ -20,8 +21,10 @@ def unique_keys(pairs):
     return result
 
 
-def load_register():
-    return json.loads(REGISTER.read_text(encoding="utf-8"), object_pairs_hook=unique_keys)
+def load_register(path=REGISTER):
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"Missing or invalid {path.name}")
+    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_keys)
 
 
 def validate(data, *, check_evidence=True):
@@ -428,8 +431,15 @@ def main():
     mode.add_argument("--pr", action="store_true", help="Check the GitHub pull_request merge event")
     args = parser.parse_args()
     data = load_register()
+    validate(data)
+    today = datetime.datetime.now(datetime.timezone.utc).date()
+    vendor_path = "privacy/vendor-reviews.json"
+    vendors = load_register(ROOT / vendor_path)
+    vendor_summary, vendor_due = vendor_report(vendors, data["activities"], today)
     if args.quarterly:
-        report, due = quarterly_report(data, datetime.datetime.now(datetime.timezone.utc).date())
+        report, due = quarterly_report(data, today)
+        report += "\n\n" + vendor_summary
+        due.extend("vendor/" + key for key in vendor_due)
         print(report)
         if os.environ.get("GITHUB_STEP_SUMMARY"):
             with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
@@ -437,7 +447,6 @@ def main():
         if due:
             raise SystemExit("Privacy review due for " + ", ".join(due))
         return
-    validate(data)
     print(f"Validated {len(data['activities'])} processing activities")
     if args.pr:
         event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
@@ -454,6 +463,15 @@ def main():
         if dependencies:
             publish_report(dependencies)
             print("::warning::Check dependency changes against processing activities and recipients.")
+        if vendor_path in paths:
+            added = ("A", vendor_path) in changes
+            before = {} if added else json.loads(read_blob("HEAD^1", vendor_path), object_pairs_hook=unique_keys)
+            publish_report(vendor_changes(before, vendors))
+            publish_report(vendor_summary)
+            if added and all(row["status"] == "pending" for row in vendors.values()):
+                require_assessment(body, head)
+            else:
+                require_decision(body, head)
         if review(body, data["activities"], paths, register=data, head=head,
                   findings=source_findings or bool(dependencies)):
             print("::warning::Check the unchanged declaration against runtime, site, tooling "
