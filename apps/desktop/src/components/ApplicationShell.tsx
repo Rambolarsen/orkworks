@@ -25,7 +25,7 @@ import type {
   PreviewState,
 } from "../shellNavigation";
 import type { ManagedWorktreeRemoveResult, PlanDocumentKind, ResumeStrategy, SessionAction, SessionAttention, SessionInfo, WorkflowRecommendation, WorkspaceInfo } from "../api";
-import type { HarnessConfig } from "../harnessTypes";
+import type { HarnessConfig, HarnessConfigEntry } from "../harnessTypes";
 import type { DebugSettings } from "../appSettingsTypes";
 import type { ShellPreferences } from "../orkworksWindow";
 import { resumeChoices } from "../labels";
@@ -153,7 +153,7 @@ export interface ShellSessionsProps {
   activeId: string | null;
   unreadIds: ReadonlySet<string>;
   acknowledgedIds: ReadonlySet<string>;
-  harnesses: HarnessConfig[];
+  harnesses: HarnessConfigEntry[];
   resumeTick: number;
   resumingIds?: ReadonlySet<string>;
   onSelect: (id: string) => void;
@@ -907,7 +907,8 @@ function ShellSessionControls(props: Readonly<{
   const changesTitle = worktreeRemoved ? `Managed worktree was removed on archive; Git branch ${session.managedWorktree?.branch} is preserved.` : undefined;
   return <div className="shell-session-controls" role="group" aria-label="Session controls">
     {!showComposer && session && workspace.info && <SessionAppMenu key={`${workspace.generation}:${session.id}:${sourcesReady}`}
-      workspacePath={workspaceIdentity} session={session} disabled={!sourcesReady} compact={compact} />}
+      workspacePath={workspaceIdentity} session={session} builtin={sessions.harnesses.some(h => h.id === session.harnessId && h.origin === "builtin")}
+      disabled={!sourcesReady} compact={compact} />}
     {showCopyPrompt && session && <CopyContinuationPrompt key={`copy-prompt:${actionsScope}:${session.id}`} onCopied={sessions.onFocusTerminal} />}
     {showAttachImage && session && <AttachTerminalImageButton key={`attach-image:${actionsScope}:${session.id}`}
       sessionId={session.id} workspaceIdentity={workspaceIdentity}
