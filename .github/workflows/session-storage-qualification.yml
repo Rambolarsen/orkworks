@@ -62,26 +62,37 @@ jobs:
         if: runner.os == 'macOS'
         run: echo "TMPDIR=$(realpath "$TMPDIR")/" >> "$GITHUB_ENV"
       # A lost runner takes its log with it. This leaves the last known state outside it.
-      - name: Run the tests with the feature and report progress
+      - name: Write the progress reporter
+        run: |
+          cat > "$RUNNER_TEMP/report.sh" <<'END'
+          # report.sh NAME SECONDS: posts the state of the runner until it is stopped
+          log="$RUNNER_TEMP/suite.log"; started=$(date +%s)
+          while sleep "$2"; do
+            free=$(memory_pressure 2>/dev/null | awk '/free percentage/ {print $NF}')
+            top=$(ps -axo rss=,comm= | sort -rn | head -1 | awk '{n=split($2,p,"/"); printf "%s:%dM", substr(p[n],1,14), $1/1024}')
+            now=$(( $(date +%s) - started ))
+            last=$(grep -a '^test ' "$log" | tail -1 | awk '{print $2}' | tail -c 70)
+            text="${now}s n=$(grep -ac '^test ' "$log") free=$free p=$(ps -ax | wc -l | tr -d ' ') l=$(sysctl -n vm.loadavg | awk '{print $2}') $top $last"
+            gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=success \
+              -f context="macOS $1" -f description="${text:0:140}" > /dev/null || true
+          done
+          END
+          : > "$RUNNER_TEMP/suite.log"
+      - name: Build the tests with the feature
         env:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          log="$RUNNER_TEMP/suite.log"; : > "$log"; started=$(date +%s)
-          (
-            set +e +o pipefail
-            while sleep 20; do
-              free=$(memory_pressure 2>/dev/null | awk '/free percentage/ {print $NF}')
-              swap=$(sysctl -n vm.swapusage | awk '{print $6}')
-              top=$(ps -axo rss=,comm= | sort -rn | head -1 | awk '{n=split($2,p,"/"); printf "%s:%dM", substr(p[n],1,14), $1/1024}')
-              disk=$(df -g / | awk 'NR==2 {print $4}')
-              now=$(( $(date +%s) - started ))
-              last=$(grep -a '^test ' "$log" | tail -1 | awk '{print $2}' | tail -c 60)
-              text="${now}s n=$(grep -ac '^test ' "$log") free=$free swap=$swap disk=${disk}G p=$(ps -ax | wc -l | tr -d ' ') l=$(sysctl -n vm.loadavg | awk '{print $2}') $top $last"
-              gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=success \
-                -f context="macOS progress ${{ matrix.try }}" -f description="${text:0:140}" > /dev/null || true
-            done
-          ) &
+          bash "$RUNNER_TEMP/report.sh" "build ${{ matrix.try }}" 15 &
+          cargo test --locked --features sqlite-activation --no-run --manifest-path crates/orkworksd/Cargo.toml
+          kill $!
+        shell: bash
+      - name: Run the tests with the feature
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          bash "$RUNNER_TEMP/report.sh" "tests ${{ matrix.try }}" 6 &
           cargo test --locked --features sqlite-activation --no-fail-fast \
-            --manifest-path crates/orkworksd/Cargo.toml -- --test-threads=2 2>&1 | tee "$log"
+            --manifest-path crates/orkworksd/Cargo.toml -- --test-threads=2 2>&1 | tee "$RUNNER_TEMP/suite.log"
         shell: bash
