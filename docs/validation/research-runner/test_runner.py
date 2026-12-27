@@ -32,8 +32,9 @@ async def post(url, payload, thread=None):
 
 
 class Peers:
-    def __init__(self, fault):
+    def __init__(self, fault, *, notify_first=False):
         self.fault = fault
+        self.notify_first = notify_first
         self.injected = False
         self.tasks = []
         self.roots = []
@@ -41,6 +42,8 @@ class Peers:
         self.clients = []
         self.endpoints = []
         self.waiting = asyncio.Event()
+        self.report = self.replay = self.parent_result = None
+        self.prompts = []
 
     def inject(self, name):
         if name != self.fault:
@@ -49,7 +52,8 @@ class Peers:
         return True
 
     async def connect(self, role, home, cwd):
-        self.roots.append(home.parent)
+        self.roots.append(cwd.parent)
+        assert home == cwd.parent / (role + "-tmp") / "codex"
         a, b = socket.socketpair()
         client = await asyncio.open_connection(sock=a)
         server = await asyncio.open_connection(sock=b)
@@ -78,6 +82,8 @@ class Peers:
                 await reader.read()
                 return
             tid = role + "-thread"
+            if role == "child" and self.inject("same-thread"):
+                tid = "parent-thread"
             turn = role + "-turn"
             init = await request("initialize")
             assert init["params"]["capabilities"]["experimentalApi"] is True
@@ -99,9 +105,29 @@ class Peers:
                 actual["approval_policy"] = "on-request"
             send(id=read["id"], result=dict(config=actual))
             start = await request("thread/start")
-            send(id=start["id"], result=dict(thread=dict(id=tid), cwd=str(cwd),
+            thread = dict(id=tid, sessionId=tid, cliVersion="0.173.0", modelProvider="ork610-local",
+                          cwd=str(cwd), ephemeral=True, preview="", turns=[], parentThreadId=None,
+                          forkedFromId=None, status=dict(type="idle"))
+            if self.inject("prior-turn"):
+                thread["turns"] = [{"id": "other"}]
+            if self.inject("parent-thread"):
+                thread["parentThreadId"] = "other"
+            if self.inject("persistent"):
+                thread["ephemeral"] = False
+            if self.inject("wrong-root"):
+                thread["cwd"] = str(cwd.parent)
+            if self.inject("thread-provider"):
+                thread["modelProvider"] = "other"
+            if self.inject("thread-version"):
+                thread["cliVersion"] = "0.180.0"
+            if self.inject("session-id"):
+                thread["sessionId"] = "prior"
+            if self.notify_first:
+                send(method="thread/started", params=dict(thread=thread))
+            network = 0 if self.inject("numeric-network") else self.inject("network")
+            send(id=start["id"], result=dict(thread=thread, cwd=str(cwd),
                  model="ork610-scripted", modelProvider="ork610-local", approvalPolicy="never",
-                 sandbox=dict(type="readOnly", networkAccess=self.inject("network"))))
+                 sandbox=dict(type="readOnly", networkAccess=network)))
             tools = start["params"]["dynamicTools"]
             assert all(t["type"] == "function" and t["deferLoading"] is False for t in tools)
             names = [t["name"] for t in tools]
@@ -111,11 +137,30 @@ class Peers:
                 await post(provider[:-3] + "/mcp", dict(jsonrpc="2.0", method="initialize", id=1))
             req = await request("turn/start")
             prompt = req["params"]["input"][0]["text"]
-            send(id=req["id"], result=dict(turn=dict(id=turn, status="inProgress")))
-            send(method="turn/started", params=dict(threadId=tid, turn=dict(id=turn)))
+            self.prompts.extend((start["params"]["developerInstructions"], prompt))
+            opening = dict(id=turn, status="inProgress", rootTurnId=turn, items=[], error=None)
+            notification = dict(method="turn/started", params=dict(threadId=tid, turn=opening))
+            if self.notify_first:
+                send(**notification)
+            reply = opening.copy()
+            if self.inject("turn-status"):
+                reply["status"] = "failed"
+            if self.inject("turn-root"):
+                reply["rootTurnId"] = "other"
+            if self.inject("turn-mismatch"):
+                reply["id"] = reply["rootTurnId"] = "other"
+            send(id=req["id"], result=dict(turn=reply))
+            if not self.notify_first:
+                send(**notification)
             inputs = [dict(type="message", role=role_name, content=[dict(type="input_text", text=text)])
                       for role_name, text in [("developer", start["params"]["developerInstructions"]),
                                               ("user", prompt)]]
+            inputs[0]["id"] = "msg_019a1111-2222-7333-8444-000000000001"
+            inputs[1]["id"] = "msg_input_019a1111-2222-4333-8444-000000000002"
+            if self.inject("repeated-message-id"):
+                inputs[1]["id"] = inputs[0]["id"]
+            if self.inject("wrong-message-role"):
+                inputs[0]["id"] = "msg_input_019a1111-2222-4333-8444-000000000003"
             if self.inject("history"):
                 inputs.insert(0, dict(type="function_call", name="shell"))
             if self.inject("user"):
@@ -143,6 +188,10 @@ class Peers:
                     break
                 name = item["name"]
                 args = json.loads(item["arguments"])
+                if name == "report_submit":
+                    self.report = args.copy()
+                    if self.inject("previous-report"):
+                        args = self.replay
                 self.calls.append(name)
                 if role == "parent":
                     self.waiting.set()
@@ -219,11 +268,24 @@ class Peers:
             if role == "parent" and self.inject("foreign"):
                 tid = "replacement"
             answer = item["content"][0]["text"]
+            if role == "parent":
+                self.parent_result = json.loads(answer)
             if role == "parent" and self.inject("answer"):
                 answer = "wrong"
-            send(method="item/completed", params=dict(threadId=tid, turnId=turn,
-                 item=dict(id=item["id"], type="agentMessage", text=answer)))
-            send(method="turn/completed", params=dict(threadId=tid, turn=dict(id=turn, status="completed")))
+            message = dict(id=item["id"], type="agentMessage", text=answer)
+            if role == "parent":
+                send(method="item/started", params=dict(threadId=tid, turnId=turn, item=dict(message, text="")))
+                for chunk in (answer[:2], answer[2:]):
+                    send(method="item/agentMessage/delta", params=dict(threadId=tid, turnId=turn,
+                         itemId="other" if self.inject("delta-id") else item["id"],
+                         delta="other" if self.inject("delta-text") else chunk))
+            send(method="item/completed", params=dict(threadId=tid, turnId=turn, item=message))
+            if self.inject("summary"):
+                message["text"] = "contradictory"
+            send(method="turn/completed", params=dict(threadId=tid, turn=dict(
+                 opening, status="completed", items=[message])))
+            if self.inject(role + "-trailing"):
+                send(method="item/tool/call", id=99, params={})
             await writer.drain()
         finally:
             writer.close()
@@ -231,8 +293,9 @@ class Peers:
 
 
 class TestRunner(unittest.IsolatedAsyncioTestCase):
-    async def exercise(self, fault=None):
-        peers = Peers(fault)
+    async def exercise(self, fault=None, *, notify_first=False, replay=None):
+        peers = Peers(fault, notify_first=notify_first)
+        peers.replay = replay
         try:
             result = await asyncio.wait_for(run(peers.connect), 3)
             self.assertEqual(result, "stopped" if fault else "transport-joined")
@@ -243,7 +306,7 @@ class TestRunner(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("challenge_read", peers.calls)
             if fault in ("network", "shell", "effective", "server", "approval", "resource"):
                 self.assertEqual(peers.calls, [])
-            if fault == "child-extra":
+            if fault in ("same-thread", "child-extra"):
                 self.assertEqual(peers.calls, ["wait_for_run_event"])
             if fault == "timeout":
                 self.assertTrue(peers.waiting.is_set())
@@ -255,6 +318,9 @@ class TestRunner(unittest.IsolatedAsyncioTestCase):
             if not fault:
                 self.assertEqual(peers.calls, ["wait_for_run_event", "context_read", "challenge_read",
                                                "report_submit", "receipt_read"])
+                self.assertTrue(peers.parent_result == dict(version=1, value=peers.report["value"]))
+                self.assertTrue(all(peers.report["value"] not in text for text in peers.prompts))
+            return peers
         finally:
             for task in peers.tasks:
                 if not task.done():
@@ -280,8 +346,31 @@ class TestRunner(unittest.IsolatedAsyncioTestCase):
             writer.close()
             await writer.wait_closed()
 
-    async def test_join(self):
-        await self.exercise()
+    async def test_join_and_replay_across_fresh_assignments(self):
+        first = await self.exercise()
+        second = await self.exercise()
+        self.assertTrue(first.report["generation"] != second.report["generation"])
+        self.assertTrue(first.report["value"] != second.report["value"])
+        stale = await self.exercise("previous-report", replay=first.report)
+        self.assertTrue(stale.parent_result is None)
+        self.assertNotIn("receipt_read", stale.calls)
+
+    async def test_turn_notification_can_precede_matching_reply(self):
+        await self.exercise(notify_first=True)
+        await self.exercise("turn-mismatch", notify_first=True)
+
+    async def test_fresh_threads_and_consistent_turns(self):
+        for fault in ("prior-turn", "parent-thread", "persistent", "wrong-root",
+                      "thread-version", "thread-provider", "numeric-network",
+                      "same-thread", "turn-status", "turn-root", "turn-mismatch", "summary"):
+            with self.subTest(fault=fault):
+                await self.exercise(fault)
+
+    async def test_no_contradictory_history_or_trailing_requests(self):
+        for fault in ("session-id", "repeated-message-id", "wrong-message-role",
+                      "delta-id", "delta-text", "parent-trailing", "child-trailing"):
+            with self.subTest(fault=fault):
+                await self.exercise(fault)
 
     async def test_timeout_closes_pending_parent(self):
         with patch("runner.TIMEOUT", 1.0):

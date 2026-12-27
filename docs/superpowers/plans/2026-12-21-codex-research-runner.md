@@ -176,8 +176,9 @@ and approval again before the listener and each process. No operator
 decision or launch is part of repository verification.
 
 The owner uses fixed App Server stdio arguments with strict configuration.
-Each role has a separate home, Codex home, temporary directory, working
-directory and process group. It allows 256 KiB of discarded stderr and
+Each role has a private temporary directory containing its Codex home,
+a separate user home, working directory and process group. The owner allows
+256 KiB of discarded stderr and
 4 MiB of stdout per process. The work tree is sampled every 50 ms with
 limits of 1,024 entries, 8 MiB per file and 32 MiB total. Sampling is not
 a disk quota. Shutdown allows two seconds each for EOF, TERM and KILL.
@@ -195,6 +196,7 @@ storage guard. This reproduces a possible cause. All symlinks remain blocked.
 New stopped receipts add `stopReason` for the first observed failure.
 The owner uses `storage-symlink` for any symlink, `storage` for other scan
 failures, `validation` for packet checks, `spawn` for process creation,
+`assignment` for an invalid phase or changed input at admission or shutdown,
 `output` for stream failures or limits, `timeout` for the exchange deadline,
 `interrupted` for a stop signal, `cleanup` for shutdown or removal failures
 and `unknown` otherwise. No path, exception text or stream content is saved.
@@ -204,3 +206,37 @@ On 2026-12-21 the 20 launcher tests used synthetic packets and disposable
 Python peers, including a two-process stdio exchange. No native process
 was authorized. A successful transport receipt alone cannot satisfy the
 ordinary-child milestone.
+
+### One-child transport checks on 2026-12-27
+
+The pinned release [declines to create helper aliases under its temporary
+directory](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/arg0/src/lib.rs#L319-L337)
+and [continues after warning](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/arg0/src/lib.rs#L150-L166).
+Place each `CODEX_HOME` one level below that role's `TMPDIR`. Both directories
+use mode 0700. Reject any link the process still creates. This change leaves
+the cause of the December 21 stop unresolved.
+
+The runner follows one ordered assignment. Check each fresh, ephemeral root
+and bind the [turn reply](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/app-server/src/request_processors/turn_processor.rs#L778-L809)
+and [turn notification](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/app-server/src/bespoke_event_handling.rs#L174-L201)
+to the same ID in either order. A live parent must be waiting before child
+admission. Refuse a reused parent thread before requesting a child turn.
+Check the streamed answer and any final summary against the same result.
+Require clean end of output after each turn. The original directory and file
+stay open through shutdown so a same-byte replacement fails the last check.
+
+On a stop, `lastVerified` records the last successful check, or `none` before
+fixture creation. It distinguishes startup, the parent wait, the file read,
+the staged report, the receipt read, child completion, delivery to the
+parent's provider and the parent's completed turn. A completed turn can
+still fail final input or cleanup checks. Older receipts omit this field.
+Successful receipts stay unchanged.
+
+Run `node --test docs/validation/research-runner.test.mjs` with Node 22.
+Two simulated assignments returned distinct values to their original parents.
+Neither prompt contained the value. A third assignment rejected the first
+report before receipt or delivery. Offline peers also exercised both message
+orders and rejected conflicting turns, changed files, mismatched IDs and
+requests after completion. The [proposed
+sidecar decisions](2026-12-27-research-orchestrator.md) require separate
+approval. No simulated exchange enables the runtime.
