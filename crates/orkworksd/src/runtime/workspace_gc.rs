@@ -110,12 +110,8 @@ pub(crate) fn gc_stale_workspaces_once(workspaces_root: &Path) -> GcSummary {
         }
         // After storage cutover the JSON organization records inspected below
         // are no longer current, so they cannot show that removal is safe.
-        if let Err(error) = crate::session_store::require_no_cutover_evidence(&dir) {
-            tracing::warn!(
-                path = %dir.display(),
-                %error,
-                "kept stale workspace metadata directory with storage cutover evidence"
-            );
+        if crate::session_store::require_no_cutover_evidence(&dir).is_err() {
+            tracing::warn!("kept stale workspace metadata directory with storage cutover evidence");
             drop(lease);
             summary.skipped_protected += 1;
             continue;
@@ -149,8 +145,7 @@ pub(crate) fn gc_stale_workspaces_once(workspaces_root: &Path) -> GcSummary {
             }
             Err(error) => {
                 tracing::warn!(
-                    path = %dir.display(),
-                    %error,
+                    error_kind = ?error.kind(),
                     "failed to remove stale workspace metadata directory"
                 );
             }
