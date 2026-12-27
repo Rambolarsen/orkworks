@@ -89,7 +89,7 @@ activity, recipient or retention policy, changes an activity's recipient
 or retention link, edits a recipient destination or region, or changes a
 policy's duration or removal method. Include activities linked before or
 after the edit. If a changed register cannot be compared with the base,
-require a manual decision too. Keep source and dependency hints advisory.
+require a manual decision too.
 
 The maintainer may self-review. Record the decision and evidence privately.
 The public [PR statement](../privacy/README.md#priority-privacy-review)
@@ -116,11 +116,32 @@ Scenario: A review date changes
   Then the decision check requires no additional statement
 ```
 
+### Assessment of unchanged processing
+
+On 2026-12-27 the owner adopted an additional check for PRs to main.
+When a PR declares processing unchanged and source or dependency checks
+report findings or cannot compare, require one visible
+[assessment](../privacy/README.md#assess-unchanged-processing) explaining
+why processing stays the same for the current PR head. Reviewers check
+the rationale. Keep the register decision independent. General path
+warnings alone remain advisory. The changed and removal declarations
+retain their existing requirements.
+
+```gherkin
+Scenario: A new call reaches an existing handler
+  Given the PR declares processing unchanged
+  And the source check reports an IPC message
+  When the assessment is missing or refers to a prior commit
+  Then the privacy job fails and still reports the message location
+  When the author explains the match for the current head
+  Then the assessment check passes
+```
+
 ### Proposed procedure for reviewing processing changes
 
 Status — proposal for [#2177](https://github.com/Rambolarsen/orkworks/issues/2177).
 The existing requirement to reassess material changes before enabling them
-stands. The decision rule above is adopted. The remaining proposed steps
+stands. The decision and assessment rules above are adopted. The remaining proposed steps
 and intervals await owner adoption.
 
 #### Decide what changed
