@@ -932,10 +932,22 @@ by name would find a replacement.
   cannot close it, reclaim its evidence or consume capacity. Its own
   terminal timestamp starts the replay and expiry windows.
 
-The fixture retains the generation across deletion and assumes an owner
-has already approved the new binding. It does not establish how production
-registration preserves that identity across file removal or whether an
-owner can recreate a workspace earlier.
+#### Replacing the database file
+
+[File replacement checks #4003](https://github.com/Rambolarsen/orkworks/issues/4003)
+close the connections and remove the temporary database after deletion
+commits. The test owner keeps the generation and fence deadline in memory.
+Ordinary retries leave the path absent. The owner stages an empty, deleted
+database and links it into place only if the path is still absent.
+
+An injected exception before publication leaves no database. After publication
+the deleted state survives. The fixture waits for the fence to expire before
+accepting the new assignment. Duplicate recovery cannot overwrite a live
+receipt, and the owner rejects the previous generation after a second removal.
+
+These checks assume a single surviving owner and a separately approved
+assignment. They leave durable registration, concurrent file removal, power
+loss and the earliest permitted production recreation time unresolved.
 
 ### Record size and physical comparison
 

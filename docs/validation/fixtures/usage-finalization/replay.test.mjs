@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { open, provision, transition, snapshot } from './model.mjs';
+import { open, provision, restore, transition, snapshot } from './model.mjs';
 
 const key = [1, 'a'.repeat(64), 'b'.repeat(64)];
 const actor = { key, stream: 'adapter', generation: 1 };
@@ -615,4 +615,89 @@ test('replacement evidence expires relative to its own terminal transition', (t)
   assert.equal(inspect(file, deadline).coverage, 'unknown');
   apply(file, { ...expiry, now: deadline });
   assert.equal(inspect(file, deadline).slots, 0);
+});
+
+// One test owner survives file replacement. A retry names a generation,
+// never supplies its own lifecycle state or deletion deadline.
+function replacementOwner(file) {
+  let marker;
+  return {
+    remove() {
+      const { deleted, generation, fenceUntil } = inspect(file);
+      if (!deleted) throw Error('not deleted');
+      assert.deepEqual(readdirSync(dirname(file)), ['fixture.db']);
+      marker = { generation, fenceUntil };
+      unlinkSync(file);
+    },
+    restore(expected, checkpoint) {
+      if (expected !== marker?.generation) throw Error('stale recovery');
+      restore(file, marker, checkpoint);
+    },
+  };
+}
+
+test('ordinary retries cannot create a missing workspace', t => {
+  const file = fixture(t, 3);
+  apply(file, deletion);
+  replacementOwner(file).remove();
+  for (const step of [...steps, deletion, recreate]) {
+    assert.throws(() => apply(file, step), /ENOENT/);
+    assert.equal(existsSync(file), false);
+  }
+});
+
+for (const point of ['before', 'after']) {
+  test(`interruption ${point} publishing a replacement file preserves deletion`, t => {
+    const file = fixture(t, 3);
+    apply(file, deletion);
+    const empty = inspect(file, deletion.now);
+    assert.equal(empty.deleted, true);
+    assert.equal(empty.generation, 2);
+    assert.equal(empty.fenceUntil, recreate.now);
+    const owner = replacementOwner(file);
+    owner.remove();
+    assert.throws(() => restore(file, undefined), /marker/);
+    assert.throws(() => restore(file, { generation: 1, fenceUntil: recreate.now }), /marker/);
+    assert.throws(() => restore(file, { generation: 2, fenceUntil: 0 }), /marker/);
+    assert.throws(() => owner.restore(2, position => {
+      if (position === point) throw Error('interrupted');
+    }), /interrupted/);
+    assert.equal(existsSync(file), point === 'after');
+    if (point === 'before') owner.restore(2);
+    assert.deepEqual(inspect(file, deletion.now), empty);
+    assert.throws(() => apply(file, { ...recreate, now: recreate.now - 1 }), /fenced/);
+    assert.deepEqual(inspect(file, deletion.now), empty);
+
+    apply(file, recreate);
+    for (const step of steps) assert.throws(() => apply(file, step), /stale/);
+    apply(file, declare(fresh));
+    apply(file, freshClose);
+    const issued = apply(file, freshRecord);
+    assert.equal(issued, JSON.stringify([fresh.key, fresh.stream, states[2]]));
+    const recorded = inspect(file, recreate.now);
+    assert.throws(() => owner.restore(2), /EEXIST/);
+    apply(file, deletion);
+    assert.deepEqual(inspect(file, recreate.now), recorded);
+    assert.equal(apply(file, freshRecord), issued);
+  });
+}
+
+test('recovery from the previous deletion cannot publish after a second removal', t => {
+  const file = fixture(t, 3);
+  const owner = replacementOwner(file);
+  assert.throws(() => owner.remove(), /not deleted/);
+  apply(file, deletion);
+  owner.remove();
+  owner.restore(2);
+  apply(file, recreate);
+  apply(file, { op: 'delete', generation: 2, now: recreate.now });
+  owner.remove();
+  assert.throws(() => owner.restore(2), /stale/);
+  assert.equal(existsSync(file), false);
+  owner.restore(3);
+  const restored = inspect(file, recreate.now);
+  assert.equal(restored.generation, 3);
+  assert.equal(restored.fenceUntil, recreate.now + day);
+  assert.throws(() => apply(file, recreate), /stale/);
+  assert.deepEqual(inspect(file, recreate.now), restored);
 });
