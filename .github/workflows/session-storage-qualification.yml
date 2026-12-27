@@ -38,7 +38,6 @@ jobs:
           # Three cores. With more tests at once, some that wait in real time fail.
           - os: macos-15
             options: -- --test-threads=2
-          # `switch` is refused on Windows. Its tests with SQLite run all the same.
           - os: windows-2022
     steps:
       - uses: actions/checkout@v4
@@ -76,7 +75,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15]
+        os: [ubuntu-latest, macos-15, windows-2022]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -86,6 +85,7 @@ jobs:
       - name: Build the sidecar with the feature
         run: cargo build --locked --release --features sqlite-activation --manifest-path crates/orkworksd/Cargo.toml
       - name: Make a small disk
+        if: runner.os != 'Windows'
         run: |
           mkdir "$RUNNER_TEMP/small"
           if [ "$RUNNER_OS" = macOS ]; then
@@ -95,7 +95,14 @@ jobs:
             sudo mount -t tmpfs -o size=100m,mode=0777 tmpfs "$RUNNER_TEMP/small"
           fi
       - name: Switch, use, break and restore a workspace
+        if: runner.os != 'Windows'
         run: python3 scripts/prove-session-storage.py --small-volume "$RUNNER_TEMP/small"
+      # Without the full disk: Windows does not let a test move the home folder to one.
+      - name: Switch, use, break and restore a workspace on Windows
+        if: runner.os == 'Windows'
+        run: |
+          python -m pip install --only-binary=:all: pywinpty==3.0.2
+          python scripts/prove-session-storage.py
 
   measure:
     name: Measurements, ${{ matrix.format }} run ${{ matrix.run }} (macOS arm64)
