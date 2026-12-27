@@ -159,6 +159,44 @@ export function createElectronUpdateEngine(
     return result;
   };
 
+  const createOperation = (kind: "check" | "download", operationId: number, removeListeners: () => void) => {
+    let finished = false;
+    const cleanup = () => {
+      finished = true;
+      removeListeners();
+      autoUpdater.removeListener("error", onError);
+    };
+    const finish = (event: UpdateEngineEvent) => {
+      if (finished) return;
+      cleanup();
+      emit(event);
+    };
+    const onError = (error: Error) => finish({
+      type: "error",
+      operation: kind,
+      operationId,
+      message: error.message,
+    });
+    return {
+      channel,
+      get finished() { return finished; },
+      finish,
+      onError,
+      async run(action: () => Promise<unknown>, onSuccess?: () => void) {
+        autoUpdater.on("error", onError);
+        try {
+          await action();
+          onSuccess?.();
+        } catch (error) {
+          onError(error instanceof Error ? error : new Error(String(error)));
+          throw error;
+        } finally {
+          cleanup();
+        }
+      },
+    };
+  };
+
   const engine: UpdateEngine = {
     // NSIS schedules quit before async spawn failure is known and exposes no
     // supported latch reset/retry handshake. Block before any sidecar effects.
@@ -184,75 +222,44 @@ export function createElectronUpdateEngine(
       return () => listeners.delete(listener);
     },
     checkForUpdates(operationId) {
-      return serialize(async () => {
+      return serialize(() => {
         metadataUrl = null;
-        const operation = { id: operationId, channel, finished: false };
-        const cleanup = () => {
+        const operation = createOperation("check", operationId, () => {
           autoUpdater.removeListener("update-available", onAvailable);
           autoUpdater.removeListener("update-not-available", onNotAvailable);
-          autoUpdater.removeListener("error", onError);
-        };
-        const finish = (event: UpdateEngineEvent) => {
-          if (operation.finished) return;
-          operation.finished = true;
-          cleanup();
-          emit(event);
-        };
+        });
         const onAvailable = (info: ElectronUpdateInfo) => {
           if (operation.finished) return;
           try {
-            finish({
+            operation.finish({
               type: "update-available",
-              operationId: operation.id,
+              operationId,
               candidate: updateCandidate(info, operation.channel, metadataUrl, platform),
             });
           } catch (error) {
-            onError(error instanceof Error ? error : new Error(String(error)));
+            operation.onError(error instanceof Error ? error : new Error(String(error)));
           }
         };
-        const onNotAvailable = () => finish({ type: "update-not-available", operationId: operation.id });
-        const onError = (error: Error) => finish({
-          type: "error",
-          operation: "check",
-          operationId: operation.id,
-          message: error.message,
-        });
+        const onNotAvailable = () => operation.finish({ type: "update-not-available", operationId });
         autoUpdater.on("update-available", onAvailable);
         autoUpdater.on("update-not-available", onNotAvailable);
-        autoUpdater.on("error", onError);
-        try {
-          await autoUpdater.checkForUpdates();
-        } catch (error) {
-          onError(error instanceof Error ? error : new Error(String(error)));
-          throw error;
-        } finally {
-          operation.finished = true;
-          cleanup();
-        }
+        return operation.run(() => autoUpdater.checkForUpdates());
       });
     },
     downloadUpdate(operationId) {
-      return serialize(async () => {
+      return serialize(() => {
         downloadedCandidate = null;
         signatureVerified = false;
         let completedCandidate: UpdateCandidate | null = null;
-        const operation = { id: operationId, channel, finished: false };
-        const cleanup = () => {
+        const operation = createOperation("download", operationId, () => {
           autoUpdater.removeListener("download-progress", onProgress);
           autoUpdater.removeListener("update-downloaded", onDownloaded);
-          autoUpdater.removeListener("error", onError);
-        };
-        const finish = (event: UpdateEngineEvent) => {
-          if (operation.finished) return;
-          operation.finished = true;
-          cleanup();
-          emit(event);
-        };
+        });
         const onProgress = (progress: { percent: number; transferred: number; total: number }) => {
           if (operation.finished) return;
           emit({
             type: "download-progress",
-            operationId: operation.id,
+            operationId,
             percent: progress.percent,
             transferred: progress.transferred,
             total: progress.total,
@@ -263,28 +270,14 @@ export function createElectronUpdateEngine(
             completedCandidate = updateCandidate(info, operation.channel, metadataUrl, platform);
           }
         };
-        const onError = (error: Error) => finish({
-          type: "error",
-          operation: "download",
-          operationId: operation.id,
-          message: error.message,
-        });
         autoUpdater.on("download-progress", onProgress);
         autoUpdater.on("update-downloaded", onDownloaded);
-        autoUpdater.on("error", onError);
-        try {
-          await autoUpdater.downloadUpdate();
+        return operation.run(() => autoUpdater.downloadUpdate(), () => {
           if (!operation.finished && completedCandidate !== null) {
             downloadedCandidate = completedCandidate;
-            finish({ type: "update-downloaded", operationId: operation.id, candidate: completedCandidate });
+            operation.finish({ type: "update-downloaded", operationId, candidate: completedCandidate });
           }
-        } catch (error) {
-          onError(error instanceof Error ? error : new Error(String(error)));
-          throw error;
-        } finally {
-          operation.finished = true;
-          cleanup();
-        }
+        });
       });
     },
     async quitAndInstall() {
