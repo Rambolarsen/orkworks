@@ -235,3 +235,4 @@ Decision records and their original rationale and consequences.
 - [Allow one unsigned alpha outside the signed channels](0159-unsigned-alpha.md) — Accepted one-off exception to ADR 0058 for v0.3.0-alpha.1.
 - [Gate orchestrator cross-tool failover on verified handover and explicit grants](0160-gated-orchestrator-cross-tool-failover.md) — Accepted on 2026-12-27 for #3881; offline implementation underway, live dispatch remains gated.
 - [Bound overlapping background work](0161-bound-background-work.md) — Limit observation, package preparation, document discovery and local verification.
+- [Bind the research fixture to one ordinary child](0162-one-file-research-qualification.md) — Proposed one-file qualification for #610. No live read or launch authority.

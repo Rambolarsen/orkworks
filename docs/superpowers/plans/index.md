@@ -4,6 +4,8 @@ Dated implementation plans; consult authoritative specs and issues for current s
 
 ## Documents
 
+- [Check one research read in the Rust sidecar](2026-12-27-research-challenge.md) — Proposed private check of the assigned worktree file against the running child and first report for #610.
+
 - [Decide the next step for one research child](2026-12-27-research-orchestrator.md) — Approved private sidecar decisions for #610, with live operation still gated.
 
 - [Gate orchestrator cross-tool failover on verified handover and explicit grants](2026-12-27-orchestrator-cross-tool-failover.md) — Proposed three-slice gated delivery plan for #3881 separating ADR 0160 authority review, offline fault-oracle implementation, and gated live runtime wiring.
