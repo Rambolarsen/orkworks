@@ -98,8 +98,8 @@ recorded success yet. Opening Settings does not trigger an inference.
 
 In current source builds, **in progress** includes sessions waiting for a
 turn. Peon runs up to two automatic observations at a time across sessions.
-Waiting for a turn does not use the provider request timeout. You can leave
-the sessions open without resending work.
+The provider timeout and two-minute health timer start when Peon dispatches
+the request. You can leave the sessions open without resending work.
 
 In current source builds, **Check Peon health** appears in the workspace
 when OrkWorks sees two failed attempts for the same live session within

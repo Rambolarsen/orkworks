@@ -508,7 +508,8 @@ impl crate::PeonState {
         entry.runtime_identity = Some(runtime_identity.clone());
         entry.snapshot.scheduler_state = crate::session_types::PeonSchedulerState::InFlight;
         entry.snapshot.reason = None;
-        entry.snapshot.last_attempt_at = Some(iso_now());
+        // The health monitor measures provider time, excluding the slot wait.
+        entry.snapshot.last_attempt_at = None;
         entry.snapshot.attempt_count = Some(
             entry
                 .snapshot
@@ -528,6 +529,24 @@ impl crate::PeonState {
             (attempt.generation, attempt.runtime_identity.clone()),
         );
         Some(attempt)
+    }
+
+    fn mark_dispatched(&self, id: &str, attempt: &PeonDiagnosticAttempt) -> bool {
+        let leases = diagnostic_leases().lock().unwrap();
+        if leases.get(id) != Some(&(attempt.generation, attempt.runtime_identity.clone())) {
+            return false;
+        }
+        let mut diagnostics = self.diagnostics.write().unwrap();
+        let Some(entry) = diagnostics.get_mut(id) else {
+            return false;
+        };
+        if entry.attempt_generation != attempt.generation
+            || entry.snapshot.scheduler_state != crate::session_types::PeonSchedulerState::InFlight
+        {
+            return false;
+        }
+        entry.snapshot.last_attempt_at = Some(iso_now());
+        true
     }
 
     pub(crate) fn diagnostic_attempt_is_current(
@@ -1136,6 +1155,13 @@ fn spawn_prepared_peon_attempt(
                 return;
             }
         }
+        if !provider_state
+            .peon
+            .mark_dispatched(&id, attempt_context.attempt())
+        {
+            return;
+        }
+        provider_state.updates.status_changed();
         let provider_output = output_snapshot.clone();
         let title_hint = hint.clone();
         let applied_provider = provider_state.providers.get_applied();
@@ -2813,6 +2839,13 @@ mod tests {
         );
         tokio::task::yield_now().await;
         assert!(state.peon.in_flight.read().unwrap().contains(id));
+        assert!(
+            state.peon.diagnostics.read().unwrap()[id]
+                .snapshot
+                .last_attempt_at
+                .is_none(),
+            "waiting for capacity must not start the health deadline"
+        );
         slots.close();
         shutdown_inference_tasks(&mut tasks, &cancelled).await;
         assert!(tasks.is_empty());
@@ -7644,6 +7677,10 @@ mod tests {
                 assert_eq!(
                     diagnostic.snapshot.scheduler_state,
                     crate::session_types::PeonSchedulerState::InFlight
+                );
+                assert!(
+                    diagnostic.snapshot.last_attempt_at.is_some(),
+                    "dispatch starts the health deadline"
                 );
                 assert_eq!(diagnostic.snapshot.attempt_count, Some(1));
             }
