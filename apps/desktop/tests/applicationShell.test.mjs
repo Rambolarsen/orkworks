@@ -52,6 +52,19 @@ if (process.versions.electron) {
       }
       throw new Error(`Timed out: ${source}\n${await evaluate("document.body.innerText")}\n${JSON.stringify(await evaluate("window.fixture?.errors ?? []"))}`);
     };
+    const assertHeaderRow = async selector => {
+      const fits = await evaluate(`(()=>{
+        const header=document.querySelector(${javascriptLiteral(selector)});
+        const bounds=header.getBoundingClientRect();
+        return header.scrollWidth<=header.clientWidth+1 && [...header.querySelectorAll("h2,button,.shell-utility-scope")]
+          .filter(el=>el.checkVisibility()).every(el=>{
+            const r=el.getBoundingClientRect();
+            return r.width>0 && r.left>=bounds.left && r.right<=bounds.right &&
+              Math.abs(r.top+r.bottom-bounds.top-bounds.bottom)<=4 && r.height<=44;
+          });
+      })()`);
+      assert.ok(fits, selector+' keeps its heading and visible controls on one row');
+    };
     const startAlertUpdates = async () => {
       await waitFor('fixture.workspaceSocket?.onmessage');
       await evaluate('fixture.workspaceFrame({type:"snapshot", sequence:0, sessions:fixture.sessionList})');
@@ -1265,6 +1278,8 @@ if (process.versions.electron) {
         await evaluate('if(!document.querySelector(".branch-documents").open)document.querySelector(".branch-documents > summary").click()');
         await evaluate('document.querySelector("[data-document-preview=design]").click()');
         await waitFor('document.querySelector("[data-shell-region=inspector] [data-document-preview-content]")?.textContent.includes("Design document")');
+        await evaluate('document.querySelector("[data-panel-more]")?.click()');
+        await waitFor('document.querySelector("[data-shell-mode=details]")?.checkVisibility()');
         await evaluate('document.querySelector("[data-shell-mode=details]").click()');
         await waitFor('document.querySelector("[data-document-kind=design]")');
         await evaluate('fixture.documentKinds=[];fixture.documentSelectionIds=[];fixture.reads=[]');
@@ -4320,8 +4335,10 @@ if (process.versions.electron) {
         await waitFor('document.activeElement?.matches("[data-shell-review-heading]")');
         assert.equal(await evaluate('fixture.reads.length'),await evaluate('fixture.readsBeforeReselect'),'reselecting Review focuses without rereading');
         assert.equal(await evaluate('fixture.navigation.length'),await evaluate('fixture.navigationBeforeReselect'),'reselecting Review cannot change recency');
+        assert.ok(await evaluate('(()=>{const h=document.querySelector("[data-shell-review-heading]");return h.title===h.textContent && h.title.length>150})()'));
         for (const width of [1000,640,360,1280]) {
           await resizeReview(width);
+          await assertHeaderRow('[data-shell-region=review] header');
           await waitFor('innerWidth==='+width);
           assert.equal(await evaluate('!!document.querySelector("[data-shell-region=review]")'),true);
           assert.equal(await evaluate('document.querySelectorAll(".review-plan-content").length'),1);
@@ -4329,6 +4346,7 @@ if (process.versions.electron) {
         }
         await win.webContents.setZoomFactor(2);
         await waitFor('innerWidth===640 && document.querySelector(".shell-layout").clientWidth===640 && document.querySelector(".shell-layout").dataset.mode==="compact"');
+        await assertHeaderRow('[data-shell-region=review] header');
         assert.equal(await evaluate('!!document.querySelector("[data-shell-region=review]")'),true);
         assert.ok(await evaluate('(()=>{const b=document.querySelector("[data-review-return]").getBoundingClientRect();return b.width>0&&b.right<=innerWidth&&b.bottom<=innerHeight&&document.documentElement.scrollWidth<=innerWidth})()'),'return remains reachable at 200% zoom');
         await win.webContents.setZoomFactor(1);
@@ -5269,6 +5287,9 @@ if (process.versions.electron) {
             return {height:row.getBoundingClientRect().height,title:label.clientWidth,age:age.clientWidth,ageText:age.textContent,signal:signal?.textContent,signalVisible:signal?inside(signal):null,tool:inside(tool),more:inside(more)&&more.clientWidth===24};
           })()`);
           await sidebarWidth(200);
+          await assertHeaderRow('.shell-sessions-header');
+          assert.ok(await evaluate('document.querySelector("[data-shell-command=jump-to-session] svg")?.checkVisibility()'));
+          await captureReplay('sessions-header-narrow');
           const narrow=await rowSpace('other');
           assert.ok(narrow.title>=48,'narrow attention row reserves useful title space: '+JSON.stringify(narrow));
           assert.ok(narrow.age<=1&&narrow.ageText,'only crowded rows yield their visual age, retaining its text');
@@ -6634,6 +6655,15 @@ if (process.versions.electron) {
           await waitFor('document.activeElement?.hasAttribute("data-shell-sessions-heading")');
           await assertFocusedRegion('sessions');
           await assertSessionsHeadingCentered();
+          await win.setContentSize(560,700);
+          win.webContents.setZoomFactor(2);
+          await waitFor('innerWidth===280 && document.querySelector(".shell-layout").clientWidth===280');
+          await assertHeaderRow('.shell-sessions-header');
+          assert.ok(await evaluate('(()=>{const h=document.querySelector("[data-shell-sessions-heading]");return h.scrollWidth<=h.clientWidth})()'),'the Sessions title still fits beside Back at 200% zoom');
+          await captureReplay('sessions-header-page');
+          win.webContents.setZoomFactor(1);
+          await win.setContentSize(640,700);
+          await waitFor('innerWidth===640');
           await evaluate('document.querySelector("[data-shell-region=sessions] [data-shell-return]").focus()');
           await assertFocusedRegion(null);
         } else if (scenario === 'focus') {
@@ -6699,19 +6729,9 @@ if (process.versions.electron) {
                 if (width===360 || width===1280) {
                   assert.equal(await evaluate('!!document.querySelector("[data-toolbar-more]")'),width===360,'More only when needed');
                 }
-              } else if (await evaluate('!!document.querySelector("[data-shell-region=utility]")')) {
-                const geometry = await evaluate(`(()=>{
-                  const heading=document.querySelector('[data-shell-page-heading]');
-                  const header=heading.parentElement;
-                  const scope=header.querySelector('.shell-utility-scope');
-                  const rect=element=>{const r=element.getBoundingClientRect();return {left:r.left,top:r.top,right:r.right,bottom:r.bottom}};
-                  return {heading:rect(heading),scope:rect(scope),back:rect(header.querySelector('[data-shell-return]')),header:rect(header),overflows:scope.scrollWidth>scope.clientWidth+1};
-                })()`);
-                assert.ok(Math.abs(geometry.heading.left-geometry.scope.left)<=1,'workspace scope aligns with the page title');
-                assert.ok(geometry.scope.top>=geometry.heading.bottom,'workspace scope follows the title');
-                assert.ok(geometry.back.bottom<=geometry.scope.top,'return stays on the title row above the workspace path');
-                assert.ok(geometry.back.right<=geometry.header.right && geometry.back.top>=geometry.header.top,'return stays within the header');
-                assert.equal(geometry.overflows,false,'long unbroken workspace paths wrap within the header');
+              } else {
+                await assertHeaderRow('.shell-region-header:has([data-shell-page-heading])');
+                assert.ok(await evaluate('(()=>{const scope=document.querySelector(".shell-utility-scope");return scope.title===scope.textContent})()'));
               }
               await evaluate('fixture.command('+javascriptLiteral(destination)+')');
               await waitFor('!document.querySelector("[data-shell-page-heading]")');
@@ -7311,11 +7331,31 @@ if (process.versions.electron) {
           assert.equal(await evaluate('fixture.socketCount'),2);
           assert.equal(await evaluate('fixture.runtime().unavailable'),false);
         } else if (scenario === 'document-offline-switch') {
+          await evaluate('fixture.setPreferences(old=>({...old,inspectorWidth:280}))');
           await click('details');
           await waitFor('document.querySelector("[data-shell-mode=document]")');
+          const header = '.shell-region--inspector header';
+          await assertHeaderRow(header);
+          await evaluate('document.querySelector("[data-panel-more]").click()');
+          await waitFor('document.querySelector("[data-shell-mode=document]").checkVisibility()');
+          await captureReplay('inspector-header-menu');
+          assert.ok(await evaluate(`(()=>{
+            const button=document.querySelector('[data-shell-mode=document]'), r=button.getBoundingClientRect();
+            return document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)===button;
+          })()`),'the open menu is reachable above the inspector content');
+          await evaluate('document.querySelector("[data-shell-mode=document]").focus();document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))');
+          await waitFor('document.activeElement.matches("[data-panel-more][aria-expanded=false]")');
+          await evaluate('fixture.setPreferences(old=>({...old,inspectorWidth:460}))');
+          await waitFor('!document.querySelector("[data-panel-more]") && document.querySelector("[data-shell-mode=document]").checkVisibility()');
+          await assertHeaderRow(header);
+          await evaluate('fixture.setPreferences(old=>({...old,inspectorWidth:280}))');
+          await waitFor('document.querySelector("[data-panel-more]")');
+          await evaluate('document.querySelector("[data-panel-more]").click()');
           await evaluate('fixture.setBackendStatus("unreachable")');
           await evaluate('document.querySelector("[data-shell-mode=document]").click()');
           await waitFor('document.querySelector("[data-document-preview]")?.textContent.includes("backend is disconnected")');
+          await waitFor('document.querySelector("[data-panel-more]")?.getAttribute("aria-expanded")==="false"');
+          await assertHeaderRow(header);
           assert.equal(await evaluate('fixture.previewRefreshes || 0'), 0);
         }
         assert.deepEqual(await evaluate('fixture.errors'),[]);
@@ -7425,7 +7465,7 @@ if (process.versions.electron) {
       : scenario === 'app-coding-tools-keyboard' ? [] : ['generic-shell'];
     const directory = mkdtempSync(join(tmpdir(), 'orkworks-shell-'));
     const replayArtifacts = ['app-review-replay','app-review-terminal-fill'].includes(scenario)
-      || (['jump-to-session','app-settings-keyboard','session-attention-filter','app-creation-draft-selection'].includes(scenario) && !!process.env.ORKWORKS_REPLAY_ARTIFACT_DIR)
+      || (['jump-to-session','app-settings-keyboard','session-attention-filter','app-creation-draft-selection','actions','region-focus','document-offline-switch'].includes(scenario) && !!process.env.ORKWORKS_REPLAY_ARTIFACT_DIR)
       ? (process.env.ORKWORKS_REPLAY_ARTIFACT_DIR ? resolve(process.env.ORKWORKS_REPLAY_ARTIFACT_DIR) : mkdtempSync(join(tmpdir(), 'orkworks-replay-artifacts-')))
       : scenario === 'app-review-terminal-links'
         ? mkdtempSync(join(tmpdir(), 'orkworks-terminal-links-artifacts-'))
@@ -7685,6 +7725,7 @@ if (process.versions.electron) {
             if(${scenario === 'app-review-branch-recovery'})fixture.sessionList[0].planDocuments={branch:'feature',sharedSessions:2,steps:[],recoveryId:'a'.repeat(64),notice:'Saved choices could not be read. Reset to restore discovery.'};
             if(['app-review-terminal-links','app-review-replay'].includes(${javascriptLiteral(scenario)})){fixture.sessionList[0].hasOpenablePlan=false;fixture.sessionList[1].lifecycle='dead';fixture.sessionList[1].status='ended';}
             if(${javascriptLiteral(scenario)}==='app-review-stale-read-restore')fixture.deferRead=true;
+            if(${scenario === 'app-review'})fixture.sessionList[0].label='Review session '+'x'.repeat(180);
             if(${javascriptLiteral(scenario)}==='app-review-archived-stale')fixture.sessionList[1].sessionState='archived';
             if(${javascriptLiteral(scenario)}==='app-review-history'){fixture.sessionList[1].lifecycle='dead';fixture.sessionList[1].status='ended';}
             if (${javascriptLiteral(scenario)} === 'app-review-replay-cancel') {

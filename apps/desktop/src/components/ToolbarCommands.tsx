@@ -3,7 +3,13 @@ import { MoreHorizontal } from "lucide-react";
 import { useCompactPopover } from "../useCompactPopover";
 
 /** Keep one mounted set of commands so resizing never resets a chooser or a pending confirmation. */
-export default function ToolbarCommands({ context, children }: Readonly<{ context: ReactNode; children: ReactNode }>) {
+export default function ToolbarCommands({ context, children, panelModes = false }: Readonly<{
+  context: ReactNode;
+  children: ReactNode;
+  panelModes?: boolean;
+}>) {
+  const label = panelModes ? "More panel views" : "More commands";
+  const titleSpace = panelModes ? 100 : 148;
   const row = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -27,7 +33,7 @@ export default function ToolbarCommands({ context, children }: Readonly<{ contex
       const width = commands.offsetWidth;
       if (collapsed) commands.removeAttribute("data-measuring");
       // Reserve space for a readable title (including the Recommendations back arrow).
-      const overflow = width > 0 && width + 148 > host.clientWidth;
+      const overflow = width > 0 && width + titleSpace > host.clientWidth;
       if (overflow === collapsed) return;
       const focused = document.activeElement;
       if (overflow && commands.contains(focused)) setOpen(true);
@@ -44,7 +50,7 @@ export default function ToolbarCommands({ context, children }: Readonly<{ contex
     const changes = new MutationObserver(measure);
     changes.observe(commands, { childList: true, subtree: true, characterData: true });
     return () => { observer.disconnect(); changes.disconnect(); };
-  }, [collapsed]);
+  }, [collapsed, titleSpace]);
 
   useLayoutEffect(() => {
     if (!open) return;
@@ -68,13 +74,14 @@ export default function ToolbarCommands({ context, children }: Readonly<{ contex
     trigger.current?.focus();
   }}>
     {context}
-    {collapsed && <button type="button" ref={trigger} data-toolbar-more aria-label="More commands" title="More commands"
+    {collapsed && <button type="button" ref={trigger} data-toolbar-more={!panelModes || undefined}
+      data-panel-more={panelModes || undefined} aria-label={label} title={label}
       aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
       <MoreHorizontal size={17} aria-hidden="true" />
     </button>}
     <div ref={panel} id={id} className="shell-toolbar-commands" data-overflow={collapsed || undefined}
       hidden={collapsed && !open} onClick={event => {
-        if (open && (event.target as Element).closest("[data-shell-command]")) setOpen(false);
+        if (open && (event.target as Element).closest("[data-shell-command], [data-shell-mode]")) setOpen(false);
       }}>
       {children}
     </div>
