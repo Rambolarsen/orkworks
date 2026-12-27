@@ -4,7 +4,7 @@ Dated implementation plans; consult authoritative specs and issues for current s
 
 ## Documents
 
-- [Check one research read in the Rust sidecar](2026-12-27-research-challenge.md) — Proposed private check of the assigned worktree file against the running child and first report for #610.
+- [Check one research read in the Rust sidecar](2026-12-27-research-challenge.md) — Approved private check of the assigned worktree file against the running child and first report for #610.
 
 - [Decide the next step for one research child](2026-12-27-research-orchestrator.md) — Approved private sidecar decisions for #610, with live operation still gated.
 

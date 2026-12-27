@@ -1,7 +1,10 @@
 //! Decisions for the first, single-task research attempt. All identities and
-//! verified observations are supplied by their owners. Nothing here grants
-//! authority, authenticates evidence, persists an intent or performs an effect.
+//! verified observations are supplied by their owners. The decision model
+//! performs no I/O. Only the private qualification trial reads a fixture.
+//! Neither component grants authority, persists intent or launches a child.
 #![allow(dead_code)] // Deliberately private until the runtime gates are met.
+
+mod challenge;
 
 #[cfg(test)]
 mod tests;
@@ -293,15 +296,25 @@ impl ResearchRun {
         self.phase == Phase::Researching
     }
 
+    fn has_grant(&self, approval: Id) -> bool {
+        self.grant_eligible()
+            && self.approval.map(|a| a.request.target) == Some(Target::Approve(approval))
+    }
+
     // Publish a complete transition or leave even the counters untouched.
     fn apply(&mut self, event: Event<'_>) -> Result<Decision, Refusal> {
+        let (next, decision) = self.staged(event)?;
+        *self = next;
+        Ok(decision)
+    }
+
+    fn staged(&self, event: Event<'_>) -> Result<(Self, Decision), Refusal> {
         if *event.current != self.binding {
             return Err(Refusal::Stale);
         }
         let mut next = self.clone();
         let decision = next.transition(event.evidence, event.action)?;
-        *self = next;
-        Ok(decision)
+        Ok((next, decision))
     }
 
     fn transition(&mut self, evidence: Evidence<'_>, action: Action) -> Result<Decision, Refusal> {
@@ -319,10 +332,7 @@ impl ResearchRun {
             _ if self.closed() => Err(Refusal::Unauthorized),
             (Evidence::Parent(parent), action) if self.has_parent(parent) => self.parent(action),
             (Evidence::Grant { approved, approval }, action)
-                if self.grant_eligible()
-                    && *approved == self.binding
-                    && self.approval.map(|a| a.request.target)
-                        == Some(Target::Approve(approval)) =>
+                if *approved == self.binding && self.has_grant(approval) =>
             {
                 self.admit(action)
             }
