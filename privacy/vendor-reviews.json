@@ -1,0 +1,228 @@
+{
+  "native-codex": {
+    "recipient": "native",
+    "activities": [
+      "native-tools"
+    ],
+    "status": "pending",
+    "role": "unresolved",
+    "storage": null,
+    "access": null,
+    "contract": null,
+    "transfer": null,
+    "subprocessors": null
+  },
+  "native-claude-code": {
+    "recipient": "native",
+    "activities": [
+      "native-tools"
+    ],
+    "status": "pending",
+    "role": "unresolved",
+    "storage": null,
+    "access": null,
+    "contract": null,
+    "transfer": null,
+    "subprocessors": null
+  },
+  "native-copilot-cli": {
+    "recipient": "native",
+    "activities": [
+      "native-tools"
+    ],
+    "status": "pending",
+    "role": "unresolved",
+    "storage": null,
+    "access": null,
+    "contract": null,
+    "transfer": null,
+    "subprocessors": null
+  },
+  "native-antigravity": {
+    "recipient": "native",
+    "activities": [
+      "native-tools"
+    ],
+    "status": "pending",
+    "role": "unresolved",
+    "storage": null,
+    "access": null,
+    "contract": null,
+    "transfer": null,
+    "subprocessors": null
+  },
+  "native-opencode": {
+    "recipient": "native",
+    "activities": [
+      "native-tools"
+    ],
+    "status": "pending",
+    "role": "unresolved",
+    "storage": null,
+    "access": null,
+    "contract": null,
+    "transfer": null,
+    "subprocessors": null
+  },
+  "native-custom": {
+    "recipient": "native",
+    "activities": [
+      "native-tools"
+    ],
+    "status": "pending",
+    "role": "unresolved",
+    "storage": null,
+    "access": null,
+    "contract": null,
+    "transfer": null,
+    "subprocessors": null
+  },
+  "inference-codex": {
+    "recipient": "model",
+    "activities": [
+      "peon",
+      "taskmaster"
+    ],
+    "status": "pending",
+    "role": "unresolved",
+    "storage": null,
+    "access": null,
+    "contract": null,
+    "transfer": null,
+    "subprocessors": null
+  },
+  "inference-claude-code": {
+    "recipient": "model",
+    "activities": [
+      "peon",
+      "taskmaster"
+    ],
+    "status": "pending",
+    "role": "unresolved",
+    "storage": null,
+    "access": null,
+    "contract": null,
+    "transfer": null,
+    "subprocessors": null
+  },
+  "inference-copilot-cli": {
+    "recipient": "model",
+    "activities": [
+      "peon"
+    ],
+    "status": "pending",
+    "role": "unresolved",
+    "storage": null,
+    "access": null,
+    "contract": null,
+    "transfer": null,
+    "subprocessors": null
+  },
+  "inference-opencode": {
+    "recipient": "model",
+    "activities": [
+      "peon"
+    ],
+    "status": "pending",
+    "role": "unresolved",
+    "storage": null,
+    "access": null,
+    "contract": null,
+    "transfer": null,
+    "subprocessors": null
+  },
+  "inference-ollama": {
+    "recipient": "model",
+    "activities": [
+      "peon"
+    ],
+    "status": "pending",
+    "role": "unresolved",
+    "storage": null,
+    "access": null,
+    "contract": null,
+    "transfer": null,
+    "subprocessors": null
+  },
+  "inference-custom": {
+    "recipient": "model",
+    "activities": [
+      "peon"
+    ],
+    "status": "pending",
+    "role": "unresolved",
+    "storage": null,
+    "access": null,
+    "contract": null,
+    "transfer": null,
+    "subprocessors": null
+  },
+  "github-pages": {
+    "recipient": "github",
+    "activities": [
+      "knowledge",
+      "site"
+    ],
+    "status": "pending",
+    "role": "unresolved",
+    "storage": null,
+    "access": null,
+    "contract": null,
+    "transfer": null,
+    "subprocessors": null
+  },
+  "github-raw": {
+    "recipient": "github",
+    "activities": [
+      "codex-catalog",
+      "claude-catalog"
+    ],
+    "status": "pending",
+    "role": "unresolved",
+    "storage": null,
+    "access": null,
+    "contract": null,
+    "transfer": null,
+    "subprocessors": null
+  },
+  "github-releases": {
+    "recipient": "github",
+    "activities": [
+      "updates",
+      "site"
+    ],
+    "status": "pending",
+    "role": "unresolved",
+    "storage": null,
+    "access": null,
+    "contract": null,
+    "transfer": null,
+    "subprocessors": null
+  },
+  "github-issues": {
+    "recipient": "public",
+    "activities": [
+      "issues"
+    ],
+    "status": "pending",
+    "role": "unresolved",
+    "storage": null,
+    "access": null,
+    "contract": null,
+    "transfer": null,
+    "subprocessors": null
+  },
+  "private-channel": {
+    "recipient": "operator",
+    "activities": [
+      "requests"
+    ],
+    "status": "pending",
+    "role": "unresolved",
+    "storage": null,
+    "access": null,
+    "contract": null,
+    "transfer": null,
+    "subprocessors": null
+  }
+}

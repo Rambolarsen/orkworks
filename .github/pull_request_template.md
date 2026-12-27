@@ -13,7 +13,7 @@ For removal of an unregistered flow alone, use
 For registered changes update the register and link tests, notice impact and review decision.
 When unchanged and the source or dependency check flags a match or cannot compare, add
 "Privacy assessment: <full PR head SHA> - <why the flagged changes leave processing unchanged>".
-For priority changes (including a review group change or deadline extension)
+For vendor register edits, priority changes (including group changes or deadline extensions)
 or an unavailable base comparison, also add after review
 "Privacy decision: approved <full PR head SHA> | Evidence: <non-sensitive record ID>".
 Maintainers may self-review. Recheck after each push. Keep real data and private assessments out of the PR. -->

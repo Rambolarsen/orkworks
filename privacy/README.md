@@ -222,6 +222,50 @@ Record the decision privately and update the sanitized entry. Verify
 [release matrix](https://github.com/Rambolarsen/orkworks/issues/2171)
 separately before activation.
 
+## Vendor and subprocessor reviews
+
+[Vendor reviews](vendor-reviews.json) tracks potential recipients of each
+nonlocal activity from the [processing register](processing-register.json).
+The initial inventory follows the [recipient assessment](recipient-assessment.md).
+Each key identifies a service and use, not a confirmed legal entity. Keep
+the contracting entity, account, agreement, notice and decision in a
+restricted record. Split a scope when roles, terms or destinations differ.
+
+- Link one `recipient` and its `activities` by ID. More than one route may
+  cover an activity. Check that each route is present. CI can detect an
+  uncovered activity but cannot discover every supplier behind it.
+- Start with `status` set to `pending`, or use `blocked` for a refused or
+  suspended scope. Use `unresolved` for an unknown role. Use JSON `null`
+  for unknown locations, evidence and subprocessor inventory. An empty
+  subprocessor object records that none were identified.
+- For `reviewed`, select `processor`, `controller` or `joint-controller`.
+  Enter `storage` and remote `access` as nonempty arrays of two-letter
+  uppercase ISO 3166-1 country codes. Provide opaque `contract` and `transfer` record
+  IDs in the [decision reference format](#priority-privacy-review). These
+  point to the applicable terms and transfer assessments, including any
+  documented finding of inapplicability. Do not upload contracts or URLs.
+- List each subprocessor by a stable ID under `subprocessors`. Include
+  its own storage, access, contract, transfer and `authorization` reference.
+  If this evidence is incomplete, keep the inventory unknown and track
+  the proposed change privately with its notice deadline.
+  Keep the exact chain and authorizing party in the restricted record.
+- A reviewed scope needs `reviewed` and `next` dates in YYYY-MM-DD format.
+  Extending `next` requires a later completed review. Pending and blocked
+  entries remain visible under the activity review schedule.
+
+When a notice arrives, verify it against the governing agreement. Set
+`notice_due` to the earliest action date in UTC and reopen the scope if
+necessary. Record the response privately before clearing the date. The
+daily and release checks fail on or after any recorded notice or review
+deadline. They do not fetch notices, test a vendor account, verify evidence
+contents or disable runtime routes.
+
+Editing this file requires a [decision for the current PR head](#priority-privacy-review).
+The decision covers the register edit. It cannot authorize a service.
+The first addition of an entirely pending inventory requires a current
+assessment instead. Pending and blocked entries alone do not stop release.
+Keep those uses outside any verified deployment claim.
+
 ## Processing review deadlines
 
 [Processing review deadlines](https://github.com/Rambolarsen/orkworks/actions/workflows/quarterly-privacy.yml)
