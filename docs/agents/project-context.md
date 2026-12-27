@@ -121,6 +121,11 @@ missing base ref, or a failing Git diff/status query — it prints a fallback
 diagnostic and conservatively selects all surfaces instead of narrowing the check
 scope.
 
+On Linux with `DISPLAY` unset or empty, desktop verification checks for an
+executable `xvfb-run` on `PATH` before builds. Install Xvfb or set `DISPLAY` to
+a working X display. The check does not start a display server. Rust-only and
+docs-only runs skip it.
+
 The verifier checks `pnpm --version` inside each selected package so Corepack
 can resolve its pin. The probe disables standalone pnpm’s automatic version
 switch to avoid rewriting the lockfile. If the reported version differs,
