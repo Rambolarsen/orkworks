@@ -4535,7 +4535,7 @@ button.settings-config-item {
 .session-context-menu button:hover, .session-context-menu button:focus { background: var(--surface-active); }
 .session-context-menu button:disabled { opacity: .5; cursor: default; }
 .session-menu-diagnostic, .session-action-error, .session-action-progress { max-width: 28ch; margin: 4px; padding: 4px; font-size: var(--text-xs); }
-.session-action-error { color: var(--state-error); }
+.session-action-error { color: var(--state-error); overflow-wrap: anywhere; }
 
 .new-session-images { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0 18px; }
 .new-session-attach { border: 1px solid var(--border-default); border-radius: 6px; padding: 6px 10px; background: transparent; color: inherit; cursor: pointer; }

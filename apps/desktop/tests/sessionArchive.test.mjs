@@ -159,6 +159,31 @@ if (process.versions.electron) {
           await evaluate('fixture.setWorkspace({path:"/tmp",workspaceIdentity:"test"})');
           await wait('document.querySelector("[data-session-id=live]")');
           assert.deepEqual(await evaluate('fixture.errors'), []);
+        } else if (scenario === 'close-warning') {
+          const alert = 'document.querySelector(".session-action-error")';
+          await evaluate('fixture.failAction="Close is still finishing; refresh and try again"');
+          await evaluate('fixture.setRows(rows=>rows.map(r=>r.id==="live"?{...r,label:"Build docs"}:r))');
+          await wait('document.body.innerText.includes("Build docs")');
+          await more('live'); await action('Close');
+          await wait(alert);
+          assert.match(await evaluate(alert+'.innerText'), /Build docs.*closing/i);
+          assert.doesNotMatch(await evaluate(alert+'.innerText'), /refresh/i);
+          await evaluate(alert+'.querySelector("button").click()');
+          await wait('!'+alert);
+          assert.equal(await evaluate('fixture.calls.length'), 1);
+          await more('live'); await action('Archive');
+          await wait(alert);
+          assert.match(await evaluate(alert+'.innerText'), /choose Archive again/);
+          await evaluate(alert+'.querySelector("button").click()');
+          await wait('!'+alert);
+          await more('live'); await action('Close');
+          await wait(alert);
+          await filter('closed');
+          await wait('!document.querySelector("[data-session-id=live]")');
+          assert.ok(await evaluate('Boolean('+alert+')'), 'filtering does not close a session');
+          await evaluate('fixture.setRows(rows=>rows.map(r=>r.id==="live"?{...r,sessionState:"closed",lifecycle:"dead",lifecyclePhase:"ended"}:r))');
+          await wait('!'+alert);
+          assert.deepEqual(await evaluate('fixture.calls.map(call=>call[1])'), ['close', 'archive', 'close']);
         } else if (scenario.startsWith('close-feedback')) {
           await evaluate('fixture.pauseAction=true');
           await more('live'); await action('Close');
@@ -168,7 +193,7 @@ if (process.versions.electron) {
           assert.equal(await evaluate(row+'.getAttribute("aria-busy")'), 'true');
           assert.equal(await evaluate(row+'.querySelector(".session-row-more").disabled'), true);
           assert.doesNotMatch(await evaluate('document.querySelector("[data-session-id=closed]").innerText'), /Closing…/);
-          if (scenario === 'close-feedback-error') await evaluate('fixture.failAction=true');
+          if (scenario === 'close-feedback-error') await evaluate('fixture.failAction="Close failed"');
           if (scenario === 'close-feedback-generation') {
             await evaluate('fixture.nextGeneration()');
             await wait(row+'.getAttribute("aria-busy")==="false"');
@@ -340,7 +365,7 @@ if (process.versions.electron) {
   const { join } = await import('node:path');
   const { spawnSync } = await import('node:child_process');
   const require = createRequire(import.meta.url);
-  for (const scenario of ['', 'menu-tab', 'menu-resize', 'row-rendering', 'row-clock', 'row-selection', 'close-feedback', 'close-feedback-error', 'close-feedback-generation', 'delete-copy', 'delete-favorited-copy', 'restore-warning', 'archived-attention', 'favorites-filter', 'auto-archive-warning', 'generation-menu', 'generation-pending']) test('archive UI '+(scenario || 'workflow'), async () => {
+  for (const scenario of ['', 'menu-tab', 'close-warning', 'menu-resize', 'row-rendering', 'row-clock', 'row-selection', 'close-feedback', 'close-feedback-error', 'close-feedback-generation', 'delete-copy', 'delete-favorited-copy', 'restore-warning', 'archived-attention', 'favorites-filter', 'auto-archive-warning', 'generation-menu', 'generation-pending']) test('archive UI '+(scenario || 'workflow'), async () => {
     const directory = mkdtempSync(join(tmpdir(), 'orkworks-archive-'));
     try {
       const { build } = await import('esbuild');
@@ -381,7 +406,7 @@ if (process.versions.electron) {
         function Harness(){const[workspace,setWorkspace]=useState({path:'/tmp',workspaceIdentity:'test'});fixture.setWorkspace=setWorkspace;const[rows,setRows]=useState(()=>[trackedRow('live','active'),trackedRow('closed','closed'),trackedRow('saved','archived'),...(['row-rendering','row-clock','row-selection'].includes(${javascriptLiteral(scenario)})?Array.from({length:707},(_,i)=>trackedRow('history-'+i,'closed')):[])]);const[selected,setSelected]=useState('live');const[acknowledged,setAcknowledged]=useState(new Set());fixture.setAcknowledged=setAcknowledged;const[enabled,setEnabled]=useState(true);const[generation,setGeneration]=useState(0);fixture.nextGeneration=()=>setGeneration(g=>g+1);fixture.setRows=setRows;fixture.setActionsEnabled=setEnabled;fixture.selectHidden=()=>setSelected('saved');fixture.selectLive=()=>setSelected('live');const select=useCallback(id=>{fixture.selections.push(id);fixture.selected=id;setSelected(id)},[]);
           return <><SessionListPanel workspaceGeneration={generation} workspace={workspace} sessions={rows} activeSessionId={selected} unreadIds={new Set(['saved'])} acknowledgedIds={acknowledged} harnesses={harnesses}
             actionsEnabled={enabled} onSelectSession={select} onFocusTerminal={()=>{}} onOpenWorkspace={()=>{}}
-            onSessionAction={async(id,action,token)=>{fixture.calls.push([id,action,token]);if(fixture.pauseAction)await new Promise(resolve=>fixture.finishAction=resolve);if(fixture.failAction)throw new Error("Close failed");setRows(rows=>action==='delete'?rows.filter(r=>r.id!==id):rows.map(r=>r.id===id?(action==='favorite'||action==='unfavorite'?{...r,favorited:action==='favorite',autoArchiveWarning:action==='favorite'?null:r.autoArchiveWarning,sessionActionToken:r.sessionActionToken+'-next'}:{...r,sessionState:action==='archive'?'archived':'closed',sessionActionToken:r.sessionActionToken+'-next',lifecycle:'dead',lifecyclePhase:'ended'}):r))}}/>{${javascriptLiteral(scenario)}==='menu-tab' && <button id="after-sessions">After Sessions</button>}</>}
+            onSessionAction={async(id,action,token)=>{fixture.calls.push([id,action,token]);if(fixture.pauseAction)await new Promise(resolve=>fixture.finishAction=resolve);if(fixture.failAction)throw new Error(fixture.failAction);setRows(rows=>action==='delete'?rows.filter(r=>r.id!==id):rows.map(r=>r.id===id?(action==='favorite'||action==='unfavorite'?{...r,favorited:action==='favorite',autoArchiveWarning:action==='favorite'?null:r.autoArchiveWarning,sessionActionToken:r.sessionActionToken+'-next'}:{...r,sessionState:action==='archive'?'archived':'closed',sessionActionToken:r.sessionActionToken+'-next',lifecycle:'dead',lifecyclePhase:'ended'}):r))}}/>{${javascriptLiteral(scenario)}==='menu-tab' && <button id="after-sessions">After Sessions</button>}</>}
         createRoot(document.getElementById('root')).render(<Harness/>);
       `, resolveDir: root, loader: 'tsx' }, bundle: true, write: false, outdir: directory, format: 'iife', platform: 'browser', define: { 'process.env.NODE_ENV': '"development"' }, plugins: scenario === 'row-selection' ? [countRowElements] : [] });
       const fixture = join(directory, 'index.html');

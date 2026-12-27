@@ -258,8 +258,13 @@ for saved ending/history to finish before archiving. **Delete… (close first)**
 asks for confirmation before stopping anything (and explicitly calls out when
 you are deleting a Favorited session), then permanently deletes the record,
 events, and saved terminal scrollback only after Close finishes. If Close fails
-or is still finishing, the second step does not run; refresh and try again.
-Closed sessions can be archived or deleted directly.
+or is still finishing, OrkWorks skips the second step.
+
+In current source builds, if closing takes longer than expected, the Sessions
+list names the session and updates automatically. **Dismiss** hides the warning
+without stopping the close. The warning clears when the session closes.
+If you chose Archive or Delete, find the session under **Closed** and choose
+that action again.
 
 In current source builds, **Settings → Session retention** replaces legacy
 count/age deletion with a staged, enabled-by-default lifecycle:
