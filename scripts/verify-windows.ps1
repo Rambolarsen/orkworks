@@ -168,7 +168,12 @@ try {
     if ($PrerequisitesOnly) {
         $verifyArguments += '--prerequisites-only'
     }
-    & $bash @verifyArguments
+    # Windows PowerShell 5.1 treats redirected Cargo progress on stderr as
+    # errors. Let Bash finish and use its exit status, keeping setup strict.
+    & {
+        $ErrorActionPreference = 'Continue'
+        & $bash @verifyArguments
+    }
     $exitCode = $LASTEXITCODE
 }
 catch {
