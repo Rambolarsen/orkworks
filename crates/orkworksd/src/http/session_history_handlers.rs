@@ -84,17 +84,21 @@ async fn read_page(store: &SessionStore, uri: &Uri) -> Result<Vec<u8>, HistoryEr
         .as_deref()
         .map(Cursor::from_token)
         .transpose()?;
-    let page = store
-        .history(HistoryQuery {
-            state: params.state,
-            harness: params.harness,
-            repository: params.repository,
-            branch: params.branch,
-            text: params.q.unwrap_or_default(),
-            limit: params.limit,
-            cursor,
-        })
-        .await?;
+    let query = HistoryQuery {
+        state: params.state,
+        harness: params.harness,
+        repository: params.repository,
+        branch: params.branch,
+        text: params.q.unwrap_or_default(),
+        limit: params.limit,
+        cursor,
+    };
+    let page = match store.history(query.clone()).await {
+        // A slow disk can use up the time of the first read of a cold database. What
+        // it did read is cached now. Saves that waited go before this second read.
+        Err(StoreError::Expired) => store.history(query).await?,
+        page => page?,
+    };
     let bytes = page.encode()?;
     if bytes.len() > HISTORY_PAGE_MAX_BYTES {
         return Err(HistoryError::TooLarge);
