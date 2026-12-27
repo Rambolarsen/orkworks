@@ -64,7 +64,7 @@ See [ADR 0001](./0001-record-architecture-decisions.md) for the rationale.
 | [0044](./0044-peon-provider-first-selection.md) | Peon provider-first selection | proposed |
 | [0045](./0045-improve-workflow-lifecycle-statuses.md) | improve_workflow reaches only proposed/dismissed; superseded is deserialization-only | superseded by [0048](./0048-improve-workflow-accept-sends-fix-prompt-to-active-session.md) |
 | [0046](./0046-live-resize-persistence-for-terminal-size-sidecar.md) | Live-resize persistence for the per-session `.terminal-size` sidecar | accepted |
-| [0047](./0047-initial-prompt-label-fallback.md) | Initial-prompt labels are replaceable bootstrap fallbacks | accepted |
+| [0047](./0047-initial-prompt-label-fallback.md) | Initial-prompt labels are replaceable bootstrap fallbacks | accepted; superseded in part by [0098](./0098-contextual-session-titles.md) |
 | [0048](./0048-improve-workflow-accept-sends-fix-prompt-to-active-session.md) | improve_workflow gains an explicit accept action that sends a fix prompt to the active session | accepted |
 | [0049](./0049-codex-app-server-peon-model-discovery.md) | Codex app-server is the live Peon model catalog | accepted |
 | [0050](./0050-taskmaster-recommendation-aware-agent-handoff.md) | Taskmaster recommendation-aware agent handoff | accepted |
@@ -80,7 +80,7 @@ See [ADR 0001](./0001-record-architecture-decisions.md) for the rationale.
 | [0060](./0060-independent-workspace-instances.md) | Independent workspace instances | accepted |
 | [0061](./0061-pinned-workspace-history.md) | Pinned and enumerable installation-scoped workspace history | accepted |
 | [0062](./0062-guided-completion-packets.md) | Guided completion packets stay recommendation projections | accepted |
-| [0063](./0063-codex-native-session-labels.md) | Codex native session names enrich automatic session labels | accepted |
+| [0063](./0063-codex-native-session-labels.md) | Codex native session names enrich automatic session labels | accepted; superseded in part by [0098](./0098-contextual-session-titles.md) |
 | [0064](./0064-bounded-taskmaster-coordinator.md) | Bounded Taskmaster coordinator uses approved root plans | superseded by [0077](./0077-taskmaster-orchestrated-child-sessions.md) |
 | [0065](./0065-ingestion-time-hard-wrap-reassembly.md) | Hard-wrap reassembly moves to PTY ingestion, before the shared output buffer | accepted |
 | [0066](./0066-hook-owned-prompt-attention.md) | Hook-owned prompt attention for Codex and OpenCode | accepted |
@@ -117,7 +117,7 @@ See [ADR 0001](./0001-record-architecture-decisions.md) for the rationale.
 | [0090](./0090-workspace-hierarchy-sqlite-transactions.md) | Workspace hierarchy transactions use one SQLite store | architecture direction accepted; linked-profile worker separation superseded in part by [0106](0106-joint-child-preparation.md); qualification/runtime gates remain |
 | [0136](0136-windows-brain-lifecycle-qualification.md) | Qualify Windows Brain adoption and shutdown before activation | accepted for qualification |
 
-- [Read-only selected-session Git changes](0091-read-only-session-git-changes.md) — Bounded authenticated inspection with distinct worktree and branch comparisons.
+- [Read-only selected-session Git changes](0091-read-only-session-git-changes.md) — Bounded authenticated inspection with distinct worktree and branch comparisons (read-only retrieval accepted; superseded in part by [ADR 0101](0101-main-window-git-changes.md)).
 
 - [Workspace update stream](0092-workspace-update-stream.md) — Changed rows, shared recommendation invalidation and authoritative recovery.
 

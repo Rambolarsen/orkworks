@@ -98,17 +98,17 @@ Decision records and their original rationale and consequences.
 
 - [Recommendations in the main view](0084-recommendations-main-view.md) — Central Recommendations placement and return behavior.
 
-- [Taskmaster assessment reports and explicit analysis outcomes](0085-taskmaster-assessment-and-analysis-outcomes.md) — Proposed report protocol, recovery and explicit empty/cache outcomes.
+- [Taskmaster assessment reports and explicit analysis outcomes](0085-taskmaster-assessment-and-analysis-outcomes.md) — Accepted report protocol, recovery and explicit empty/cache outcomes (active Brain analysis UX superseded by [ADR 0133](0133-simplified-read-only-brain-analysis.md)).
 
-- [0086: Repository-led Taskmaster assessment](0086-repository-led-taskmaster-assessment.md) — Proposed two-stage assessment and persisted evidence identity.
+- [0086: Repository-led Taskmaster assessment](0086-repository-led-taskmaster-assessment.md) — Accepted two-stage assessment and persisted evidence identity (active Brain analysis UX superseded by [ADR 0133](0133-simplified-read-only-brain-analysis.md)).
 
 - [Native Codex assessment uses code-owned response constraints](0087-native-codex-assessment-response-constraints.md) — Accepted static response shapes with unchanged inference authority and strict application decoding.
 
-- [New sessions own bounded local image context](0089-new-session-image-context.md) — Proposed ingestion, storage, and evidence-gated delivery.
+- [New sessions own bounded local image context](0089-new-session-image-context.md) — Accepted ingestion, storage, and evidence-gated delivery.
 
 - [Workspace hierarchy SQLite transactions](0090-workspace-hierarchy-sqlite-transactions.md) — Accepted direction and qualification gates; linked-profile worker separation superseded in part by [0106](0106-joint-child-preparation.md).
 
-- [Read-only selected-session Git changes](0091-read-only-session-git-changes.md) — Bounded authenticated inspection with distinct worktree and branch comparisons.
+- [Read-only selected-session Git changes](0091-read-only-session-git-changes.md) — Bounded authenticated inspection with distinct worktree and branch comparisons (read-only retrieval accepted; superseded in part by [ADR 0101](0101-main-window-git-changes.md)).
 
 - [Workspace update stream](0092-workspace-update-stream.md) — Changed rows, shared recommendation invalidation and authoritative recovery.
 
@@ -154,7 +154,7 @@ Decision records and their original rationale and consequences.
 
 - [Isolated headless replay fixture](0113-headless-replay-fixture-isolation.md) — Accepted test-only offline container boundary for #95.
 
-- [Brain-guided manual improvement investigation](0114-brain-guided-improvement-investigation.md) — Proposed bounded iterative repository/knowledge reads and shared assessment/result for the primary manual action.
+- [Brain-guided manual improvement investigation](0114-brain-guided-improvement-investigation.md) — Accepted bounded iterative repository/knowledge reads and shared assessment/result for the primary manual action (active Brain analysis UX superseded by [ADR 0133](0133-simplified-read-only-brain-analysis.md)).
 
 - [Inert improvement text and fixed handoffs](0115-inert-improvement-text-and-fixed-handoffs.md) — Superseded for the new producer by ADR 0116; policy-2 records retain their original contract.
 
