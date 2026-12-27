@@ -477,3 +477,14 @@ This authorizes implementation of the plan in order, with format-2 opening off i
 packaged builds. Producer, recovery and performance gates stand. Enabling the
 feature follows the plan's evidence gates, and each switch of a live workspace
 needs separate owner approval.
+
+## Amendment — 2026-12-27: Windows x64
+
+Replaces item 1 of the amendment above for Windows. Its stores were
+[qualified separately](../validation/session-storage-qualification.md#windows-x64)
+under [#3950](https://github.com/Rambolarsen/orkworks/issues/3950), so a build with
+the `sqlite-activation` feature can switch a workspace on Windows x64 too. The owner
+accepted the measured speeds, with the slow switch, and no support there for a
+workspace of 100,000 sessions. Everything else above applies unchanged: no packaged
+build enables the feature, and each switch of a live workspace needs separate owner
+approval.
