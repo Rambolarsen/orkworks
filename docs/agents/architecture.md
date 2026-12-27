@@ -1543,8 +1543,13 @@ appear in the normal actionable list.
 [ADR 0077](../adr/0077-taskmaster-orchestrated-child-sessions.md) and the
 [#610 scope alignment](../superpowers/specs/2026-10-04-taskmaster-orchestration-scope-design.md)
 describe a proposed replacement for the confined master-runner architecture.
-The current coordinator records/store are data-only; no orchestration launch,
-run/grant, skill-usage or hierarchy runtime is implemented by these documents.
+The existing coordinator records and store are data-only. The separate private
+[`taskmaster/orchestration.rs`](../../crates/orkworksd/src/taskmaster/orchestration.rs)
+models [one research attempt](../superpowers/plans/2026-12-27-research-orchestrator.md)
+from supplied evidence. Reservation consumes the slot. A result can end the
+plan while the child is still running. Only an observed child end frees that
+slot here. The module has no production caller, grant issuer, storage access
+or launch path.
 
 [ADR 0090](../adr/0090-workspace-hierarchy-sqlite-transactions.md) separately
 records the accepted one-workspace SQLite/private-worker DELETE/EXTRA direction

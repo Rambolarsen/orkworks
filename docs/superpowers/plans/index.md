@@ -4,7 +4,7 @@ Dated implementation plans; consult authoritative specs and issues for current s
 
 ## Documents
 
-- [Decide the next step for one research child](2026-12-27-research-orchestrator.md) — Proposed private sidecar decisions for #610, with live operation still gated.
+- [Decide the next step for one research child](2026-12-27-research-orchestrator.md) — Approved private sidecar decisions for #610, with live operation still gated.
 
 - [Gate orchestrator cross-tool failover on verified handover and explicit grants](2026-12-27-orchestrator-cross-tool-failover.md) — Proposed three-slice gated delivery plan for #3881 separating ADR 0160 authority review, offline fault-oracle implementation, and gated live runtime wiring.
 
