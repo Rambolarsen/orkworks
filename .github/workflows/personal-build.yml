@@ -42,6 +42,9 @@ jobs:
     env:
       ORKWORKS_RELEASE_CHANNEL: personal
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      # Without this, electron-builder leaves the macOS app unsigned in a pull request, and
+      # its signature is invalid. The signature is ad hoc, so no credential is involved.
+      CSC_FOR_PULL_REQUEST: "true"
     steps:
       - uses: actions/checkout@v4
         with:
