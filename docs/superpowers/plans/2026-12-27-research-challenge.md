@@ -1,20 +1,19 @@
 ---
 type: Implementation Plan
 title: Check one research read in the Rust sidecar
-description: Proposed private component for joining the assigned file to one running child and its first report.
+description: Private component for joining the assigned file to one running child and its first report.
 tags: [orkworks, taskmaster, research, rust]
-status: draft
-workflow_status: proposed
+status: stable
+workflow_status: approved
 ---
 
 # Check one research read in the Rust sidecar
 
-**Owner decision requested.** Approve [ADR 0162](../../adr/0162-one-file-research-qualification.md)
-and its [design](../specs/2026-12-27-research-challenge-design.md) for
-qualification, with implementation limited to this private slice of
-[#610](https://github.com/Rambolarsen/orkworks/issues/610).
-Record approval and open a scoped tracker before changing source.
-Merging this proposal grants no implementation or launch authority.
+On 2026-12-27 the owner approved [ADR 0162](../../adr/0162-one-file-research-qualification.md),
+its [design](../specs/2026-12-27-research-challenge-design.md) and this
+private implementation under [#4038](https://github.com/Rambolarsen/orkworks/issues/4038)
+as part of [#610](https://github.com/Rambolarsen/orkworks/issues/610).
+Live tools, native trials and ordinary launch remain gated.
 
 ## Deliverable
 
@@ -97,9 +96,25 @@ node --test docs/validation/research-file.test.mjs docs/validation/research-star
 Run the [sidecar checks](../../../crates/orkworksd/AGENTS.md) and
 `bash scripts/verify-repo.sh --rust --docs`.
 
+## Private implementation
+
+The [reader](../../../crates/orkworksd/src/taskmaster/orchestration/challenge.rs)
+uses the decision model's staged transition before opening or checking
+the file. It keeps the original handles through the first report. A host
+identity change, a failed file check or an admitted answer mismatch retires
+the handles. The ordinary run can still process cancellation and child end
+under its existing rules. An exact authorized replay uses only the receipt.
+
+The [tests](../../../crates/orkworksd/src/taskmaster/orchestration/challenge/tests.rs)
+exercise both orders of readiness and publication with different random
+values. They replace the directory and file with equal copies at each
+checkpoint and check loss, replay and denial. The fixture supplies the
+reviewed binding, current observations and validated report projection.
+It cannot prove that a real allocator, tool or session supplied them.
+
 ## Review and recovery
 
-**Ready for owner review.** Dependencies 3/5 for two existing interfaces.
+Dependencies 3/5 for two existing interfaces.
 Blast radius 1/5 with no runtime caller. State 2/5 for temporary handles.
 Reversibility 1/5 as removing the module needs no migration. Uncertainty
 3/5 for filesystem changes between observations. Total 10/25.
