@@ -550,7 +550,16 @@ fn oracle_03_valid_failover_post_failover_continuation_and_provenance_learning_e
     // Advancing while Claude slot 1 is still live fails closed (no fabricated quiescence).
     assert_eq!(
         machine
-            .record_same_tool_continuation_after_failover("cont-2", "child-claude-2", 1, 4)
+            .record_same_tool_continuation_after_failover(
+                "cont-2",
+                "child-claude-2",
+                1,
+                4,
+                true,
+                false,
+                0,
+                4,
+            )
             .unwrap_err()
             .status_code(),
         409
@@ -559,15 +568,64 @@ fn oracle_03_valid_failover_post_failover_continuation_and_provenance_learning_e
     machine
         .record_predecessor_exit_and_revoke("child-claude-1", 1)
         .unwrap();
+    // Capacity ceiling exhaustion and plan revocation must block post-failover continuation.
     assert_eq!(
         machine
-            .record_same_tool_continuation_after_failover("cont-2", "child-claude-2", 0, 4)
+            .record_same_tool_continuation_after_failover(
+                "cont-2",
+                "child-claude-2",
+                1,
+                4,
+                true,
+                false,
+                4,
+                4,
+            )
+            .unwrap_err(),
+        FailoverError::CapacityExhausted
+    );
+    assert_eq!(
+        machine
+            .record_same_tool_continuation_after_failover(
+                "cont-2",
+                "child-claude-2",
+                1,
+                4,
+                false,
+                false,
+                0,
+                4,
+            )
+            .unwrap_err(),
+        FailoverError::PlanRevokedOrCancelled
+    );
+    assert_eq!(
+        machine
+            .record_same_tool_continuation_after_failover(
+                "cont-2",
+                "child-claude-2",
+                0,
+                4,
+                true,
+                false,
+                0,
+                4,
+            )
             .unwrap_err()
             .status_code(),
         400
     );
     let slot2 = machine
-        .record_same_tool_continuation_after_failover("cont-2", "child-claude-2", 1, 4)
+        .record_same_tool_continuation_after_failover(
+            "cont-2",
+            "child-claude-2",
+            1,
+            4,
+            true,
+            false,
+            0,
+            4,
+        )
         .unwrap();
     assert_eq!(slot2.continuation_index, 2);
     assert_eq!(slot2.harness_id, "claude-code");
@@ -1060,7 +1118,16 @@ fn oracle_07_tool_switch_loop_prevention_and_budget_cap() {
         .unwrap();
     assert_eq!(
         zero_two_transfers
-            .record_same_tool_continuation_after_failover("cont-2", "child-claude-z2b", 1, 4)
+            .record_same_tool_continuation_after_failover(
+                "cont-2",
+                "child-claude-z2b",
+                1,
+                4,
+                true,
+                false,
+                0,
+                4,
+            )
             .unwrap_err()
             .status_code(),
         409
@@ -1156,19 +1223,46 @@ fn oracle_07_tool_switch_loop_prevention_and_budget_cap() {
         .record_predecessor_exit_and_revoke("child-c4-1", 1)
         .unwrap();
     cap4_machine
-        .record_same_tool_continuation_after_failover("cont-2", "child-c4-2", 1, 4)
+        .record_same_tool_continuation_after_failover(
+            "cont-2",
+            "child-c4-2",
+            1,
+            4,
+            true,
+            false,
+            0,
+            4,
+        )
         .unwrap();
     cap4_machine
         .record_predecessor_exit_and_revoke("child-c4-2", 1)
         .unwrap();
     cap4_machine
-        .record_same_tool_continuation_after_failover("cont-3", "child-c4-3", 1, 4)
+        .record_same_tool_continuation_after_failover(
+            "cont-3",
+            "child-c4-3",
+            1,
+            4,
+            true,
+            false,
+            0,
+            4,
+        )
         .unwrap();
     cap4_machine
         .record_predecessor_exit_and_revoke("child-c4-3", 1)
         .unwrap();
     cap4_machine
-        .record_same_tool_continuation_after_failover("cont-4", "child-c4-4", 1, 4)
+        .record_same_tool_continuation_after_failover(
+            "cont-4",
+            "child-c4-4",
+            1,
+            4,
+            true,
+            false,
+            0,
+            4,
+        )
         .unwrap();
     assert_eq!(cap4_machine.current_index(), 4);
     assert_eq!(cap4_machine.remaining_continuation_budget(), 0);
@@ -1183,7 +1277,16 @@ fn oracle_07_tool_switch_loop_prevention_and_budget_cap() {
         .unwrap();
     assert_eq!(
         cap4_machine
-            .record_same_tool_continuation_after_failover("cont-5", "child-c4-5", 1, 4)
+            .record_same_tool_continuation_after_failover(
+                "cont-5",
+                "child-c4-5",
+                1,
+                4,
+                true,
+                false,
+                0,
+                4,
+            )
             .unwrap_err()
             .status_code(),
         409
@@ -1322,14 +1425,29 @@ fn oracle_09_mid_paste_delivery_failure_preserves_state_and_fences_predecessor()
         }
     );
     assert!(machine.session_at(0).unwrap().resume_forbidden);
-    assert!(machine.session_at(1).unwrap().terminal_exit_observed);
+    // Spawned destination retains occupancy and requires termination until its actual exit is observed.
+    assert!(!machine.session_at(1).unwrap().terminal_exit_observed);
     assert!(!machine.session_at(1).unwrap().capabilities_active);
+    assert!(machine.unverified_destination_termination_required());
+    assert_eq!(machine.occupied_capacity_slots(), 1);
     assert!(!machine.mixed_tool_failover());
     assert_eq!(
         machine.authorize_exact_resume("child-codex-0", 4, true, false, 0, 4),
         Err(FailoverError::Conflict(
             "cannot exact-resume while failover slot is blocked"
         ))
+    );
+    machine
+        .record_blocked_destination_exit("child-claude-1", 1)
+        .unwrap();
+    assert!(machine.session_at(1).unwrap().terminal_exit_observed);
+    assert!(!machine.unverified_destination_termination_required());
+    assert_eq!(machine.occupied_capacity_slots(), 0);
+    assert_eq!(
+        machine.state(),
+        &FailoverSlotState::Blocked {
+            reason: FailoverBlockReason::DestinationDeliveryFailed
+        }
     );
 }
 

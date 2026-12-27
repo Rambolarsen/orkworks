@@ -1868,6 +1868,9 @@ impl FailoverStateMachine {
     }
 
     /// Records mid-paste or startup delivery failure before verified destination receipt.
+    /// Retains live-child occupancy and requests destination termination when a destination
+    /// process was already spawned; `record_blocked_destination_exit` releases occupancy once
+    /// that destination's actual exit is observed.
     pub(crate) fn record_destination_delivery_failure(&mut self) -> Result<(), FailoverError> {
         if !matches!(
             self.state,
@@ -1885,9 +1888,9 @@ impl FailoverStateMachine {
                     .iter_mut()
                     .find(|s| s.child_session_id == child_id)
                 {
-                    session.terminal_exit_observed = true;
                     session.capabilities_active = false;
                 }
+                self.unverified_destination_termination_required = true;
             }
             self.retained_blocked_reservations.push(reservation);
         }
@@ -1898,14 +1901,20 @@ impl FailoverStateMachine {
         Ok(())
     }
 
-    /// Advances a post-failover same-tool continuation (`m > k`), inheriting the active slot's
-    /// effective `(harness_id, configuration_digest, effective_failover_grant_id)` and fencing slot `k`.
+    /// Advances a post-failover same-tool continuation (`m > k`), rechecking plan/run authority
+    /// and live-child capacity, requiring observed predecessor exit, inheriting the active slot's
+    /// effective `(harness_id, configuration_digest, effective_failover_grant_id)`, and fencing slot `k`.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn record_same_tool_continuation_after_failover(
         &mut self,
         next_continuation_id: &str,
         next_child_session_id: &str,
         next_launch_generation: u64,
         sidecar_generation: u64,
+        plan_grant_active: bool,
+        run_cancelled: bool,
+        other_live_children_and_reservations: usize,
+        live_child_ceiling: usize,
     ) -> Result<&FailoverSlotSession, FailoverError> {
         validate_id(next_continuation_id, "nextContinuationId")?;
         validate_id(next_child_session_id, "nextChildSessionId")?;
@@ -1916,6 +1925,9 @@ impl FailoverStateMachine {
             return Err(FailoverError::Conflict(
                 "same-tool post-failover continuation requires successor_active state",
             ));
+        }
+        if !plan_grant_active || run_cancelled {
+            return Err(FailoverError::PlanRevokedOrCancelled);
         }
         if !self.active_session().terminal_exit_observed
             || self.active_session().capabilities_active
@@ -1933,6 +1945,17 @@ impl FailoverStateMachine {
             return Err(FailoverError::LoopOrBudgetExhausted(
                 "continuation budget exhausted",
             ));
+        }
+        if !(MIN_LIVE_CHILD_CEILING..=MAX_LIVE_CHILD_CEILING).contains(&live_child_ceiling) {
+            return Err(FailoverError::Invalid(
+                "live_child_ceiling out of bounds (1..=16)",
+            ));
+        }
+        let projected_slots = other_live_children_and_reservations
+            .saturating_add(self.occupied_capacity_slots())
+            .saturating_add(1);
+        if projected_slots > live_child_ceiling {
+            return Err(FailoverError::CapacityExhausted);
         }
         if self
             .sessions
