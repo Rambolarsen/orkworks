@@ -1545,12 +1545,18 @@ appear in the normal actionable list.
 [#610 scope alignment](../superpowers/specs/2026-10-04-taskmaster-orchestration-scope-design.md)
 describe a proposed replacement for the confined master-runner architecture.
 The existing coordinator records and store are data-only. The separate private
-[`taskmaster/orchestration.rs`](../../crates/orkworksd/src/taskmaster/orchestration.rs)
+[`taskmaster/orchestration.rs`](https://github.com/Rambolarsen/orkworks/blob/main/crates/orkworksd/src/taskmaster/orchestration.rs)
 models [one research attempt](../superpowers/plans/2026-12-27-research-orchestrator.md)
 from supplied evidence. Reservation consumes the slot. A result can end the
 plan while the child is still running. Only an observed child end frees that
-slot here. The module has no production caller, grant issuer, storage access
-or launch path.
+slot here. The decision model performs no I/O.
+
+The [private trial](../superpowers/plans/2026-12-27-research-challenge.md)
+under [ADR 0162](../adr/0162-one-file-research-qualification.md) holds a
+disposable directory and its assigned file. It checks the original running
+child before one read and checks the same file again before accepting the
+first report. Tests supply the identities and authority. Neither component
+has a production caller, issues grants, opens session storage or launches a child.
 
 [ADR 0090](../adr/0090-workspace-hierarchy-sqlite-transactions.md) separately
 records the accepted one-workspace SQLite/private-worker DELETE/EXTRA direction
