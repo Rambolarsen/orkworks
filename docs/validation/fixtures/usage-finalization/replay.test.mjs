@@ -713,11 +713,12 @@ test('recovery from the previous deletion cannot publish after a second removal'
 
 function loseOwner(file) {
   runChild(file, `
-    model.retainDeletion('fixture.db');
-    unlinkSync('fixture.db');
-    checkpoint('removed');
+    model.retainDeletion('fixture.db', () => {
+      unlinkSync('fixture.db');
+      checkpoint('removed');
+    });
   `, 'removed');
-  assert.deepEqual(readdirSync(dirname(file)), ['fixture.db.owner']);
+  assert.deepEqual(readdirSync(dirname(file)).sort(), ['fixture.db.guard', 'fixture.db.owner']);
 }
 
 test('fresh processes recover the deletion deadline and consume the marker once', t => {
@@ -734,7 +735,7 @@ test('fresh processes recover the deletion deadline and consume the marker once'
   assert.equal(empty.actor, null);
   runChild(file, recover);
   assert.deepEqual(inspect(file, deletion.now), empty);
-  assert.deepEqual(readdirSync(dirname(file)), ['fixture.db']);
+  assert.deepEqual(readdirSync(dirname(file)).sort(), ['fixture.db', 'fixture.db.guard']);
   assert.throws(() => apply(file, { ...recreate, now: recreate.now - 1 }), /fenced/);
   apply(file, recreate);
   apply(file, declare(fresh));
@@ -793,4 +794,69 @@ test('a later deletion cannot be mistaken for an interrupted publication', t => 
   assert.throws(() => recoverDeletion(file, 2), /conflict/);
   assert.deepEqual(inspect(file), later);
   assert.equal(existsSync(file + '.owner'), true);
+});
+
+function expectBusyOwner(file) {
+  runChild(file, `
+    import assert from 'node:assert/strict';
+    const busy = { errcode: 5 }; // SQLITE_BUSY
+    assert.throws(() => model.recoverDeletion('fixture.db', 2), busy);
+    assert.throws(() => model.retainDeletion('fixture.db'), busy);
+  `);
+}
+
+test('a competing owner cannot consume the record before removal', t => {
+  const file = fixture(t, 3);
+  apply(file, deletion);
+  retainDeletion(file, () => {
+    expectBusyOwner(file);
+    unlinkSync(file);
+  });
+  assert.equal(existsSync(file), false);
+  recoverDeletion(file, 2);
+  assert.equal(inspect(file).generation, 2);
+});
+
+for (const point of ['validated', 'published']) {
+  test(`competing recovery during ${point} cannot consume the owner record`, t => {
+    const file = fixture(t, 3);
+    apply(file, deletion);
+    loseOwner(file);
+    const pending = readFileSync(file + '.owner');
+    let contested = false;
+    recoverDeletion(file, 2, position => {
+      if (position !== point) return;
+      contested = true;
+      // Hold the first owner at an exact boundary while another process runs.
+      expectBusyOwner(file);
+      assert.deepEqual(readFileSync(file + '.owner'), pending);
+      assert.equal(existsSync(file), point === 'published');
+    });
+    assert.equal(contested, true);
+    assert.equal(existsSync(file + '.owner'), false);
+    const restored = inspect(file);
+    assert.equal(restored.deleted, true);
+    assert.equal(restored.generation, 2);
+    assert.equal(restored.fenceUntil, recreate.now);
+    apply(file, recreate);
+    apply(file, declare(fresh));
+    const successor = inspect(file);
+    assert.throws(() => recoverDeletion(file, 2), /ENOENT/);
+    assert.deepEqual(inspect(file), successor);
+    apply(file, { op: 'delete', generation: 2, now: recreate.now });
+    loseOwner(file);
+    assert.throws(() => recoverDeletion(file, 2), /stale/);
+    runChild(file, "model.recoverDeletion('fixture.db', 3)");
+    assert.equal(inspect(file).generation, 3);
+  });
+}
+
+test('owner death releases recovery before publication', t => {
+  const file = fixture(t, 3);
+  apply(file, deletion);
+  loseOwner(file);
+  runChild(file, "model.recoverDeletion('fixture.db', 2, checkpoint)", 'validated');
+  assert.equal(existsSync(file), false);
+  recoverDeletion(file, 2);
+  assert.equal(inspect(file).fenceUntil, recreate.now);
 });
