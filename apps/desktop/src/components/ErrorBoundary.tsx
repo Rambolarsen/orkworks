@@ -31,7 +31,6 @@ export default class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBo
 
   componentDidCatch(error: unknown, errorInfo: ErrorInfo): void {
     const formatted = formatBoundaryError(error, errorInfo);
-    console.error("[ErrorBoundary] caught render exception");
     this.setState({ caught: formatted });
   }
 
