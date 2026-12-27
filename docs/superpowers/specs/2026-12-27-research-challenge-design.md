@@ -10,7 +10,8 @@ workflow_status: proposed
 # Verify the file read in a Codex research round trip
 
 [ADR 0162](../../adr/0162-one-file-research-qualification.md) proposes one
-qualification path for the [first milestone](../../../specs/taskmaster.md#first-milestone--one-codex-research-round-trip)
+qualification path for the first milestone in the
+[orchestration extension](../../../specs/taskmaster.md#proposed-ordinary-child-orchestration-extension)
 under [#610](https://github.com/Rambolarsen/orkworks/issues/610). The
 [private reader plan](../plans/2026-12-27-research-challenge.md) covers
 only the read and decision checks below, using supplied authority and
@@ -20,9 +21,9 @@ temporary files. All live steps remain gated.
 
 The [retained-file contract](2026-11-12-research-source-codecs-design.md)
 requires all approved captures at startup. Withholding a capture would break
-that contract. The [sidecar verifier](../../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/approval.rs)
+that contract. The [sidecar verifier](https://github.com/Rambolarsen/orkworks/blob/main/crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/approval.rs)
 accepts only its original plan kind. Keep that rejection and the
-[startup tests](../../validation/research-startup-components.test.mjs).
+[startup tests](https://github.com/Rambolarsen/orkworks/blob/main/docs/validation/research-startup-components.test.mjs).
 A general filesystem tool would also grant more access than needed.
 
 Use a distinct profile with the three existing research report operations
@@ -98,9 +99,9 @@ and deletion controls.
 
 ## Remaining gates
 
-The [ordinary bridge](../../../crates/orkworksd/src/session_application/research_bridge.rs)
+The [ordinary bridge](https://github.com/Rambolarsen/orkworks/blob/main/crates/orkworksd/src/session_application/research_bridge.rs)
 cannot yet obtain the required durable preparation proof. The
-[storage opener](../../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection.rs)
+[storage opener](https://github.com/Rambolarsen/orkworks/blob/main/crates/orkworksd/src/taskmaster/hierarchy_storage/connection.rs)
 rejects unqualified profiles. Separate review must cover the distinct source,
 configuration, approval and custody records, the live read and report owners,
 [atomic cutoff](2026-11-30-first-research-report-cutoff-design.md#qualification-route-preflight),

@@ -16,7 +16,7 @@ workflow_status: proposed
 
 ## Context
 
-The [first milestone](../../specs/taskmaster.md#first-milestone--one-codex-research-round-trip)
+The first milestone in the [orchestration extension](../../specs/taskmaster.md#proposed-ordinary-child-orchestration-extension)
 requires a child to discover a fresh value in its assigned worktree. The
 [retained-file profile](../superpowers/specs/2026-11-12-research-source-codecs-design.md)
 puts every capture in startup data. Supplying the answer there would let
