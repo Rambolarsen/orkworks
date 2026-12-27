@@ -657,3 +657,33 @@ test('pnpm version probe runs inside each selected package directory for Corepac
   assert.match(docsFail.stderr, /10\.0\.0/);
   assert.equal(f.pnpmReached(), false);
 });
+
+test('local verification waits for the common Git lock and releases it after failure', {
+  skip: process.platform === 'win32',
+}, t => {
+  const f = fixture(t);
+  rmSync(join(f.root, 'bin/python3'));
+  const init = spawnSync('git', ['init', '-q', f.root]);
+  assert.equal(init.status, 0);
+  const probe = spawnSync('python3', ['-c', `
+import fcntl, os, subprocess
+with open(".git/orkworks-verify.lock", "a") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    p = subprocess.Popen(["bash", "scripts/verify-repo.sh", "--rust"], stdout=subprocess.PIPE, text=True)
+    for line in p.stdout:
+        if "Waiting for local verification" in line:
+            assert not os.path.exists("cargo-reached")
+            break
+    else:
+        raise AssertionError("no lock contention reported")
+    fcntl.flock(lock, fcntl.LOCK_UN)
+    assert p.wait(timeout=20) == 77
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+`], { cwd: f.root, timeout: 45000, encoding: 'utf8', env: {
+    ...process.env, CI: '', GITHUB_ACTIONS: '',
+    PATH: [join(f.root, 'bin'), process.env.PATH].join(delimiter),
+    VERIFIER_CARGO_MARKER: join(f.root, 'cargo-reached'),
+  } });
+  assert.equal(probe.status, 0, probe.stdout + probe.stderr);
+  assert.ok(f.reached());
+});

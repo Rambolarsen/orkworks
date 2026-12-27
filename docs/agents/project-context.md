@@ -56,7 +56,11 @@ ambiguous ID even when only one copy is running.
 
 ### Local repository verification
 
-Run `bash scripts/verify-repo.sh` from an owned checkout. On Windows, use the
+Run `bash scripts/verify-repo.sh` from an owned checkout. On macOS and Linux,
+local runs in linked worktrees queue before expensive checks. The shell holds
+an advisory lock in the common Git directory until the run exits. Leave the
+lock file in place. Dry runs, prerequisite checks, CI and direct tool commands
+run independently. On Windows, use the
 PowerShell entry point to select installed tools for the verification process.
 
 ```powershell

@@ -306,6 +306,28 @@ if [ "$prerequisites_only" -eq 1 ]; then
   printf '[verify] prerequisites passed (%s)\n' "$surfaces_csv"
   exit 0
 fi
+# Linked worktrees share this inode. The shell holds the open description
+# through the expensive steps, so exit releases the lock without PID cleanup.
+if [[ "$dry_run" == 0 && -z "${CI:-}" && -z "${GITHUB_ACTIONS:-}" && -e "$repo_root/.git" ]]; then
+  case "$(uname -s)" in
+    Darwin|Linux)
+      common=$(git -C "$repo_root" rev-parse --path-format=absolute --git-common-dir)
+      exec 9>>"$common/orkworks-verify.lock"
+      if command -v flock >/dev/null; then
+        flock -n 9 || { echo '[verify] Waiting for local verification in another worktree'; flock 9; }
+      else
+        python3 -c '
+import fcntl
+try:
+    fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    print("[verify] Waiting for local verification in another worktree", flush=True)
+    fcntl.flock(9, fcntl.LOCK_EX)
+'
+      fi
+      ;;
+  esac
+fi
 if [ "$run_rust" -eq 1 ]; then
   run_step 'Rust formatting' \
     cargo fmt --manifest-path "$repo_root/crates/orkworksd/Cargo.toml" --check

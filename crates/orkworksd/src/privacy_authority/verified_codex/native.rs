@@ -14,6 +14,7 @@ use std::{
     os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Command,
+    sync::{Arc, Weak},
     time::Duration,
 };
 use tempfile::TempDir;
@@ -259,6 +260,52 @@ impl Candidate {
         let link = stamp(launcher.symlink_metadata()?);
         let release = version(format!("codex-cli {label}\n").as_bytes())?;
         Self::snapshot(launcher, source, link, release, |actual| actual == &digest).await
+    }
+
+    // Each policy driver can have its own Tokio runtime. Serialize only
+    // image construction, never provider execution or grant operations.
+    async fn shared(
+        live: &tokio::sync::Mutex<Weak<Self>>,
+        launcher: &Path,
+        source: &Path,
+        link: Stamp,
+        release: [u32; 3],
+        accepts: impl FnOnce(&[u8; 32]) -> bool,
+    ) -> io::Result<Arc<Self>> {
+        check_link(launcher, source, &link)?;
+        let original = stamps(source)?;
+        let mut slot = live.lock().await;
+        if let Some(image) = slot.upgrade() {
+            if image.launcher == launcher
+                && image.source == source
+                && image.link == link
+                && image.release.version == release
+            {
+                // Signature and probe evidence belongs only to these unchanged
+                // private files. Recheck the caller's own catalog and source.
+                if image.original != original || !accepts(&image.release.digest) {
+                    return Err(invalid());
+                }
+                image.current()?;
+                return Ok(image);
+            }
+        }
+        let image = Arc::new(
+            Self::snapshot(
+                launcher.to_owned(),
+                source.to_owned(),
+                link,
+                release,
+                accepts,
+            )
+            .await?,
+        );
+        if image.original != original {
+            return Err(invalid());
+        }
+        image.current()?;
+        *slot = Arc::downgrade(&image);
+        Ok(image)
     }
 
     async fn snapshot(
@@ -596,7 +643,7 @@ fn check_link(launcher: &Path, source: &Path, link: &Stamp) -> io::Result<()> {
 
 /// Keep the private copy and the evidence for its precise bytes together.
 pub(in crate::privacy_authority) struct VerifiedImage {
-    image: Candidate,
+    image: Arc<Candidate>,
     evidence: codex_updates::Candidate,
 }
 
@@ -642,13 +689,12 @@ impl VerifiedImage {
             target.to_str().ok_or_else(invalid)?,
         )?;
         let source = target.parent().and_then(Path::parent).ok_or_else(invalid)?;
-        let image = Candidate::snapshot(
-            launcher.to_owned(),
-            source.to_owned(),
-            link,
-            release,
-            |digest| catalog.admission_window(release, digest).is_some(),
-        )
+        // No strong cache entry, grant, or admission state survives the last user.
+        static LIVE: tokio::sync::Mutex<Weak<Candidate>> =
+            tokio::sync::Mutex::const_new(Weak::new());
+        let image = Candidate::shared(&LIVE, launcher, source, link, release, |digest| {
+            catalog.admission_window(release, digest).is_some()
+        })
         .await?;
         let evidence =
             codex_updates::Candidate::checked(&catalog, prefix, release, &image.release.digest)
@@ -678,7 +724,17 @@ async fn installed_package_matches_signed_catalog() -> io::Result<()> {
         crate::privacy_authority::codex_catalog::refresh(cache.path(), &Default::default())
             .await
             .map_err(|_| invalid())?;
-    let verified = VerifiedImage::prepare(Path::new("/opt/homebrew/bin/codex"), catalog).await?;
+    let other = crate::privacy_authority::codex_catalog::refresh(cache.path(), &Default::default())
+        .await
+        .map_err(|_| invalid())?;
+    let launcher = Path::new("/opt/homebrew/bin/codex");
+    let (first, second) = tokio::join!(
+        VerifiedImage::prepare(launcher, catalog),
+        VerifiedImage::prepare(launcher, other),
+    );
+    let (verified, second) = (first?, second?);
+    assert!(Arc::ptr_eq(&verified.image, &second.image));
+    drop(second);
     verified.evidence()?;
     let root = verified.image.copy.path().to_owned();
     fs::remove_file(root.join("bin/codex-code-mode-host"))?;
@@ -731,5 +787,69 @@ fn cleanup_preserves_live_snapshots_and_outside_paths() -> io::Result<()> {
     assert!(!path.exists());
     assert!(root.join("image-1234567812345678").is_symlink());
     assert_eq!(fs::read(outside.path().join("marker"))?, b"safe");
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn resource_controls_share_only_live_unchanged_images() -> io::Result<()> {
+    let dir = private_dir()?;
+    let launcher = dir.path().join("codex");
+    let source = dir.path().join("package");
+    for (relative, _) in FILES {
+        let path = source.join(relative);
+        fs::create_dir_all(path.parent().unwrap())?;
+        fs::write(path, relative)?;
+    }
+    symlink(source.join("bin/codex"), &launcher)?;
+    let link = stamp(launcher.symlink_metadata()?);
+    let copy = SnapshotDir::new(dir.path())?;
+    copy_package(&source, copy.path())?;
+    let root = copy.path().to_owned();
+    let original = stamps(&source)?;
+    let release = Release {
+        version: [1, 2, 3],
+        digest: measure(&root)?,
+    };
+    let first = std::sync::Arc::new(Candidate {
+        source: source.clone(),
+        launcher: launcher.clone(),
+        link: link.clone(),
+        original: original.clone(),
+        image: stamps(&root)?,
+        copy,
+        release,
+    });
+    let live = tokio::sync::Mutex::new(std::sync::Arc::downgrade(&first));
+    let load = || {
+        Candidate::shared(
+            &live,
+            &launcher,
+            &source,
+            link.clone(),
+            release.version,
+            |digest| *digest == release.digest,
+        )
+    };
+    let (left, right) = tokio::join!(load(), load());
+    let (left, right) = (left?, right?);
+    assert!(std::sync::Arc::ptr_eq(&left, &right));
+    assert!(Candidate::shared(
+        &live,
+        &launcher,
+        &source,
+        link.clone(),
+        release.version,
+        |_| false
+    )
+    .await
+    .is_err());
+    drop((first, left));
+    assert!(root.exists());
+    fs::remove_file(root.join("bin/codex"))?;
+    assert!(load().await.is_err());
+    drop(right);
+    assert!(!root.exists());
+    assert!(live.lock().await.upgrade().is_none());
     Ok(())
 }

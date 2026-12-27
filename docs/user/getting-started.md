@@ -96,6 +96,11 @@ expand the summary. Open
 the session’s details for Peon diagnostics. An idle session may have no
 recorded success yet. Opening Settings does not trigger an inference.
 
+In current source builds, **in progress** includes sessions waiting for a
+turn. Peon runs up to two automatic observations at a time across sessions.
+Waiting for a turn does not use the provider request timeout. You can leave
+the sessions open without resending work.
+
 In current source builds, **Check Peon health** appears in the workspace
 when OrkWorks sees two failed attempts for the same live session within
 ten minutes without an intervening success, or an attempt still running
