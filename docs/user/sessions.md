@@ -585,6 +585,12 @@ in that session's Details when available. While Antigravity is capped, the
 session list uses the detection time when available. Switching to the session
 and redrawing the warning leaves that time unchanged.
 
+When Antigravity reports **Working** through its native terminal integration,
+OrkWorks ignores older individual quota warnings once it sees Antigravity’s
+green-dot **Ran** row for a completed command. A newer quota warning still
+shows **Capped**. This applies to the session only. It doesn’t tell you how
+much account quota remains.
+
 In current source builds, open **Details** on a Capped session to find
 **Continue in fresh session** first in the session menu when available.
 Review the handover and choose a different coding tool if you want to switch.

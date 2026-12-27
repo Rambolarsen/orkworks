@@ -313,7 +313,7 @@ fn strip_ansi_escape<I: Iterator<Item = char>>(
 const USAGE_LIMIT_EVIDENCE_ROW_MAX_CHARS: usize = 200;
 pub(crate) const OPENCODE_FREE_MESSAGES_LIMIT: &str = "you've used today's free messages.";
 
-const ANTIGRAVITY_INDIVIDUAL_QUOTA: &str =
+pub(crate) const ANTIGRAVITY_INDIVIDUAL_QUOTA: &str =
     "⚠ individual quota reached. please upgrade your subscription to increase your limits.";
 
 pub(crate) fn is_session_only_pattern(pattern: &str) -> bool {
