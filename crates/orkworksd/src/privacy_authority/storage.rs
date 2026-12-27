@@ -4,7 +4,12 @@ use std::{
     fs::File,
     io::{self, Read},
     path::Path,
+    time::Duration,
 };
+
+/// Overlapping permission checks each hold the lock briefly. Wait this long for
+/// the other owner before refusing; a lock that stays held is still refused.
+pub(super) const LOCK_WAIT: Duration = Duration::from_millis(100);
 
 fn bounded(file: File, max: usize) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
@@ -29,7 +34,6 @@ mod platform {
         fs::{self, OpenOptions},
         os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
         path::PathBuf,
-        time::Duration,
     };
 
     pub(crate) struct Owner {
@@ -52,6 +56,13 @@ mod platform {
 
     impl Owner {
         pub(crate) fn acquire(root: &Path) -> io::Result<Self> {
+            Self::acquire_within(root, LOCK_WAIT)
+        }
+
+        pub(in crate::privacy_authority) fn acquire_within(
+            root: &Path,
+            wait: Duration,
+        ) -> io::Result<Self> {
             let raw_parent = root
                 .parent()
                 .ok_or_else(|| invalid("Privacy root has no parent"))?;
@@ -101,8 +112,7 @@ mod platform {
             private(&fs::symlink_metadata(&path)?, true)?;
             let directory = open_directory_identity(&path).map_err(io::Error::other)?;
             let lock_path = path.join(".lock");
-            let lock = RetainedRegistryLock::acquire(&lock_path, Duration::from_millis(100))
-                .map_err(io::Error::other)?;
+            let lock = RetainedRegistryLock::acquire(&lock_path, wait).map_err(io::Error::other)?;
             let owner = Self {
                 path,
                 directory,
@@ -164,7 +174,7 @@ mod platform {
 mod platform {
     use super::*;
     use crate::windows_fs::{child, Anchor, PrivateAcl};
-    use std::{ffi::OsStr, fs, io::Write, path::PathBuf};
+    use std::{ffi::OsStr, fs, io::Write, path::PathBuf, time::Instant};
     use windows_sys::Win32::Storage::FileSystem::{FILE_GENERIC_READ, FILE_GENERIC_WRITE};
     const READ: u32 = FILE_GENERIC_READ;
     const WRITE: u32 = FILE_GENERIC_READ | FILE_GENERIC_WRITE;
@@ -196,6 +206,24 @@ mod platform {
         Ok(file)
     }
 
+    /// Only native lock contention is waited for. Any other error is final.
+    fn lock_within(lock: &File, wait: Duration) -> io::Result<()> {
+        let contended = fs2::lock_contended_error().raw_os_error();
+        let deadline = Instant::now() + wait;
+        loop {
+            match fs2::FileExt::try_lock_exclusive(lock) {
+                Err(error) if error.raw_os_error() == contended => {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        return Err(error);
+                    }
+                    std::thread::sleep(remaining.min(Duration::from_millis(5)));
+                }
+                result => return result,
+            }
+        }
+    }
+
     fn open_or_create(
         parent: &File,
         name: &str,
@@ -212,6 +240,13 @@ mod platform {
 
     impl Owner {
         pub(crate) fn acquire(root: &Path) -> io::Result<Self> {
+            Self::acquire_within(root, LOCK_WAIT)
+        }
+
+        pub(in crate::privacy_authority) fn acquire_within(
+            root: &Path,
+            wait: Duration,
+        ) -> io::Result<Self> {
             let parent = root
                 .parent()
                 .ok_or_else(|| invalid("Privacy root has no parent"))?;
@@ -257,7 +292,7 @@ mod platform {
             // the private directory and lock across publication/admission.
             let directory = open_or_create(anchor.directory(), name, true, &acl)?;
             let lock = open_or_create(&directory, ".lock", false, &acl)?;
-            fs2::FileExt::try_lock_exclusive(&lock)?;
+            lock_within(&lock, wait)?;
             Ok(Self {
                 path: root.to_path_buf(),
                 _anchor: anchor,
@@ -315,7 +350,13 @@ mod platform {
         )
     }
     impl Owner {
-        pub(crate) fn acquire(_: &Path) -> io::Result<Self> {
+        pub(crate) fn acquire(root: &Path) -> io::Result<Self> {
+            Self::acquire_within(root, LOCK_WAIT)
+        }
+        pub(in crate::privacy_authority) fn acquire_within(
+            _: &Path,
+            _: Duration,
+        ) -> io::Result<Self> {
             Err(unsupported())
         }
         pub(crate) fn read(&self, _: &str, _: usize) -> io::Result<Option<Vec<u8>>> {
