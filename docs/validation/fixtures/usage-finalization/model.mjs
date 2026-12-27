@@ -1,4 +1,4 @@
-// Synthetic single-stream model for #3862. No real capabilities or store inputs.
+// Synthetic workspace model for #3862. No real capabilities or store inputs.
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -15,31 +15,41 @@ export function open(file, actor) {
   if (actor) {
     db.exec(`
       CREATE TABLE lifecycle (generation INTEGER, deleted INTEGER, fenceUntil INTEGER);
-      CREATE TABLE evidence (sequence INTEGER PRIMARY KEY);
-      INSERT INTO evidence VALUES (1), (2);
-      CREATE TABLE source (identity BLOB, closed INTEGER, high INTEGER, gap INTEGER, revoked INTEGER);
+      CREATE TABLE evidence (stream BLOB, sequence INTEGER, PRIMARY KEY(stream, sequence));
+      CREATE TABLE source (
+        stream BLOB PRIMARY KEY, assignment INTEGER NOT NULL, identity BLOB NOT NULL,
+        closed INTEGER, high INTEGER, gap INTEGER, revoked INTEGER
+      );
       CREATE TABLE usage_finalizations (
         k BLOB PRIMARY KEY NOT NULL, stream BLOB UNIQUE NOT NULL,
         state BLOB NOT NULL, lastCommit BLOB NOT NULL
       );
     `);
-    // Start with accepted sequences 1 and 2.
     db.prepare('INSERT INTO lifecycle VALUES (?,0,0)').run(actor.generation);
-    db.prepare('INSERT INTO source VALUES (?,0,2,0,0)').run(encode(actor));
+    provision(db, actor, 1);
   }
   return db;
 }
 
-export function snapshot(db, now = 0) {
+// Start each synthetic launch with accepted sequences 1 and 2.
+export function provision(db, actor, assignment) {
+  const stream = encode(actor.stream);
+  db.prepare('INSERT INTO source VALUES (?,?,?,0,2,0,0)').run(stream, assignment, encode(actor));
+  db.prepare('INSERT INTO evidence VALUES (?,1),(?,2)').run(stream, stream);
+}
+
+export function snapshot(db, now = 0, stream = 'adapter') {
   const { generation, deleted, fenceUntil } = db.prepare('SELECT * FROM lifecycle').get();
-  const raw = Boolean(db.prepare('SELECT 1 FROM evidence LIMIT 1').get());
-  const source = db.prepare('SELECT * FROM source').get();
-  const rows = db.prepare('SELECT * FROM usage_finalizations').all();
-  const row = rows[0];
+  const id = encode(stream);
+  const raw = Boolean(db.prepare('SELECT 1 FROM evidence WHERE stream=? LIMIT 1').get(id));
+  const source = db.prepare('SELECT * FROM source WHERE stream=?').get(id);
   const actor = source ? decode(source.identity) : null;
-  if (actor && actor.generation !== generation) throw Error('broken binding');
-  if (rows.length > 1 || (row && (!actor || !encode(actor.key).equals(row.k) ||
-      !encode(actor.stream).equals(row.stream)))) {
+  const { slots } = db.prepare('SELECT count(*) AS slots FROM usage_finalizations').get();
+  const rows = db.prepare('SELECT * FROM usage_finalizations WHERE stream=? OR k=?')
+    .all(id, actor ? encode(actor.key) : null);
+  const row = rows[0];
+  if (actor && (actor.generation !== generation || actor.stream !== stream)) throw Error('broken binding');
+  if (rows.length > 1 || (row && (!actor || !encode(actor.key).equals(row.k) || !id.equals(row.stream)))) {
     throw Error('broken binding');
   }
   const state = row ? decode(row.state) : null;
@@ -47,7 +57,7 @@ export function snapshot(db, now = 0) {
     generation, deleted: Boolean(deleted), fenceUntil, fenced: now < fenceUntil,
     raw, coverage: raw && now < rawLifetime && state?.[0] === 2 ? state[4] : 'unknown',
     actor, revoked: !source || Boolean(source.revoked), closed: Boolean(source?.closed),
-    high: source?.high, gap: Boolean(source?.gap), slots: rows.length, state,
+    high: source?.high, gap: Boolean(source?.gap), slots, assignment: source?.assignment, state,
     revision: row ? Number(decode(row.lastCommit).commitSequence) : 0,
   };
 }
@@ -56,7 +66,7 @@ export function transition(db, step, checkpoint = () => {}) {
   db.exec('BEGIN IMMEDIATE');
   let result;
   try {
-    const source = snapshot(db, step.now);
+    const source = snapshot(db, step.now, step.actor?.stream ?? step.stream);
     result = advance(db, source, step);
     checkpoint('before');
     db.exec('COMMIT');
@@ -81,11 +91,15 @@ function advance(db, source, step) {
   const now = step.now ?? 0;
   if (step.op === 'clear' || step.op === 'delete') return removeEvidence(db, source, step);
   if (!source.actor) throw Error('stale binding');
+  const streamId = encode(source.actor.stream);
   if (step.op === 'expire' || step.op === 'evict') {
     if (!source.closed) throw Error('not terminal');
-    if (step.op === 'evict' || now >= rawLifetime) db.exec('DELETE FROM evidence');
+    if (step.op === 'evict' || now >= rawLifetime) {
+      db.prepare('DELETE FROM evidence WHERE stream=?').run(streamId);
+    }
     if (now >= replayWindow) {
-      db.exec('DELETE FROM usage_finalizations WHERE NOT EXISTS (SELECT 1 FROM evidence)');
+      db.prepare(`DELETE FROM usage_finalizations WHERE stream=?
+        AND NOT EXISTS (SELECT 1 FROM evidence WHERE stream=?)`).run(streamId, streamId);
     }
     return;
   }
@@ -103,12 +117,12 @@ function advance(db, source, step) {
 
   // Only the lifecycle driver supplies these steps.
   if (step.op === 'restart') {
-    db.exec('UPDATE source SET revoked=1');
+    db.prepare('UPDATE source SET revoked=1 WHERE stream=?').run(streamId);
     return;
   }
   if (step.op === 'close') {
     if (closed) return source.revoked ? null : state?.[2] ?? null;
-    db.exec('UPDATE source SET closed=1');
+    db.prepare('UPDATE source SET closed=1 WHERE stream=?').run(streamId);
     if (source.revoked || !state || state[1] < high) return null;
     save([1, state[1], step.nonce, null, null]);
     return step.nonce;
@@ -120,9 +134,9 @@ function advance(db, source, step) {
   if (step.op === 'event') {
     if (closed) throw Error('closed');
     if (step.sequence <= high) throw Error('invalid sequence');
-    db.prepare('INSERT INTO evidence VALUES (?)').run(step.sequence);
-    db.prepare('UPDATE source SET high=?, gap=?')
-      .run(step.sequence, Number(source.gap || step.sequence !== high + 1));
+    db.prepare('INSERT INTO evidence VALUES (?,?)').run(streamId, step.sequence);
+    db.prepare('UPDATE source SET high=?, gap=? WHERE stream=?')
+      .run(step.sequence, Number(source.gap || step.sequence !== high + 1), streamId);
     return;
   }
   if (step.op === 'declare') {
@@ -131,7 +145,13 @@ function advance(db, source, step) {
       throw Error('invalid boundary');
     }
     if (state && step.boundary !== state[1]) throw Error('conflict');
-    if (!state) save([0, step.boundary, null, null, null]);
+    if (!state) {
+      // BEGIN IMMEDIATE protects both counts until the reservation commits.
+      const { used } = db.prepare(`SELECT count(*) AS used FROM usage_finalizations
+        JOIN source USING(stream) WHERE assignment=?`).get(source.assignment);
+      if (source.slots >= 1000 || used >= 64) throw Error('evidence_capacity');
+      save([0, step.boundary, null, null, null]);
+    }
     return;
   }
   // Eviction permits exact replay only. It cannot justify a new observation.
