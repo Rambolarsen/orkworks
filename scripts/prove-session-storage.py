@@ -46,14 +46,15 @@ def legacy_tree(data):
             for name, content in ((f"{folder}/{k}", v) for k, v in files(data / folder).items())}
 
 
-def typing_works(terminal, marker, keys=30):
-    slowest = 0
+def typing_works(terminal, marker, keys=30, tool="claude-code"):
+    times = []
     for index in range(keys):
         elapsed = terminal.type(f"~{marker}{index:03x}")
         require(elapsed is not None, "a typed key was lost")
-        slowest = max(slowest, elapsed)
+        times.append(round(elapsed))
         time.sleep(0.02)
-    require(slowest <= SLOWEST_KEY_MS, f"the slowest key took {slowest:.0f} ms")
+    require(max(times) <= SLOWEST_KEY_MS,
+            f"{tool}, {marker}: the slowest key took {max(times)} ms, all keys in order: {times}")
 
 
 def until(check, text, seconds=15):
@@ -202,7 +203,7 @@ def resume(sidecar, tool, session):
     resumed = sidecar.expect("POST", f"/sessions/{session}/resume", {"strategy": strategy})[0]
     require(resumed["id"] == session, f"{tool}: the resumed session has another ID")
     terminal = Terminal(sidecar, session)
-    typing_works(terminal, "again")
+    typing_works(terminal, "again", tool=tool)
     terminal.close()
     sidecar.expect("DELETE", f"/sessions/{session}")
     until(lambda: session in past(sidecar), f"{tool}: the resumed session did not end")
@@ -221,7 +222,7 @@ def life_of_each_tool(sidecar, home, database):
     for tool in TOOLS:
         session = sidecar.expect("POST", "/sessions", {"harnessId": tool})[0]["id"]
         terminal = Terminal(sidecar, session)
-        typing_works(terminal, "life")
+        typing_works(terminal, "life", tool=tool)
         require(rename(sidecar, session, f"Life of {tool}") == 200, f"{tool}: rename failed")
         if RESUMED_BY[tool] == "exact":
             terminal.type("name yourself\r")
