@@ -831,7 +831,7 @@ runtime termination.
 Run `node --test docs/validation/fixtures/usage-finalization/replay.test.mjs`
 from the repository root with Node 22.13 or later. The docs suite discovers
 the same tests. [Fixture #3868](https://github.com/Rambolarsen/orkworks/issues/3868)
-starts with two accepted events on one synthetic stream in a temporary SQLite
+starts each synthetic stream with two accepted events in a temporary SQLite
 database. It stops a writer immediately before and after each of the three
 commits, reopens the database and checks integrity, phase, stream closure,
 slot count, high-water mark and receipt bytes.
@@ -847,7 +847,7 @@ slot count, high-water mark and receipt bytes.
 The writer process models storage failure within the same authority generation.
 Observer restart is a separate case that revokes the stream. The control array,
 source flags and commit digests are test inputs. These checks leave production
-authentication, commit proofs, quota accounting across assignments, power
+authentication, commit proofs, production quota accounting, power
 loss and failures inside SQLite commit unqualified.
 
 [Retention checks #3974](https://github.com/Rambolarsen/orkworks/issues/3974)
@@ -890,6 +890,29 @@ retries on the same connection.
 
 These checks force specific transaction orders in one process. They do
 not measure scheduler fairness, production retry delays or throughput.
+
+#### Shared finalization capacity
+
+[Capacity checks #3986](https://github.com/Rambolarsen/orkworks/issues/3986)
+exercise the [per-launch alternative](#capacity-and-lifetime). The fixture
+starts with a recorded receipt and seeds 62 declarations for the same
+assignment or 998 across other assignments. The former leaves one of 64
+assignment slots free. The latter leaves one of 1,000 workspace slots free.
+
+- Given one slot, when two writers compete, only the first committed
+  declaration takes it. A rollback leaves it available. Reopening after a
+  crash recovers the count from the committed rows.
+- Given a full limit, retries and phase changes for existing rows still
+  work. A new declaration fails with `evidence_capacity`. A full assignment
+  does not prevent a different assignment from using spare workspace slots.
+- Given early eviction, the receipt occupies its slot through the replay
+  window. After the deadline, committing cleanup frees exactly one slot.
+  Retrying cleanup cannot free a second slot or erase another receipt.
+
+The setup supplies synthetic assignment numbers and candidate streams
+directly to isolate admission. It bypasses launch authorization and the
+separate attachment limit. Counts cover finalization rows only. The tests
+do not establish a disk budget or authorize another launch.
 
 ### Record size and physical comparison
 

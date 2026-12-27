@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { open, transition, snapshot } from './model.mjs';
+import { open, provision, transition, snapshot } from './model.mjs';
 
 const key = [1, 'a'.repeat(64), 'b'.repeat(64)];
 const actor = { key, stream: 'adapter', generation: 1 };
@@ -393,4 +393,107 @@ for (const op of ['clear', 'delete']) {
     }, { rollback: true });
     assert.deepEqual(inspect(file), before);
   });
+}
+
+// Preload declared rows in one setup transaction. All competing requests use
+// the same transition path as the crash and replay tests.
+function launch(id) {
+  return { ...actor, stream: 'stream-' + id, key: [1, key[1], id.toString(16).padStart(64, '0')] };
+}
+
+const declare = actor => ({ op: 'declare', boundary: 2, actor });
+const left = launch(1001);
+const right = launch(1002);
+
+function atCapacity(t, limit) {
+  const file = fixture(t, 3);
+  reopen(file, db => {
+    db.exec('BEGIN');
+    // The recorded fixture receipt belongs to assignment 1. Fill each other
+    // assignment with at most 64 launches, leaving exactly one slot free.
+    const seed = db.prepare('INSERT INTO usage_finalizations VALUES (?,?,?,?)');
+    const blob = value => Buffer.from(JSON.stringify(value));
+    const link = blob({ changeDigest: 'c'.repeat(64), commitSequence: '1', storageEpoch: 'd'.repeat(64) });
+    for (let i = 1; i <= limit - 2; i++) {
+      const producer = launch(i);
+      provision(db, producer, limit === 64 ? 1 : 2 + Math.floor((i - 1) / 64));
+      seed.run(blob(producer.key), blob(producer.stream), blob(states[0]), link);
+    }
+    provision(db, left, limit === 64 ? 1 : 20);
+    provision(db, right, limit === 64 ? 1 : 21);
+    provision(db, launch(1003), 22);
+    db.exec('COMMIT');
+  });
+  assert.equal(inspect(file).slots, limit - 1);
+  return file;
+}
+
+for (const limit of [64, 1000]) {
+  test(`only one writer takes slot ${limit} and existing phases can still advance`, (t) => {
+    const file = atCapacity(t, limit);
+    contend(file, declare(left), declare(right), (_, retry) => {
+      assert.throws(retry, /evidence_capacity/);
+    });
+    apply(file, declare(left));
+    assert.equal(apply(file, { ...steps[1], stream: left.stream }), 'nonce');
+    const record = { ...steps[2], actor: left };
+    const result = apply(file, record);
+    assert.equal(result, JSON.stringify([left.key, left.stream, states[2]]));
+    assert.equal(apply(file, record), result);
+    assert.equal(apply(file, steps[2]), receipt);
+    assert.throws(() => apply(file, declare(right)), /evidence_capacity/);
+    assert.equal(inspect(file).slots, limit);
+    if (limit === 64) {
+      apply(file, declare(launch(1003)));
+      assert.equal(inspect(file).slots, 65);
+    }
+  });
+
+  test(`rolling back the last slot at ${limit} lets the blocked writer take it`, (t) => {
+    const file = atCapacity(t, limit);
+    contend(file, declare(left), declare(right), (_, retry) => retry(), { rollback: true });
+    assert.equal(inspect(file).slots, limit);
+    assert.throws(() => apply(file, declare(left)), /evidence_capacity/);
+    apply(file, declare(right));
+    assert.equal(apply(file, steps[2]), receipt);
+  });
+
+  for (const point of ['before', 'after']) {
+    test(`crash ${point} reserving slot ${limit} leaves one winner after retry`, (t) => {
+      const file = atCapacity(t, limit);
+      interrupt(file, declare(left), point);
+      const committed = point === 'after';
+      assert.equal(inspect(file).slots, committed ? limit : limit - 1);
+      const winner = committed ? left : right;
+      const loser = committed ? right : left;
+      apply(file, declare(winner));
+      assert.throws(() => apply(file, declare(loser)), /evidence_capacity/);
+      assert.equal(inspect(file).slots, limit);
+      assert.equal(apply(file, steps[2]), receipt);
+    });
+
+    test(`crash ${point} release at ${limit} preserves unrelated rows and frees one slot`, (t) => {
+      const file = atCapacity(t, limit);
+      apply(file, declare(left));
+      apply(file, { ...steps[1], stream: left.stream });
+      const other = { ...steps[2], actor: left };
+      const preserved = apply(file, other);
+      apply(file, { op: 'evict', now: day - 1 });
+      assert.throws(() => apply(file, declare(right)), /evidence_capacity/);
+      const release = { op: 'expire', now: day };
+      interrupt(file, release, point);
+      assert.equal(inspect(file, day).slots, point === 'before' ? limit : limit - 1);
+      if (point === 'before') assert.throws(() => apply(file, declare(right)), /evidence_capacity/);
+      apply(file, release);
+      apply(file, release);
+      assert.equal(inspect(file, day).slots, limit - 1);
+      apply(file, declare(right));
+      assert.equal(inspect(file, day).slots, limit);
+      const survivor = reopen(file, db => snapshot(db, day, left.stream));
+      assert.equal(survivor.raw, true);
+      assert.equal(survivor.coverage, 'complete');
+      assert.equal(JSON.stringify([left.key, left.stream, survivor.state]), preserved);
+      assert.throws(() => apply(file, { ...steps[2], now: day }), /expired/);
+    });
+  }
 }
