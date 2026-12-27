@@ -5,10 +5,11 @@
 //! then recheck currentness. Arbitrary external namespace edits are outside
 //! this profile; observed changes refuse, without cleanup or rollback.
 use super::*;
+use crate::held_dir::{identity, HeldDir};
 
 pub(in crate::workflow_observations) struct NewStoreRoot {
     canonical: PathBuf,
-    root: File,
+    root: HeldDir,
     lease: Arc<WorkspaceLease>,
     identity: (u64, u64),
 }
@@ -31,13 +32,13 @@ impl NewStoreRoot {
     ) -> io::Result<Self> {
         check_starting_deadline(deadline)?;
         let canonical = fs::canonicalize(root)?;
-        let file = Anchor::open_root(&canonical)?;
-        let metadata = file.metadata()?;
+        let root = HeldDir::open(&canonical)?;
+        let identity = identity(root.file())?;
         let result = Self {
             canonical,
-            root: file,
+            root,
             lease,
-            identity: (metadata.dev(), metadata.ino()),
+            identity,
         };
         result.verify_absent(deadline)?;
         Ok(result)
@@ -53,13 +54,13 @@ impl NewStoreRoot {
 
     fn verify_absent(&self, deadline: Instant) -> io::Result<()> {
         check_starting_deadline(deadline)?;
-        let current = Anchor::open_root(&self.canonical)?.metadata()?;
-        if (current.dev(), current.ino()) != self.identity {
+        let current = HeldDir::open(&self.canonical)?;
+        if identity(current.file())? != self.identity {
             return Err(invalid("new observation root changed"));
         }
-        self.lease.validate_directory(&self.root)?;
-        reject_markers(&self.root, deadline)?;
-        match classify_existing(&self.root, CHILD) {
+        self.lease.validate_directory(self.root.file())?;
+        reject_markers(self.root.file(), deadline)?;
+        match classify_existing(self.root.file(), CHILD) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             _ => return Err(invalid("observation directory is not exclusively new")),
         }
@@ -76,7 +77,7 @@ impl NewStoreRoot {
         self.verify_absent(deadline)?;
         // SAFETY: retained directory and fixed NUL-terminated child component.
         // mkdirat is exclusive and uses ordinary mkdir mode (umask applies).
-        if unsafe { libc::mkdirat(self.root.as_raw_fd(), CHILD.as_ptr(), 0o777) } < 0 {
+        if unsafe { libc::mkdirat(self.root.file().as_raw_fd(), CHILD.as_ptr(), 0o777) } < 0 {
             return Err(io::Error::last_os_error());
         }
         let anchor = Anchor::from_pinned_root(self.root)?;

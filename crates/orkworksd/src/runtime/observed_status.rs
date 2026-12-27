@@ -772,7 +772,6 @@ fn finish_input_fences(
     handle: &mut SessionHandle,
     next_generation: u64,
     accepted_at: chrono::DateTime<chrono::Utc>,
-    output_boundary: Option<u64>,
     mark_committed: bool,
 ) {
     handle.runtime.input_generation = next_generation;
@@ -781,8 +780,6 @@ fn finish_input_fences(
         handle.runtime.committed_input_at = Some(accepted_at);
         handle.runtime.active_prompt_kind = None;
     }
-    handle.runtime.min_peon_output_revision =
-        output_boundary.unwrap_or(handle.runtime.peon_output_revision);
 }
 
 fn record_peon_output_touch(state: &Arc<AppState>, id: &str) {
@@ -841,8 +838,8 @@ pub(crate) fn mark_committed_input_working_with_outcome(
 /// `printable_keystroke` is whether the frame appended a printable character
 /// (`buf_grew`), gating the narrow single-key direct-commit path for
 /// hook-sourced `needs_you` prompts without waiting on PTY output redraws.
-/// Every accepted frame advances the input generation and idle baseline even
-/// when it does not commit a working attention transition. Returns whether
+/// Every accepted frame advances the native input generation. Focus reports
+/// leave Peon's queued output and quiet period intact. Returns whether
 /// the submitted line may clear the summary, using prompt ownership before
 /// this frame can acknowledge and remove it.
 pub(crate) fn mark_committed_terminal_frame(
@@ -861,7 +858,7 @@ pub(crate) fn mark_committed_terminal_frame(
     }
     let decision = evaluate_committed_input(handle, id, input);
     let Some(next_generation) = handle.runtime.input_generation.checked_add(1) else {
-        tracing::warn!(session_id = %id, "input generation overflow");
+        tracing::warn!("input generation overflow");
         return CommittedInputOutcome::default();
     };
     let can_clear_summary = input.line_completed && can_clear_input_summary(handle);
@@ -870,10 +867,20 @@ pub(crate) fn mark_committed_terminal_frame(
         && handle.runtime.active_prompt_kind.is_none()
         && !handle.runtime.terminal_status_active;
     let accepted_at = chrono::Utc::now();
-    if !focus_report {
-        handle.runtime.next_prompt.input(accepted_at);
-    }
     let cleared_auto_archive_warning = handle.runtime.record_interactive_activity(accepted_at);
+    if focus_report {
+        finish_input_fences(handle, next_generation, accepted_at, false);
+        drop(sessions);
+        drop(ws_guard);
+        if cleared_auto_archive_warning {
+            state.updates.sessions_changed();
+        }
+        return CommittedInputOutcome::default();
+    }
+    handle.runtime.next_prompt.input(accepted_at);
+    handle.runtime.min_peon_output_revision = input
+        .output_boundary
+        .unwrap_or(handle.runtime.peon_output_revision);
     let sql = ws_guard.as_ref().and_then(|ws| {
         crate::session_application::sql_writes::SessionWrites::for_workspace(state, ws)
     });
@@ -899,7 +906,6 @@ pub(crate) fn mark_committed_terminal_frame(
             handle,
             next_generation,
             accepted_at,
-            input.output_boundary,
             decision.committed_input && !undecided,
         );
         let runtime = handle.runtime.identity();
@@ -948,7 +954,6 @@ pub(crate) fn mark_committed_terminal_frame(
             handle,
             next_generation,
             accepted_at,
-            input.output_boundary,
             decision.committed_input,
         );
         drop(sessions);
@@ -969,13 +974,7 @@ pub(crate) fn mark_committed_terminal_frame(
         // transition and invalidation invariants as the workspace-backed path
         // (including `native_approval.invalidate()` per ADR 0027).
         apply_committed_working_to_handle(handle, &fields);
-        finish_input_fences(
-            handle,
-            next_generation,
-            accepted_at,
-            input.output_boundary,
-            true,
-        );
+        finish_input_fences(handle, next_generation, accepted_at, true);
         drop(sessions);
         drop(ws_guard);
         if cleared_auto_archive_warning {
@@ -996,19 +995,13 @@ pub(crate) fn mark_committed_terminal_frame(
     let attention_committed = match persisted {
         Ok(Some(_)) => true,
         Ok(None) => false,
-        Err(error) => {
-            tracing::warn!(session_id = %id, %error, "failed to persist input attention transition");
+        Err(_) => {
+            tracing::warn!("failed to persist input attention transition");
             false
         }
     };
     if !attention_committed {
-        finish_input_fences(
-            handle,
-            next_generation,
-            accepted_at,
-            input.output_boundary,
-            false,
-        );
+        finish_input_fences(handle, next_generation, accepted_at, false);
         drop(sessions);
         drop(ws_guard);
         if cleared_auto_archive_warning {
@@ -1021,13 +1014,7 @@ pub(crate) fn mark_committed_terminal_frame(
         };
     }
     apply_committed_working_to_handle(handle, &fields);
-    finish_input_fences(
-        handle,
-        next_generation,
-        accepted_at,
-        input.output_boundary,
-        true,
-    );
+    finish_input_fences(handle, next_generation, accepted_at, true);
     drop(sessions);
     drop(ws_guard);
     if cleared_auto_archive_warning {
@@ -1638,6 +1625,7 @@ mod tests {
             let mut sessions = state.sessions.lock().unwrap();
             let handle = sessions.get_mut(id).unwrap();
             assert_eq!(handle.runtime.input_generation, generation + 2);
+            assert!(!state.peon.last_output.read().unwrap().contains_key(id));
             let expected = (stamp.to_owned(), handle.runtime.replay.next_cursor());
             assert_eq!(crate::next_prompt::begin(handle), Some(expected));
         }

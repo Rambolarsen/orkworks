@@ -16,6 +16,15 @@ available.
 The one-off unsigned `v0.3.0-alpha.1` does not use this workflow, environment or
 credentials. See its [approved exception](../../specs/release-pipeline.md#approved-exception-one-off-unsigned-alpha-2026-12-23).
 
+## Processing review deadlines
+
+Preflight and publication jobs check the pinned register. Before manually
+publishing a stable draft, run `python3 -B scripts/privacy_review.py --quarterly`
+from the exact tagged source. Stop on failure. Follow the
+[reassessment procedure](../../privacy/README.md#processing-review-deadlines)
+and build from the reviewed commit with a new immutable tag. A passing check
+on a newer branch does not clear a stale draft.
+
 ## Release contract
 
 The protected `release` environment is used by every signing or release-write
@@ -229,6 +238,21 @@ The expected evidence is a successful check for the staged app, nested
 sidecar, mounted-DMG app, and extracted-ZIP app. electron-builder notarizes and
 staples the app bundle; the workflow does not claim or validate a staple on the
 DMG container.
+
+The Windows x64 packaging script links the MSVC runtime into the Rust
+sidecar. Before staging it, the script locates MSVC's `dumpbin` with
+`vswhere` and rejects direct imports of Visual C++ Redistributable DLLs.
+To repeat the build and import check from the repository root without
+creating an installer, run
+`node apps/desktop/scripts/package-release.mjs --sidecar-only` on Windows.
+
+For a linkage change, test the staged
+`crates/orkworksd/target/release/orkworksd.exe` in a fresh Windows 11 x64
+guest without `VCRUNTIME140.dll`. Copy just the executable to an empty
+directory and confirm it announces `ORKWORKSD_PORT`. For the installed
+app, open an empty workspace and start and close a shell session. The
+workspace picker can appear before the sidecar starts. Record the OS
+build, executable hash and outcomes separately from signature checks.
 
 On Windows, for the NSIS installer, unpacked app, and bundled sidecar, the
 workflow runs:

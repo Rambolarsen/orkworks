@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { captureRendererHealth } from "../src/rendererHealthProbe.ts";
+import { captureRendererHealth, captureRendererMetrics } from "../src/rendererHealthProbe.ts";
 
 function makeDeps({
   liveTerminalCount = 0,
@@ -75,4 +75,15 @@ test("captureRendererHealth counts `.xterm` nodes inside `.terminal-shell` conta
 test("captureRendererHealth surfaces the visible shell region count", () => {
   const sample = captureRendererHealth(makeDeps({ panelCount: 4 }));
   assert.equal(sample.panelCount, 4);
+});
+
+test("periodic metrics skip terminal identifiers entirely", () => {
+  const deps = {
+    ...makeDeps({ liveTerminalCount: 2, panelCount: 3 }),
+    liveTerminalIdsProvider() { throw new Error("Unexpected ID collection"); },
+  };
+  const metrics = captureRendererMetrics(deps);
+  assert.equal(metrics.liveTerminalCount, 2);
+  assert.equal(metrics.panelCount, 3);
+  assert.equal("liveTerminalIds" in metrics, false);
 });

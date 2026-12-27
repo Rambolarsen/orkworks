@@ -402,10 +402,8 @@ static NEXT_STORE_INSTANCE: AtomicU64 = AtomicU64::new(1);
 pub(crate) struct WorkflowObservationStore {
     instance_id: u64,
     owner: Arc<operation::Owner>,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     registration: operation::Registration,
     dir: Arc<PathBuf>,
-    #[cfg(unix)]
     cleanup_anchor: Arc<std::io::Result<deletion::Anchor>>,
     inner: Arc<Mutex<StoreInner>>,
     evaluation_generation: Arc<AtomicU64>,
@@ -427,9 +425,7 @@ impl WorkflowObservationStore {
         // A missing child may have been created during this open. Enroll the
         // actual directory before parsing/repair, while the original permit
         // and initial physical root registration are still held.
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let registration = operation::for_root(&operation::root_key(&root)?)?.finish_legacy()?;
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if !Arc::ptr_eq(&owner, &registration.owner) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
@@ -437,9 +433,7 @@ impl WorkflowObservationStore {
             )
             .into());
         }
-        #[cfg(unix)]
         let cleanup_anchor = Arc::new(deletion::Anchor::open(&root));
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let registration = {
             // Legacy alias paths may intentionally lack the no-follow cleanup
             // anchor. Recheck the canonical pair without granting cleanup;
@@ -484,10 +478,8 @@ impl WorkflowObservationStore {
         Ok(Self {
             instance_id: NEXT_STORE_INSTANCE.fetch_add(1, Ordering::Relaxed),
             owner,
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
             registration,
             dir: Arc::new(dir),
-            #[cfg(unix)]
             cleanup_anchor,
             inner: Arc::new(Mutex::new(recovery.finish(counter))),
             evaluation_generation: Arc::new(AtomicU64::new(0)),
@@ -506,10 +498,7 @@ impl WorkflowObservationStore {
         }
     }
 
-    #[cfg(all(
-        any(test, feature = "sqlite-activation"),
-        any(target_os = "linux", target_os = "macos")
-    ))]
+    #[cfg(any(test, feature = "sqlite-activation"))]
     fn for_sql(
         owner: Arc<operation::Owner>,
         registration: operation::Registration,

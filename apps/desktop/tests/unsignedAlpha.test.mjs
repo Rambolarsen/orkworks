@@ -216,7 +216,7 @@ test("alpha workflow is manual, holds no signing secrets and only drafts", () =>
   for (const job of [preflight, validate, build]) assert.equal(job.permissions, undefined);
   assert.deepEqual(draft.permissions, { contents: "write" });
   for (const job of [preflight, build, draft]) {
-    const checkout = job.steps.find((step) => step.uses === "actions/checkout@v4");
+    const checkout = job.steps.find((step) => step.uses?.startsWith("actions/checkout@"));
     assert.deepEqual(checkout.with, { ref: "${{ github.sha }}", "persist-credentials": false });
   }
 

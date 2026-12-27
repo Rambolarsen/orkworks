@@ -1,6 +1,6 @@
 import type { Terminal } from "@xterm/xterm";
 
-type Placement = { column: number; row: number; columns: number } | "toolbar" | null;
+type Placement = "below" | null;
 
 // WebGL has no DOM cursor. xterm's public buffer exposes position but not
 // visibility. Isolate that version-sensitive lookup and fail closed on upgrades.
@@ -9,25 +9,19 @@ export function promptPlacement(terminal: Terminal, codingTool?: string): Placem
     _core?: { coreService?: { isCursorHidden?: boolean; isCursorInitialized?: boolean } };
   })._core?.coreService;
   const buffer = terminal.buffer.active;
-  const { cursorX, cursorY, baseY, viewportY } = buffer;
+  const { cursorY, baseY, viewportY } = buffer;
   if (cursor?.isCursorHidden !== false || !cursor.isCursorInitialized
     || baseY !== viewportY || terminal.hasSelection()
     || cursorY < 0 || cursorY >= terminal.rows) return null;
 
-  const line = buffer.getLine(baseY + cursorY);
-  if (!line) return null;
-  // Codex uses the alternate buffer even at its idle prompt. Keep the entire
-  // grid under its control and offer only the out-of-band toolbar action.
-  if (buffer.type !== "normal") return codingTool === "codex" ? "toolbar" : null;
-  const column = cursorX + 1;
-  const columns = terminal.cols - column;
-  if (columns < 18 || line.isWrapped || buffer.getLine(baseY + cursorY + 1)?.isWrapped) return "toolbar";
-  // Include the cursor itself, wide glyph continuations and styled blanks.
-  const cell = line.getCell(cursorX);
-  if (!cell) return "toolbar";
-  for (let i = cursorX; i < terminal.cols; i++) {
-    const current = line.getCell(i, cell);
-    if (!current || current.getWidth() !== 1 || current.getChars() || !current.isAttributeDefault()) return "toolbar";
-  }
-  return { column, row: cursorY, columns };
+  // Never draw over native completions. Only Codex has a verified alternate-buffer prompt.
+  if (!buffer.getLine(baseY + cursorY)) return null;
+  return buffer.type === "normal" || codingTool === "codex" ? "below" : null;
+}
+
+// During blur the active element can briefly be the document body. Use the
+// destination of the focus transfer so the button survives until click.
+export function promptRowState(ready: boolean, host: HTMLElement, controls: HTMLElement, target: Node | null) {
+  if (!ready) return "hidden";
+  return host.contains(target) || controls.contains(target) ? "visible" : "tab-stop";
 }

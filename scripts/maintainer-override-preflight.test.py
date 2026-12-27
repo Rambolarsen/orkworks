@@ -285,6 +285,7 @@ class MaintainerOverridePreflightTests(unittest.TestCase):
         self.assertTrue(parsed["sectionPresent"])
         self.assertEqual(parsed["reviewedSha"], HEAD_SHA)
         self.assertEqual(parsed["effort"], "low")
+        self.assertEqual(parsed["method"], "requesting-code-review")
 
     def test_docs_only_inside_product_dir_is_exempt_and_does_not_stale_review(self):
         docs_in_product_pr = {**PR_BASE, "body": "## Summary\n- Update AGENTS.md\n"}
@@ -337,12 +338,57 @@ class MaintainerOverridePreflightTests(unittest.TestCase):
         self.assertEqual(cmp_res["state"], "ok")
         self.assertIn("crates/orkworksd/src/moved.rs", cmp_res["files"])
 
+    def evaluate_review(self, body):
+        files = {"state": "ok", "files": ["crates/orkworksd/src/lib.rs"]}
+        return self.module._evaluate_code_review("owner/repo", 42, HEAD_SHA, body, files, [])
+
+    def test_incomplete_records_report_missing_fields(self):
+        header = "## Code review\n"
+        pair = f"Reviewed SHA: {HEAD_SHA}\nEffort: low\n"
+        for record, missing in [
+            (pair, ["method", "findingsDisposition"]),
+            (pair + "Method: pending\nNo findings.", ["method"]),
+            (pair + "Method: native review\nFindings: race in cleanup", ["findingsDisposition"]),
+            (pair + "Method: native review\nDisposition: not fixed", ["findingsDisposition"]),
+            (pair + "Method: native review\nFindings: fixed one, one pending", ["findingsDisposition"]),
+            (pair + "Method: native review\nFindings: fixed one\nDisposition: pending", ["findingsDisposition"]),
+            (pair + "Method: native review\nDisposition: Fixed the race; the crash is still unresolved and needs a follow-up.", ["findingsDisposition"]),
+            (pair + "Method: native review\nDisposition: Fixed one, another pending owner review", ["findingsDisposition"]),
+            (pair + "Method: native review\nFindings & disposition: Fixed the race.\n- Crash still unresolved.", ["findingsDisposition"]),
+            (pair + "Method: native review\nFindings: Fixed one.\n- Crash not\n  fixed.", ["findingsDisposition"]),
+            ("Method: native review\nNo findings.", ["reviewedSha", "effort"]),
+        ]:
+            with self.subTest(record=record):
+                review = self.evaluate_review(header + record)
+                self.assertFalse(review["satisfied"])
+                self.assertEqual(review["missingFields"], missing)
+
+    def test_explicit_review_outcomes(self):
+        for outcome in ["No findings.", "**Findings:** Fixed a race in cleanup.",
+                        "Findings & disposition: All findings addressed; no unresolved findings.",
+                        "Findings: Fixed the pending-request cleanup race.",
+                        "Findings: Fixed the pending request cleanup race.",
+                        "Findings & disposition:\n- Fixed the race.\n- Addressed the crash.",
+                        "No findings.\n[Review notes](review.md)",
+                        "Disposition: intentional because the caller retries."]:
+            with self.subTest(outcome=outcome):
+                body = VALID_BODY.replace("Findings & disposition: None.", outcome)
+                self.assertTrue(self.evaluate_review(body)["satisfied"])
+
+    def test_incomplete_artifact_cannot_borrow_inline_method_or_hidden_text(self):
+        body = "## Code review\nMethod: native review\nhttps://github.com/owner/repo/pull/42#issuecomment-999"
+        content = VALID_BODY.replace("Method: `requesting-code-review`", "<!-- Method: native -->")
+        with patch.object(self.module, "fetch_review_artifact", return_value={"state": "ok", "content": content}):
+            review = self.evaluate_review(body)
+        self.assertFalse(review["satisfied"])
+        self.assertEqual(review["missingFields"], ["method"])
+
     def test_linked_review_artifact_satisfies_code_review(self):
         linked_pr = {
             **PR_BASE,
-            "body": "## Summary\n- Code change\n\n## Code review\n- See [review comment](https://github.com/owner/repo/pull/42#issuecomment-999)\n",
+            "body": f"## Code review\nReviewed SHA: {HEAD_SHA}\nEffort: low\n- See [review comment](https://github.com/owner/repo/pull/42#issuecomment-999)\n",
         }
-        artifact_text = f"Reviewed code head SHA: `{HEAD_SHA}`\nEffort: `low`\nFindings: None.\n"
+        artifact_text = f"Method: /code-review low\nReviewed code head SHA: `{HEAD_SHA}`\nEffort: `low`\nFindings: None.\n"
         with patch.object(self.module.pr_check_evidence, "collect", return_value=make_snapshot(pr_meta=linked_pr)), \
                 patch.object(self.module.pr_check_evidence, "pr_metadata", side_effect=[linked_pr, linked_pr]), \
                 patch.object(self.module, "fetch_required_contexts", return_value={"state": "ok", "contexts": REQUIRED_CONTEXTS}), \
@@ -353,6 +399,8 @@ class MaintainerOverridePreflightTests(unittest.TestCase):
         self.assertEqual(report["codeReview"]["state"], "current")
         self.assertEqual(report["codeReview"]["reviewedSha"], HEAD_SHA)
         self.assertEqual(report["codeReview"]["effort"], "low")
+        self.assertEqual(report["codeReview"]["method"], "/code-review low")
+        self.assertEqual(report["codeReview"]["findingsDisposition"], "None.")
         fetch_art.assert_called_once()
 
     def test_cli_exit_codes_for_satisfied_unresolved_and_error(self):

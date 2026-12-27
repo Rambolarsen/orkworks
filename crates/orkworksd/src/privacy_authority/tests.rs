@@ -302,6 +302,31 @@ fn cross_process_probe() {
 }
 
 #[test]
+fn brief_lock_overlap_waits_and_lasting_contention_is_refused() {
+    use std::time::{Duration, Instant};
+    let (_temp, store, a, _) = fixture();
+    store.approve(None, a.clone()).unwrap();
+
+    let held = store.owner().unwrap();
+    let started = Instant::now();
+    assert_eq!(store.capture(&a), Err(Error::Unavailable));
+    assert!(
+        started.elapsed() >= storage::LOCK_WAIT,
+        "a contended check must wait before it is refused"
+    );
+
+    // The long limit keeps a slow machine from turning the overlap into a refusal.
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            drop(held);
+        });
+        assert!(storage::Owner::acquire_within(&store.root, Duration::from_secs(30)).is_ok());
+    });
+    assert!(store.capture(&a).unwrap().is_some());
+}
+
+#[test]
 fn cross_process_lock_and_recovery() {
     let (temp, store, a, _) = fixture();
     let first = store.approve(None, a.clone()).unwrap();

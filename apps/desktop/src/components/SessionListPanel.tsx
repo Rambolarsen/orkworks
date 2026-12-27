@@ -109,6 +109,13 @@ function emptySessionsMessage(filter: SessionListFilter, hasSessions: boolean, r
   return "No sessions yet. Select New session to get started.";
 }
 
+interface CloseWarning {
+  id: string;
+  createdAt: string;
+  label: string;
+  action: "close" | "archive" | "delete";
+}
+
 function formatSessionActionError(error: unknown): string {
   return error instanceof Error ? error.message : "Session action failed. Refresh and try again.";
 }
@@ -455,7 +462,16 @@ function SessionListPanel({
   const workspaceGeneration = useRef(0);
   const [menu, setMenu] = useState<SessionMenuAnchor | null>(null);
   const [pending, setPending] = useState<ReadonlyMap<string, SessionAction>>(new Map());
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | CloseWarning | null>(null);
+  // The controller can refresh before rejecting the action. Check the full
+  // snapshot both when the warning arrives and on later session updates.
+  useLayoutEffect(() => {
+    if (!error || typeof error === "string") return;
+    const target = sessions.find(s => s.id === error.id && s.created_at === error.createdAt);
+    if (!target || target.sessionState === "archived" || target.sessionState === "closed") {
+      setError(null);
+    }
+  }, [error, sessions]);
   const workspaceIdentity = workspace?.workspaceIdentity ?? workspace?.path;
   useEffect(() => { workspaceGeneration.current += 1; actionInvoker.current = null; menuRef.current = null; setMenu(null); setLocalFilter("all"); setError(null); setPending(new Map()); }, [workspaceIdentity, workspaceEpoch]);
   const listRef = useRef<HTMLUListElement | null>(null);
@@ -583,7 +599,16 @@ function SessionListPanel({
     const generation = workspaceGeneration.current;
     setPending(current => new Map(current).set(target.id, action));
     try { await onSessionAction?.(target.id, action, target.sessionActionToken); }
-    catch (actionError) { if (generation === workspaceGeneration.current) setError(formatSessionActionError(actionError)); }
+    catch (actionError) {
+      if (generation !== workspaceGeneration.current) return;
+      const message = formatSessionActionError(actionError);
+      if (message === "Close is still finishing; refresh and try again"
+        && (action === "close" || action === "archive" || action === "delete")) {
+        setError({ id: target.id, createdAt: target.created_at, label: target.label, action });
+      } else {
+        setError(message);
+      }
+    }
     finally { if (generation === workspaceGeneration.current) setPending(current => removePendingAction(current, target.id)); }
   };
 
@@ -720,13 +745,21 @@ function SessionListPanel({
   return (
     <div className="panel-content session-list-panel">
       <SessionStatusOverview sessions={sessions} sourceStatus={sourceStatus} attentionSelected={filter === "attention"}
-        onToggleAttention={() => changeFilter(filter === "attention" ? "all" : "attention")} />
-      <label className="session-state-filter">State{" "}
-        <select ref={filterRef} aria-label="Session state" value={filter} onChange={event => changeFilter(event.target.value as SessionListFilter)}>
-          {Object.entries(SESSION_LIST_FILTER_LABELS).filter(([value]) => !runningOnly || RUNNING_FILTERS.has(value)).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-        </select>
-      </label>
-      {error && <p role="alert" className="session-action-error">{error}</p>}
+        onToggleAttention={() => changeFilter(filter === "attention" ? "all" : "attention")}>
+        <label className="session-state-filter"><span>State</span>
+          <select ref={filterRef} aria-label="Session state" title={SESSION_LIST_FILTER_LABELS[filter]} value={filter}
+            onChange={event => changeFilter(event.target.value as SessionListFilter)}>
+            {Object.entries(SESSION_LIST_FILTER_LABELS).filter(([value]) => !runningOnly || RUNNING_FILTERS.has(value)).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select>
+        </label>
+      </SessionStatusOverview>
+      {error && <p role="alert" className="session-action-error">
+        {typeof error === "string" ? error : <>
+          “{error.label}” is still closing. The list updates automatically.{" "}
+          {error.action !== "close" && <>Once closed, choose {error.action === "archive" ? "Archive" : "Delete"} again.{" "}</>}
+          <button type="button" onClick={() => setError(null)}>Dismiss</button>
+        </>}
+      </p>}
       {pending.size > 0 && <p role="status" className="session-action-progress">Finishing session action…</p>}
       {filtered.length === 0 ? (
         <EmptyState message={emptySessionsMessage(filter, sessions.length > 0, runningOnly)} />

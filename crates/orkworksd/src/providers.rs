@@ -1459,7 +1459,7 @@ impl ProviderRunner for ProcessRunner {
     #[cfg(test)]
     fn run_prepared_controlled(
         &self,
-        id: &str,
+        _id: &str,
         command: &mut Command,
         prompt: &str,
         timeout_secs: u64,
@@ -1470,7 +1470,6 @@ impl ProviderRunner for ProcessRunner {
         self.run_prepared_with_control_and_gate(
             command,
             PreparedProcessOptions {
-                id,
                 prompt,
                 timeout_secs,
                 strict_stdout: false,
@@ -1498,13 +1497,13 @@ impl ProviderRunner for ProcessRunner {
 
     fn run_prepared(
         &self,
-        id: &str,
+        _id: &str,
         cmd: &mut Command,
         prompt: &str,
         timeout_secs: u64,
         _model: Option<&str>,
     ) -> InvocationResult {
-        match self.run_prepared_with_encoding(id, cmd, prompt, timeout_secs, false) {
+        match self.run_prepared_with_encoding(cmd, prompt, timeout_secs, false) {
             ProcessOutcome::Finished(result) => result,
             ProcessOutcome::TimedOut => InvocationResult {
                 launch_failure: false,
@@ -1519,7 +1518,7 @@ impl ProviderRunner for ProcessRunner {
     #[cfg(test)]
     fn run_prepared_with_dispatch_gate(
         &self,
-        id: &str,
+        _id: &str,
         command: &mut Command,
         prompt: &str,
         timeout_secs: u64,
@@ -1528,7 +1527,6 @@ impl ProviderRunner for ProcessRunner {
     ) -> InvocationResult {
         ProcessRunner::run_prepared_with_dispatch_gate(
             self,
-            id,
             command,
             prompt,
             timeout_secs,
@@ -1539,7 +1537,6 @@ impl ProviderRunner for ProcessRunner {
 }
 
 pub(super) struct PreparedProcessOptions<'a> {
-    pub(super) id: &'a str,
     pub(super) prompt: &'a str,
     pub(super) timeout_secs: u64,
     pub(super) strict_stdout: bool,
@@ -1588,7 +1585,6 @@ impl ProcessRunner {
     #[cfg(all(windows, target_arch = "x86_64"))]
     fn run_verified_prepared(
         &self,
-        id: &str,
         cmd: &mut Command,
         prompt: &str,
         timeout_secs: u64,
@@ -1599,7 +1595,6 @@ impl ProcessRunner {
         self.run_prepared_with_control_and_gate(
             cmd,
             PreparedProcessOptions {
-                id,
                 prompt,
                 timeout_secs,
                 strict_stdout: false,
@@ -1613,7 +1608,6 @@ impl ProcessRunner {
     #[cfg(test)]
     fn run_prepared_with_dispatch_gate(
         &self,
-        id: &str,
         cmd: &mut Command,
         prompt: &str,
         timeout_secs: u64,
@@ -1623,7 +1617,6 @@ impl ProcessRunner {
         self.run_prepared_with_control_and_gate(
             cmd,
             PreparedProcessOptions {
-                id,
                 prompt,
                 timeout_secs,
                 strict_stdout,
@@ -1702,7 +1695,6 @@ impl ProcessRunner {
 
     fn run_prepared_with_encoding(
         &self,
-        id: &str,
         cmd: &mut Command,
         prompt: &str,
         timeout_secs: u64,
@@ -1713,7 +1705,6 @@ impl ProcessRunner {
             .run_prepared_with_spawn(
                 cmd,
                 PreparedProcessOptions {
-                    id,
                     prompt,
                     timeout_secs,
                     strict_stdout,
@@ -1754,7 +1745,6 @@ impl ProcessRunner {
         ) -> Result<std::io::Result<std::process::Child>, E>,
     ) -> Result<ProcessOutcome, E> {
         let PreparedProcessOptions {
-            id,
             prompt,
             timeout_secs,
             strict_stdout,
@@ -1797,13 +1787,12 @@ impl ProcessRunner {
         let child = match spawn(cmd, &mut prepare_child)? {
             Ok(c) => c,
             Err(e) => {
-                tracing::warn!(provider = %id, error = %e, "peon: failed to spawn");
+                tracing::warn!(error_kind = ?e.kind(), "peon: failed to spawn");
                 return Ok(failed_outcome(e.to_string(), None));
             }
         };
 
         Ok(self.finish_child(
-            id,
             child,
             prompt,
             timeout_secs,
@@ -1816,7 +1805,6 @@ impl ProcessRunner {
 
     fn finish_child(
         &self,
-        id: &str,
         mut child: std::process::Child,
         prompt: &str,
         timeout_secs: u64,
@@ -1830,7 +1818,7 @@ impl ProcessRunner {
             #[cfg(windows)]
             {
                 if let Err(error) = job.terminate() {
-                    tracing::warn!(provider = %id, error = %error, "provider tree cleanup failed");
+                    tracing::warn!(error_kind = ?error.kind(), "provider tree cleanup failed");
                     let _ = child.kill();
                 }
             }
@@ -1844,15 +1832,13 @@ impl ProcessRunner {
             .unwrap_or_else(std::time::Instant::now);
         let deadline = control.map_or(deadline, |control| deadline.min(control.deadline));
 
-        if let Some(outcome) =
-            write_prompt(id, &mut child, prompt, deadline, control, &terminate_child)
+        if let Some(outcome) = write_prompt(&mut child, prompt, deadline, control, &terminate_child)
         {
             return outcome;
         }
         let mut threads = spawn_capture_threads(&mut child);
 
         let exit = match wait_for_exit(
-            id,
             &mut child,
             deadline,
             control,
@@ -1863,7 +1849,6 @@ impl ProcessRunner {
             Err(outcome) => return outcome,
         };
         let (stdout, stderr) = match collect_output(
-            id,
             &mut child,
             deadline,
             control,
@@ -1951,7 +1936,6 @@ fn recv_timeout_for(rx_wait: Duration, control: Option<&InferenceControl>) -> Du
 // Writes the prompt on a helper thread. Returns an outcome only when the call
 // must end here; `None` means the prompt was delivered (or there was no stdin).
 fn write_prompt(
-    id: &str,
     child: &mut std::process::Child,
     prompt: &str,
     deadline: std::time::Instant,
@@ -1997,13 +1981,13 @@ fn write_prompt(
             let exit_code = exit_code_after_write_failure(child, deadline, control);
             terminate_child(child);
             join_writer(thread);
-            tracing::warn!(provider = %id, error = %e, "peon: failed to write prompt");
+            tracing::warn!(error_kind = ?e.kind(), "peon: failed to write prompt");
             Some(failed_outcome(e.to_string(), exit_code))
         }
         Err(_) => {
             terminate_child(child);
             join_writer(thread);
-            tracing::warn!(provider = %id, "peon: prompt write timed out");
+            tracing::warn!("peon: prompt write timed out");
             Some(ProcessOutcome::TimedOut)
         }
     }
@@ -2037,7 +2021,6 @@ fn exit_code_after_write_failure(
 }
 
 fn wait_for_exit(
-    id: &str,
     child: &mut std::process::Child,
     deadline: std::time::Instant,
     control: Option<&InferenceControl>,
@@ -2052,7 +2035,7 @@ fn wait_for_exit(
                 if remaining.is_zero() || stopped(control) {
                     terminate_child(child);
                     threads.join(control);
-                    tracing::warn!(provider = %id, "peon: provider timed out");
+                    tracing::warn!("peon: provider timed out");
                     return Err(ProcessOutcome::TimedOut);
                 }
                 std::thread::sleep(remaining.min(Duration::from_millis(10)));
@@ -2069,7 +2052,6 @@ fn wait_for_exit(
 type CapturedOutput = (Option<Vec<u8>>, Option<Vec<u8>>);
 
 fn collect_output(
-    id: &str,
     child: &mut std::process::Child,
     deadline: std::time::Instant,
     control: Option<&InferenceControl>,
@@ -2104,7 +2086,7 @@ fn collect_output(
             Err(_) => {
                 terminate_child(child);
                 threads.join(control);
-                tracing::warn!(provider = %id, "peon: provider timed out");
+                tracing::warn!("peon: provider timed out");
                 return Err(ProcessOutcome::TimedOut);
             }
         }
@@ -3457,7 +3439,6 @@ impl ProviderManager {
             );
         }
         ProcessRunner.run_verified_prepared(
-            "codex",
             command,
             prompt,
             timeout_secs,
@@ -3884,10 +3865,10 @@ impl ProviderManager {
             };
             match discovered {
                 Ok(models) => models,
-                Err(error) if definition.is_codex_app_server() => {
+                Err(_) if definition.is_codex_app_server() => {
                     // A live Codex process is still usable with its own default
                     // when an older CLI cannot answer model/list yet.
-                    tracing::warn!("Codex model discovery unavailable: {error}");
+                    tracing::warn!("Codex model discovery unavailable");
                     Vec::new()
                 }
                 Err(error) => {
@@ -4487,7 +4468,6 @@ impl ProviderManager {
     /// holding the synchronous `dispatch_gate` around `command.spawn()`.
     pub(crate) fn run_peon_cli_guarded(
         &self,
-        provider_id: &str,
         command: &mut Command,
         prompt: &str,
         timeout_secs: u64,
@@ -4497,7 +4477,6 @@ impl ProviderManager {
         ProcessRunner.run_prepared_with_control_and_gate(
             command,
             PreparedProcessOptions {
-                id: provider_id,
                 prompt,
                 timeout_secs,
                 strict_stdout: false,
@@ -4579,7 +4558,7 @@ impl ProviderManager {
 
         let definitions = self.definitions();
         let Some(definition) = definitions.iter().find(|d| d.id == entry.id.as_str()) else {
-            tracing::warn!(provider = %entry.id, "peon: no registry entry for provider");
+            tracing::warn!("peon: no registry entry for provider");
             return self.finish_failed_prompt_run(entry.id.clone(), AttemptOutcome::Failed, None);
         };
 
@@ -5722,7 +5701,6 @@ mod tests {
         let mut dispatch_gate = |spawn: &mut dyn FnMut() -> std::io::Result<()>| Some(spawn());
         let mut command = Command::new("__orkworks_missing_gated_provider_command__");
         let gated_missing = ProcessRunner.run_prepared_with_dispatch_gate(
-            "test",
             &mut command,
             "",
             1,
@@ -5839,6 +5817,44 @@ mod tests {
         }
         let _ = unsafe { libc::kill(-child_pid, libc::SIGKILL) };
         panic!("provider {child_pid} survived failed prompt-write cleanup");
+    }
+
+    #[test]
+    fn spawn_diagnostic_omits_private_prompt_and_error() {
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(std::sync::Arc::new(log.reopen().unwrap()))
+            .finish();
+        let outcome = tracing::subscriber::with_default(subscriber, || {
+            ProcessRunner
+                .run_prepared_with_spawn::<()>(
+                    &mut Command::new("private-executable"),
+                    PreparedProcessOptions {
+                        prompt: "private-prompt",
+                        timeout_secs: 10,
+                        strict_stdout: false,
+                        control: None,
+                        verify_child: None,
+                    },
+                    |_, _| {
+                        Ok(Err(std::io::Error::new(
+                            std::io::ErrorKind::PermissionDenied,
+                            "private-response token=private-secret",
+                        )))
+                    },
+                )
+                .unwrap()
+        });
+        let ProcessOutcome::Finished(result) = outcome else {
+            panic!("spawn failure should return immediately");
+        };
+        assert!(!result.success);
+        assert!(result.stderr.contains("private-response"));
+        let text = std::fs::read_to_string(log.path()).unwrap();
+        assert!(text.contains("failed to spawn"));
+        assert!(!text.contains("private-"));
+        assert!(text.contains("PermissionDenied"));
     }
 
     #[cfg(unix)]
@@ -6138,7 +6154,6 @@ exit 17
         };
 
         let outcome = write_prompt(
-            "test",
             &mut child,
             &"x".repeat(1024 * 1024),
             Instant::now() + Duration::from_secs(10),
@@ -6174,18 +6189,10 @@ exit 17
 
         let mut threads = spawn_capture_threads(&mut child);
         let exit_deadline = Instant::now() + Duration::from_secs(10);
-        let exited = wait_for_exit(
-            "test",
-            &mut child,
-            exit_deadline,
-            None,
-            &terminate,
-            &mut threads,
-        );
+        let exited = wait_for_exit(&mut child, exit_deadline, None, &terminate, &mut threads);
         assert!(exited.is_ok());
         assert_eq!(reserved.get(), None);
         let output = collect_output(
-            "test",
             &mut child,
             Instant::now() + Duration::from_millis(50),
             None,
@@ -6216,7 +6223,7 @@ exit 17
             leader
         );
 
-        let outcome = ProcessRunner.finish_child("test", child, "", 5, false, None);
+        let outcome = ProcessRunner.finish_child(child, "", 5, false, None);
 
         assert!(matches!(
             outcome,
@@ -6468,6 +6475,7 @@ exit 17
         assert_eq!(models.lock().unwrap().as_slice(), &[None]);
     }
 
+    #[derive(Debug)]
     enum OllamaTestServerError {
         LoopbackUnavailable(String),
         Failure(String),
@@ -8372,19 +8380,25 @@ done
 
     #[test]
     fn ollama_apply_uses_the_staged_draft_url() {
-        use std::io::{Read as _, Write as _};
+        use std::io::Write as _;
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
-            for _ in 0..2 {
+            for verify in [true, false] {
                 let (mut stream, _) = listener.accept().unwrap();
-                let mut request = [0u8; 4096];
-                let count = stream.read(&mut request).unwrap();
-                let request = String::from_utf8_lossy(&request[..count]);
-                let body = if request.starts_with("GET /api/tags") {
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let body = if verify {
+                    let (headers, _) = read_ollama_test_request_headers(&mut stream).unwrap();
+                    assert!(headers.starts_with(b"GET /api/tags "));
                     r#"{"models":[{"name":"draft-model"}]}"#
                 } else {
+                    // Consume the full generate request before closing the socket.
+                    let request = read_ollama_test_request_body(&mut stream).unwrap();
+                    let payload: serde_json::Value = serde_json::from_str(&request).unwrap();
+                    assert_eq!(payload["model"], "draft-model");
                     r#"{"response":"{\"observedStatus\":\"working\",\"confidence\":0.9}","done":true}"#
                 };
                 write!(
@@ -8720,8 +8734,7 @@ fn verified_runner_rejects_suspended_child_before_execution() {
         verified.set(true);
         Err(std::io::Error::other("synthetic child identity mismatch"))
     };
-    let result =
-        ProcessRunner.run_verified_prepared("codex", &mut command, "", 5, &mut gate, None, &reject);
+    let result = ProcessRunner.run_verified_prepared(&mut command, "", 5, &mut gate, None, &reject);
     assert!(verified.get());
     assert!(!result.success);
     assert!(!marker.exists());
@@ -8754,15 +8767,8 @@ fn registered_runner_rechecks_selection_after_exact_child_spawn() {
             }
             binding.verify_child(child)
         };
-        let result = ProcessRunner.run_verified_prepared(
-            "codex",
-            &mut command,
-            "",
-            5,
-            &mut gate,
-            None,
-            &verify,
-        );
+        let result =
+            ProcessRunner.run_verified_prepared(&mut command, "", 5, &mut gate, None, &verify);
         assert!(entered.get());
         result.success
     };
@@ -8800,15 +8806,10 @@ fn registered_codex_bound_version_only() {
     );
     let mut gate =
         |start: &mut dyn FnMut() -> std::io::Result<()>| binding.is_current().then(|| start());
-    let result = ProcessRunner.run_verified_prepared(
-        "codex",
-        &mut probe,
-        "",
-        5,
-        &mut gate,
-        None,
-        &|child| binding.verify_child(child),
-    );
+    let result =
+        ProcessRunner.run_verified_prepared(&mut probe, "", 5, &mut gate, None, &|child| {
+            binding.verify_child(child)
+        });
     invocation.validate_version_result(result).unwrap();
     assert!(binding.is_current());
 }

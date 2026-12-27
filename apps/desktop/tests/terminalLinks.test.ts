@@ -332,3 +332,14 @@ test("shows a visible error when selecting a terminal plan fails", async () => {
   unsubscribe();
   terminal.dispose();
 });
+
+test("does not log rejected link destinations", async (t) => {
+  const log = t.mock.method(console, "error", () => {});
+  terminalLinkHandler(async (url) => { throw new Error(url); }).activate(
+    {} as MouseEvent,
+    "https://example.test/?token=private",
+    {} as never,
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(log.mock.calls.map((call) => call.arguments), [["[terminal] couldn't open external link"]]);
+});

@@ -226,25 +226,13 @@ pub(super) fn validate_root_lease(
     lease: &WorkspaceLease,
 ) -> Result<(), StoreError> {
     identity.revalidate()?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        let directory = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-            .open(identity.canonical_path())?;
-        lease.validate_directory(&directory)?;
-        identity.revalidate()?;
-        Ok(())
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = lease;
-        Err(StoreError::Unsupported)
-    }
+    let directory = crate::held_dir::HeldDir::open(identity.canonical_path())?;
+    lease.validate_directory(directory.file())?;
+    identity.revalidate()?;
+    Ok(())
 }
 
-#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+#[cfg(test)]
 mod tests {
     use super::*;
     #[tokio::test]

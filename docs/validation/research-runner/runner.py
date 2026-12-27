@@ -85,6 +85,18 @@ def verify_config(config, url):
     check(config.get("mcp_servers", {}) == {})
 
 
+def fresh_thread(thread, cwd):
+    key = thread["id"]
+    check(isinstance(key, str) and 0 < len(key) <= 256 and thread["sessionId"] == key)
+    check(thread["ephemeral"] is True and thread["cwd"] == str(cwd)
+          and thread["modelProvider"] == "ork610-local" and thread["cliVersion"] == "0.173.0")
+    check(thread["model"] == "ork610-scripted" and thread["status"]["type"] == "idle")
+    check(thread["preview"] == "" and thread["turns"] == []
+          and all(thread.get(name) is None for name in
+                  ("path", "projectId", "attachedToThreadId", "parentThreadId", "forkedFromId")))
+    return key
+
+
 class Session:
     def __init__(self, script):
         self.script = script
@@ -92,6 +104,7 @@ class Session:
         self.frames = 128
         self.server_ids = set()
         self.started = self.answered = False
+        self.delta = ""
         self.observed = None
         self.starts = set()
         self.completions = set()
@@ -150,13 +163,28 @@ class Session:
             reply.cancel()
             await asyncio.gather(incoming, reply, return_exceptions=True)
 
+    def bind_turn(self, turn, status):
+        # The server can publish turn/started while it is still preparing the
+        # turn/start reply. Whichever arrives first binds both messages.
+        s = self.script
+        key = turn["id"]
+        check(isinstance(key, str) and 0 < len(key) <= 256 and s.turn in (None, key))
+        check(turn["status"] == status and turn.get("error") is None
+              and turn.get("rootTurnId") in (None, key))
+        if turn["items"] != []:
+            check(status == "completed" and self.answered)
+            item, = turn["items"]
+            check(item["type"] == "agentMessage" and item["id"] == "fixture-answer"
+                  and item["text"] == s.answer)
+        s.turn = key
+
     def event(self, msg):
         check("id" not in msg)
         s = self.script
         method, p = msg["method"], msg["params"]
         if method == "thread/started":
-            check(self.observed is None)
-            self.observed = p["thread"]["id"]
+            check(self.observed is None and not self.started)
+            self.observed = fresh_thread(p["thread"], self.cwd)
             check(not s.thread or s.thread == self.observed)
             return False
         check(s.thread and p["threadId"] == s.thread)
@@ -164,18 +192,24 @@ class Session:
             check(p["status"]["type"] in ("active", "idle"))
             return False
         if method == "turn/started":
-            check(not self.started and p["turn"]["id"] == s.turn)
+            check(not self.started)
+            self.bind_turn(p["turn"], "inProgress")
             self.started = True
             return False
         check(self.started)
         if method == "turn/completed":
-            turn = p["turn"]
-            check(turn["id"] == s.turn and turn["status"] == "completed" and not turn.get("error"))
+            self.bind_turn(p["turn"], "completed")
             check(self.starts <= self.completions)
             check(self.answered and not s.pending and not s.steps and all(c["seen"] for c in s.calls.values()))
             return True
         check(p["turnId"] == s.turn)
-        if method in ("thread/tokenUsage/updated", "item/agentMessage/delta"):
+        if method == "thread/tokenUsage/updated":
+            return False
+        if method == "item/agentMessage/delta":
+            check(("agentMessage", "fixture-answer") in self.starts and not self.answered
+                  and p["itemId"] == "fixture-answer" and s.answer)
+            self.delta += p["delta"]
+            check(s.answer.startswith(self.delta))
             return False
         check(method in ("item/started", "item/completed"))
         item = p["item"]
@@ -192,18 +226,25 @@ class Session:
             check(content["type"] == "text" and content["text"] == PROMPTS[s.role])
             check(sum(kind == "userMessage" for kind, _ in self.starts | self.completions) == 1)
         if item["type"] == "agentMessage":
-            check(item["id"] == "fixture-answer")
+            check(item["id"] == "fixture-answer" and s.answer
+                  and item.get("phase") in (None, "final_answer") and item["text"] in ("", s.answer))
+            if method == "item/completed":
+                check(not self.answered and item["text"] == s.answer and self.delta in ("", s.answer))
+                self.answered = True
         if item["type"] == "dynamicToolCall":
             check(key in self.starts)
             s.observe(item, method == "item/started")
-        if item["type"] == "agentMessage" and method == "item/completed":
-            check(not self.answered and s.answer and item["id"] == "fixture-answer" and item["text"] == s.answer)
-            self.answered = True
         return False
 
-    async def drive(self, connect, home, cwd, endpoint):
+    async def drive(self, connect, root, cwd, endpoint, *, parent_thread=None):
         s = self.script
-        home.mkdir()
+        self.cwd = cwd
+        # The 0.173.0 release skips creating helper symlinks in a temporary
+        # Codex home. Keep the two roles' temporary trees completely separate.
+        temp = root / (s.role + "-tmp")
+        temp.mkdir(mode=0o700)
+        home = temp / "codex"
+        home.mkdir(mode=0o700)
         configure(home, endpoint.url(s))
         self.reader, self.writer = await connect(s.role, home, cwd)
         try:
@@ -212,23 +253,26 @@ class Session:
                                           "remoteControl/status/changed", "account/rateLimits/updated"]))
             check(init["codexHome"] == str(home) and init["platformOs"] == "macos"
                   and init["platformFamily"] == "unix" and re.search(r"\b0\.173\.0\b", init["userAgent"]))
+            s.assignment.advance(s.role + "-initialized")
             self.writer.write(b'{"method":"initialized"}\n')
             effective = await self.request(2, "config/read", cwd=str(cwd), includeLayers=False)
             verify_config(effective["config"], endpoint.url(s))
+            s.assignment.advance(s.role + "-configured")
             start = await self.request(3, "thread/start", cwd=str(cwd), ephemeral=True,
                                        sandbox="read-only", approvalPolicy="never",
                                        model="ork610-scripted", modelProvider="ork610-local",
                                        developerInstructions=INSTRUCTIONS, dynamicTools=list(s.tools.values()))
             check(start["cwd"] == str(cwd) and start["model"] == "ork610-scripted"
                   and start["modelProvider"] == "ork610-local" and start["approvalPolicy"] == "never"
-                  and start["sandbox"] == dict(type="readOnly", networkAccess=False))
-            s.thread = start["thread"]["id"]
-            check(isinstance(s.thread, str) and 0 < len(s.thread) <= 256
-                  and self.observed in (None, s.thread))
+                  and start["sandbox"] == dict(type="readOnly", networkAccess=False)
+                  and start["sandbox"]["networkAccess"] is False)
+            s.thread = fresh_thread(start["thread"], cwd)
+            check(self.observed in (None, s.thread) and s.thread != parent_thread)
+            s.assignment.advance(s.role + "-thread")
             reply = await self.request(4, "turn/start", threadId=s.thread,
                                        input=[dict(type="text", text=PROMPTS[s.role], text_elements=[])])
-            s.turn = reply["turn"]["id"]
-            check(isinstance(s.turn, str) and 0 < len(s.turn) <= 256)
+            self.bind_turn(reply["turn"], "inProgress")
+            s.assignment.advance(s.role + "-turn")
             while True:
                 msg = await self.next_frame()
                 if "id" in msg:
@@ -238,6 +282,9 @@ class Session:
         finally:
             self.writer.close()
             await self.writer.wait_closed()
+        # Closing stdin finishes this one-turn peer. Require a clean stdout
+        # boundary before releasing the child event or accepting the parent.
+        check(await self.reader.read(1) == b"")
 
 
 async def exchange(connect, root, assignment):
@@ -245,12 +292,13 @@ async def exchange(connect, root, assignment):
     async with Endpoint([parent, child]) as endpoint:
         async def child_turn():
             await assignment.waiting.wait()
-            await Session(child).drive(connect, root / "child-home", assignment.root, endpoint)
-            check(parent.thread != child.thread and assignment.report["value"] == assignment.read())
+            await Session(child).drive(connect, root, assignment.root, endpoint, parent_thread=parent.thread)
+            check(assignment.report["value"] == assignment.read())
+            assignment.advance("child-completed")
             assignment.finished.set()
 
         tasks = [asyncio.create_task(coro) for coro in (
-            Session(parent).drive(connect, root / "parent-home", root / "parent", endpoint),
+            Session(parent).drive(connect, root, root / "parent", endpoint),
             child_turn(), endpoint.failed.wait())]
         try:
             turns = asyncio.gather(*tasks[:2])
@@ -258,6 +306,7 @@ async def exchange(connect, root, assignment):
             check(turns.done())
             await turns
             check(not endpoint.failed.is_set() and parent.answer == encode(dict(version=1, value=assignment.read())))
+            assignment.advance("parent-completed")
         finally:
             for task in tasks:
                 task.cancel()

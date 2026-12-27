@@ -75,7 +75,10 @@ impl CapturedEnding {
                     error,
                     StoreError::Cancelled | StoreError::Expired | StoreError::Conflict
                 ) {
-                    tracing::warn!(session_id=%id,%error,"ending provider persistence is incomplete");
+                    tracing::warn!(
+                        temporary = error.is_temporary(),
+                        "ending provider persistence is incomplete"
+                    );
                 }
             }
             let _ = result.send(execution);

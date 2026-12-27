@@ -1,4 +1,4 @@
-import { promptPlacement } from "../src/promptPlacement.ts";
+import { promptRowState, promptPlacement } from "../src/promptPlacement.ts";
 import { createRequire } from "node:module";
 import type { Terminal } from "@xterm/xterm";
 
@@ -94,20 +94,20 @@ function promptFixture() {
   return { terminal, cursor, buffer, line, occupied, read: () => promptPlacement(terminal as unknown as Terminal) };
 }
 
-test("cursor placement uses terminal cells without a DOM cursor and leaves one cell clear", () => {
+test("one compact row stays outside the grid for empty, occupied, wrapped and narrow prompts", () => {
   const f = promptFixture();
   f.occupied.set(0, "❯");
-  assert.deepEqual(f.read(), { column: 3, row: 1, columns: 77 });
+  assert.equal(f.read(), "below");
   for (const [at, char] of [[2, "a"], [79, "x"], [42, ""]] as const) {
     f.occupied.set(at, char);
-    assert.equal(f.read(), "toolbar");
+    assert.equal(f.read(), "below");
     f.occupied.delete(at);
   }
   f.line.isWrapped = true;
-  assert.equal(f.read(), "toolbar");
+  assert.equal(f.read(), "below");
   f.line.isWrapped = false;
   f.buffer.cursorX = 74;
-  assert.equal(f.read(), "toolbar");
+  assert.equal(f.read(), "below");
 });
 
 test("scrollback, selection, alternate buffers and unavailable cursor state suppress the prompt", () => {
@@ -138,19 +138,19 @@ test("the installed xterm parser exposes cursor visibility and native completion
     const core = (terminal as unknown as { _core: { coreService: { isCursorInitialized: boolean } } })._core;
     core.coreService.isCursorInitialized = true;
     await write("❯ ");
-    assert.deepEqual(promptPlacement(terminal), { column: 3, row: 0, columns: 37 });
+    assert.equal(promptPlacement(terminal), "below");
     await write("\x1b[90mNative\x1b[0m\x1b[6D");
-    assert.equal(promptPlacement(terminal), "toolbar");
+    assert.equal(promptPlacement(terminal), "below");
     await write("\x1b[K\x1b[?25l");
     assert.equal(promptPlacement(terminal), null);
     await write("\x1b[?25h");
-    assert.deepEqual(promptPlacement(terminal), { column: 3, row: 0, columns: 37 });
+    assert.equal(promptPlacement(terminal), "below");
     await write("\x1b[?1049h\r› Ask Codex to do anything\x1b[3G");
     assert.equal(promptPlacement(terminal), null);
     assert.equal(promptPlacement(terminal, "other"), null);
-    assert.equal(promptPlacement(terminal, "codex"), "toolbar");
+    assert.equal(promptPlacement(terminal, "codex"), "below");
     await write("\x1b[2K");
-    assert.equal(promptPlacement(terminal, "codex"), "toolbar");
+    assert.equal(promptPlacement(terminal, "codex"), "below");
     await write("\x1b[?25l");
     assert.equal(promptPlacement(terminal, "codex"), null);
   } finally {
@@ -269,4 +269,25 @@ test("Codex terminal completion requires a matching sidecar-confirmed done trans
     { observedStatus: "working" }, { attentionReason: "approval" },
     { attentionUpdatedAt: "stale" }, { atUsageLimit: true },
   ]) assert.equal(nextPrompt({ ...native, ...change } as SessionInfo), null);
+});
+
+test("prompt coverage counts each completed turn once across polls and remounts", () => {
+  const gate = new PromptReadiness();
+  for (const stage of ["idle", "received", "displayed"] as const) {
+    gate.countPrompt(suggestion.observedAt, stage);
+    gate.countPrompt(suggestion.observedAt, stage);
+  }
+  gate.countPrompt("2026-12-22T10:02:00Z", "idle");
+  assert.deepEqual(gate.promptCounts, { idle: 2, received: 1, displayed: 1 });
+});
+
+test("moving focus from xterm into the suggestion keeps the click target active", () => {
+  const terminal = {} as Node, button = {} as Node, sidebar = {} as Node;
+  const host = (child: Node) => ({ contains: (node: Node | null) => node === child }) as HTMLElement;
+  const state = (node: Node | null, ready = true) => promptRowState(ready, host(terminal), host(button), node);
+  assert.equal(state(sidebar), "tab-stop", "Tab must reach the edit button before xterm");
+  assert.equal(state(button), "visible");
+  assert.equal(state(terminal), "visible");
+  assert.equal(state(null), "tab-stop");
+  assert.equal(state(button, false), "hidden", "stale controls leave tab order");
 });

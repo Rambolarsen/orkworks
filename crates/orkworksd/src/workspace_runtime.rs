@@ -343,6 +343,39 @@ impl WorkspaceLease {
         }
         Ok(())
     }
+    #[cfg(not(unix))]
+    pub(crate) fn validate_directory(&self, directory: &File) -> io::Result<()> {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        {
+            use crate::windows_fs;
+            use windows_sys::Win32::Storage::FileSystem::{FILE_READ_ATTRIBUTES, SYNCHRONIZE};
+            windows_fs::verify_kind(directory, true)?;
+            let found = native_directory_identity(directory, &directory.metadata()?)?;
+            // Refuses a link and a file with a second name.
+            let lock = windows_fs::child(
+                directory,
+                std::ffi::OsStr::new(".sidecar.lock"),
+                false,
+                FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                None,
+            )?;
+            if self.cleanup_directory != Some(found)
+                || windows_fs::file_identity(&lock)? != windows_fs::file_identity(&self.file)?
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "workspace directory does not match captured lease",
+                ));
+            }
+            Ok(())
+        }
+        #[cfg(not(all(windows, target_arch = "x86_64")))]
+        {
+            let _ = directory;
+            Err(io::ErrorKind::Unsupported.into())
+        }
+    }
+
     /// Cross-platform validation that `root` matches the exact directory and
     /// `.sidecar.lock` identity owned by this lease.
     pub(crate) fn validate_root_directory(&self, root: &Path) -> io::Result<()> {
@@ -551,7 +584,7 @@ pub(crate) fn write_origin_file_if_absent(global_dir: &Path, canonical_path: &Pa
     let result = std::fs::write(&tmp, &contents).and_then(|()| std::fs::rename(&tmp, &target));
     if let Err(error) = result {
         let _ = std::fs::remove_file(&tmp);
-        tracing::warn!(path = %global_dir.display(), %error, "failed to write workspace origin file");
+        tracing::warn!(error_kind = ?error.kind(), "failed to write workspace origin file");
     }
 }
 

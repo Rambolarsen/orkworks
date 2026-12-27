@@ -16,16 +16,19 @@ pub(crate) struct Finalization {
     pub(crate) event: WriteResult,
 }
 impl Finalization {
-    fn log_failures(&self, id: &str) {
+    fn log_failures(&self) {
         for (stage, result) in [("replay", &self.replay), ("event", &self.event)] {
             if let WriteResult::Failed(error) = result {
-                tracing::warn!(session_id = id, stage, %error, metadata = ?self.metadata,
+                tracing::warn!(stage, error_kind = ?error.kind(), metadata_completed = matches!(self.metadata, MetadataResult::Completed(_)),
                     "SQL finalization history is incomplete");
             }
         }
         if let MetadataResult::Failed(error) = &self.metadata {
-            tracing::warn!(session_id = id, %error, replay = ?self.replay,
-                "SQL finalization metadata is incomplete");
+            tracing::warn!(
+                temporary = error.is_temporary(),
+                replay_written = matches!(self.replay, WriteResult::Written),
+                "SQL finalization metadata is incomplete"
+            );
         }
     }
 }
@@ -280,9 +283,12 @@ impl CapturedEnding {
                 Ok(outcome)
             })();
             match &execution {
-                Ok(outcome) => outcome.log_failures(&id),
+                Ok(outcome) => outcome.log_failures(),
                 Err(error) => {
-                    tracing::warn!(session_id = id, %error, "SQL finalization did not begin history effects")
+                    tracing::warn!(
+                        temporary = error.is_temporary(),
+                        "SQL finalization did not begin history effects"
+                    )
                 }
             }
             let _ = result.send(execution);
@@ -304,3 +310,22 @@ pub(crate) use sql_origin::{CapturedSqlObservation, SqlEvidenceWrite};
 
 #[cfg(test)]
 pub(crate) use sql_origin::{hold_observation, ObservationStage, SqlCandidateResult};
+
+#[test]
+fn history_diagnostic_omits_private_nested_failures() {
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(std::sync::Arc::new(log.reopen().unwrap()))
+        .finish();
+    let history = Finalization {
+        replay: WriteResult::Failed(std::io::Error::other("private-replay")),
+        metadata: MetadataResult::Failed(StoreError::Invalid("private-metadata".into())),
+        ..Default::default()
+    };
+    tracing::subscriber::with_default(subscriber, || history.log_failures());
+    let text = std::fs::read_to_string(log.path()).unwrap();
+    assert!(text.contains("SQL finalization history is incomplete"));
+    assert!(text.contains("SQL finalization metadata is incomplete"));
+    assert!(!text.contains("private-"));
+}

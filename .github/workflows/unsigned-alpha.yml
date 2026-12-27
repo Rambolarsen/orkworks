@@ -29,6 +29,9 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
+      - name: Check processing review deadlines
+        run: python3 -B scripts/privacy_review.py --quarterly
+
       - uses: pnpm/action-setup@v4
         with:
           version: "12.18.0"
@@ -211,6 +214,9 @@ jobs:
           node apps/desktop/scripts/unsignedAlpha.mjs --check-assets artifacts/publish
           ORKWORKS_SOURCE_SHA="$GITHUB_SHA" \
             node apps/desktop/scripts/unsignedAlpha.mjs --notes apps/desktop/unsigned-alpha-notes.md > artifacts/notes.md
+
+      - name: Check processing review deadlines
+        run: python3 -B scripts/privacy_review.py --quarterly
 
       # This token can read drafts, so the check also refuses a second draft.
       - name: Recheck that the exception is still open

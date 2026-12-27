@@ -56,7 +56,11 @@ ambiguous ID even when only one copy is running.
 
 ### Local repository verification
 
-Run `bash scripts/verify-repo.sh` from an owned checkout. On Windows, use the
+Run `bash scripts/verify-repo.sh` from an owned checkout. On macOS and Linux,
+local runs in linked worktrees queue before expensive checks. The shell holds
+an advisory lock in the common Git directory until the run exits. Leave the
+lock file in place. Dry runs, prerequisite checks, CI and direct tool commands
+run independently. On Windows, use the
 PowerShell entry point to select installed tools for the verification process.
 
 ```powershell
@@ -100,6 +104,21 @@ dependency installation or repair. Omit `-PrerequisitesOnly` to run the
 selected full verification. The Bash verifier remains available for
 advanced options such as `--changed` and `--dry-run`.
 
+Cargo writes progress to stderr. In Windows PowerShell 5.1, redirecting
+Git Bash output with `2>&1` under `$ErrorActionPreference = 'Stop'` can turn
+that progress into a terminating `NativeCommandError`. To capture both streams,
+run the launcher and check `$LASTEXITCODE` immediately afterwards.
+
+```powershell
+$log = .\scripts\verify-windows.ps1 -Surface rust 2>&1
+$status = $LASTEXITCODE
+$log
+```
+
+The launcher keeps setup checks strict and returns the Bash verifier's exit
+code even when you capture progress. In a calling script, use `exit $status`
+to pass that result on.
+
 The verifier's read-only first step checks the Node major from `.nvmrc`, `pnpm`
 availability and its `packageManager` pin (`apps/desktop/package.json` for
 `--desktop`, `docs/package.json` for `--docs`), the installed direct
@@ -116,6 +135,11 @@ incomplete Git evidence — such as a detached `HEAD` without `--base <ref>`, a
 missing base ref, or a failing Git diff/status query — it prints a fallback
 diagnostic and conservatively selects all surfaces instead of narrowing the check
 scope.
+
+On Linux with `DISPLAY` unset or empty, desktop verification checks for an
+executable `xvfb-run` on `PATH` before builds. Install Xvfb or set `DISPLAY` to
+a working X display. The check does not start a display server. Rust-only and
+docs-only runs skip it.
 
 The verifier checks `pnpm --version` inside each selected package so Corepack
 can resolve its pin. The probe disables standalone pnpm’s automatic version
@@ -218,6 +242,9 @@ GitHub Actions separates validation, releases, documentation and audits into wor
 - `.github/workflows/unsigned-alpha.yml` builds a draft of the one unsigned alpha
   allowed by [ADR 0159](../adr/0159-unsigned-alpha.md). It runs only by manual
   dispatch from `main`, has no signing secrets and never publishes.
+- `.github/workflows/personal-windows-build.yml` builds the owner's own unsigned Windows
+  installer with SQLite session storage. Only a manual run from `main` keeps the installer,
+  for three days. Pull requests that change its files build and prove it without keeping it.
 - `.github/workflows/pr-ci.yml` validates pull requests targeting `main`.
   Its path-routed Rust job also runs the OpenCode session reporter's Node tests
   using the Node version pinned in `.nvmrc`, plus the POSIX harness reporter's
@@ -264,9 +291,10 @@ GitHub Actions separates validation, releases, documentation and audits into wor
   documents the `macos-15` arm64 label.
 - `.github/workflows/session-storage-qualification.yml` gathers evidence for the
   [SQLite activation plan](../superpowers/plans/2026-12-22-sqlite-activation.md) in builds
-  with the `sqlite-activation` feature: the full suite on Linux and macOS, the store on Windows,
-  `scripts/prove-session-storage.py` (data, recovery, failures) and
-  `scripts/measure-session-storage.py` (the accepted budgets on macOS arm64). It runs on
+  with the `sqlite-activation` feature: the full suite and
+  `scripts/prove-session-storage.py` (data, recovery, failures) on Linux, macOS and Windows, and
+  `scripts/measure-session-storage.py` on macOS arm64 and Windows x64, with up to
+  100,000 sessions on macOS and 10,000 on Windows, where a larger switch takes hours. It runs on
   pull requests to any branch that change the store, those scripts or the workflow, and by
   manual dispatch. It uses synthetic data only and is not a required check.
 - `.github/workflows/main-ci.yml` validates affected desktop and Rust surfaces

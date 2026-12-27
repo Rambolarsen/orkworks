@@ -27,10 +27,45 @@ make any existing trace eligible.
 | Source family | Observed writer and lifetime | Retention disposition |
 | --- | --- | --- |
 | Codex hook reporter's `report-harness-event-diagnostic.json` | `crates/orkworksd/scripts/report-harness-event.sh` and `.ps1` write one per-account trace at a fixed `HOME/.orkworks/hook-scripts` path. Top-level state is replaced on each Codex hook, with up to 16 prior capture events retained in the same record. The trace exists for hook qualification, including capture-only tool events. | Specific persisted candidate inspected below; **not a workspace-owned completed segment**. Preserve the trace and its synchronization/staging artifacts. |
-| Sidecar tracing, Electron renderer/sidecar streams and optional health diagnostic | `crates/orkworksd/src/main.rs` initializes tracing's fmt layer, `apps/desktop/electron/main.ts` pipes sidecar stdio and forwards stderr and renderer diagnostics to console, `sidecarLifecycle.ts` keeps a bounded 64 KiB readiness tail in process memory, and `apps/desktop/src/App.tsx` emits opt-in renderer-health samples to console. | A stream or memory tail does not establish a stored artifact, completion or ownership. OS/launcher captures, support log bundles and user redirects are not an app-owned segment catalog. Do not scan log directories or add a log collector merely to satisfy this policy. |
+| Sidecar tracing, Electron renderer/sidecar streams and optional health diagnostic | `crates/orkworksd/src/main.rs` initializes tracing's fmt layer, `apps/desktop/electron/main.ts` pipes readiness stdout, discards child stderr and logs sanitized renderer metadata, `sidecarLifecycle.ts` keeps a bounded 64 KiB readiness tail in process memory, and `apps/desktop/src/App.tsx` logs opt-in counts, timestamps and heap metrics. Only the manual health snapshot includes terminal IDs. | A stream or memory tail does not establish a stored artifact, completion or ownership. OS/launcher captures, support log bundles and user redirects are not an app-owned segment catalog. Do not scan log directories or add a log collector merely to satisfy this policy. |
 | Input-fence timings, startup failure, Peon diagnostics | `input_fence_metrics.rs` uses process-wide counters and last slow-event state; `http/input_fence_diagnostics_handlers.rs` exposes its authenticated snapshot. Startup failure is part of session metadata (`metadata.rs`, `http/startup_diagnostics_handlers.rs`); Peon diagnostics are runtime/session projection (`session_types.rs`). | Counters have no stored segments; session-owned fields follow the session custody contract, not an independent seven-day diagnostic timer. A startup bug-report draft is a user-directed export, not routine retention authority. |
 | Opt-in hook receipts and diagnostic qualification material | The [Antigravity receipt contract](../agents/harness-integration-contracts.md) selects a fresh private trial directory through `ORKWORKS_ANTIGRAVITY_RECEIPT_DIR`; `report-harness-event.sh` creates bounded receipt slots for that trial. Codex session-report/completion relay directories carry transport evidence. | A timestamp or fixed slot in a trial/transport receipt does not make it routine. Keep evidence and in-flight protocol custody intact. Unknown exports, native-provider files and external copies remain outside scope. |
 | Independent Brain run history and usage | `taskmaster/brain_analysis_store.rs` writes report/current-run state and the background usage accounting file `brain-analysis-usage.json`; the report preview is separately qualified. | Reports follow their own approved policy; usage accounting controls run admission and is not an interchangeable debug log. No diagnostic sweep of report, accounting, recommendation or backup files. |
+
+The desktop launch path omits executable and workspace paths from console output.
+Link, terminal fit, workspace history, navigation, knowledge, Peon selection and
+render boundary failures log fixed events. A user can still copy detailed render
+errors. This source review does not cover earlier captures or published installers.
+
+The Rust sidecar writes ordinary tracing to stdout alongside readiness markers.
+The Claude delegated-work target uses stderr. Discarding child stderr in Electron
+therefore leaves ordinary tracing in the bounded stdout buffer. The packaged
+privacy recovery script can include stderr in startup failure reports.
+
+The harness configuration warning omits the configuration path and parser
+details. Workspace resolution, migration and session file diagnostics identify
+the operation and use I/O kinds or JSON categories where available. Quarantine
+still reports success or failure. The SQLite legacy-write warning reports
+counts and keeps the detailed file list in the existing storage notice.
+
+Treat captures as sensitive. The [workspace removal contract](../agents/runtime-contracts.md)
+requires the removed metadata directory and record count. Interrupted deletion
+and managed worktree recovery can log a retained worktree path. Retention logs
+can still include session IDs, deletion times and raw errors. Review captures
+before sharing them. These changes add no collector or deletion job.
+
+The Rust provider runner omits provider labels and raw process errors from
+automatic warnings. The caller still receives the process outcome. Peon,
+terminal and final scan messages retain operation names, bounded reasons,
+I/O error kinds, generation numbers or phase where useful. Finalization
+records stages, counts and completion flags without formatting nested replay
+or metadata results. The audit found no explicit prompt, model response or
+credential field in these trace calls. A provider error can contain arbitrary
+text, which is why the failure tests inject synthetic private values.
+
+This review covers application tracing in the provider and runtime paths.
+It does not cover child tools' own logs, persisted evaluation captures,
+returned diagnostics, panic output or extra tracing enabled in dependencies.
 
 Only the first row identified a routinely updated persisted diagnostic record in
 these writer paths. This is a source-slice inventory, not an exhaustive proof

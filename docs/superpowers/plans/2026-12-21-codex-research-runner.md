@@ -11,8 +11,10 @@ workflow_status: approved
 
 For [#610](https://github.com/Rambolarsen/orkworks/issues/610), build a test-only
 driver that can distinguish delivery to the original parent from a replayed
-answer. The owner approved building this driver on 2026-12-21. No native
-execution, grant, ordinary task allocation or production authority is approved.
+answer. The owner approved building this driver on 2026-12-21. That decision
+covered the driver alone. The [single native trial](#native-transport-stopped-during-cleanup)
+had its own approval. Neither decision grants ordinary task allocation or
+production authority.
 The [milestone](../../../specs/taskmaster.md#first-milestone-one-codex-research-round-trip)
 and [one-file trial conditions](2026-12-21-codex-research-round-trip.md)
 remain separate.
@@ -176,8 +178,9 @@ and approval again before the listener and each process. No operator
 decision or launch is part of repository verification.
 
 The owner uses fixed App Server stdio arguments with strict configuration.
-Each role has a separate home, Codex home, temporary directory, working
-directory and process group. It allows 256 KiB of discarded stderr and
+Each role has a private temporary directory containing its Codex home,
+a separate user home, working directory and process group. The owner allows
+256 KiB of discarded stderr and
 4 MiB of stdout per process. The work tree is sampled every 50 ms with
 limits of 1,024 entries, 8 MiB per file and 32 MiB total. Sampling is not
 a disk quota. Shutdown allows two seconds each for EOF, TERM and KILL.
@@ -185,9 +188,105 @@ Forced shutdown fails the trial. If group disappearance or directory
 ownership is uncertain, preserve the work tree. Never delete a foreign
 directory. Investigate a missing receipt or unresolved cleanup manually.
 `receipt.json` records the packet digest, outcome, process count, group
-disappearance and removal status only. A new attempt needs a fresh packet.
+disappearance and removal status. A new attempt needs a fresh packet.
+
+The 2026-12-21 native trial stopped after one process. The group exited and
+the owner removed the work tree. The receipt did not identify the cause.
+An offline peer that creates a Codex-style helper symlink triggers the
+storage guard. This reproduces a possible cause. All symlinks remain blocked.
+
+New stopped receipts add `stopReason` for the first observed failure.
+The owner uses `storage-symlink` for any symlink, `storage` for other scan
+failures, `validation` for packet checks, `spawn` for process creation,
+`assignment` for an invalid phase or changed input at admission or shutdown,
+`output` for stream failures or limits, `timeout` for the exchange deadline,
+`interrupted` for a stop signal, `cleanup` for shutdown or removal failures
+and `unknown` otherwise. No path, exception text or stream content is saved.
+Treat a missing reason on an older stopped receipt as unknown.
 
 On 2026-12-21 the 20 launcher tests used synthetic packets and disposable
 Python peers, including a two-process stdio exchange. No native process
 was authorized. A successful transport receipt alone cannot satisfy the
 ordinary-child milestone.
+
+### One-child transport checks on 2026-12-27
+
+The pinned release [declines to create helper aliases under its temporary
+directory](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/arg0/src/lib.rs#L319-L337)
+and [continues after warning](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/arg0/src/lib.rs#L150-L166).
+Place each `CODEX_HOME` one level below that role's `TMPDIR`. Both directories
+use mode 0700. Reject any link the process still creates. This change leaves
+the cause of the December 21 stop unresolved.
+
+The runner follows one ordered assignment. A fresh root uses its
+[thread ID as its session ID](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/core/src/session/session.rs#L991-L1015).
+Check that it is idle, uses the configured model and has
+[no saved path](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/app-server/tests/suite/v2/thread_start.rs#L1282-L1316),
+project or attachment. Bind the [turn reply](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/app-server/src/request_processors/turn_processor.rs#L778-L809)
+and [turn notification](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/app-server/src/bespoke_event_handling.rs#L174-L201)
+to the same ID in either order. A live parent must be waiting before child
+admission. Refuse a reused parent thread before requesting a child turn.
+Check the streamed answer and any final summary against the same result.
+Require clean end of output after each turn. The original directory and file
+stay open through shutdown so a same-byte replacement fails the last check.
+
+On a stop, `lastVerified` records the last successful check, or `none` before
+fixture creation. It distinguishes startup, the parent wait, the file read,
+the staged report, the receipt read, child completion, delivery to the
+parent's provider and the parent's completed turn. A completed turn can
+still fail final input or cleanup checks. Older receipts omit this field.
+Successful receipts stay unchanged.
+
+Run `node --test docs/validation/research-runner.test.mjs` with Node 22.
+Two simulated assignments returned distinct values to their original parents.
+Neither prompt contained the value. A third assignment rejected the first
+report before receipt or delivery. Offline peers also exercised both message
+orders and rejected conflicting turns, changed files, mismatched IDs and
+requests after completion. No simulated exchange enables the runtime.
+
+### Native transport stopped during cleanup
+
+On 2026-12-27 the owner approved one sealed test of Codex 0.173.0 on macOS
+arm64, separately from the [private Rust decisions](2026-12-27-research-orchestrator.md).
+The two App Server processes used the local scripted provider. The child read
+the fresh file, staged its report and read the receipt. The original waiting
+parent returned the matching version and value. Both output streams ended.
+
+The launcher exited with status 1. The receipt records `outcome=stopped`,
+`lastVerified=parent-completed`, `stopReason=cleanup`, `processes=2`,
+`groupsGone=true` and `rootsRemoved=true`. The work directory was absent
+on inspection. An offline check of `Owner.cleanup` reproduced those same
+fields for three separate simulated outcomes. A nonzero process exit, forced
+shutdown and an overdue reader were indistinguishable. A clean control passed.
+The native cause remains unknown. Keep the strict cleanup check and distinguish
+these cases offline before seeking another trial.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Spent packet | `723f6a5e7c86dccf3423361559a4fd3df707feb7a0a485da14821b8971cd8c6f` |
+| Receipt | `4c12a3a230d459a6155906e391298f5c018bc4c7c8b4ea1f06e0c52deefab004` |
+
+This stopped trial counts as zero ordinary-child runs. The approval is spent.
+Any further native attempt needs a fresh sealed packet and explicit approval.
+
+### Reading shutdown failures
+
+New stopped receipts include `cleanupFailures` only when a process or reader
+failed to shut down cleanly. The first `stopReason` and the `lastVerified`
+step still describe the trial. A denied child can leave the waiting parent
+with a nonzero exit, for example. The original admission failure stays first.
+
+| Key | Value | What the owner observed |
+| --- | --- | --- |
+| `parent` or `child` | `nonzero-exit` | The peer returned an error before escalation. |
+| `parent` or `child` | `signal-exit` | A signal ended the peer before escalation. |
+| `parent` or `child` | `forced-shutdown` | The initial grace period elapsed. The group disappeared after escalation, even if the peer then exited successfully. |
+| `parent` or `child` | `group-unconfirmed` | The owner could not confirm shutdown. It preserved the work directory. |
+| `readers` | `timeout` | At least one output reader missed the drain deadline. |
+
+The [offline controls](../../validation/research-runner/test_launcher.py)
+use disposable Python peers. They check simultaneous failures, an overdue
+reader in a spent packet and a forced stop after the matching parent answer.
+Successful receipts stay unchanged. These diagnostics omit raw exit codes,
+signal numbers, identifiers and stream content. They cannot recover the
+cause of the earlier native stop.

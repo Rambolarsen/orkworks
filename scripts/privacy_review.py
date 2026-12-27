@@ -8,6 +8,8 @@ import re
 import subprocess
 
 from privacy_review_dependencies import dependency_report
+from privacy_dashboard import dashboard, standalone, validate_evidence
+from privacy_vendors import vendor_changes, vendor_report
 
 ROOT = Path(__file__).resolve().parents[1]
 REGISTER = ROOT / "privacy/processing-register.json"
@@ -20,8 +22,13 @@ def unique_keys(pairs):
     return result
 
 
-def load_register():
-    return json.loads(REGISTER.read_text(encoding="utf-8"), object_pairs_hook=unique_keys)
+def load_register(path=REGISTER):
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"Missing or invalid {path.name}")
+    try:
+        return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_keys)
+    except RecursionError as error:
+        raise ValueError(f"Excessive nesting in {path.name}") from error
 
 
 def validate(data, *, check_evidence=True):
@@ -56,10 +63,16 @@ def validate(data, *, check_evidence=True):
             raise ValueError(f"{name} needs repository Markdown evidence")
 
 
-def declaration_lines(body):
+def declaration_lines(body, prefix="Privacy:"):
     # Ignore template comments, fenced examples and indented code.
     fence = None
-    for line in re.sub(r"<!--.*?(?:-->|\Z)", "", body, flags=re.S).splitlines():
+    body = re.sub(r"<!--.*?(?:-->|\Z)", "", body, flags=re.S)
+    html = None
+    for line in body.splitlines():
+        if html:
+            if html.search(line):
+                html = None
+            continue
         if fence:
             if re.fullmatch(r" {0,3}" + fence[0] + "{" + str(len(fence)) + r",}\s*", line):
                 fence = None
@@ -67,7 +80,11 @@ def declaration_lines(body):
         opening = re.match(r" {0,3}(`{3,}|~{3,})", line)
         if opening:
             fence = opening[1]
-        elif re.match(r" {0,3}Privacy:", line):
+        elif tag := re.match(r" {0,3}<(pre|code)\b[^>]*>", line, re.I):
+            closing = re.compile(r"</" + tag[1] + r"\s*>", re.I)
+            if not closing.search(line):
+                html = closing
+        elif re.match(r" {0,3}" + re.escape(prefix), line):
             yield line.strip()
 
 
@@ -98,16 +115,40 @@ def declaration(body, activities, paths):
     return {key.strip() for key in changed[1].split(",")}
 
 
-def review(body, activities, paths, *, register=None):
+def require_decision(body, head):
+    """Check a public attestation, never the private record or reviewer's identity."""
+    lines = list(declaration_lines(body, "Privacy decision:"))
+    decision = re.fullmatch(
+        r"Privacy decision: approved ([0-9a-f]{40}) \| Evidence: ([A-Za-z0-9][A-Za-z0-9_-]{2,63})",
+        lines[0]) if len(lines) == 1 else None
+    if (not decision or decision[1] != head or not re.search(r"[0-9]", decision[2])
+            or not re.search(r"[A-Za-z]", decision[2])):
+        raise ValueError("Add one Privacy decision: approved <current PR head SHA> | Evidence: "
+                         "<record ID> after review. See privacy/README.md#priority-privacy-review.")
+
+
+def require_assessment(body, head):
+    lines = list(declaration_lines(body, "Privacy assessment:"))
+    assessment = re.fullmatch(
+        r"Privacy assessment: ([0-9a-f]{40}) - \S.*", lines[0]) if len(lines) == 1 else None
+    if not assessment or assessment[1] != head:
+        raise ValueError("Explain the findings on one line: Privacy assessment: "
+                         "<current PR head SHA> - <why processing stays unchanged>. "
+                         "See privacy/README.md#assess-unchanged-processing.")
+
+
+def review(body, activities, paths, *, register=None, head=None, findings=False):
     declared = declaration(body, activities, paths)
-    if register is not None:
-        report_impact(register, declared or set(), paths)
+    if register is not None and report_impact(register, declared or set(), paths):
+        require_decision(body, head)
     if declared is None:
         publish_report("## Unregistered processing removal\n\n"
                        "Review the cited evidence and confirm the flow stopped. "
                        "Check for remaining copies and changes to registered activities.")
         return False
     if not declared:
+        if findings:
+            require_assessment(body, head)
         return any(path.startswith(("apps/", "crates/", "scripts/", ".github/", "privacy/",
                                     "docs/.vitepress/", "docs/package.json", "docs/pnpm-lock",
                                     "opencode.json", ".mcp.json")) for path in paths)
@@ -152,9 +193,58 @@ def register_impact(before, after, declared):
     return "\n".join(["## Processing register comparison", "", *lines]), bool(omitted or removed)
 
 
+def priority_changes(before, after):
+    """Identify concrete register edits for review without exposing record values."""
+    reasons = {}
+    affected = set()
+    for section, fields, link in (
+        ("recipients", ("destination", "region"), "recipient"),
+        ("policies", ("duration", "removal"), "retention"),
+        ("reviews", (), "review"),
+        ("activities", ("recipient", "retention", "review"), None),
+    ):
+        old, new = before[section], after[section]
+        changes = {f"Added {section}": new.keys() - old.keys(),
+                   f"Removed {section}": old.keys() - new.keys()}
+        if section == "reviews":
+            changes["Extended deadlines"] = {
+                key for key in old.keys() & new.keys()
+                if datetime.date.fromisoformat(new[key]["next"]) > datetime.date.fromisoformat(old[key]["next"])
+            }
+        for field in fields:
+            changes[f"{section}.{field}"] = {
+                key for key in old.keys() & new.keys() if old[key][field] != new[key][field]
+            }
+        changed = set().union(*changes.values())
+        reasons.update((label, ids) for label, ids in changes.items() if ids)
+        if link is None:
+            affected.update(changed)
+        else:
+            for register in (before, after):
+                affected.update(name for name, row in register["activities"].items()
+                                if row[link] in changed)
+    if affected:
+        reasons["Affected activities"] = affected
+    return reasons
+
+
+def priority_report(reasons):
+    rows = ["## Priority privacy review", "",
+            "Review recipients, retention, removal and reassessment evidence for these changes.",
+            "Record the decision and evidence privately. Keep personal data out of the PR.", ""]
+    for label, ids in reasons.items():
+        rows.append(f"- {label}: " + ", ".join(f"`{key}`" for key in sorted(ids)))
+    return "\n".join(rows)
+
+
 def report_impact(data, declared, paths):
+    """Publish review hints and return whether the PR needs a decision."""
     before = data
     if "privacy/processing-register.json" in paths:
+        today = datetime.datetime.now(datetime.timezone.utc).date()
+        for key, row in data["reviews"].items():
+            if datetime.date.fromisoformat(row["reviewed"]) > today:
+                raise ValueError(f"Future review date for {key}")
         try:
             base = subprocess.check_output(
                 ["git", "show", "HEAD^1:privacy/processing-register.json"], cwd=ROOT,
@@ -162,13 +252,21 @@ def report_impact(data, declared, paths):
             before = json.loads(base, object_pairs_hook=unique_keys)
             # Removed evidence files need not exist in the PR checkout.
             validate(before, check_evidence=False)
-        except (subprocess.CalledProcessError, ValueError, AttributeError):
+        except (OSError, subprocess.CalledProcessError, ValueError, AttributeError):
             print("::warning::Base register unavailable or invalid. Compare processing manually.")
-            return
+            return True
+    priority = priority_changes(before, data)
+    if priority:
+        publish_report(priority_report(priority))
+        for key in sorted(priority.get("Extended deadlines", ())):
+            previous = datetime.date.fromisoformat(before["reviews"][key]["reviewed"])
+            if datetime.date.fromisoformat(data["reviews"][key]["reviewed"]) <= previous:
+                raise ValueError(f"Extending {key} requires a newer reviewed date after reassessment.")
     report, warn = register_impact(before, data, declared)
     publish_report(report)
     if warn:
         print("::warning::Review undeclared activity edits or removed IDs in the register comparison.")
+    return bool(priority)
 
 
 def publish_report(report):
@@ -187,8 +285,12 @@ SOURCE_PATTERNS = {
     "Handler": re.compile(
         r"\b(?:ipcMain|ipc|deps)\s*\.\s*(?:handle(?:Once)?|on|once)\s*\("
         r"|\.\s*(?:route|route_service|nest_service)\s*\("),
+    "IPC message": re.compile(
+        r"\bipcRenderer\s*\??\.\s*(?:invoke|send|sendSync|postMessage)\s*\("
+        r"|\bwebContents\s*\??\.\s*(?:send|sendToFrame|postMessage)\s*\("),
     "Outbound": re.compile(
-        r"\b(?:https?|wss?)://|\b(?:fetch|fetcher|fetchImpl|backendFetch|WebSocket|EventSource|connect_async|urlopen)\s*\("
+        r"\.\s*(?:openExternal|loadURL)\s*\("
+        r"|\b(?:https?|wss?)://|\b(?:fetch|fetcher|fetchImpl|backendFetch|WebSocket|EventSource|connect_async|urlopen)\s*\("
         r"|\b(?:TcpStream|UdpSocket)::connect\s*\(|\breqwest::(?:Client|get)\b"
         r"|\b(?:client|http_client|http|https|net|requests|axios)\s*\.\s*"
         r"(?:connect|request|get|post|put|patch|delete)\s*\(", re.IGNORECASE),
@@ -217,7 +319,7 @@ SOURCE_PATTERNS = {
 def source_signals(line, previous=""):
     if line.lstrip().startswith(("//", "# ", "/*", "-- ")):
         return []
-    if line.lstrip().startswith("."):
+    if line.lstrip().startswith((".", "?.")):
         receiver = re.search(r"\b([A-Za-z_]\w*)$", previous.rstrip())
         if receiver:
             line = receiver[1] + line.lstrip()
@@ -227,10 +329,13 @@ def source_signals(line, previous=""):
 def source_report(lines):
     counts = dict.fromkeys(SOURCE_PATTERNS, 0)
     samples = {kind: [] for kind in counts}
+    binary = False
     path, number = None, None
     for line in lines:
         if line.startswith("diff --git "):
             path, number = None, None
+        elif line.startswith("Binary files ") and line.endswith(" differ"):
+            binary = True
         elif line.startswith("+++ ") and number is None:
             # Never echo quoted Git paths, Markdown, workflow commands or code.
             match = re.fullmatch(r"\+\+\+ b/([a-zA-Z0-9_./-]{1,200})", line)
@@ -248,11 +353,13 @@ def source_report(lines):
             previous = line[1:]
             number += 1
 
-    if not any(counts.values()):
+    if not binary and not any(counts.values()):
         return ""
     rows = ["## Potential processing changes", "",
             "Check these added lines against the declared activities and recipients.",
             "Counts include tests and local calls. Up to 10 locations per category.", ""]
+    if binary:
+        rows.append("- Binary source comparison unavailable. Review manually.")
     for kind, count in counts.items():
         if count:
             rows.append(f"- {kind} ({count}): " + ", ".join(samples[kind]))
@@ -260,22 +367,25 @@ def source_report(lines):
 
 
 def report_source_changes():
+    """Return whether source matches or an unavailable diff need assessment."""
     try:
         with subprocess.Popen(
             ["git", "diff", "--no-color", "--no-renames", "--no-ext-diff", "--no-textconv",
              "--unified=1", "--src-prefix=a/", "--dst-prefix=b/", "HEAD^1", "HEAD", "--",
              "*.rs", "*.js", "*.mjs", "*.cjs", "*.ts", "*.tsx", "*.jsx", "*.py", "*.vue", "*.sql"],
-            cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as diff:
+            cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            env=dict(os.environ, LC_ALL="C")) as diff:
             report = source_report(line.decode("utf-8", errors="replace").rstrip("\n")
                                    for line in diff.stdout)
             if diff.wait():
                 raise subprocess.CalledProcessError(diff.returncode, "git diff")
     except (OSError, subprocess.CalledProcessError):
         print("::warning::Source comparison unavailable. Review potential data flows manually.")
-        return
+        return True
     if report:
         publish_report(report)
         print("::warning::Review potential processing changes in the privacy summary.")
+    return bool(report)
 
 
 def quarterly_report(data, today):
@@ -322,11 +432,31 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--quarterly", action="store_true", help="Report deadlines as of today in UTC")
+    mode.add_argument("--dashboard", action="store_true", help="Write a standalone HTML readiness snapshot to stdout")
     mode.add_argument("--pr", action="store_true", help="Check the GitHub pull_request merge event")
     args = parser.parse_args()
     data = load_register()
-    if args.quarterly:
-        report, due = quarterly_report(data, datetime.datetime.now(datetime.timezone.utc).date())
+    validate(data)
+    today = datetime.datetime.now(datetime.timezone.utc).date()
+    vendor_path = "privacy/vendor-reviews.json"
+    vendors = load_register(ROOT / vendor_path)
+    vendor_summary, vendor_due = vendor_report(vendors, data["activities"], today)
+    evidence_path = ROOT / "privacy/release-readiness.json"
+    if args.quarterly or args.dashboard:
+        detail, due = quarterly_report(data, today)
+        # Optional reporting metadata must not change the release deadline result.
+        try:
+            overview = dashboard(data, vendors, load_register(evidence_path), today)
+        except (OSError, ValueError) as error:
+            if args.dashboard:
+                raise ValueError("Checklist unavailable. Validate privacy/release-readiness.json.") from error
+            overview = ("# GDPR release readiness\n\n**Checklist unavailable.** "
+                        "Validate privacy/release-readiness.json. Deadline checks follow.")
+        if args.dashboard:
+            print(standalone(overview))
+            return
+        report = "\n\n".join([overview, detail, vendor_summary])
+        due.extend("vendor/" + key for key in vendor_due)
         print(report)
         if os.environ.get("GITHUB_STEP_SUMMARY"):
             with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
@@ -334,7 +464,8 @@ def main():
         if due:
             raise SystemExit("Privacy review due for " + ", ".join(due))
         return
-    validate(data)
+    evidence = load_register(evidence_path)
+    validate_evidence(evidence)
     print(f"Validated {len(data['activities'])} processing activities")
     if args.pr:
         event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
@@ -345,14 +476,27 @@ def main():
         fields = os.fsdecode(diff).split("\0")
         changes = list(zip(fields[::2], fields[1::2]))
         paths = [path for _, path in changes]
-        if review(body, data["activities"], paths, register=data):
-            print("::warning::Check the unchanged declaration against runtime, site, tooling "
-                  "or configuration edits for new storage, logging or transfers.")
-        report_source_changes()
+        head = event["pull_request"].get("head", {}).get("sha")
+        source_findings = report_source_changes()
         dependencies = dependency_report(changes, read_blob)
         if dependencies:
             publish_report(dependencies)
             print("::warning::Check dependency changes against processing activities and recipients.")
+        if "privacy/release-readiness.json" in paths:
+            publish_report(dashboard(data, vendors, evidence, today))
+        if vendor_path in paths:
+            added = ("A", vendor_path) in changes
+            before = {} if added else json.loads(read_blob("HEAD^1", vendor_path), object_pairs_hook=unique_keys)
+            publish_report(vendor_changes(before, vendors))
+            publish_report(vendor_summary)
+            if added and all(row["status"] == "pending" for row in vendors.values()):
+                require_assessment(body, head)
+            else:
+                require_decision(body, head)
+        if review(body, data["activities"], paths, register=data, head=head,
+                  findings=source_findings or bool(dependencies)):
+            print("::warning::Check the unchanged declaration against runtime, site, tooling "
+                  "or configuration edits for new storage, logging or transfers.")
 
 
 if __name__ == "__main__":

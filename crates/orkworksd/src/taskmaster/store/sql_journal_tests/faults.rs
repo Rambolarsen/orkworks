@@ -102,9 +102,19 @@ fn sql_bound_refuses_valid_graph_targets_from_another_session() {
 }
 #[test]
 fn sql_bound_refuses_corruption_aliases_and_mixed_journals_without_effects() {
+    #[cfg(unix)]
     use std::os::unix::fs::symlink;
     for case in [
-        "hash", "missing", "temp", "manifest", "extra", "alias", "hardlink", "two", "legacy",
+        "hash",
+        "missing",
+        "temp",
+        "manifest",
+        "extra",
+        #[cfg(unix)]
+        "alias",
+        "hardlink",
+        "two",
+        "legacy",
         "oversize",
     ] {
         let (_root, store, lease, identity) = fixture();
@@ -120,13 +130,14 @@ fn sql_bound_refuses_corruption_aliases_and_mixed_journals_without_effects() {
                 fs::write(tx.join("manifest.json"), serde_json::to_vec(&v).unwrap()).unwrap();
             }
             "extra" => fs::write(tx.join("foreign"), b"preserve").unwrap(),
-            "alias" | "hardlink" => {
+            #[cfg(unix)]
+            "alias" => {
                 fs::remove_file(tx.join("backups/a.json")).unwrap();
-                if case == "alias" {
-                    symlink(store.path_for("a"), tx.join("backups/a.json")).unwrap();
-                } else {
-                    fs::hard_link(store.path_for("a"), tx.join("backups/a.json")).unwrap();
-                }
+                symlink(store.path_for("a"), tx.join("backups/a.json")).unwrap();
+            }
+            "hardlink" => {
+                fs::remove_file(tx.join("backups/a.json")).unwrap();
+                fs::hard_link(store.path_for("a"), tx.join("backups/a.json")).unwrap();
             }
             "two" => fs::create_dir(
                 store
@@ -189,8 +200,10 @@ fn sql_bound_manifestless_draft_discards_only_known_prefixes() {
         assert_eq!(tx.exists(), malformed);
     }
 }
+// Windows does not let the directory of an open lock file be moved.
+#[cfg(unix)]
 #[test]
-fn sql_bound_refuses_root_replacement_and_noop_creates_no_journal() {
+fn sql_bound_refuses_root_replacement() {
     let (root, store, lease, identity) = fixture();
     let bound = store.capture_cleanup().bind(lease).unwrap();
     let moved = root.path().with_extension("moved");
@@ -203,8 +216,9 @@ fn sql_bound_refuses_root_replacement_and_noop_creates_no_journal() {
     assert!(!moved.join("recommendations/.rollup-transactions").exists());
     fs::remove_dir(root.path()).unwrap();
     fs::rename(moved, root.path()).unwrap();
-    drop(receipt);
-    drop(bound);
+}
+#[test]
+fn sql_bound_noop_creates_no_journal() {
     for absent in [false, true] {
         let root = tempfile::tempdir().unwrap();
         let lease = Arc::new(WorkspaceLease::acquire(root.path()).unwrap());
@@ -362,6 +376,7 @@ fn sql_bound_refuses_legacy_recovery_even_for_a_valid_deletion_manifest() {
         Err(StoreError::SqlAuthorityRequired)
     ));
 }
+#[cfg(unix)]
 #[test]
 fn sql_bound_maximum_inventory_uses_bounded_descriptors() {
     let output = std::process::Command::new(std::env::current_exe().unwrap())
@@ -382,6 +397,7 @@ fn sql_bound_maximum_inventory_uses_bounded_descriptors() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+#[cfg(unix)]
 #[test]
 fn sql_bound_fd_limit_child() {
     if std::env::var_os("ORKWORKS_SQL_BOUND_FD_TEST").is_none() {

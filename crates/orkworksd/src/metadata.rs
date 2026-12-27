@@ -1559,14 +1559,14 @@ impl MetadataStore {
     #[cfg(test)]
     pub fn write_codex_hook_observation(&self, observation: &CodexHookObservation) {
         if let Err(error) = self.hook_observations.write(observation) {
-            warn!(%error, "failed to write Codex hook observation");
+            warn!(error_kind = ?error.kind(), "failed to write Codex hook observation");
         }
     }
 
     #[cfg(test)]
     pub fn clear_codex_hook_observation(&self) {
         if let Err(error) = self.hook_observations.clear() {
-            warn!(%error, "failed to clear Codex hook observation");
+            warn!(error_kind = ?error.kind(), "failed to clear Codex hook observation");
         }
     }
 
@@ -1578,7 +1578,7 @@ impl MetadataStore {
     #[cfg(test)]
     pub fn write_workspace_memory(&self, memory: &WorkspaceMemory) {
         if let Err(e) = self.try_write_workspace_memory(memory) {
-            warn!("failed to write workspace memory: {e}");
+            warn!(error_kind = ?e.kind(), "failed to write workspace memory");
         }
     }
 
@@ -1625,7 +1625,7 @@ impl MetadataStore {
             Ok(data) => data,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
             Err(e) => {
-                warn!("failed to read session file {:?}: {e}", path);
+                warn!(error_kind = ?e.kind(), "failed to read session file");
                 return None;
             }
         };
@@ -1919,7 +1919,7 @@ impl MetadataStore {
     #[cfg(test)]
     pub fn write_session(&self, meta: &SessionMetadata) {
         if let Err(e) = self.try_write_session(meta) {
-            warn!("failed to write session {}: {e}", meta.id);
+            warn!(error_kind = ?e.kind(), "failed to write session");
         }
     }
 
@@ -2034,7 +2034,7 @@ impl MetadataStore {
 
     pub fn append_event(&self, id: &str, event: &Event) {
         if let Err(error) = self.try_append_event(id, event) {
-            warn!("failed to append event for {id}: {error}");
+            warn!(error_kind = ?error.kind(), "failed to append event");
         }
     }
 
@@ -2195,11 +2195,14 @@ impl MetadataStore {
         id: &str,
         provider: &crate::providers::ProviderObservation,
     ) {
-        if let Err(e) = self.mutate_session(id, session_transactions::WriteScope::NONE, |meta| {
-            internal_mutations::apply_provider(meta, provider);
-            Ok(())
-        }) {
-            warn!("failed to persist provider context for {id}: {e}");
+        if self
+            .mutate_session(id, session_transactions::WriteScope::NONE, |meta| {
+                internal_mutations::apply_provider(meta, provider);
+                Ok(())
+            })
+            .is_err()
+        {
+            warn!("failed to persist provider context");
         }
     }
 
@@ -2353,8 +2356,8 @@ impl MetadataStore {
             {
                 return (AttentionMergeResult::NotFound, false)
             }
-            Err(error) => {
-                warn!("failed to persist attention signal for {id}: {error}");
+            Err(_) => {
+                warn!("failed to persist attention signal");
                 return (AttentionMergeResult::PersistFailed, false);
             }
         };
@@ -2680,7 +2683,7 @@ impl MetadataStore {
     /// terminal-status transition itself.
     pub fn write_terminal_size(&self, id: &str, cols: u16, rows: u16) {
         if let Err(error) = self.try_write_terminal_size(id, cols, rows) {
-            warn!("failed to write terminal size for {id}: {error}");
+            warn!(error_kind = ?error.kind(), "failed to write terminal size");
         }
     }
 
@@ -2718,7 +2721,7 @@ impl MetadataStore {
         let _guard = lock.lock().unwrap();
         if let Err(e) = fs::remove_file(self.terminal_size_path(id)) {
             if e.kind() != std::io::ErrorKind::NotFound {
-                warn!("failed to clear terminal size for {id}: {e}");
+                warn!(error_kind = ?e.kind(), "failed to clear terminal size");
             }
         }
     }
@@ -2742,7 +2745,7 @@ fn append_terminal_output_records_unlocked(
     }
     let events_dir = root.join("events");
     if let Err(e) = fs::create_dir_all(&events_dir) {
-        warn!("failed to create events dir for terminal output: {e}");
+        warn!(error_kind = ?e.kind(), "failed to create events dir for terminal output");
         return;
     }
     let path = terminal_output_path_for(root, id);
@@ -2751,7 +2754,7 @@ fn append_terminal_output_records_unlocked(
     let file = match fs::OpenOptions::new().create(true).append(true).open(&path) {
         Ok(f) => f,
         Err(e) => {
-            warn!("failed to open terminal output file for {id}: {e}");
+            warn!(error_kind = ?e.kind(), "failed to open terminal output file");
             return;
         }
     };
@@ -2763,7 +2766,7 @@ fn append_terminal_output_records_unlocked(
             .write_all(format!("{TERMINAL_OUTPUT_FILE_MARKER}\n").as_bytes())
             .is_err()
         {
-            warn!("failed to write terminal output marker for {id}");
+            warn!("failed to write terminal output marker");
             return;
         }
     }
@@ -2777,12 +2780,12 @@ fn append_terminal_output_records_unlocked(
             .write_all(encoded.as_bytes())
             .and_then(|_| file.write_all(b"\n"))
         {
-            warn!("failed to append terminal output for {id}: {e}");
+            warn!(error_kind = ?e.kind(), "failed to append terminal output");
             return;
         }
     }
     if let Err(e) = file.flush() {
-        warn!("failed to flush terminal output for {id}: {e}");
+        warn!(error_kind = ?e.kind(), "failed to flush terminal output");
         return;
     }
     // Inline trim once the file exceeds either budget. Bytes are checked
@@ -2849,7 +2852,7 @@ fn trim_terminal_output_unlocked(root: &Path, id: &str, max_lines: usize) {
     // kill or ENOSPC mid-write would lose the session's replay history.
     match write_atomic_bytes(&path, &content) {
         Ok(_) => {}
-        Err(e) => warn!("failed to trim terminal output for {id}: {e}"),
+        Err(e) => warn!(error_kind = ?e.kind(), "failed to trim terminal output"),
     }
 }
 
@@ -7097,7 +7100,18 @@ mod tests {
         let path = store.sessions_dir().join("corrupt-read.json");
         std::fs::write(&path, "{\"id\": \"corrupt-read\", \"label\": \"Tru").unwrap();
 
-        assert!(store.read_session("corrupt-read").is_none());
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(std::sync::Arc::new(log.reopen().unwrap()))
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            assert!(store.read_session("corrupt-read").is_none());
+        });
+        let diagnostic = std::fs::read_to_string(log.path()).unwrap();
+        assert!(diagnostic.contains("quarantined"), "{diagnostic}");
+        assert!(!diagnostic.contains("corrupt-read"), "{diagnostic}");
+        assert!(!diagnostic.contains(&dir.path().display().to_string()));
         assert!(
             !path.exists(),
             "corrupt session file must be quarantined, not left in place"

@@ -115,7 +115,7 @@ async fn prepare_within(
 ) -> Result<Option<ActivatedStorage>, SessionError> {
     tokio::time::timeout(limit, prepare_owners(state, identity, root))
         .await
-        .unwrap_or_else(|_| Err(refused(root, StoreError::Expired)))
+        .unwrap_or_else(|_| Err(refused(StoreError::Expired)))
 }
 
 async fn prepare_owners(
@@ -139,8 +139,7 @@ async fn prepare_owners(
     let (root, lease) = blocking(move || {
         // File cleanup refuses a directory reached through a link, so resolve
         // one before any owner captures the path.
-        let root =
-            std::fs::canonicalize(&given).map_err(|error| storage_unavailable(&given, &error))?;
+        let root = std::fs::canonicalize(&given).map_err(|_| storage_unavailable())?;
         // Adoption revalidates the identity this open was requested with.
         let identity = WorkspaceIdentity::resolve(&opening_path)
             .map_err(|_| SessionError::BadRequest("workspace identity changed before adoption"))?;
@@ -160,7 +159,7 @@ async fn prepare_owners(
     )
     .await
     .map(Arc::new)
-    .map_err(|error| refused(root, error))?;
+    .map_err(refused)?;
     match recover(state, &path, root, &lease, &store).await {
         Ok((workflow_observations, recommendation_store, unsettled)) => {
             // Hashes every old record, but only to report. Nothing waits for it.
@@ -211,7 +210,7 @@ async fn already_open(
     match orphan_candidates(&open.store).await {
         Ok(candidates) => open.unsettled = Arc::new(std::sync::Mutex::new(candidates)),
         Err(_) if open.store.is_closed() => return Err(STORAGE_STOPPED),
-        Err(error) => tracing::warn!(%error, "orphaned sessions could not be read on reopen"),
+        Err(_) => tracing::warn!("orphaned sessions could not be read on reopen"),
     }
     Ok(Some(open))
 }
@@ -249,7 +248,7 @@ async fn recover(
         .map_err(|refusal| match refusal {
             FilesRefused::HandoffInProgress => HANDOFF_IN_PROGRESS,
             FilesRefused::Store(StoreError::Busy | StoreError::Conflict) => SessionError::Conflict,
-            FilesRefused::Store(error) => refused(root, error),
+            FilesRefused::Store(error) => refused(error),
         })?;
 
     // Not current yet, so no session can start here. One still running from an
@@ -257,7 +256,7 @@ async fn recover(
     let live = live_sessions(state);
     let (mut unsettled, orphans): (Vec<_>, Vec<_>) = orphan_candidates(store)
         .await
-        .map_err(|error| refused(root, error))?
+        .map_err(refused)?
         .into_iter()
         .partition(|candidate| live.contains(&candidate.id));
     unsettled.extend(end_orphans(store, orphans).await);
@@ -273,19 +272,15 @@ fn report_legacy_writes(store: &SessionStore) {
         Ok(found) => {
             if !found.is_clean() {
                 tracing::warn!(
-                    path = %root.display(),
                     changed = found.changed_or_added_paths.len(),
                     missing = found.missing_paths.len(),
-                    first = ?found.changed_or_added_paths.first().or(found.missing_paths.first()),
                     "old JSON session files changed after the switch to SQLite; the changes are ignored"
                 );
             }
             LegacyFiles::checked(&found.changed_or_added_paths, &found.missing_paths)
         }
-        Err(error) => {
+        Err(_) => {
             tracing::warn!(
-                path = %root.display(),
-                ?error,
                 "old JSON session files could not be checked for changes after the switch to SQLite"
             );
             LegacyFiles::Unavailable
@@ -340,11 +335,11 @@ fn admit_files(
 }
 
 /// A slow disk must not read as damage that needs recovery.
-fn refused(root: &Path, error: StoreError) -> SessionError {
+fn refused(error: StoreError) -> SessionError {
     if !is_busy(&error) {
-        return storage_unavailable(root, &error);
+        return storage_unavailable();
     }
-    tracing::warn!(path = %root.display(), %error, "workspace storage is busy");
+    tracing::warn!("workspace storage is busy");
     SessionError::Internal("workspace storage is busy; try again")
 }
 
@@ -431,7 +426,7 @@ async fn end_orphans(store: &SessionStore, orphans: Vec<OrphanCandidate>) -> Vec
             .await;
         // As in the JSON path, one bad record does not block the workspace.
         if let Err(error) = ended {
-            tracing::warn!(session_id = %orphan.id, %error, "session from an earlier process could not be ended");
+            tracing::warn!("session from an earlier process could not be ended");
             failed.push(orphan);
             // Each further write would wait just as long.
             if is_busy(&error) {
@@ -444,7 +439,7 @@ async fn end_orphans(store: &SessionStore, orphans: Vec<OrphanCandidate>) -> Vec
 }
 
 async fn recover_images(root: &Path, store: &Arc<SessionStore>) -> Result<(), SessionError> {
-    #[cfg(unix)]
+    #[cfg(any(unix, all(windows, target_arch = "x86_64")))]
     {
         let (root, store) = (root.to_path_buf(), store.clone());
         let handle = tokio::runtime::Handle::current();
@@ -463,11 +458,11 @@ async fn recover_images(root: &Path, store: &Arc<SessionStore>) -> Result<(), Se
             })
         })
         .await?;
-        if let Err(error) = recovered {
-            tracing::warn!(%error, "Image context recovery deferred");
+        if recovered.is_err() {
+            tracing::warn!("Image context recovery deferred");
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, all(windows, target_arch = "x86_64"))))]
     let _ = (root, store);
     Ok(())
 }
@@ -487,8 +482,8 @@ pub(crate) async fn finish_startup(
     }
     let writes = match SessionWrites::bind(state.clone(), store.clone()) {
         Ok(writes) => writes,
-        Err(error) => {
-            tracing::warn!(%error, "workspace changed before startup cleanup");
+        Err(_) => {
+            tracing::warn!("workspace changed before startup cleanup");
             return;
         }
     };
@@ -508,7 +503,7 @@ pub(crate) async fn finish_startup(
                 deletions.stopped = retried.stopped;
             }
         }
-        Err(error) => tracing::warn!(%error, "recommendation recovery deferred"),
+        Err(_) => tracing::warn!("recommendation recovery deferred"),
     }
     store.note(|notices| {
         notices.cleanup = match deletions.stopped {
@@ -593,7 +588,7 @@ impl SessionWrites {
                     Ok(missing)
                 })
                 .map_err(|error| {
-                    tracing::debug!(?error, "recommendation recovery refused");
+                    tracing::debug!("recommendation recovery refused");
                     opening_error(error)
                 })
         })
@@ -602,5 +597,5 @@ impl SessionWrites {
     }
 }
 
-#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+#[cfg(test)]
 pub(crate) mod tests;

@@ -40,6 +40,7 @@ PR CI runs `cargo fmt --check` as a blocking gate, so format before committing.
 - `session_store.rs` and `session_store/` — private, source-only ordinary SQLite adapter; no production selection before the qualified migration gates.
 - `session_store/legacy_drift.rs` — compares the JSON files from before the switch with the import manifest, one entry at a time, after opening and for `inspect`.
 - `session_store/maintenance.rs` — the owner's offline `workspace-storage` command (inspect, switch, recover, backup, restore), compiled only with `sqlite-activation`. It runs before any router or runtime and must keep needing words typed by a person.
+- `held_dir.rs` — file operations relative to a directory that stays open, for Unix and Windows x64. Use it instead of new `openat` or `NtCreateFile` calls.
 - `session_types.rs`, `session_view.rs` — session-facing types and pure view helpers; `session_projection.rs` owns the stateful session-listing projection and its write-back policy.
 - `harness.rs` and its `definition`, `registry`, and `store` submodules — versioned harness definitions, sparse overrides, resolved immutable capability snapshots, and persistence.
 - `providers.rs` — model provider registry, fallback, and capacity state.

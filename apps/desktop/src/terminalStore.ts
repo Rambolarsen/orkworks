@@ -105,8 +105,8 @@ export function showTerminal(handle: TerminalHandle, webglDelayMs?: number): voi
       && handle.terminalHost.clientWidth > 0 && handle.terminalHost.clientHeight > 0) {
       try {
         handle.fitAddon.fit();
-      } catch (err) {
-        console.warn("[terminalStore] fit() failed for session", handle.id, err);
+      } catch {
+        console.warn("[terminalStore] fit() failed");
       }
     }
     return release;
@@ -213,8 +213,8 @@ export function ensureTerminal(id: string, baseUrl: string): TerminalHandle {
       if (handle.recordedReplayGrid || handle.disposed || !terminalHost.isConnected || terminalHost.clientWidth === 0 || terminalHost.clientHeight === 0) return;
       try {
         fitAddon.fit();
-      } catch (err) {
-        console.warn("[terminalStore] fit() failed for session", id, err);
+      } catch {
+        console.warn("[terminalStore] fit() failed");
       }
     });
   });

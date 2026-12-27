@@ -1,7 +1,7 @@
 const { spawnSync } = require('node:child_process');
-const { existsSync, readFileSync } = require('node:fs');
+const { accessSync, constants, existsSync, readFileSync, statSync } = require('node:fs');
 const { createRequire } = require('node:module');
-const { join, resolve } = require('node:path');
+const { delimiter, join, resolve } = require('node:path');
 
 const root = resolve(__dirname, '..');
 const fail = message => {
@@ -74,6 +74,21 @@ for (const surface of pnpmDirs) {
   }
   if (pnpmVersion !== expectedPnpm) {
     fail(`pnpm ${expectedPnpm} is required by ${surface}/package.json (packageManager); current pnpm is ${pnpmVersion}. Activate or install the pinned pnpm version before verification.`);
+  }
+}
+
+if (surfaces.has('desktop') && process.platform === 'linux' && !process.env.DISPLAY) {
+  const available = (process.env.PATH ?? '/usr/bin:/bin').split(delimiter).some(directory => {
+    const launcher = join(directory, 'xvfb-run');
+    try {
+      accessSync(launcher, constants.X_OK);
+      return statSync(launcher).isFile();
+    } catch {
+      return false;
+    }
+  });
+  if (!available) {
+    fail('Headless Linux desktop tests require xvfb-run on PATH. Install Xvfb or set DISPLAY to a working X display.');
   }
 }
 

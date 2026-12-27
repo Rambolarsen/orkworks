@@ -226,7 +226,8 @@ of Peon.
 The separate [GDPR provider authorization design](../../specs/gdpr-provider-controls.md)
 adds the separate `privacy_authority` store. It binds explicit purpose,
 workspace identity and effective route, with bounded durable publication,
-revision-checked revocation and fail-closed recovery. `ProviderManager` shares
+revision-checked revocation and fail-closed recovery. On every platform a check
+waits up to 100 ms for another owner of the store lock, then refuses. `ProviderManager` shares
 one store across its clones; desktop-main-only `GET/POST /settings/privacy/authority`
 allow stored-grant inspection, exact revision-bound removal, explicit empty
 recovery, and single-use reviewed Peon grant approval. The API does not enforce
@@ -692,8 +693,13 @@ mutations independently of these renderer checks.
 
 Electron-main denies renderer popup and navigation requests, delegates valid HTTP(S) links to the OS default browser, and keeps same-origin Vite reloads inside Electron during development. xterm's OSC-8 terminal links use the narrow `openExternalLink` preload bridge, so they bypass renderer `window.open()` while still receiving Electron-main URL validation. Renderer load/process failures log bounded diagnostics and show a resource-free local recovery document; its retry returns to the captured original app URL, with only that exact packaged `file:` target allowlisted.
 
-`inspectSessionApp(workspacePath, sessionId, destination?)` and
-`openSessionApp(workspacePath, sessionId, destination?)` expose bounded desktop
+Electron checks ChatGPT, Claude and VS Code protocol registrations once at
+startup. Preload exposes the flags and Claude platform support as `sessionApps`.
+The Open in… menu uses these hints and existing session and coding-tool data.
+Selecting a session or opening the menu requires no sidecar reads or CLI probes.
+Restart OrkWorks to refresh the menu after installing an application.
+
+Only a click invokes `openSessionApp(workspacePath, sessionId, destination?)` for desktop
 opening with a fixed `native` (default) or `vscode` selector. VS Code is a
 project-folder destination: Electron detects its registered URL handler,
 validates the current session's task-worktree root (or cwd without a binding),
@@ -1144,7 +1150,7 @@ writer integration and activation remain pending. The paths and source behavior
 below still describe format 1.
 
 An already switched workspace opens only in a build with the `sqlite-activation`
-Cargo feature, which no packaged build enables. Its owners are prepared before
+Cargo feature. No release enables it; the owner's own unsigned Windows build does. Its owners are prepared before
 the projection fence and adopted under it; every blocked state keeps the current
 workspace. The [activation plan](../superpowers/plans/2026-12-22-sqlite-activation.md)
 lists what is still missing before such a workspace is usable. Its session list
@@ -1538,8 +1544,19 @@ appear in the normal actionable list.
 [ADR 0077](../adr/0077-taskmaster-orchestrated-child-sessions.md) and the
 [#610 scope alignment](../superpowers/specs/2026-10-04-taskmaster-orchestration-scope-design.md)
 describe a proposed replacement for the confined master-runner architecture.
-The current coordinator records/store are data-only; no orchestration launch,
-run/grant, skill-usage or hierarchy runtime is implemented by these documents.
+The existing coordinator records and store are data-only. The separate private
+[`taskmaster/orchestration.rs`](https://github.com/Rambolarsen/orkworks/blob/main/crates/orkworksd/src/taskmaster/orchestration.rs)
+models [one research attempt](../superpowers/plans/2026-12-27-research-orchestrator.md)
+from supplied evidence. Reservation consumes the slot. A result can end the
+plan while the child is still running. Only an observed child end frees that
+slot here. The decision model performs no I/O.
+
+The [private trial](../superpowers/plans/2026-12-27-research-challenge.md)
+under [ADR 0162](../adr/0162-one-file-research-qualification.md) holds a
+disposable directory and its assigned file. It checks the original running
+child before one read and checks the same file again before accepting the
+first report. Tests supply the identities and authority. Neither component
+has a production caller, issues grants, opens session storage or launches a child.
 
 [ADR 0090](../adr/0090-workspace-hierarchy-sqlite-transactions.md) separately
 records the accepted one-workspace SQLite/private-worker DELETE/EXTRA direction
@@ -1642,7 +1659,7 @@ Single binary. Top-level modules:
 - `harness.rs` — neutral command and resume types plus `definition`, `registry`, `store`, `integration`, and `integrations` submodules. The versioned built-in resource and v3 user document resolve once into an immutable `ResolvedHarnessRegistry`; each runtime operation captures one snapshot. The document stores declarative custom definitions, sparse built-in patches, and a sidecar-owned compatibility-profile map. Definitions can be `retired`: they remain resolvable for historical sessions and settings, but are excluded from new-session selection and launch. `definition` owns the strict 256 KiB editable schema, duplicate-key rejection, field-path diagnostics, and compiled-binding exclusion. `integration` supplies canonical workspace confinement, component-by-component no-follow parent creation, Git-local-only checks, optimistic revision-checked configuration transactions, and the cross-platform publication helper; `integrations` is the closed compiled-handler dispatch boundary. Definitions declare launch, resume, model, Peon, capacity, signal, integration, and voice capabilities without adapter code paths. Windows uses target-only `windows-sys`: `ReplaceFileW` for an expected existing target and non-replacing `MoveFileExW` for an expected new target. The final check remains best-effort optimistic concurrency, not a portable CAS guarantee.
 - `metadata/session_transactions/plain_input.rs` — narrowly eligible plain accepted-input JSON publication on adopted leased Unix stores: exact directory-bound stage/file sync/replacement under existing guards, private owned-directory sync receipt completed by the original terminal input owner outside shared guards. Ineligible paths use the original synchronous transaction. See [ADR 0075](../adr/0075-responsive-pty-input-delivery.md).
 - `metadata.rs` — reads/writes session, workspace, and event files under the global metadata root (`~/.orkworks/workspaces/<hash>/`). Raw `events/<id>.terminal` replay is trimmed on append to the newest 1,000 lines and 1 MiB; existing oversized dormant files remain unchanged until append. The PTY's last known `cols`/`rows` is persisted authoritatively at the terminal-status transition and best-effort after a successful live resize when the requested grid differs from the known durable grid (including a successful same-size resize when the grid is not yet durable; writes serialize through `TERMINAL_SIZE_WRITE_LOCK`, and live-resize writes back off during `ending`/`ended`). It is cleared on resume, so dead-session replay renders at the recorded grid instead of fit-to-container; see [ADR 0046](../adr/0046-live-resize-persistence-for-terminal-size-sidecar.md). Accepted Peon inference and attention reports preserve exact summaries as durable NDJSON checkpoints with accepted provenance, omitting only whitespace summaries and exact consecutive duplicates. See [ADR 0024](../adr/0024-bounded-terminal-replay-durable-summary-checkpoints.md). [ADR 0126](../adr/0126-preserve-activity-history.md) keeps the event-file history alongside the current-summary snapshot.
-- `migration.rs` — best-effort copy of legacy `<workspace>/.orkworks/` data into the global store, skipped when global sessions already have entries. Directory-creation and file-copy failures emit warnings with paths and errors; sources remain intact. Warnings do not add recovery or change the existing partial-copy/skip policy.
+- `migration.rs` — best-effort copy of legacy `<workspace>/.orkworks/` data into the global store, skipped when global sessions already have entries. Directory-creation and file-copy warnings identify the operation and I/O error kind. Source files remain intact. Warnings do not add recovery or change the existing partial-copy/skip policy.
 - `peon.rs` — observer config, ring buffer, in-memory observation state, prompt building, inference parsing/validation, timer-based idle detection (`PEON_IDLE_TIMEOUT`, default 15s), summary normalization (strips "User is/wants/typed" prefixes), and usage-limit detection from terminal output. The source-priority overwrite ladder itself lives in one place: `metadata.rs`'s `source_priority` module (see [ADR 0005](../adr/0005-metadata-source-priority.md) and its 2026-09-03 amendment), which both the Peon merge and the attention merge consult.
 - `procfs.rs` — `live_cwds(pids)`: cross-platform (Linux/macOS/Windows) batched probe for running processes' current working directories in one `sysinfo` scan. Backs the pid-probe tier of live session git-context tracking (issue #241, [ADR 0031](../adr/0031-live-session-cwd-via-sysinfo-probe.md)); pids that are gone, denied, or unsupported are simply absent from the result and callers fall back further down the chain. Only actually tracks bare shell sessions — see `resolve_effective_cwds` below for why command-template harness sessions need [ADR 0032](../adr/0032-harness-reported-cwd-via-hook-payload.md)'s harness-reported cwd instead.
 - `providers.rs` — provider definitions, applied-settings store, persisted runtime state, fallback runner (`run_inference` skips disabled/capped providers in fallback order), and model listing. `builtin_provider_registry()` contains only ollama (HTTP-based, no harness). Harness-backed provider definitions are projected from the captured resolved registry, so Peon configuration remains with its harness definition rather than being duplicated. `ProcessRunner` starts harness providers through plain `Command::spawn()` with piped stdin/stdout/stderr; it has no Unix fork-time callback, setsid operation, or inherited-file-descriptor sweep. This module still carries the historical `Provider*` names, but today it is modeling the Peon inference tool registry rather than the user-facing coding-tool selector. It exposes `GET /providers` for live runtime state, `GET /providers/:id/models` for available models, and `POST /settings/providers` for durable settings application. The session Peon loop routes through `ProviderManager::run_inference`. Per-provider peon model is configured in Settings.

@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex, RwLock as StdRwLock};
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
-use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
+use tracing_subscriber::{fmt::MakeWriter, layer::SubscriberExt, util::SubscriberInitExt};
 
 mod branch_documents;
 mod branch_documents_store;
@@ -25,6 +25,7 @@ mod git_changes_eol;
 mod git_changes_fs;
 mod harness;
 mod harness_integration_application;
+mod held_dir;
 mod http;
 mod image_context;
 mod input_fence_metrics;
@@ -347,25 +348,40 @@ fn run_sidecar_runtime(main: impl std::future::Future<Output = ()>) {
     runtime.shutdown_timeout(std::time::Duration::ZERO);
 }
 
+fn sidecar_log_writer(
+    stdout: impl for<'a> MakeWriter<'a>,
+    stderr: impl for<'a> MakeWriter<'a>,
+) -> impl for<'a> MakeWriter<'a> {
+    use tracing_subscriber::fmt::writer::MakeWriterExt;
+
+    // Electron consumes stdout for readiness and settlement only.
+    stderr
+        .with_filter(|meta| {
+            meta.target() == session_application::harness_reporting::CLAUDE_JOBS_TARGET
+        })
+        .or_else(stdout)
+}
+
 async fn run_sidecar() {
     tracing_subscriber::registry()
         .with(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| "orkworksd=debug,tower_http=debug".into()),
         )
-        .with(tracing_subscriber::fmt::layer())
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_writer(sidecar_log_writer(std::io::stdout, std::io::stderr)),
+        )
         .init();
 
     let (harness_catalog, harness_store, providers) = {
         let builtins =
             Arc::new(BuiltinDocument::parse(EMBEDDED_BUILTINS).expect("embedded harnesses parse"));
         let harness_path = global_harnesses_path();
-        let harness_store = Arc::new(HarnessStore::new(harness_path.clone(), builtins));
+        let harness_store = Arc::new(HarnessStore::new(harness_path, builtins));
         let (loaded_harnesses, startup_error) = harness_store.load_for_startup();
-        if let Some(error) = &startup_error {
+        if startup_error.is_some() {
             tracing::warn!(
-                error = ?error,
-                path = %harness_path.display(),
                 "harness configuration could not be loaded; running with built-in harnesses \
                  only. Stored harness changes are ignored until the file is fixed or removed."
             );
@@ -1463,16 +1479,26 @@ mod tests {
 
     #[tokio::test]
     async fn peon_provider_routes_verify_apply_and_serialize_applied_state() {
-        use std::io::{Read as _, Write as _};
+        use std::io::{BufRead as _, Read as _, Write as _};
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
             for _ in 0..2 {
                 let (mut stream, _) = listener.accept().unwrap();
-                let mut request = [0u8; 4096];
-                let count = stream.read(&mut request).unwrap();
-                let request = String::from_utf8_lossy(&request[..count]);
+                // Read all of it: closing a socket with unread data resets the
+                // connection on Windows, and the client may lose the answer.
+                let mut reader = std::io::BufReader::new(&stream);
+                let mut request = String::new();
+                while !request.ends_with("\r\n\r\n") {
+                    assert_ne!(reader.read_line(&mut request).unwrap(), 0);
+                }
+                let length = request
+                    .to_ascii_lowercase()
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length:")?.trim().parse().ok())
+                    .unwrap_or(0);
+                reader.read_exact(&mut vec![0; length]).unwrap();
                 let body = if request.starts_with("GET /api/tags") {
                     r#"{"models":[{"name":"manual-model"}]}"#
                 } else {
@@ -1529,8 +1555,9 @@ mod tests {
             .send()
             .await
             .unwrap();
-        assert_eq!(apply.status(), reqwest::StatusCode::OK);
+        let apply_status = apply.status();
         let apply_body: serde_json::Value = apply.json().await.unwrap();
+        assert_eq!(apply_status, reqwest::StatusCode::OK, "{apply_body}");
         assert_eq!(apply_body["provider"], "ollama");
         assert_eq!(apply_body["model"], "manual-model");
         assert_eq!(apply_body["ollamaBaseUrl"], format!("http://{address}"));

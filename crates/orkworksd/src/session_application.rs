@@ -71,13 +71,13 @@ fn workspace_memory_error(error: std::io::Error) -> SessionError {
     if error.kind() == std::io::ErrorKind::WouldBlock {
         SessionError::Conflict
     } else {
-        tracing::warn!(%error, "workspace memory operation failed");
+        tracing::warn!(error_kind = ?error.kind(), "workspace memory operation failed");
         SessionError::Internal("workspace memory operation failed")
     }
 }
 
 fn session_records_unavailable(error: std::io::Error) -> SessionError {
-    tracing::error!(%error, "JSON session records are unavailable");
+    tracing::error!(error_kind = ?error.kind(), "JSON session records are unavailable");
     SessionError::Internal("session records are unavailable")
 }
 
@@ -291,8 +291,8 @@ pub(crate) struct ActivatedStorage {
 const WORKSPACE_OPEN_INTERRUPTED: SessionError =
     SessionError::Internal("workspace opening was interrupted");
 
-pub(crate) fn storage_unavailable(root: &Path, error: &dyn std::fmt::Display) -> SessionError {
-    tracing::error!(path = %root.display(), %error, "workspace storage cannot be opened");
+pub(crate) fn storage_unavailable() -> SessionError {
+    tracing::error!("workspace storage cannot be opened");
     SessionError::Internal("workspace storage requires a compatible OrkWorks version or recovery")
 }
 
@@ -623,10 +623,10 @@ mod attention_override;
 mod plan_paths;
 pub(crate) mod saved_record;
 pub(crate) mod sql_actions;
-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[cfg(test)]
 pub(crate) use sql_actions::tests as sql_actions_fixture;
 mod sql_attention;
-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[cfg(test)]
 pub(crate) use sql_attention::tests as sql_fixture;
 mod sql_descriptive;
 mod sql_evidence;
@@ -1585,12 +1585,7 @@ impl SessionApplication {
         let current = {
             let sessions = self.state.sessions.lock().unwrap();
             sessions.get(context.session_id()).is_some_and(|handle| {
-                context.is_current_with_session(handle)
-                    && capture.is_current(
-                        handle.runtime.input_generation,
-                        handle.runtime.min_peon_output_revision,
-                        &context.attempt().runtime_identity,
-                    )
+                context.is_current_with_session(handle) && capture.is_current_for(&handle.runtime)
             })
         };
         if !current {
@@ -1645,12 +1640,7 @@ impl SessionApplication {
         let mut sessions_guard = self.state.sessions.lock().unwrap();
         if output_attempt.is_some_and(|(context, capture)| {
             !sessions_guard.get(session_id).is_some_and(|handle| {
-                context.is_current_with_session(handle)
-                    && capture.is_current(
-                        handle.runtime.input_generation,
-                        handle.runtime.min_peon_output_revision,
-                        &context.attempt().runtime_identity,
-                    )
+                context.is_current_with_session(handle) && capture.is_current_for(&handle.runtime)
             })
         }) {
             return None;
@@ -3731,7 +3721,7 @@ impl SessionApplication {
         activated
             .lease
             .validate_root_directory(global_dir)
-            .map_err(|error| storage_unavailable(global_dir, &error))?;
+            .map_err(|_| storage_unavailable())?;
         identity
             .revalidate()
             .map_err(|_| SessionError::BadRequest("workspace identity changed before adoption"))?;
@@ -3816,7 +3806,7 @@ impl SessionApplication {
         let storage = match &activated {
             Some(_) => SessionStorage::ActivatedSql,
             None => crate::session_store::select_session_storage(&global_dir)
-                .map_err(|error| storage_unavailable(&global_dir, &error))?,
+                .map_err(|_| storage_unavailable())?,
         };
         let mut store =
             self.prepare_workspace_metadata_store(&path, &global_dir, storage, &workspace_lease);
@@ -3858,11 +3848,13 @@ impl SessionApplication {
         // entries and sequence counters cannot be lost at the exchange.
         let workflow_observations = match &activated {
             Some(activated) => activated.workflow_observations.clone(),
-            None => crate::workflow_observations::WorkflowObservationStore::open(global_dir.clone())
-                .map_err(|error| {
-                    tracing::error!(path = %global_dir.display(), %error, "failed to refresh workflow observation store");
-                    SessionError::Internal("failed to open workflow observation store")
-                })?,
+            None => {
+                crate::workflow_observations::WorkflowObservationStore::open(global_dir.clone())
+                    .map_err(|_| {
+                        tracing::error!("failed to refresh workflow observation store");
+                        SessionError::Internal("failed to open workflow observation store")
+                    })?
+            }
         };
         let _ = self.state.peon.evaluation_capture.revoke_all();
         retired.workspace = workspace.replace(WorkspaceState {
@@ -3884,7 +3876,7 @@ impl SessionApplication {
         let adopted = workspace.as_ref().expect("workspace was just adopted");
         let live_ids = self.rebind_live_sessions(adopted);
         match &activated {
-            None => self.reconcile_adopted_workspace_orphans(adopted, &global_dir, &live_ids)?,
+            None => self.reconcile_adopted_workspace_orphans(adopted, &live_ids)?,
             #[cfg(any(test, feature = "sqlite-activation"))]
             Some(activated) => activated
                 .unsettled
@@ -3959,7 +3951,7 @@ impl SessionApplication {
                     if error.kind() == std::io::ErrorKind::WouldBlock {
                         SessionError::Conflict
                     } else {
-                        tracing::error!(path = %path.display(), %error, "failed to acquire workspace sidecar lease");
+                        tracing::error!(error_kind = ?error.kind(), "failed to acquire workspace sidecar lease");
                         SessionError::Internal("failed to acquire workspace sidecar lease")
                     }
                 })?);
@@ -3987,7 +3979,7 @@ impl SessionApplication {
                 continue;
             }
             if let Err(error) = std::fs::create_dir_all(global_dir.join(dir)) {
-                tracing::warn!(path = %global_dir.display(), dir, %error, "failed to create metadata dir");
+                tracing::warn!(error_kind = ?error.kind(), "failed to create metadata dir");
             }
         }
         crate::workspace_runtime::write_origin_file_if_absent(global_dir, path);
@@ -4091,17 +4083,17 @@ impl SessionApplication {
         // writers may accept observations while the evaluation cutoff waits.
         let _preparing_workspace = self.state.workspace.lock().unwrap();
         crate::workflow_observations::WorkflowObservationStore::open(global_dir.to_path_buf())
-            .map_err(|error| {
-                tracing::error!(path = %global_dir.display(), %error, "failed to open workflow observation store");
+            .map_err(|_| {
+                tracing::error!("failed to open workflow observation store");
                 SessionError::Internal("failed to open workflow observation store")
             })?;
-        let recommendation_store =
-            crate::taskmaster::store::RecommendationStore::open(global_dir.to_path_buf()).map_err(
-                |error| {
-                    tracing::error!(path = %global_dir.display(), %error, "failed to open recommendation store");
-                    SessionError::Internal("failed to open recommendation store")
-                },
-            )?;
+        let recommendation_store = crate::taskmaster::store::RecommendationStore::open(
+            global_dir.to_path_buf(),
+        )
+        .map_err(|_| {
+            tracing::error!("failed to open recommendation store");
+            SessionError::Internal("failed to open recommendation store")
+        })?;
         let retained_session_ids = store
             .read_all_sessions()
             .map_err(session_records_unavailable)?
@@ -4110,8 +4102,8 @@ impl SessionApplication {
             .collect::<std::collections::HashSet<_>>();
         recommendation_store
             .scrub_orphans(&retained_session_ids)
-            .map_err(|error| {
-                tracing::warn!(path = %global_dir.display(), %error, "failed to scrub orphaned recommendations");
+            .map_err(|_| {
+                tracing::warn!("failed to scrub orphaned recommendations");
                 SessionError::Internal("failed to scrub orphaned recommendations")
             })?;
         Ok(recommendation_store)
@@ -4137,7 +4129,6 @@ impl SessionApplication {
     fn reconcile_adopted_workspace_orphans(
         &self,
         workspace: &WorkspaceState,
-        global_dir: &Path,
         live_ids: &std::collections::HashSet<String>,
     ) -> Result<(), SessionError> {
         let now = iso_now();
@@ -4166,8 +4157,8 @@ impl SessionApplication {
             .recommendation_store
             .recover_orphaned_executions(live_ids, &protected_deliveries, now)
             .map(|_| ())
-            .map_err(|error| {
-                tracing::warn!(path = %global_dir.display(), %error, "failed to recover orphaned recommendation executions");
+            .map_err(|_| {
+                tracing::warn!("failed to recover orphaned recommendation executions");
                 SessionError::Internal("failed to recover orphaned recommendation executions")
             })
     }
@@ -4205,8 +4196,8 @@ impl SessionApplication {
                 crate::workspace_runtime::pin_metadata_root(&root, ws.lease.as_deref())?;
             crate::image_context::recover(&root, &ws.metadata)
         };
-        if let Err(error) = recover() {
-            tracing::warn!(%error, "Image context recovery deferred");
+        if recover().is_err() {
+            tracing::warn!("Image context recovery deferred");
         }
     }
 
@@ -15063,16 +15054,18 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
     }
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn antigravity_exact_resume_accepts_working_after_previous_agent_attention() {
-        use crate::runtime::terminal_status::{Profile, Status};
-
+    async fn resume_with_previous_attention(
+        id: &str,
+        harness_id: &str,
+        source: &str,
+        origin: &str,
+    ) -> (tempfile::TempDir, Arc<AppState>, SessionApplication) {
         let root = tempfile::tempdir().unwrap();
         let state = crate::test_support::test_app_state_with_workspace(root.path());
         state
             .harness_store
             .mutate(&state.harness_catalog, |document| {
-                let overrides = document.overrides.entry("antigravity".into()).or_default();
+                let overrides = document.overrides.entry(harness_id.into()).or_default();
                 overrides.resume = Some(Some(harness::definition::ResumePatch {
                     exact: Some(Some(harness::CommandTemplate {
                         command: "/bin/sh".into(),
@@ -15083,25 +15076,24 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
                 Ok(())
             })
             .unwrap();
-        let id = "antigravity-resume-agent-attention";
         let mut meta = crate::test_support::test_session_metadata(
             id,
-            "Antigravity resume",
+            "Resume fixture",
             root.path().display().to_string(),
             "ended",
             "before",
             "before",
         );
-        meta.harness = "antigravity".into();
+        meta.harness = harness_id.into();
         meta.resume = Some(harness::ResumeMemory {
             state: harness::ResumeState::Available,
             preferred_strategy: harness::ResumeStrategy::Exact,
-            harness_session_id: Some("antigravity-fixture-conversation".into()),
+            harness_session_id: Some("fixture-conversation".into()),
             latest_fallback: false,
             last_seen_at: None,
         });
-        meta.provenance.attention_source = Some("agent".into());
-        meta.provenance.attention_origin = Some("direct_agent".into());
+        meta.provenance.attention_source = Some(source.into());
+        meta.provenance.attention_origin = Some(origin.into());
         state
             .workspace
             .lock()
@@ -15115,6 +15107,45 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
         app.resume_session(id, Some(harness::ResumeStrategy::Exact), None)
             .await
             .unwrap();
+        (root, state, app)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn claude_exact_resume_accepts_committed_input_after_previous_peon_attention() {
+        use crate::runtime::observed_status::{mark_committed_input_working, CommittedInput};
+
+        let id = "claude-resume-peon-attention";
+        let (_root, state, app) =
+            resume_with_previous_attention(id, "claude-code", "peon", "peon").await;
+        let before = stored_observed_status(&state, id);
+        mark_committed_input_working(
+            &state,
+            id,
+            CommittedInput {
+                output_boundary: None,
+                line_completed: true,
+                printable_keystroke: false,
+                mouse_button_event: false,
+            },
+        );
+        let observed = stored_observed_status(&state, id);
+        let live = state.sessions.lock().unwrap()[id].info.attention.clone();
+        app.delete_session(id).await.unwrap();
+
+        assert_eq!(before, None);
+        assert_eq!(observed.as_deref(), Some("working"));
+        assert_eq!(live.as_deref(), Some("working"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn antigravity_exact_resume_accepts_working_after_previous_agent_attention() {
+        use crate::runtime::terminal_status::{Profile, Status};
+
+        let id = "antigravity-resume-agent-attention";
+        let (_root, state, app) =
+            resume_with_previous_attention(id, "antigravity", "agent", "direct_agent").await;
         let generation = {
             let mut sessions = state.sessions.lock().unwrap();
             let handle = sessions.get_mut(id).unwrap();
@@ -16020,7 +16051,12 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
         } else {
             terminal_status_fixture(id)
         };
-        let (mut runtime, control_rx) = SessionRuntime::live(24, 80);
+        let redraw = antigravity && qualified && matches!(version, "1.5.17" | "1.5.18" | "1.5.25");
+        let ends_idle = redraw && version == "1.5.25";
+        let native = if ends_idle { "idle" } else { "working" };
+        let quota_last = version == "1.5.18";
+        let cols = if redraw { 40 } else { 80 };
+        let (mut runtime, control_rx) = SessionRuntime::live(24, cols);
         runtime.terminal_status_fixture = antigravity && qualified;
         let control = runtime.control_tx.clone();
         let output = runtime.output_tx.clone();
@@ -16033,7 +16069,28 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             handle.kill_tx = kill_tx.clone();
         }
         // Fake emitter only: exercise production ingestion without launching a coding harness.
-        let script = "import os, signal, tty\nsignal.alarm(10)\ntty.setraw(0)\nos.write(1, b'\\x1b]7501;state=blocked:app=codex:kind=permission\\x07BLOCKED')\nos.read(0,1)\nos.write(1, b'\\x1b]7501;state=working:app=codex\\x1b\\\\WORKING')\nos.read(0,1)";
+        let quota = "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 98h27m17s.\r\n";
+        let ran = "\x1b[32m●\x1b[m \x1b[1;33mRan\x1b[m 2 commands \x1b[37m(git status)\x1b[m\r\n";
+        // Both rows exceed the narrow terminal width. A short row flushes
+        // the wrap buffer before the projection reads the retained lines.
+        let mut rows = match (redraw, quota_last) {
+            (true, true) => format!("\r\n{ran}{quota}.\r\n"),
+            (true, false) => format!("\r\n{quota}{ran}.\r\n"),
+            _ => String::new(),
+        };
+        if ends_idle {
+            rows.push_str("\x1b]7501;state=idle:app=antigravity\x07");
+        }
+        let script = format!(
+            r"import os, signal, tty
+signal.alarm(10)
+tty.setraw(0)
+os.write(1, b'\x1b]7501;state=blocked:app=codex:kind=permission\x07BLOCKED')
+os.read(0,1)
+os.write(1, b'\x1b]7501;state=working:app=codex\x1b\\' + {rows}.encode() + b'WORKING')
+os.read(0,1)",
+            rows = serde_json::to_string(&rows).unwrap()
+        );
         let command = if antigravity {
             use std::os::unix::fs::PermissionsExt;
             let executable = root.path().join("fake-native-status");
@@ -16075,7 +16132,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
                 kill_rx,
                 initial_size: portable_pty::PtySize {
                     rows: 24,
-                    cols: 80,
+                    cols,
                     pixel_width: 0,
                     pixel_height: 0,
                 },
@@ -16112,7 +16169,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
         if emitting {
             assert_eq!(
                 state.sessions.lock().unwrap()[id].info.attention.as_deref(),
-                Some("working")
+                Some(native)
             );
             assert_eq!(
                 state
@@ -16126,7 +16183,18 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
                     .unwrap()
                     .attention
                     .as_deref(),
-                Some("working")
+                Some(native)
+            );
+        }
+        if redraw {
+            let listed = crate::session_projection::SessionProjection::new(state.clone())
+                .list()
+                .unwrap();
+            let row = listed.iter().find(|row| row.id == id).unwrap();
+            assert_eq!(row.at_usage_limit, Some(quota_last));
+            assert_eq!(
+                row.attention.as_deref(),
+                Some(if quota_last { "capped" } else { native })
             );
         }
         kill_tx.send(true).unwrap();

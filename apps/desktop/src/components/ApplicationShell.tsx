@@ -1,3 +1,4 @@
+import ToolbarCommands from "./ToolbarCommands";
 import { recoverySource } from "../ordinaryContinuation";
 import { isHistoricalSession, isSessionAlive } from "../sessionRuntimeState";
 import {
@@ -12,7 +13,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { PanelLeft, PanelRight, Plus, ChevronDown, ArrowLeft, ArrowRight, Lightbulb, BookOpen, Settings, Pin, PinOff, X, Copy, Check, CircleAlert } from "lucide-react";
+import { PanelLeft, PanelRight, Search, Plus, ChevronDown, ArrowLeft, ArrowRight, Folder, FileText, GitCompare, Terminal, Lightbulb, BookOpen, Settings, Pin, PinOff, X, Copy, Check, CircleAlert } from "lucide-react";
 import AutoArchiveWarningBanner from "./AutoArchiveWarningBanner";
 import { pushToast } from "../feedback";
 import type {
@@ -25,7 +26,7 @@ import type {
   PreviewState,
 } from "../shellNavigation";
 import type { ManagedWorktreeRemoveResult, PlanDocumentKind, ResumeStrategy, SessionAction, SessionAttention, SessionInfo, WorkflowRecommendation, WorkspaceInfo } from "../api";
-import type { HarnessConfig } from "../harnessTypes";
+import type { HarnessConfig, HarnessConfigEntry } from "../harnessTypes";
 import type { DebugSettings } from "../appSettingsTypes";
 import type { ShellPreferences } from "../orkworksWindow";
 import { resumeChoices } from "../labels";
@@ -153,7 +154,7 @@ export interface ShellSessionsProps {
   activeId: string | null;
   unreadIds: ReadonlySet<string>;
   acknowledgedIds: ReadonlySet<string>;
-  harnesses: HarnessConfig[];
+  harnesses: HarnessConfigEntry[];
   resumeTick: number;
   resumingIds?: ReadonlySet<string>;
   onSelect: (id: string) => void;
@@ -844,22 +845,26 @@ function ShellUtilityHeader(props: Readonly<{
   const { temporary, inspector, previewTarget, workspaceInfo, hasComposer, reviewing, inspectorPinned, onRunCommand, onTogglePin, onClose } = props;
   const heading = resolveUtilityHeading(inspector, previewTarget);
   const pinLabel = inspectorPinned ? "Unpin inspector" : "Pin inspector";
-  const returnContent = temporary ? resolveUtilityReturnLabel(Boolean(workspaceInfo), hasComposer, reviewing) : <X size={16} aria-hidden="true" />;
-  return <header className={"shell-region-header" + (temporary ? " shell-utility-header" : "")}>
-    <h2 data-shell-page-heading tabIndex={-1}>{heading}</h2>
-    {(inspector === "details" || inspector === "document") && <div className="shell-panel-modes" role="group" aria-label="Right panel content">
-      <button type="button" data-shell-mode="details" aria-pressed={inspector === "details"} onClick={() => onRunCommand("details", true)}>Details</button>
-      {previewTarget && <button type="button" data-shell-mode="document" aria-pressed={inspector === "document"} onClick={() => onRunCommand("document", true)}>Document</button>}
-    </div>}
-    {inspector === "actions" &&
-      <span className="shell-utility-scope">Workspace: {workspaceInfo?.path ?? "No workspace"}</span>}
+  const returnLabel = temporary ? resolveUtilityReturnLabel(Boolean(workspaceInfo), hasComposer, reviewing) : "Close inspector";
+  const scope = inspector === "actions" ? "Workspace: " + (workspaceInfo?.path ?? "No workspace") : undefined;
+  const title = <h2 data-shell-page-heading tabIndex={-1} title={scope ?? heading} aria-description={scope}>{heading}</h2>;
+  return <header className="shell-region-header">
+    {previewTarget && (inspector === "details" || inspector === "document")
+      ? <ToolbarCommands variant="panel" context={title}>
+          <div className="shell-panel-modes" role="group" aria-label="Right panel content">
+            <button type="button" data-shell-mode="details" aria-pressed={inspector === "details"} onClick={() => onRunCommand("details", true)}>Details</button>
+            <button type="button" data-shell-mode="document" aria-pressed={inspector === "document"} onClick={() => onRunCommand("document", true)}>Document</button>
+          </div>
+        </ToolbarCommands>
+      : title}
+    {scope && <span className="shell-utility-scope" title={scope}>{scope}</span>}
     {!temporary && <button type="button" data-shell-pin aria-pressed={!!inspectorPinned}
       aria-label={pinLabel} title={pinLabel} onClick={onTogglePin}>
       {inspectorPinned ? <PinOff size={15} aria-hidden="true" /> : <Pin size={15} aria-hidden="true" />}
     </button>}
     <button type="button" data-shell-return onClick={onClose}
-      aria-label={temporary ? undefined : "Close inspector"} title={temporary ? undefined : "Close inspector"}>
-      {returnContent}
+      aria-label={returnLabel} title={returnLabel}>
+      {temporary ? returnLabel : <X size={16} aria-hidden="true" />}
     </button>
   </header>;
 }
@@ -907,7 +912,8 @@ function ShellSessionControls(props: Readonly<{
   const changesTitle = worktreeRemoved ? `Managed worktree was removed on archive; Git branch ${session.managedWorktree?.branch} is preserved.` : undefined;
   return <div className="shell-session-controls" role="group" aria-label="Session controls">
     {!showComposer && session && workspace.info && <SessionAppMenu key={`${workspace.generation}:${session.id}:${sourcesReady}`}
-      workspacePath={workspaceIdentity} session={session} disabled={!sourcesReady} compact={compact} />}
+      workspacePath={workspaceIdentity} session={session} builtin={sessions.harnesses.some(h => h.id === session.harnessId && h.origin === "builtin")}
+      disabled={!sourcesReady} compact={compact} />}
     {showCopyPrompt && session && <CopyContinuationPrompt key={`copy-prompt:${actionsScope}:${session.id}`} onCopied={sessions.onFocusTerminal} />}
     {showAttachImage && session && <AttachTerminalImageButton key={`attach-image:${actionsScope}:${session.id}`}
       sessionId={session.id} workspaceIdentity={workspaceIdentity}
@@ -916,11 +922,21 @@ function ShellSessionControls(props: Readonly<{
       pending={isResuming} options={resumeChoices(session)} onWarningOpenChange={onResumeWarningOpenChange} onSelect={option => sessions.onResume(session.id, option.strategy)} />}
     {session?.hasOpenablePlan && review.onOpen && !showComposer && <button type="button" data-shell-command="review"
       aria-pressed={reviewing} disabled={review.loading || workspace.backendStatus !== "connected" || workspace.isSwitching}
-      onClick={() => onRunCommand("review")}>{review.loading ? "Opening Review…" : "Review"}</button>}
+      onClick={() => onRunCommand("review")}><FileText size={16} aria-hidden="true" />{review.loading ? "Opening Review…" : "Review"}</button>}
     {!showComposer && session && <button type="button" data-shell-command="changes" aria-expanded={changesPage}
-      disabled={changesDisabled} title={changesTitle} onClick={() => onRunCommand("changes")}>Changes</button>}
-    {(!showTerminal || review.loading) && <button type="button" data-shell-command="terminal" onClick={() => onRunCommand("terminal")}>Terminal</button>}
+      disabled={changesDisabled} title={changesTitle} onClick={() => onRunCommand("changes")}><GitCompare size={16} aria-hidden="true" />Changes</button>}
+    {(!showTerminal || review.loading) && <button type="button" data-shell-command="terminal" onClick={() => onRunCommand("terminal")}><Terminal size={16} aria-hidden="true" />Terminal</button>}
   </div>;
+}
+
+function ToolbarCount({ source, value }: Readonly<{ source: "sessions" | "recommendations"; value: string }>) {
+  const attention = source === "sessions";
+  const Icon = attention ? CircleAlert : Lightbulb;
+  const compact = value === "loading" ? "..." : value === "unavailable" ? "?" : value.replace(" known (partial)", "+");
+  return <span data-actions-source={source}>
+    <Icon size={14} /><span>{attention ? "Attention" : "Recommendations"}</span>
+    <strong data-compact={compact}>{value}</strong>
+  </span>;
 }
 
 function RecommendationsContext({ path, returnLabel, onClose }: Readonly<{
@@ -984,7 +1000,7 @@ function ShellNavigationMenu(props: Readonly<{
   };
   return <details ref={menuRef} key={workspaceGeneration} className="shell-navigation-menu"
     onToggle={event => onToggleOpen(event.currentTarget.open)} onClick={handleMenuClick} onKeyDown={handleMenuKeyDown}>
-    <summary>Workspace<ChevronDown size={14} aria-hidden="true" /></summary>
+    <summary aria-label="Workspace" title="Workspace"><Folder size={16} aria-hidden="true" /><span>Workspace</span><ChevronDown size={14} aria-hidden="true" /></summary>
     <div ref={popoverRef} className="shell-navigation-popover">{workspaceNavigation}<footer className="shell-sidebar-footer">{settingsAndStatus}</footer></div>
   </details>;
 }
@@ -1164,8 +1180,9 @@ function handleShellSessionsTabKeyDown(
   if (event.defaultPrevented || event.key !== "Tab" || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
   const resume = findResumeButtonForSessionsTab(event.target, event.currentTarget, rootRef.current, ENABLED_RESUME_BUTTON);
   if (!resume) return;
-  resume.focus();
-  if (document.activeElement === resume) event.preventDefault();
+  const target = resume.closest("[hidden]") ? rootRef.current?.querySelector<HTMLButtonElement>("[data-toolbar-more]") : resume;
+  target?.focus();
+  if (document.activeElement === target) event.preventDefault();
 }
 
 function resolveJumpShortcutLabel(shortcut: string | null | undefined) {
@@ -1295,9 +1312,7 @@ export default function ApplicationShell(props: Readonly<Props>) {
     showSessions, showInspector, showRail, columns, isResuming, canResume,
   } = view;
   const recommendationExpansion = useRecommendationExpansion(actionsScope, recommendationsPage, recommendations.onOpen);
-  // Menus in a scrolling toolbar need viewport positioning to escape its bounds.
-  const positionToolbarMenus = compact || recommendationsPage;
-  useCompactPopover(positionToolbarMenus && !showSessions && navigationMenuOpen, navigationMenuRef, navigationPopoverRef, "start");
+  useCompactPopover(compact && !showSessions && navigationMenuOpen, navigationMenuRef, navigationPopoverRef, "start");
   useEffect(() => setNavigationMenuOpen(false), [workspaceGeneration, showSessions]);
   const roundTrip = useShellRoundTrip(workspaceGeneration, session);
   const bannerAction = useAutoArchiveBannerAction(sessions.onAction);
@@ -1374,7 +1389,13 @@ export default function ApplicationShell(props: Readonly<Props>) {
       {showSessions && !compact && <button type="button" data-shell-command="sessions" data-shell-collapse aria-label="Collapse sidebar" title="Collapse sidebar" aria-expanded={true} onClick={() => runCommand("sessions", false, true)}><PanelLeft size={16} aria-hidden="true" /></button>}
     </div>
     <nav className="shell-sidebar-navigation" aria-label="Workspace navigation">
-      {showSessionsPage && <p className="shell-actions-counts" data-actions-counts>{actionsModel.sessionCountLabel} · {actionsModel.recommendationCountLabel}</p>}
+      {showSessionsPage && <p className="shell-actions-counts" title={`${actionsModel.sessionCountLabel}; ${actionsModel.recommendationCountLabel}`}>
+        <span className="sr-only">{actionsModel.sessionCountLabel} · {actionsModel.recommendationCountLabel}</span>
+        <span data-actions-counts aria-hidden="true">
+          <ToolbarCount source="sessions" value={actionsModel.sessionCountValue} />
+          <ToolbarCount source="recommendations" value={actionsModel.recommendationCountValue} />
+        </span>
+      </p>}
       <ShellNavigationButtons hasWorkspace={Boolean(workspace.info)} showRecommendations={showRecommendations} inspector={inspector} skillsPage={skillsPage} onCreate={composer.onCreate} onRunCommand={runCommand} />
     </nav>
   </>;
@@ -1408,6 +1429,7 @@ export default function ApplicationShell(props: Readonly<Props>) {
     onSelectSession={selectSession} filter={sessionFilter} onFilterChange={setSessionFilter} resumingSessionIds={sessions.resumingIds}
     actionsEnabled={backendStatus === "connected" && !isSwitchingWorkspace} onSessionAction={sessions.onAction}
     onResumeSession={sessions.onRowResume ?? sessions.onResume} onActivateSession={activateSelectedSession} onOpenWorkspace={workspace.onOpen} />;
+  const reviewTitle = "Review — " + (session?.label || "Selected session");
   const toggleInspectorPin = () => preferences.onChange({ ...preferences.value, inspectorPinned: !preferences.value.inspectorPinned });
 
   return <div ref={rootRef} className="shell-layout" inert={props.inert} data-mode={layout.mode} data-density={preferences.value.density}
@@ -1422,7 +1444,9 @@ export default function ApplicationShell(props: Readonly<Props>) {
         <header className="shell-region-header shell-sessions-header"><h2 data-shell-sessions-heading tabIndex={-1}>Sessions</h2>
           <button type="button" data-shell-command="jump-to-session"
             title={jumpShortcutLabel ? `Jump to Session (${jumpShortcutLabel.visible})` : "Jump to Session"}
-            aria-description={jumpShortcutLabel?.spoken} onClick={jump.openJump}>Jump to Session</button>
+            aria-label="Jump to Session" aria-description={jumpShortcutLabel?.spoken} onClick={jump.openJump}>
+            <Search size={16} aria-hidden="true" /><span>Jump to Session</span>
+          </button>
           {showSessionsPage && <button type="button" data-shell-command="sessions" data-shell-return onClick={closePage}>{reviewing ? "Back to Review" : "Back to Terminal"}</button>}
         </header>
         {isPaged && workspace.info
@@ -1441,23 +1465,25 @@ export default function ApplicationShell(props: Readonly<Props>) {
           {compact && <button type="button" data-shell-command="sessions" aria-label="Sessions" title="Sessions" aria-expanded={showSessions} onClick={() => runCommand("sessions", false, true)}><PanelLeft size={17} aria-hidden="true" /></button>}
           {!showSessions && <ShellNavigationMenu workspaceGeneration={workspaceGeneration} menuRef={navigationMenuRef} popoverRef={navigationPopoverRef}
             workspaceNavigation={workspaceNavigation} settingsAndStatus={settingsAndStatus} onToggleOpen={setNavigationMenuOpen} />}
-          {recommendationsPage
+          <ToolbarCommands context={recommendationsPage
             ? <RecommendationsContext path={workspace.info?.path} onClose={closePage}
                 returnLabel={resolveUtilityReturnLabel(Boolean(workspace.info), Boolean(composer.content), reviewing)} />
             : <ShellToolbarContext showComposer={showComposer} skillsPage={skillsPage}
-                temporaryUtility={temporaryUtility} inspector={inspector} showReview={showReview} session={session} harnesses={sessions.harnesses} />}
-          <ShellSessionControls shell={props} showComposer={showComposer} showTerminal={showTerminal} sourcesReady={sourcesReady} compact={positionToolbarMenus}
-            actionsScope={actionsScope} session={session} canResume={canResume} isResuming={isResuming} reviewing={reviewing} changesPage={changesPage}
-            onResumeWarningOpenChange={setToolbarResumeWarningOpen} onRunCommand={runCommand} />
+                temporaryUtility={temporaryUtility} inspector={inspector} showReview={showReview} session={session} harnesses={sessions.harnesses} />}>
+            <ShellSessionControls shell={props} showComposer={showComposer} showTerminal={showTerminal} sourcesReady={sourcesReady} compact
+              actionsScope={actionsScope} session={session} canResume={canResume} isResuming={isResuming} reviewing={reviewing} changesPage={changesPage}
+              onResumeWarningOpenChange={setToolbarResumeWarningOpen} onRunCommand={runCommand} />
+          </ToolbarCommands>
           <div className="shell-context-controls">
             <div className="shell-actions-controls" role="group" aria-label="Workspace actions">
               <button type="button" data-shell-command="actions"
+                title={`Actions - ${actionsModel.sessionCountLabel}; ${actionsModel.recommendationCountLabel}`}
                 aria-description={`${actionsModel.sessionCountLabel}; ${actionsModel.recommendationCountLabel}`}
                 aria-expanded={inspector === "actions"} onClick={() => runCommand("actions")}>
                 <span>Actions</span>
                 <span data-actions-counts aria-hidden="true">
-                  <span data-actions-source="sessions">Attention <strong>{actionsModel.sessionCountValue}</strong></span>
-                  <span data-actions-source="recommendations">Recommendations <strong>{actionsModel.recommendationCountValue}</strong></span>
+                  <ToolbarCount source="sessions" value={actionsModel.sessionCountValue} />
+                  <ToolbarCount source="recommendations" value={actionsModel.recommendationCountValue} />
                 </span>
               </button>
               <button type="button" data-shell-command="next-action" aria-label="Show next action" title="Show next action" onClick={() => runCommand("next-action")}><ArrowRight size={17} aria-hidden="true" /></button>
@@ -1470,7 +1496,7 @@ export default function ApplicationShell(props: Readonly<Props>) {
           sourcesReady={sourcesReady} bannerAction={bannerAction} documentInvokerSessionId={documentInvokerSessionId} />}
         {showReview && <section className="shell-region shell-region--central" aria-label="Review" data-shell-region="review">
           <header className="shell-region-header">
-            <h2 data-shell-review-heading tabIndex={-1}>Review — {session?.label || "Selected session"}</h2>
+            <h2 data-shell-review-heading tabIndex={-1} title={reviewTitle}>{reviewTitle}</h2>
             <button type="button" data-review-return onClick={closeReviewPage}>Back to Terminal</button>
           </header>
           <ReviewRoundTripContext.Provider value={roundTrip.reviewBridge}>{review.content}</ReviewRoundTripContext.Provider>

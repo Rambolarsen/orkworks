@@ -1524,7 +1524,14 @@ session's quota detection also arms a recheck, even when the terminal already
 owns attention and stays Working ([#3831](https://github.com/Rambolarsen/orkworks/issues/3831)).
 The hook leaves native attention unchanged. Scan from the frame or hook
 onward. A repeated quota row keeps the cap, while clean
-output clears it. Idle redraws and Peon summaries do not arm this check. Preserve raw
+output clears it. While the native Antigravity profile reports Working,
+a completed command row in the CLI's green-dot, styled `Ran` format
+supersedes earlier individual quota rows in both terminal scans, including
+within a single redraw. A subsequent quota warning still wins. This rule
+applies only to the built-in individual quota pattern. It changes no attention
+authority and does not verify provider availability
+([#3982](https://github.com/Rambolarsen/orkworks/issues/3982)).
+Idle redraws and Peon summaries do not arm this check. Preserve raw
 output telemetry and normal recency when the latch clears or lacks a time
 ([#3685](https://github.com/Rambolarsen/orkworks/issues/3685)).
 

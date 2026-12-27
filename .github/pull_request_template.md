@@ -6,12 +6,17 @@
 
 ## Privacy impact
 
-<!-- Replace this comment with one standalone line. See privacy/README.md.
+<!-- Replace this comment with a standalone declaration. See privacy/README.md.
 Use "Privacy: unchanged - reason" or "Privacy: changed [activity-id, other-id] - before and after".
 For removal of an unregistered flow alone, use
 "Privacy: removed-unregistered - reason | Evidence: path/to/changed/test-or-report".
 For registered changes update the register and link tests, notice impact and review decision.
-Keep real data and private assessments out of the PR. -->
+When unchanged and the source or dependency check flags a match or cannot compare, add
+"Privacy assessment: <full PR head SHA> - <why the flagged changes leave processing unchanged>".
+For vendor register edits, priority changes (including group changes or deadline extensions)
+or an unavailable base comparison, also add after review
+"Privacy decision: approved <full PR head SHA> | Evidence: <non-sensitive record ID>".
+Maintainers may self-review. Recheck after each push. Keep real data and private assessments out of the PR. -->
 
 ## Test plan
 

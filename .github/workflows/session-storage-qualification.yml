@@ -11,6 +11,9 @@ name: Session storage qualification
     paths:
       - ".github/workflows/session-storage-qualification.yml"
       - "scripts/*session*storage*.py"
+      - "crates/orkworksd/src/held_dir.rs"
+      - "crates/orkworksd/src/main.rs"
+      - "crates/orkworksd/src/session_application.rs"
       - "crates/orkworksd/src/session_store.rs"
       - "crates/orkworksd/src/session_store/**"
       - "crates/orkworksd/Cargo.lock"
@@ -35,7 +38,6 @@ jobs:
           # Three cores. With more tests at once, some that wait in real time fail.
           - os: macos-15
             options: -- --test-threads=2
-          # `switch` is refused on Windows. Its tests with SQLite run all the same.
           - os: windows-2022
     steps:
       - uses: actions/checkout@v4
@@ -61,6 +63,11 @@ jobs:
       - name: Use the real path of the temporary folder
         if: runner.os == 'macOS'
         run: echo "TMPDIR=$(realpath "$TMPDIR")/" >> "$GITHUB_ENV"
+      # Its own step, so a runner that GitHub loses shows whether it was compiling.
+      - name: Build the tests with the feature
+        run: >-
+          cargo test --locked --features sqlite-activation --no-run
+          --manifest-path crates/orkworksd/Cargo.toml
       - name: Run the tests with the feature
         run: >-
           cargo test --locked --features sqlite-activation --no-fail-fast
@@ -73,7 +80,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15]
+        os: [ubuntu-latest, macos-15, windows-2022]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -83,6 +90,7 @@ jobs:
       - name: Build the sidecar with the feature
         run: cargo build --locked --release --features sqlite-activation --manifest-path crates/orkworksd/Cargo.toml
       - name: Make a small disk
+        if: runner.os != 'Windows'
         run: |
           mkdir "$RUNNER_TEMP/small"
           if [ "$RUNNER_OS" = macOS ]; then
@@ -92,11 +100,18 @@ jobs:
             sudo mount -t tmpfs -o size=100m,mode=0777 tmpfs "$RUNNER_TEMP/small"
           fi
       - name: Switch, use, break and restore a workspace
+        if: runner.os != 'Windows'
         run: python3 scripts/prove-session-storage.py --small-volume "$RUNNER_TEMP/small"
+      # Without the full disk: Windows does not let a test move the home folder to one.
+      - name: Switch, use, break and restore a workspace on Windows
+        if: runner.os == 'Windows'
+        run: |
+          python -m pip install --only-binary=:all: pywinpty==3.0.2
+          python scripts/prove-session-storage.py
 
   measure:
-    name: Measurements, ${{ matrix.format }} run ${{ matrix.run }} (macOS arm64)
-    runs-on: macos-15
+    name: Measurements, ${{ matrix.format }} run ${{ matrix.run }} (${{ matrix.system || 'macOS arm64' }})
+    runs-on: ${{ matrix.os || 'macos-15' }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -106,6 +121,8 @@ jobs:
           - { format: sqlite, records: "724,10000,100000", run: 2 }
           - { format: sqlite, records: "724,10000,100000", run: 3 }
           - { format: json, records: "724,10000", run: 1 }
+          - { format: sqlite, records: "724,10000", run: 1, os: windows-2022, system: Windows }
+          - { format: json, records: "724,10000", run: 1, os: windows-2022, system: Windows }
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -114,9 +131,15 @@ jobs:
           workspaces: crates/orkworksd
       - name: Build the sidecar with the feature
         run: cargo build --locked --release --features sqlite-activation --manifest-path crates/orkworksd/Cargo.toml
+      - name: Install a terminal for the script
+        if: runner.os == 'Windows'
+        run: |
+          python -m pip install --only-binary=:all: pywinpty==3.0.2
       - name: Measure against the accepted budgets
         run: |
-          python3 scripts/measure-session-storage.py --format ${{ matrix.format }} --records ${{ matrix.records }} \
+          python=python3
+          if [ "$RUNNER_OS" = Windows ]; then python=python; fi
+          "$python" scripts/measure-session-storage.py --format ${{ matrix.format }} --records ${{ matrix.records }} \
             --runs 1 --output measurements.json | tee measurements.md
           exit "${PIPESTATUS[0]}"
         shell: bash
@@ -124,7 +147,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: session-storage-${{ matrix.format }}-${{ matrix.run }}
+          name: session-storage-${{ matrix.format }}-${{ matrix.run }}-${{ runner.os }}
           path: |
             measurements.json
             measurements.md

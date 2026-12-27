@@ -1118,7 +1118,12 @@ jobs:
         if: matrix.target == 'mac'
         run: python3 -B crates/orkworksd/tests/git_scanner_parent_test.py
 
-      - name: Build release sidecar
+      - name: Build and check Windows release sidecar
+        if: matrix.target == 'win'
+        run: node apps/desktop/scripts/package-release.mjs --sidecar-only
+
+      - name: Build macOS release sidecar
+        if: matrix.target == 'mac'
         run: cargo build --locked --release --manifest-path crates/orkworksd/Cargo.toml
 
       - name: Build desktop application

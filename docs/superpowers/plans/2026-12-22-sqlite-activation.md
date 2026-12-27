@@ -59,7 +59,7 @@ Three findings shape this plan:
 
 | # | Question | Accepted decision | Cost |
 | --- | --- | --- | --- |
-| 1 | Which platforms first? | macOS arm64 only. Windows stays on JSON, with the switch refused there, until its stores are qualified separately. | Both storage paths stay maintained until Windows follows. |
+| 1 | Which platforms first? | macOS arm64 only. Windows stays on JSON, with the switch refused there, until its stores are qualified separately. That happened on 2026-12-27, see step 9. | Both storage paths stay maintained until Windows follows. |
 | 2 | How does the switch run? | A separate maintenance command, one workspace at a time, with the app closed. Never automatic at startup. | The owner must close OrkWorks and run it. Backing up from the running app stays unavailable. |
 | 3 | What about older session files in `<workspace>/.orkworks/`? | Do not build adoption. The command lists sessions found only there and stops unless the owner confirms leaving them behind. The files are never deleted. | After the switch, the accepted policy gives no supported way to add those sessions. |
 | 4 | How do we go back? | First rollout supports restoring a same-version backup only. | Restoring the pre-switch backup loses everything written after it. No lossless return to JSON exists. |
@@ -498,10 +498,13 @@ Decisions made while building it:
 - Confirmation is words typed at a terminal. No option, variable or file can replace
   it, and it is refused inside a terminal that belongs to an OrkWorks session. A
   program that drives a terminal can still type the words.
-- Any process that carries `ORKWORKS_SESSION_ID` stops every changing command, except
-  undoing an interrupted switch or restore. A process can hide its environment, so
-  when a session was never recorded as ended, the owner must also confirm that its
-  agents have stopped.
+- Before `switch`, `backup`, `restore` or `recover --finish`, the owner must type
+  `agents stopped` and then the requested action. Check all agents, shells and
+  background jobs started by OrkWorks sessions, even when every session is
+  recorded as ended. A child process can outlive its session and hide its
+  environment. OrkWorks lists unfinished sessions and refuses the operation if
+  either scan detects `ORKWORKS_SESSION_ID`. Inspection and discarding an
+  interrupted switch or restore do not require `agents stopped`.
 - `switch` compares the imported records with the backup before it publishes. A record
   that changed between the two stops the switch.
 - When OrkWorks would still import the old `.orkworks/` folder by itself, `switch` asks
@@ -549,11 +552,11 @@ Contract: [ADR 0158](../../adr/0158-bundled-sqlite-upgrade.md), accepted on
 - Check: the full suite and both feature builds on Linux, macOS and Windows; a
   database written by 3.46.0, with and without a leftover `-wal`, opens and keeps
   its data; Codex and OpenCode lookups still work; the advisory scan is clean.
-- Not met on Windows, where the full suite does not pass. Its first hosted run, on 2026-12-26,
+- Not met on Windows at first, where the full suite did not pass. Its first hosted run, on 2026-12-26,
   had 73 failures, mostly files still in use and backslashes in paths. At least 10 are in
-  SQLite session code outside the store. The store's own tests passed. The workflow now
-  runs the store, Codex and OpenCode tests there. The owner accepted that for a macOS-only
-  rollout on 2026-12-26. Windows follows separately.
+  SQLite session code outside the store. The store's own tests passed. The owner accepted that for a macOS-only
+  rollout on 2026-12-26. [#3951](https://github.com/Rambolarsen/orkworks/pull/3951) then
+  fixed the failures, and the workflow runs the full suite there.
 
 ### 9. Prove it
 
@@ -573,6 +576,10 @@ A missed budget stops the rollout. It is not waived by passing unit tests.
 Done on 2026-12-26: every budget was met in three macOS arm64 runs. See the
 [evidence and its limits](../../validation/session-storage-qualification.md).
 
+Windows x64 was measured on 2026-12-27. It met the budgets up to 10,000 records. At 100,000
+one page failed in one of five runs, and the switch takes hours. The owner accepted these
+speeds that day. A workspace of 100,000 records is not supported on Windows.
+
 ### 10. Roll out
 
 1. Publish a release containing the format guard, with SQL still off. Tell the
@@ -585,8 +592,9 @@ Done on 2026-12-26: every budget was met in three macOS arm64 runs. See the
 5. Update canonical guides and public claims to the behavior actually verified,
    then disposition the #1240 child issues.
 
-Windows qualification is tracked in
-[#3950](https://github.com/Rambolarsen/orkworks/issues/3950). JSON code is removed
+On Windows a feature build can switch a workspace. The feature in the packaged Windows
+sidecar is the open part of [#3950](https://github.com/Rambolarsen/orkworks/issues/3950). A
+live switch there needs its own approval too. JSON code is removed
 only after no supported platform needs it.
 
 ## Order
@@ -608,7 +616,7 @@ depends on none of them. Step 9 needs all of 1–8a. Release 10.1 is independent
 Total 23 of 25. The main treatments are the closed-by-default gate in step 1, the
 feature gate, one workspace at a time, and step 9 before any live data.
 
-Not covered: lossless return to JSON, in-app backup, Windows, replay pruning
+Not covered: lossless return to JSON, in-app backup, replay pruning
 ([#1249](https://github.com/Rambolarsen/orkworks/issues/1249)), linked hierarchy
 storage and native approval gates.
 

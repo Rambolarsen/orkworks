@@ -16,7 +16,7 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, Noti
 import { disableSpellcheckDownloads } from "./spellcheck";
 import { installSessionNotificationIpc } from "./sessionNotificationIpc";
 import { spawn, execFile } from "node:child_process";
-import { inspectSessionApp, openSessionApp, sessionAppInvocation, type SessionAppDependencies } from "./sessionAppOpener";
+import { openSessionApp, sessionAppInvocation, type SessionAppDependencies } from "./sessionAppOpener";
 import {
   normalizeImageCreation,
   normalizeLiveImageAttachment,
@@ -208,7 +208,7 @@ function windowIconPath(theme: ResolvedAppearance["resolvedTheme"]): string {
   return path.join(__dirname, "../build", name + "." + extension);
 }
 
-function createWindow(clearSessionNotifications: () => void): void {
+function createWindow(clearSessionNotifications: () => void, sessionApps: string[]): void {
   const initialAppearance = resolveCurrentAppearance();
   const chromeColors = getWindowChromeColors(initialAppearance.resolvedTheme, initialAppearance.palette);
   mainWindow = new BrowserWindow({
@@ -223,7 +223,7 @@ function createWindow(clearSessionNotifications: () => void): void {
       nodeIntegration: false,
       contextIsolation: true,
       preload: path.join(__dirname, "preload.js"),
-      additionalArguments: [`--orkworks-packaged=${app.isPackaged}`],
+      additionalArguments: [`--orkworks-packaged=${app.isPackaged}`, ...sessionApps],
     },
   });
 
@@ -399,7 +399,7 @@ async function startDesktopApp(): Promise<void> {
   disableSpellcheckDownloads(session.defaultSession);
   const appMemory = readWorkspaceMemory(app.getPath("userData"));
   if (appMemory.diagnostic) {
-    console.warn("[main] workspace history diagnostic", appMemory.diagnostic.message);
+    console.warn("[main] workspace history diagnostic");
   }
   const initialHistoryDiagnostic = toWorkspaceHistoryDiagnostic(appMemory.diagnostic);
   const settingsOwner = createSettingsRecovery(app.getPath("userData"));
@@ -413,6 +413,7 @@ async function startDesktopApp(): Promise<void> {
   const workspaceNavigationMemory = createWorkspaceNavigationMemory(app.getPath("userData"));
 
   let appliedPeonState: PeonAppliedState | null = null;
+  let peonRestore: { signal: AbortSignal; done: Promise<void> } | undefined;
   const knowledgeResources = app.isPackaged
     ? path.join(process.resourcesPath, "knowledge")
     : path.join(__dirname, "../resources/knowledge");
@@ -455,15 +456,11 @@ async function startDesktopApp(): Promise<void> {
     },
     spawnSidecar: (cwd, openPlanToken): SidecarProcess => {
       const binaryPath = getSidecarPath();
-      console.log(`[main] starting sidecar: ${binaryPath}`);
-      console.log(`[main] sidecar cwd: ${cwd}`);
       const child = spawn(binaryPath, [], {
         cwd,
-        stdio: ["ignore", "pipe", "pipe"],
+        // Readiness uses stdout. Raw sidecar stderr can include workspace content.
+        stdio: ["ignore", "pipe", "ignore"],
         env: { ...process.env, ORKWORKS_OPEN_PLAN_TOKEN: openPlanToken, ORKWORKS_RENDERER_TOKEN: rendererToken },
-      });
-      child.stderr?.on("data", (data: Buffer) => {
-        console.error(`[orkworksd:err] ${data.toString().trim()}`);
       });
       return child as SidecarProcess;
     },
@@ -499,7 +496,8 @@ async function startDesktopApp(): Promise<void> {
       );
     },
     onProviderSettingsRestored: ({ port, signal, isCurrent }) => {
-      restorePersistedPeonSelection(port, signal, isCurrent);
+      // Keep workspace readiness independent of provider verification.
+      peonRestore = { signal, done: restorePersistedPeonSelection(port, signal, isCurrent) };
     },
     clearProviderModelsCache: () => {
       providerModels.clear();
@@ -567,7 +565,7 @@ async function startDesktopApp(): Promise<void> {
       );
     }).catch((error: unknown) => {
       if (error instanceof StaleBackendGenerationError) return;
-      console.warn("[taskmaster] knowledge unavailable:", error instanceof Error ? error.message : "unknown error");
+      console.warn("[taskmaster] knowledge unavailable");
     }).finally(() => {
       knowledgeSync = null;
       if (requestedGeneration !== runtime.getGeneration() && runtime.getLifecycle().state === "ready") {
@@ -669,19 +667,17 @@ async function startDesktopApp(): Promise<void> {
     }
   }
 
-  function restorePersistedPeonSelection(port: number, signal: AbortSignal, isCurrent: () => boolean): void {
+  async function restorePersistedPeonSelection(port: number, signal: AbortSignal, isCurrent: () => boolean): Promise<void> {
     if (!isCurrent() || settingsOwner.pending()) return;
     const selection = currentSettings?.providers.peonSelection;
     if (!selection) return;
-    void peonTransaction.syncPersistedSelection(selection, signal, port)
-      .then((applied) => {
-        if (!isCurrent()) return;
-        appliedPeonState = applied;
-      })
-      .catch((error: unknown) => {
-        if (!isCurrent()) return;
-        console.warn(`[main] failed to restore Peon selection: ${error instanceof Error ? error.message : "unknown error"}`);
-      });
+    try {
+      const applied = await peonTransaction.syncPersistedSelection(selection, signal, port);
+      if (isCurrent()) appliedPeonState = applied;
+    } catch {
+      if (!isCurrent()) return;
+      console.warn("[main] failed to restore Peon selection");
+    }
   }
 
   function runPeonOperation<T>(
@@ -821,7 +817,7 @@ async function startDesktopApp(): Promise<void> {
 
   ipcMain.handle("retry-backend", (): Promise<BackendRetryResult> => runtime.retry());
 
-  function sessionAppRequest(expectedWorkspace: unknown, id: unknown, open: boolean, destination: unknown) {
+  ipcMain.handle("open-session-app", (_event, expectedWorkspace: unknown, id: unknown, destination: unknown) => {
     if (typeof expectedWorkspace !== "string") throw new StaleBackendGenerationError();
     return runtime.runReady(async ({ port, signal }) => {
       const read = async (resource: string) => {
@@ -839,11 +835,9 @@ async function startDesktopApp(): Promise<void> {
         openExternal: url => shell.openExternal(url),
         run: (command, args, cwd) => runSessionAppCommand(command, args, cwd, signal),
       };
-      return open ? openSessionApp(id, deps, destination) : inspectSessionApp(id, deps, destination);
+      return openSessionApp(id, deps, destination);
     }, { expectedWorkspaceIdentity: expectedWorkspace });
-  }
-  ipcMain.handle("inspect-session-app", (_event, expectedWorkspace: unknown, id: unknown, destination: unknown) => sessionAppRequest(expectedWorkspace, id, false, destination));
-  ipcMain.handle("open-session-app", (_event, expectedWorkspace: unknown, id: unknown, destination: unknown) => sessionAppRequest(expectedWorkspace, id, true, destination));
+  });
 
   let skillInventory: SkillInventory | null = null;
   let inventoryGeneration = "";
@@ -1013,6 +1007,7 @@ async function startDesktopApp(): Promise<void> {
     withReady: operation => runtime.runReady(operation),
     enqueueSettingsWrite,
     assertPeonSettingsRestored,
+    pendingPeonRestore: () => peonRestore?.signal.aborted ? undefined : peonRestore?.done,
     duringPeonAuthorityChange,
   });
 
@@ -1604,7 +1599,7 @@ async function startDesktopApp(): Promise<void> {
       if (result.failure.code === "invalid_destination") {
         const forgotten = await forgetRememberedWorkspaceWithNavigation(app.getPath("userData"), path, workspaceNavigationMemory);
         if (forgotten.navigation && !forgotten.navigation.ok) {
-          console.warn("[main] invalid destination navigation could not be removed", forgotten.navigation.diagnostic);
+          console.warn("[main] invalid destination navigation could not be removed");
         }
       }
       throw new Error(result.failure.message);
@@ -1664,12 +1659,17 @@ async function startDesktopApp(): Promise<void> {
     registerUpdateIpc(updateService, ipcMain);
   }
 
-  createWindow(clearSessionNotifications);
+  // Menu hints only. Every launch checks current registration and session authority.
+  const sessionApps = ["codex", "claude", "vscode"].filter(scheme => {
+    try { return !!app.getApplicationNameForProtocol(`${scheme}://`); }
+    catch { return false; }
+  }).map(scheme => `--orkworks-app-${scheme}`);
+  createWindow(clearSessionNotifications, sessionApps);
   applyMenu(createMenu(currentSettings));
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) {
-      createWindow(clearSessionNotifications);
+      createWindow(clearSessionNotifications, sessionApps);
     }
   });
 }

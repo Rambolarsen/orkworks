@@ -564,48 +564,34 @@ pub(crate) fn recover(_: &Path, _: &crate::metadata::MetadataStore) -> std::io::
     Ok(())
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(all(
+    windows,
+    target_arch = "x86_64",
+    any(test, feature = "sqlite-activation")
+))]
+pub(crate) use windows::recover_with;
+
+#[cfg(unix)]
 mod sql_cleanup;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(unix)]
 pub(crate) use sql_cleanup::{bind_sql_cleanup, ImageCleanupGuard, SqlImageCleanup};
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) use windows::{bind_sql_cleanup, ImageCleanupGuard, SqlImageCleanup};
+#[cfg(not(any(unix, all(windows, target_arch = "x86_64"))))]
 pub(crate) struct SqlImageCleanup;
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(unix, all(windows, target_arch = "x86_64"))))]
 pub(crate) struct ImageCleanupGuard;
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(unix, all(windows, target_arch = "x86_64"))))]
 pub(crate) fn bind_sql_cleanup(
     _: &Path,
     _: &str,
     _: &crate::workspace_runtime::WorkspaceLease,
 ) -> std::io::Result<SqlImageCleanup> {
-    Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "durable image cleanup is not qualified on this platform",
-    ))
+    Err(std::io::ErrorKind::Unsupported.into())
 }
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(unix, all(windows, target_arch = "x86_64"))))]
 impl SqlImageCleanup {
     pub(crate) fn remove(&self) -> (std::io::Result<()>, Option<ImageCleanupGuard>) {
-        (
-            Err(std::io::Error::new(
-                std::io::ErrorKind::Unsupported,
-                "durable image cleanup is not qualified on this platform",
-            )),
-            None,
-        )
-    }
-}
-
-#[cfg(all(test, not(any(target_os = "macos", target_os = "linux"))))]
-mod sql_unsupported_tests {
-    use super::*;
-    #[test]
-    fn sql_image_owner_unqualified_platform_fails_before_effects() {
-        let root = tempfile::tempdir().unwrap();
-        let lease = crate::workspace_runtime::WorkspaceLease::acquire(root.path()).unwrap();
-        assert!(
-            matches!(bind_sql_cleanup(root.path(),"11111111-1111-4111-8111-111111111111",&lease),Err(e) if e.kind()==std::io::ErrorKind::Unsupported)
-        );
-        assert!(!root.path().join("session-images").exists());
+        (Err(std::io::ErrorKind::Unsupported.into()), None)
     }
 }

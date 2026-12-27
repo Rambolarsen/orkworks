@@ -406,7 +406,7 @@ fn flush_pty_after_full_write(
     let flush = match writer.flush() {
         Ok(()) => Flush::Succeeded,
         Err(error) => {
-            tracing::warn!(%error, "PTY flush failed after all input bytes were written");
+            tracing::warn!(error_kind = ?error.kind(), "PTY flush failed after all input bytes were written");
             Flush::Failed
         }
     };
@@ -660,7 +660,7 @@ impl PendingPtyWrite {
                     Ok((_, outcome)) => {
                         outcome.reporting_error.get_or_insert(error);
                     }
-                    Err(_) => tracing::warn!(?error, "PTY return reporting failed"),
+                    Err(_) => tracing::warn!("PTY return reporting failed"),
                 }
             }
         }
@@ -1640,6 +1640,42 @@ fn drain_persist_records(
     records
 }
 
+// Match only a finished native command row, never plain prose or a spinner.
+fn antigravity_command_row(row: &crate::metadata::TerminalOutputRecord) -> bool {
+    let crate::metadata::TerminalOutputRecord::Raw { text, delimiter } = row else {
+        return false;
+    };
+    let Some(rest) = text.strip_prefix("\x1b[32m●\x1b[m \x1b[1;33mRan\x1b[m ") else {
+        return false;
+    };
+    let detail = rest
+        .split_once(" commands ")
+        .and_then(|(count, detail)| count.parse::<u32>().ok().filter(|n| *n > 1).map(|_| detail))
+        .unwrap_or(rest);
+    !delimiter.is_empty() && detail.starts_with("\x1b[37m(")
+}
+
+fn flush_pending_wrap(handle: &mut crate::SessionHandle) {
+    if let Some(prefix) = handle.runtime.pending_wrap_prefix.take() {
+        handle.runtime.next_prompt.clear();
+        handle.runtime.peon_output_revision = handle.output_buffer.push(prefix);
+    }
+}
+
+fn publish_peon_records(
+    handle: &mut crate::SessionHandle,
+    records: &[crate::metadata::TerminalOutputRecord],
+) {
+    for line in reassemble_peon_records(
+        &mut handle.runtime.pending_wrap_prefix,
+        records,
+        handle.runtime.last_cols,
+    ) {
+        handle.runtime.next_prompt.clear();
+        handle.runtime.peon_output_revision = handle.output_buffer.push(line);
+    }
+}
+
 fn reassemble_peon_records(
     pending: &mut Option<String>,
     records: &[crate::metadata::TerminalOutputRecord],
@@ -1954,8 +1990,8 @@ fn spawn_terminal_size_persist_worker(
             let (persistence_result, persisted_size) = match result {
                 Ok(Some(size)) => (Ok(()), Some(size)),
                 Ok(None) => (Ok(()), None),
-                Err(error) => {
-                    tracing::warn!(session_id = %id, %error, "terminal-size persistence task failed");
+                Err(_) => {
+                    tracing::warn!("terminal-size persistence task failed");
                     (Err(()), None)
                 }
             };
@@ -2219,7 +2255,9 @@ pub(crate) async fn handle_runtime_exit(
             }
         };
         if !transition_started {
-            tracing::warn!(session_id = %id, "session exit status transition exceeded its grace without an active generation");
+            tracing::warn!(
+                "session exit status transition exceeded its grace without an active generation"
+            );
             return false;
         }
         if marked_ending {
@@ -2230,7 +2268,9 @@ pub(crate) async fn handle_runtime_exit(
                     .persist_terminal_size(&final_size_id, true);
             });
         }
-        tracing::warn!(session_id = %id, "session exit metadata transition is still waiting; continuing runtime finalization");
+        tracing::warn!(
+            "session exit metadata transition is still waiting; continuing runtime finalization"
+        );
     }
     let runtime_identity = {
         let mut sessions = state.sessions.lock().unwrap();
@@ -2245,10 +2285,7 @@ pub(crate) async fn handle_runtime_exit(
         // ADR 0065: no further rows can arrive once the runtime exits, so a
         // held full-width row must join the logical buffer view before the
         // ending finalizer reads it.
-        if let Some(prefix) = handle.runtime.pending_wrap_prefix.take() {
-            handle.runtime.next_prompt.clear();
-            handle.runtime.peon_output_revision = handle.output_buffer.push(prefix);
-        }
+        flush_pending_wrap(handle);
         handle.runtime.identity()
     };
     crate::session_application::SessionApplication::new(state.clone())
@@ -2272,7 +2309,9 @@ pub(crate) async fn handle_runtime_exit(
         .is_err()
     {
         // An admitted persistence task retains its original ownership after timeout.
-        tracing::warn!(session_id = %id, "output-recency persistence is still waiting; continuing runtime finalization");
+        tracing::warn!(
+            "output-recency persistence is still waiting; continuing runtime finalization"
+        );
     }
     schedule_session_ending_finalization(
         state.clone(),
@@ -2485,8 +2524,8 @@ impl NativeObserverLoopContext {
     /// The observer polls, so it warns once for each run of failures.
     fn note_storage(&self, error: Option<crate::session_store::StoreError>) {
         self.storage_errors.send_if_modified(|noted| {
-            if let Some(error) = error.as_ref().filter(|_| noted.is_none()) {
-                tracing::warn!(session_id = %self.id, %error, "could not save Codex's native state");
+            if error.is_some() && noted.is_none() {
+                tracing::warn!("could not save Codex's native state");
             }
             let changed = noted.is_some() || error.is_some();
             *noted = error.map(Arc::new);
@@ -3453,9 +3492,8 @@ fn create_codex_hook_report_relay(
             ));
             Some(relay)
         }
-        Err(error) => {
+        Err(_) => {
             tracing::warn!(
-                error = %error,
                 "could not create temporary Codex hook report mailbox; retaining HTTP reporting fallback"
             );
             None
@@ -3517,10 +3555,8 @@ async fn build_pty_command_and_env(
     // reporting capability. OS randomness failing here must abort startup
     // before the child is spawned rather than ever hand out an empty or
     // predictable token.
-    let report_token = new_workflow_report_token().map_err(|error| {
+    let report_token = new_workflow_report_token().map_err(|_| {
         tracing::error!(
-            session_id = %id,
-            %error,
             "failed to generate a workflow-observation reporting capability; aborting session startup"
         );
         "failed to generate a secure workflow-observation reporting capability".to_string()
@@ -3855,9 +3891,9 @@ enum PtyPollStatus {
 }
 
 #[cfg(unix)]
-fn poll_pty_fd(fd: Option<std::os::unix::io::RawFd>, reader_id: &str) -> PtyPollStatus {
+fn poll_pty_fd(fd: Option<std::os::unix::io::RawFd>) -> PtyPollStatus {
     let Some(fd) = fd else {
-        tracing::warn!(session_id = %reader_id, "PTY reader has no pollable descriptor");
+        tracing::warn!("PTY reader has no pollable descriptor");
         return PtyPollStatus::Break;
     };
     let mut descriptor = libc::pollfd {
@@ -3871,7 +3907,7 @@ fn poll_pty_fd(fd: Option<std::os::unix::io::RawFd>, reader_id: &str) -> PtyPoll
         if error.kind() == std::io::ErrorKind::Interrupted {
             return PtyPollStatus::Continue;
         }
-        tracing::warn!(session_id = %reader_id, error = %error, "PTY poll error");
+        tracing::warn!(error_kind = ?error.kind(), "PTY poll error");
         return PtyPollStatus::Break;
     }
     if ready == 0 {
@@ -3891,7 +3927,6 @@ struct PtyReaderHandle {
 }
 
 struct PtyReaderLoop {
-    reader_id: String,
     reader: Box<dyn Read + Send>,
     reader_tx: mpsc::Sender<DriverEvent>,
     cancel: Arc<AtomicBool>,
@@ -3916,7 +3951,7 @@ impl PtyReaderLoop {
             }
             Err(error) => {
                 if !self.cancel.load(Ordering::Acquire) {
-                    tracing::warn!(session_id = %self.reader_id, error = %error, "PTY read error");
+                    tracing::warn!(error_kind = ?error.kind(), "PTY read error");
                 }
                 false
             }
@@ -3928,7 +3963,7 @@ impl PtyReaderLoop {
         let mut buf = [0u8; 4096];
         while !self.cancel.load(Ordering::Acquire) {
             #[cfg(unix)]
-            match poll_pty_fd(self.reader_pty_fd, &self.reader_id) {
+            match poll_pty_fd(self.reader_pty_fd) {
                 PtyPollStatus::Ready => {}
                 PtyPollStatus::Continue => continue,
                 PtyPollStatus::Break => break,
@@ -3947,7 +3982,6 @@ impl PtyReaderLoop {
 }
 
 fn spawn_pty_reader_task(
-    reader_id: String,
     reader: Box<dyn Read + Send>,
     reader_tx: mpsc::Sender<DriverEvent>,
     #[cfg(unix)] reader_pty_fd: Option<std::os::unix::io::RawFd>,
@@ -3956,7 +3990,6 @@ fn spawn_pty_reader_task(
     let cancel = Arc::new(AtomicBool::new(false));
     let thread_state = Arc::new(Mutex::new(WindowsReaderThreadState::default()));
     let reader_loop = PtyReaderLoop {
-        reader_id,
         reader,
         reader_tx,
         cancel: cancel.clone(),
@@ -4057,7 +4090,7 @@ fn start_native_observer_control(
             ));
         };
         NativeObserverControl::start_sql(state, id.clone(), run_generation, owned, writes)
-            .map_err(|error| tracing::warn!(session_id = %id, %error, "native observer refused"))
+            .map_err(|_| tracing::warn!("native observer refused"))
             .ok()
     })
 }
@@ -4419,9 +4452,8 @@ impl SessionDriver {
     ) {
         self.pending_write = None;
         let Ok((returned_writer, _outcome)) = result else {
-            let error = result.err().unwrap();
             if self.child_exit.is_none() {
-                tracing::warn!(session_id = %self.id, %error, "PTY writer task failed");
+                tracing::warn!("PTY writer task failed");
                 self.kill_requested = true;
                 self.revocation.close();
                 self.terminate_child();
@@ -4572,6 +4604,7 @@ impl SessionDriver {
         text: &str,
         stripped: &str,
         raw_persist_lines: &[crate::metadata::TerminalOutputRecord],
+        command_row: Option<usize>,
         output_at: Option<String>,
     ) -> OutputSessionUpdate {
         let mut update = OutputSessionUpdate {
@@ -4607,15 +4640,24 @@ impl SessionDriver {
         // ADR 0065: reassemble hard-wrapped rows before they enter the shared
         // buffer, so every consumer of `output_buffer` sees logical lines.
         // Physical rows still reach the append-only terminal history below.
-        let reassembled = reassemble_peon_records(
-            &mut handle.runtime.pending_wrap_prefix,
-            raw_persist_lines,
-            handle.runtime.last_cols,
-        );
-        for line in reassembled {
-            handle.runtime.next_prompt.clear();
-            handle.runtime.peon_output_revision = handle.output_buffer.push(line);
+        let mut records = raw_persist_lines;
+        if let Some(index) = command_row {
+            // A row can span reads, but its newline is in this read. Partial
+            // records follow all terminated rows in drain_persist_records.
+            if let Some((offset, _)) = text.match_indices('\n').nth(index) {
+                let (past, later) = records.split_at(index + 1);
+                publish_peon_records(handle, past);
+                // A narrow terminal can hold the quota and command together.
+                // Finish that line so a later short row cannot revive the warning.
+                flush_pending_wrap(handle);
+                handle.capacity.record_antigravity_progress(
+                    handle.output_buffer.revision(),
+                    handle.capacity.scan_bytes_seen + offset as u64 + 1,
+                );
+                records = later;
+            }
         }
+        publish_peon_records(handle, records);
         // Deliberately physical: `output_lines_seen` counts persisted rows,
         // not the fewer logical lines pushed into `output_buffer` above
         // (ADR 0065 Consequences).
@@ -4677,6 +4719,42 @@ impl SessionDriver {
                 });
             });
         }
+    }
+
+    // A single read can include both a command and a later Idle frame.
+    // Evaluate the command under the status in force when its row ended.
+    async fn apply_statuses_in_order(
+        &mut self,
+        data: &[u8],
+        rows: &[crate::metadata::TerminalOutputRecord],
+    ) -> Option<usize> {
+        self.terminal_status_reader.as_ref()?;
+        let mut start = 0;
+        let mut progress = None;
+        let newlines = data
+            .iter()
+            .enumerate()
+            .filter_map(|(i, b)| (*b == b'\n').then_some(i + 1));
+        for (index, (row, end)) in rows.iter().zip(newlines).enumerate() {
+            if !antigravity_command_row(row) {
+                continue;
+            }
+            self.apply_terminal_statuses(&data[start..end]).await;
+            start = end;
+            let profile = super::terminal_status::Profile::Antigravity;
+            let sessions = self.state.sessions.lock().unwrap();
+            if sessions.get(&self.id).is_some_and(|handle| {
+                handle.runtime.run_generation() == self.run_generation
+                    && handle.runtime.terminal_status_profile == Some(profile)
+                    && handle.runtime.terminal_status_active
+                    && handle.info.attention_origin() == Some(profile.origin())
+                    && handle.info.attention.as_deref() == Some("working")
+            }) {
+                progress = Some(index);
+            }
+        }
+        self.apply_terminal_statuses(&data[start..]).await;
+        progress
     }
 
     async fn apply_terminal_statuses(&mut self, data: &[u8]) {
@@ -4765,19 +4843,22 @@ impl SessionDriver {
             self.color_reply_queue
                 .observe(&data, output.read_at, std::time::Instant::now());
         }
-        self.apply_terminal_statuses(&data).await;
+        let raw_persist_lines = drain_persist_records(&mut self.persist_buffer, &data);
+        let command_row = self
+            .apply_statuses_in_order(&data, &raw_persist_lines)
+            .await;
         if let Some(initial) = &mut self.initial_editor {
             initial.observe_output(&data, tokio::time::Instant::now());
         }
         let text = decode_output_chunk(&mut self.pending_utf8, &data);
         let stripped = peon::strip_ansi(&text);
-        let raw_persist_lines = drain_persist_records(&mut self.persist_buffer, &data);
         let output_at = output_recency_timestamp(&data, crate::workspace_runtime::iso_now());
         let update = self.apply_output_to_session_state(
             &data,
             &text,
             &stripped,
             &raw_persist_lines,
+            command_row,
             output_at,
         );
         let promoted_working = update.promoted_working;
@@ -4801,12 +4882,12 @@ impl SessionDriver {
         }
     }
 
-    async fn await_reader_shutdown(reader_handle: PtyReaderHandle, id: &str, reader_closed: bool) {
+    async fn await_reader_shutdown(reader_handle: PtyReaderHandle, reader_closed: bool) {
         #[cfg(unix)]
         {
             let _ = reader_closed;
-            if let Err(error) = reader_handle.task.await {
-                tracing::warn!(session_id = %id, %error, "PTY reader task failed to join");
+            if reader_handle.task.await.is_err() {
+                tracing::warn!("PTY reader task failed to join");
             }
         }
         #[cfg(windows)]
@@ -4823,13 +4904,12 @@ impl SessionDriver {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
             if reader_handle.thread_state.lock().unwrap().finished {
-                if let Err(error) = reader_handle.task.await {
-                    tracing::warn!(session_id = %id, %error, "PTY reader task failed to join");
+                if reader_handle.task.await.is_err() {
+                    tracing::warn!("PTY reader task failed to join");
                 }
             } else {
                 tracing::error!(
-                    session_id = %id,
-                    cancel_error = ?last_cancel_error,
+                    cancel_error_kind = ?last_cancel_error.map(|error| error.kind()),
                     "Windows PTY reader did not stop within its cancellation grace"
                 );
                 drop(reader_handle.task);
@@ -4837,8 +4917,8 @@ impl SessionDriver {
         }
         #[cfg(all(not(unix), not(windows)))]
         if reader_closed {
-            if let Err(error) = reader_handle.task.await {
-                tracing::warn!(session_id = %id, %error, "PTY reader task failed to join");
+            if reader_handle.task.await.is_err() {
+                tracing::warn!("PTY reader task failed to join");
             }
         }
     }
@@ -4880,7 +4960,7 @@ impl SessionDriver {
     async fn finalize_exit(mut self) {
         self.driver_rx.close();
         self.reader_handle.cancel.store(true, Ordering::Release);
-        Self::await_reader_shutdown(self.reader_handle, &self.id, self.reader_closed).await;
+        Self::await_reader_shutdown(self.reader_handle, self.reader_closed).await;
         if let Some(observer) = self.native_observer.as_mut() {
             self.native_server_failed |=
                 observer.shutdown().await == Some(NativeObserverFailure::ServerExited);
@@ -5180,7 +5260,6 @@ async fn run_session_runtime(
     #[cfg(unix)]
     let reader_pty_fd = master.lock().unwrap().as_raw_fd();
     let reader_handle = spawn_pty_reader_task(
-        launch.id.clone(),
         spawned.reader,
         driver_tx,
         #[cfg(unix)]
@@ -5318,7 +5397,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             assert!(Instant::now() < deadline, "PTY did not become ready");
-            match poll_pty_fd(pair.master.as_raw_fd(), "clear-fixture") {
+            match poll_pty_fd(pair.master.as_raw_fd()) {
                 PtyPollStatus::Ready => break,
                 PtyPollStatus::Continue => continue,
                 PtyPollStatus::Break => panic!("PTY closed before readiness"),
@@ -7020,6 +7099,31 @@ mod tests {
             "■monthly usage limit reached"
         );
         assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn antigravity_command_completion_requires_native_styling_and_a_finished_row() {
+        use crate::metadata::TerminalOutputRecord;
+        let prefix = "\x1b[32m●\x1b[m \x1b[1;33mRan\x1b[m ";
+        let detail = "\x1b[37m(git status)\x1b[m";
+        for count in ["", "2 commands "] {
+            let row = format!("{prefix}{count}{detail}");
+            assert!(antigravity_command_row(&TerminalOutputRecord::raw(
+                &row, "\r\n"
+            )));
+            assert!(!antigravity_command_row(&TerminalOutputRecord::raw(
+                &row, ""
+            )));
+            assert!(!antigravity_command_row(&TerminalOutputRecord::raw(
+                format!("> {row}"),
+                "\n"
+            )));
+        }
+        for row in ["● Ran 2 commands (git status)", "Running…", prefix] {
+            assert!(!antigravity_command_row(&TerminalOutputRecord::raw(
+                row, "\n"
+            )));
+        }
     }
 
     pub(super) fn test_state_with_runtime_session(id: &str) -> Arc<crate::AppState> {
@@ -12806,7 +12910,7 @@ mod worktree_instruction_startup_tests {
     }
 }
 
-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[cfg(test)]
 #[path = "session_runtime/agent_reporting_tests.rs"]
 mod agent_reporting_tests;
 

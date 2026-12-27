@@ -6,6 +6,7 @@ const revision = Array.from({length: 16}, (_, i) => i === 6 ? 64 : i === 8 ? 128
 const stored = { dispatchIntegration: "active", state: "stored", revision: null, locallyDenied: false, grants: [] };
 const mutated = {...stored, revision};
 function fixture(response: unknown = undefined, changeAt?: "queue" | "fetch", assertPeonSettingsRestored = () => {}) {
+  let peonRestore: Promise<void> | undefined;
   const handlers = new Map<string, (event: unknown, ...args: unknown[]) => Promise<unknown>>();
   const calls: { url: string; init?: RequestInit }[] = [];
   const dispatchOrder: string[] = [];
@@ -15,12 +16,15 @@ function fixture(response: unknown = undefined, changeAt?: "queue" | "fetch", as
   installPrivacyAuthorityIpc({
     handle: (name, handler) => handlers.set(name, handler),
     assertPeonSettingsRestored,
+    pendingPeonRestore: () => peonRestore,
     duringPeonAuthorityChange: async operation => { dispatchOrder.push("invalidate capture"); return operation(); },
     withReady: async (operation) => operation({ port: 1234, token: "synthetic-desktop-token", signal: abort.signal, assertCurrent: () => { if (!current) throw Error("Sidecar changed"); } }),
     enqueueSettingsWrite: async (operation) => { queued++; if (changeAt === "queue") current = false; return operation(); },
     fetcher: async (url, init) => { dispatchOrder.push("request"); calls.push({url,init}); if (changeAt === "fetch") current = false; return response instanceof Response ? response : new Response(JSON.stringify(response === undefined ? (init?.method === "POST" ? mutated : stored) : response)); },
   });
-  return { handlers, calls, dispatchOrder, abort, stale: () => { current = false; }, queued: () => queued,
+  return { handlers, calls, dispatchOrder, abort,
+    restoring: (pending: Promise<void>) => { peonRestore = pending; },
+    stale: () => { current = false; }, queued: () => queued,
     invoke: async (name: string, ...args: unknown[]) => handlers.get(name)!(undefined, ...args) };
 }
 
@@ -150,6 +154,29 @@ const peonPreview = {
     titleIncludesContextualRefinementFlag: true,
   },
 };
+
+test("Peon preview waits for the saved selection to finish restoring", async () => {
+  const restore = Promise.withResolvers<void>();
+  const f = fixture(peonPreview);
+  f.restoring(restore.promise);
+  const preview = f.invoke("get-peon-disclosure");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.calls.length, 0);
+  restore.resolve();
+  assert.deepEqual(await preview, peonPreview);
+  assert.equal(f.calls.length, 1);
+});
+
+test("Peon preview never queries a workspace replaced during restore", async () => {
+  const restore = Promise.withResolvers<void>();
+  const f = fixture(peonPreview);
+  f.restoring(restore.promise);
+  const preview = f.invoke("get-peon-disclosure");
+  f.stale();
+  restore.resolve();
+  await assert.rejects(preview, /Sidecar changed/);
+  assert.equal(f.calls.length, 0);
+});
 
 test("peon disclosure preview uses fixed desktop-private GET transport and strips extra fields", async () => {
   const f = fixture({
@@ -429,6 +456,7 @@ test("approvePeon mutation accepts only observed revision and 32-byte reviewToke
   installPrivacyAuthorityIpc({
     handle: (name, handler) => copyHandlers.set(name, handler),
     assertPeonSettingsRestored: () => {},
+    pendingPeonRestore: () => undefined,
     withReady: async (op) => op({ port: 1234, token: "tok", signal: new AbortController().signal, assertCurrent: () => {} }),
     enqueueSettingsWrite: async (op) => { await queuedGate; return op(); },
     fetcher: async (_url, init) => { copyCalls.push(init?.body as string); return new Response(JSON.stringify(mutated)); },

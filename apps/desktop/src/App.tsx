@@ -17,6 +17,7 @@ import ModalBackdrop from "./components/ModalBackdrop";
 import type { SettingsSection } from "./components/SettingsModal";
 import ToastRack from "./components/ToastRack";
 import { WorkspaceHistoryDropdown } from "./components/WorkspaceHistoryDropdown";
+import { rememberWorkspaceOpened } from "./gettingStarted";
 import { WorkspaceHistoryList } from "./components/WorkspaceHistoryList";
 import {
   EMPTY_UNREAD_STATE,
@@ -60,7 +61,7 @@ import {
 import { harnessDisplayName, sessionCodingTool } from "./sessionProviderContext";
 import { applyMainProcessAppearance, normalizeAppearanceSettings, resolveAppearance } from "./theme";
 import { disposeTerminal, getTerminal, pruneTerminals, getLiveTerminalCount, getLiveTerminalIds } from "./terminalStore";
-import { captureRendererHealth, type RendererHealthSample } from "./rendererHealthProbe";
+import { captureRendererHealth, captureRendererMetrics, type RendererHealthSample } from "./rendererHealthProbe";
 import type { AppSettings } from "./appSettingsTypes";
 import type { CreateSessionOptions } from "./harnessTypes";
 import type { ActiveHarnessSaveResult, BackendLifecycleEvent, InitialWorkspaceSnapshot, IntegrationKey, UpdateStatus, WorkspaceHistoryDiagnostic } from "./orkworksWindow";
@@ -309,6 +310,7 @@ function App() {
       setWorkspaceSwitchDiagnostic(null);
       workspaceSessionController.setPollingEnabled(false);
       void workspaceSessionController.adoptRestoredWorkspace(event.workspace);
+      if (event.workspace) rememberWorkspaceOpened();
       setWorkspaceHistoryDiagnostic(event.historyDiagnostic);
       setBackendStatus("connected");
     } else if (event.state === "picker") {
@@ -386,7 +388,7 @@ function App() {
       liveTerminalIdsProvider: () => getLiveTerminalIds(),
     };
     const timer = window.setInterval(() => {
-      const sample = captureRendererHealth(deps);
+      const sample = captureRendererMetrics(deps);
       console.info("[orkworks:health]", sample);
     }, intervalMs);
     (window as unknown as { __orkworksCaptureRendererHealth?: () => RendererHealthSample }).__orkworksCaptureRendererHealth =
@@ -1019,6 +1021,7 @@ function App() {
                 )}
                 <WorkspaceHistoryList
                   currentWorkspacePath={null}
+                  allowGettingStarted={backendStatus === "picker" && !workspaceHistoryDiagnostic}
                   isSwitching={isSwitchingWorkspace}
                   onOpenPath={handleOpenRememberedWorkspace}
                   onOpenOtherFolder={handleOpenWorkspace}

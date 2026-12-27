@@ -284,15 +284,7 @@ impl CapturedDeletion {
     pub(crate) async fn remove_workflow_evidence(
         self,
     ) -> Result<DeletionCleanupResult, StoreError> {
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        {
-            self.remove_sql_workflow().await
-        }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        {
-            let _ = self;
-            Err(StoreError::Unsupported)
-        }
+        self.remove_sql_workflow().await
     }
     pub(crate) async fn remove_images(self) -> Result<DeletionCleanupResult, StoreError> {
         self.remove(Stage::Images).await

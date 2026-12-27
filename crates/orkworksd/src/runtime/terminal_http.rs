@@ -66,8 +66,8 @@ pub(crate) async fn get_terminal_output(
         SessionApplication::new(state).get_terminal_output(&id)
     })
     .await
-    .unwrap_or_else(|error| {
-        tracing::error!(%error, "terminal-output metadata task failed");
+    .unwrap_or_else(|_| {
+        tracing::error!("terminal-output metadata task failed");
         crate::session_application::TerminalOutputQuery {
             lines: Vec::new(),
             size: None,
@@ -100,8 +100,8 @@ pub(crate) async fn get_summary_log(
         )
     })
     .await
-    .unwrap_or_else(|error| {
-        tracing::error!(%error, "summary-log metadata task failed");
+    .unwrap_or_else(|_| {
+        tracing::error!("summary-log metadata task failed");
         Ok(Vec::new())
     });
     match entries {
@@ -118,8 +118,8 @@ pub(crate) async fn get_session_workflow_observations(
         SessionApplication::new(state).get_session_workflow_observations(&id)
     })
     .await
-    .unwrap_or_else(|error| {
-        tracing::error!(%error, "workflow-observations metadata task failed");
+    .unwrap_or_else(|_| {
+        tracing::error!("workflow-observations metadata task failed");
         Err(ReadFailure::Unavailable)
     });
     let Ok(observations) = read else {
