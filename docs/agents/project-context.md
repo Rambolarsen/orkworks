@@ -104,6 +104,21 @@ dependency installation or repair. Omit `-PrerequisitesOnly` to run the
 selected full verification. The Bash verifier remains available for
 advanced options such as `--changed` and `--dry-run`.
 
+Cargo writes progress to stderr. In Windows PowerShell 5.1, redirecting
+Git Bash output with `2>&1` under `$ErrorActionPreference = 'Stop'` can turn
+that progress into a terminating `NativeCommandError`. To capture both streams,
+run the launcher and check `$LASTEXITCODE` immediately afterwards.
+
+```powershell
+$log = .\scripts\verify-windows.ps1 -Surface rust 2>&1
+$status = $LASTEXITCODE
+$log
+```
+
+The launcher keeps setup checks strict and returns the Bash verifier's exit
+code even when you capture progress. In a calling script, use `exit $status`
+to pass that result on.
+
 The verifier's read-only first step checks the Node major from `.nvmrc`, `pnpm`
 availability and its `packageManager` pin (`apps/desktop/package.json` for
 `--desktop`, `docs/package.json` for `--docs`), the installed direct
