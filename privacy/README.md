@@ -72,6 +72,28 @@ declaration. The workflow warns on broad code and configuration paths.
 It cannot determine whether a declaration is honest, a vendor is suitable
 or every new flow has been registered. Branch protection is separate.
 
+### Assess unchanged processing
+
+If you declare `unchanged`, look for **Potential processing changes** and
+**Dependency privacy review** in the job summary. If either reports a match
+or the job cannot compare source or dependencies (including binary source
+files), inspect the diff and add
+one standalone assessment to the PR description. For example,
+
+```text
+Privacy assessment: 0123456789abcdef0123456789abcdef01234567 - The new fetch call uses a mock in a synthetic test. The SDK runs only in that test.
+```
+
+Use the full head from `gh pr view <number> --json headRefOid --jq .headRefOid`.
+Explain all findings without including personal data or private evidence.
+Reassess after each push. Editing the description reruns the job.
+If processing changes, use the applicable declaration instead.
+
+CI checks for a single explanation tied to the current head. Reviewers
+verify its reasoning. A broad path warning alone needs no extra line.
+The [priority decision](#priority-privacy-review) is a separate requirement
+and can apply to the same PR.
+
 ### Review dependencies and SDKs
 
 The PR job compares committed files with the merge commit's first parent
@@ -170,7 +192,8 @@ IPC message, check the payload and follow the receiving handler. For a
 dynamic URL, check the destination and whether the path or query contains
 session identifiers. Local navigation can also match.
 
-The check is advisory. Rust `write_all` hints use common file variable names.
+For an unchanged declaration, [assess any matches](#assess-unchanged-processing).
+Rust `write_all` hints use common file variable names.
 Local calls, test fixtures,
 renames and examples can match. Aliases, generated code, changes to existing
 payloads and dynamically selected destinations can escape detection. A clean

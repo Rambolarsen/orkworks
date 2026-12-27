@@ -460,11 +460,33 @@ class PrivacyReviewTest(unittest.TestCase):
         self.assertIn("x:10", report)
         self.assertNotIn("x:11", report)
 
+    def test_binary_source_preserves_other_findings(self):
+        lines = ["diff --git a/x b/x", "+++ b/x", "@@ -0,0 +1 @@"]
+        mixed = source_report(lines + ["+fetch(url)", "diff --git a/y b/y",
+                                       "Binary files a/private and b/private differ"])
+        self.assertIn("Outbound (1)", mixed)
+        self.assertIn("Binary source", mixed)
+        self.assertNotIn("private", mixed)
+
     def test_source_review_survives_diff_failure(self):
         with patch.object(subprocess, "Popen", side_effect=OSError("private sentinel")), \
                 patch("builtins.print") as output:
-            report_source_changes()
+            self.assertTrue(report_source_changes())
         output.assert_called_once_with("::warning::Source comparison unavailable. Review potential data flows manually.")
+
+    def test_unchanged_assessment_matches_head_and_is_visible(self):
+        sha = "a" * 40
+        body = "Privacy: unchanged - Test fixtures only\n"
+        line = f"Privacy assessment: {sha} - Only synthetic data reaches the mock."
+        self.assertFalse(review(body, self.ids, []))
+        self.assertFalse(review(body + line, self.ids, [], head=sha, findings=True))
+        for invalid in ("", line + "\n" + line, line.replace(sha, "b" * 40),
+                        line.replace(sha, sha[:7]), line.split(" - ")[0] + " - ",
+                        f"<!-- {line} -->", "    " + line, f"~~~\n{line}\n~~~"):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "Privacy assessment"):
+                review(body + invalid, self.ids, [], head=sha, findings=True)
+        with self.assertRaisesRegex(ValueError, "Privacy assessment"):
+            review(body + line, self.ids, [], findings=True)
 
     def test_pr_compares_first_parent_without_leaking_free_text(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -497,6 +519,7 @@ class PrivacyReviewTest(unittest.TestCase):
             summary = root / "summary"
             event = root / "event"
             sha = "a" * 40
+            assessment = f"\nPrivacy assessment: {sha} - Only private sentinel fixtures changed."
             pr = {"body": "Privacy: unchanged - private sentinel", "head": {"sha": sha}}
             command = [sys.executable, "-B", script, "--pr"]
             env = dict(os.environ, GITHUB_EVENT_PATH=str(event), GITHUB_STEP_SUMMARY=str(summary))
@@ -514,6 +537,11 @@ class PrivacyReviewTest(unittest.TestCase):
             summary.write_text("")
             pr["body"] += f"\nPrivacy decision: approved {sha} | Evidence: PRIV-42"
             event.write_text(json.dumps({"pull_request": pr}))
+            blocked = subprocess.run(command, env=env, capture_output=True, text=True)
+            self.assertEqual(blocked.returncode, 1)
+            self.assertIn("Privacy assessment", blocked.stderr)
+            pr["body"] += assessment
+            event.write_text(json.dumps({"pull_request": pr}))
             result = subprocess.run(command, env=env, capture_output=True, text=True, check=True)
             self.assertNotIn("PRIV-42", summary.read_text() + result.stdout + result.stderr)
             pr["body"] = "Privacy: unchanged - private sentinel"
@@ -525,15 +553,36 @@ class PrivacyReviewTest(unittest.TestCase):
             self.assertIn("Edited activities: `replay`", summary.read_text())
             self.assertNotIn("sentinel", summary.read_text() + result.stdout + result.stderr)
 
+            # An unchanged PR with no matches needs only its declaration.
+            (root / "plain.ts").write_text("export const count = 1;\n")
+            git("add", "plain.ts")
+            git("commit", "-qm", "no findings")
+            summary.write_text("")
+            subprocess.run(command, env=env, capture_output=True, text=True, check=True)
+            self.assertNotIn("Potential processing changes", summary.read_text())
+
+            # Git skips a binary source diff even when it exits successfully.
+            (root / "raw.sql").write_bytes(b"private sentinel\x00")
+            git("add", "raw.sql")
+            git("commit", "-qm", "binary source")
+            blocked = subprocess.run(command, env=env, capture_output=True, text=True)
+            self.assertEqual(blocked.returncode, 1)
+            self.assertIn("Privacy assessment", blocked.stderr)
+            self.assertIn("Binary source", summary.read_text())
+            self.assertNotIn("sentinel", summary.read_text() + blocked.stdout + blocked.stderr)
+
             # A dependency alone should surface even when no source or register changed.
             (root / "package.json").write_text('{"dependencies":{"new-sdk":"https://private.invalid"}}')
             git("add", "package.json")
             git("commit", "-qm", "dependency only")
             summary.write_text("")
-            result = subprocess.run(
-                [sys.executable, "-B", script, "--pr"],
-                env=dict(os.environ, GITHUB_EVENT_PATH=str(event), GITHUB_STEP_SUMMARY=str(summary)),
-                capture_output=True, text=True, check=True)
+            blocked = subprocess.run(command, env=env, capture_output=True, text=True)
+            self.assertEqual(blocked.returncode, 1)
+            self.assertIn("Privacy assessment", blocked.stderr)
+            self.assertIn("new-sdk", summary.read_text())
+            pr["body"] += assessment
+            event.write_text(json.dumps({"pull_request": pr}))
+            result = subprocess.run(command, env=env, capture_output=True, text=True, check=True)
             self.assertIn("new-sdk", summary.read_text())
             self.assertIn("::warning::", result.stdout)
             self.assertNotIn("private", summary.read_text() + result.stdout + result.stderr)
@@ -552,7 +601,16 @@ class PrivacyReviewTest(unittest.TestCase):
             for declaration in ("unchanged - Reason", "changed [replay] - Reason",
                                 "removed-unregistered - private sentinel | Evidence: notes.md"):
                 summary.write_text("")
-                event.write_text(json.dumps({"pull_request": {"body": f"Privacy: {declaration}"}}))
+                pr["body"] = f"Privacy: {declaration}"
+                event.write_text(json.dumps({"pull_request": pr}))
+                if declaration.startswith("unchanged"):
+                    blocked = subprocess.run(command, env=env, capture_output=True, text=True)
+                    self.assertEqual(blocked.returncode, 1)
+                    self.assertIn("Privacy assessment", blocked.stderr)
+                    self.assertIn("IPC message (1)", summary.read_text())
+                    summary.write_text("")
+                    pr["body"] += assessment
+                    event.write_text(json.dumps({"pull_request": pr}))
                 result = subprocess.run(
                     [sys.executable, "-B", script, "--pr"],
                     env=dict(os.environ, GITHUB_EVENT_PATH=str(event), GITHUB_STEP_SUMMARY=str(summary)),
