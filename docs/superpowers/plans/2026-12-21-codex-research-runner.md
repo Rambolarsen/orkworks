@@ -11,8 +11,10 @@ workflow_status: approved
 
 For [#610](https://github.com/Rambolarsen/orkworks/issues/610), build a test-only
 driver that can distinguish delivery to the original parent from a replayed
-answer. The owner approved building this driver on 2026-12-21. No native
-execution, grant, ordinary task allocation or production authority is approved.
+answer. The owner approved building this driver on 2026-12-21. That decision
+covered the driver alone. The [single native trial](#native-transport-stopped-during-cleanup)
+had its own approval. Neither decision grants ordinary task allocation or
+production authority.
 The [milestone](../../../specs/taskmaster.md#first-milestone-one-codex-research-round-trip)
 and [one-file trial conditions](2026-12-21-codex-research-round-trip.md)
 remain separate.
@@ -240,6 +242,29 @@ Two simulated assignments returned distinct values to their original parents.
 Neither prompt contained the value. A third assignment rejected the first
 report before receipt or delivery. Offline peers also exercised both message
 orders and rejected conflicting turns, changed files, mismatched IDs and
-requests after completion. The [proposed
-sidecar decisions](2026-12-27-research-orchestrator.md) require separate
-approval. No simulated exchange enables the runtime.
+requests after completion. No simulated exchange enables the runtime.
+
+### Native transport stopped during cleanup
+
+On 2026-12-27 the owner approved one sealed test of Codex 0.173.0 on macOS
+arm64, separately from the [private Rust decisions](2026-12-27-research-orchestrator.md).
+The two App Server processes used the local scripted provider. The child read
+the fresh file, staged its report and read the receipt. The original waiting
+parent returned the matching version and value. Both output streams ended.
+
+The launcher exited with status 1. The receipt records `outcome=stopped`,
+`lastVerified=parent-completed`, `stopReason=cleanup`, `processes=2`,
+`groupsGone=true` and `rootsRemoved=true`. The work directory was absent
+on inspection. An offline check of `Owner.cleanup` reproduced those same
+fields for three separate simulated outcomes. A nonzero process exit, forced
+shutdown and an overdue reader were indistinguishable. A clean control passed.
+The native cause remains unknown. Keep the strict cleanup check and distinguish
+these cases offline before seeking another trial.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Spent packet | `723f6a5e7c86dccf3423361559a4fd3df707feb7a0a485da14821b8971cd8c6f` |
+| Receipt | `4c12a3a230d459a6155906e391298f5c018bc4c7c8b4ea1f06e0c52deefab004` |
+
+This stopped trial counts as zero ordinary-child runs. The approval is spent.
+Any further native attempt needs a fresh sealed packet and explicit approval.

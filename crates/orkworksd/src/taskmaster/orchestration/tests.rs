@@ -1,0 +1,1001 @@
+use super::*;
+
+const fn id(byte: u8) -> Id {
+    Id([byte; 32])
+}
+
+const PARENT: Runtime = Runtime {
+    session: id(1),
+    generation: id(2),
+};
+const BINDING: Binding = Binding {
+    run: id(3),
+    workspace: id(4),
+    lease: id(5),
+    sidecar: id(6),
+    repository: id(7),
+    source_tree: id(8),
+    parent: PARENT,
+    initial_input: id(9),
+    plan: Plan {
+        definition: id(10),
+        revision: 1,
+        input: id(11),
+        configuration: id(12),
+        task: id(13),
+        destination: id(14),
+    },
+};
+const APPROVAL: Review = Review {
+    context: id(15),
+    expected_run: 3,
+    input: BINDING.plan.input,
+    target: Target::Approve(id(16)),
+};
+const GRANT: Evidence<'static> = Evidence::Grant {
+    approved: &BINDING,
+    approval: id(16),
+};
+const ATTEMPT: Attempt = Attempt {
+    reservation: id(17),
+    frozen_task: 2,
+};
+const ASSIGNMENT: Assignment = Assignment {
+    attempt: ATTEMPT,
+    allocation: id(18),
+    session: id(19),
+};
+const CHILD: Child = Child {
+    assignment: ASSIGNMENT,
+    generation: id(20),
+};
+const REPORT: Report = Report {
+    child: CHILD,
+    expected_task: 7,
+    request: id(21),
+    head: id(22),
+    value: id(23),
+    input: id(24),
+};
+const RESULT: Coordination = Coordination {
+    child: CHILD,
+    expected_task: 8,
+    request: id(25),
+    outcome: Outcome::Completed {
+        head: REPORT.head,
+        value: REPORT.value,
+    },
+};
+const FINISH: Review = Review {
+    context: id(26),
+    expected_run: 14,
+    input: REPORT.input,
+    target: Target::FinishResearch(id(27)),
+};
+
+fn event(evidence: Evidence<'_>, action: Action) -> Event<'_> {
+    Event {
+        current: &BINDING,
+        evidence,
+        action,
+    }
+}
+
+fn ui(review: Review) -> Event<'static> {
+    event(Evidence::Main(&BINDING, review), Action::Ui(review))
+}
+
+fn sequence() -> [Event<'static>; 14] {
+    let parent = Evidence::Parent(PARENT);
+    [
+        event(Evidence::Owner, Action::AttachParent(PARENT)),
+        event(parent, Action::Propose { expected_run: 2 }),
+        ui(APPROVAL),
+        event(
+            GRANT,
+            Action::Reserve {
+                expected_run: 4,
+                reservation: ATTEMPT.reservation,
+                occupied: 0,
+            },
+        ),
+        event(GRANT, Action::Launch(ATTEMPT, Step::Allocate)),
+        event(
+            GRANT,
+            Action::Launch(ATTEMPT, Step::Allocated(ASSIGNMENT.allocation)),
+        ),
+        event(GRANT, Action::Launch(ATTEMPT, Step::Prepare(ASSIGNMENT))),
+        event(GRANT, Action::Launch(ATTEMPT, Step::Spawn(ASSIGNMENT))),
+        event(GRANT, Action::Launch(ATTEMPT, Step::Running(CHILD))),
+        event(Evidence::Child(CHILD), Action::Publish(REPORT)),
+        event(Evidence::CodexStop(CHILD), Action::Ready),
+        event(parent, Action::Coordinate(RESULT)),
+        event(
+            parent,
+            Action::Synthesize {
+                expected_run: 13,
+                input: REPORT.input,
+                head: REPORT.head,
+                summary: id(27),
+            },
+        ),
+        ui(FINISH),
+    ]
+}
+
+#[test]
+fn one_original_child_from_parent_attachment_to_research_only_finish() {
+    let mut run = ResearchRun::new(BINDING).unwrap();
+    assert_eq!(
+        run.versions,
+        Versions {
+            run: 1,
+            plan: None,
+            task: None
+        }
+    );
+    let expected = [
+        (Phase::Assessing, None, None),
+        (Phase::AwaitingApproval, Some(1), Some(1)),
+        (Phase::Researching, Some(2), Some(1)),
+        (Phase::Researching, Some(2), Some(2)),
+        (Phase::Researching, Some(2), Some(3)),
+        (Phase::Researching, Some(2), Some(4)),
+        (Phase::Researching, Some(2), Some(5)),
+        (Phase::Researching, Some(2), Some(6)),
+        (Phase::Researching, Some(2), Some(7)),
+        (Phase::Researching, Some(2), Some(7)),
+        (Phase::Researching, Some(2), Some(8)),
+        (Phase::Synthesizing, Some(3), Some(9)),
+        (Phase::Synthesizing, Some(3), Some(9)),
+        (Phase::Complete, Some(3), Some(9)),
+    ];
+    for (i, (event, (phase, plan, task))) in sequence().into_iter().zip(expected).enumerate() {
+        let decision = run.apply(event).unwrap();
+        assert_eq!(
+            decision.versions,
+            Versions {
+                run: i as u32 + 2,
+                plan,
+                task
+            }
+        );
+        assert_eq!(decision.versions, run.versions);
+        assert_eq!(phase, run.phase);
+        assert_eq!(run.occupied(), i >= 3);
+        assert_eq!(run.attempt, (i >= 3).then_some(ATTEMPT));
+        assert_eq!(run.grant_eligible(), (2..11).contains(&i));
+    }
+    assert_eq!(run.launch, Launch::Running(CHILD));
+    assert_eq!(run.readiness.unwrap().request, Readiness::CodexStop(CHILD));
+    assert_eq!(run.result.unwrap().request, RESULT);
+    assert_eq!(run.summary.unwrap().request, id(27));
+}
+
+fn after(steps: usize) -> ResearchRun {
+    let mut run = ResearchRun::new(BINDING).unwrap();
+    for step in sequence().into_iter().take(steps) {
+        run.apply(step).unwrap();
+    }
+    run
+}
+
+fn refused(run: &mut ResearchRun, event: Event<'_>) -> Refusal {
+    let before = run.clone();
+    let refusal = run.apply(event).unwrap_err();
+    assert_eq!(run, &before, "refusal mutated the run");
+    refusal
+}
+
+fn replay(run: &mut ResearchRun, event: Event<'_>, original: Decision) {
+    let before = run.clone();
+    assert_eq!(run.apply(event), Ok(original));
+    assert_eq!(run, &before);
+}
+
+fn parent(action: Action) -> Event<'static> {
+    event(Evidence::Parent(PARENT), action)
+}
+
+const OTHER: Runtime = Runtime {
+    generation: id(99),
+    ..PARENT
+};
+const OTHER_CHILD: Child = Child {
+    generation: id(99),
+    ..CHILD
+};
+
+#[test]
+fn proposal_and_ui_do_not_confer_launch_rights() {
+    let mut run = after(2);
+    let [_, _, approve, reserve, ..] = sequence();
+    refused(&mut run, reserve);
+    refused(&mut run, parent(approve.action));
+    refused(
+        &mut run,
+        ui(Review {
+            expected_run: 2,
+            ..APPROVAL
+        }),
+    );
+    refused(
+        &mut run,
+        ui(Review {
+            input: BINDING.initial_input,
+            ..APPROVAL
+        }),
+    );
+    let unshown = Review {
+        context: id(99),
+        ..APPROVAL
+    };
+    refused(
+        &mut run,
+        event(Evidence::Main(&BINDING, APPROVAL), Action::Ui(unshown)),
+    );
+    assert!(!run.occupied());
+    assert!(!run.grant_eligible());
+    run.apply(approve).unwrap();
+    refused(&mut run, parent(reserve.action));
+    refused(
+        &mut run,
+        event(Evidence::Main(&BINDING, APPROVAL), reserve.action),
+    );
+    refused(
+        &mut run,
+        event(
+            GRANT,
+            Action::Reserve {
+                expected_run: 3,
+                reservation: id(17),
+                occupied: 0,
+            },
+        ),
+    );
+    let full = event(
+        GRANT,
+        Action::Reserve {
+            expected_run: 4,
+            reservation: id(17),
+            occupied: 1,
+        },
+    );
+    assert_eq!(refused(&mut run, full), Refusal::Capacity);
+    assert!(!run.occupied());
+    run.apply(reserve).unwrap();
+    refused(
+        &mut run,
+        event(
+            GRANT,
+            Action::Reserve {
+                expected_run: 5,
+                reservation: id(99),
+                occupied: 0,
+            },
+        ),
+    );
+    assert!(run.occupied());
+}
+
+#[test]
+fn every_step_rechecks_binding_and_authority_including_before_replay() {
+    let plan = BINDING.plan;
+    let changed = [
+        Binding {
+            run: id(99),
+            ..BINDING
+        },
+        Binding {
+            workspace: id(99),
+            ..BINDING
+        },
+        Binding {
+            lease: id(99),
+            ..BINDING
+        },
+        Binding {
+            sidecar: id(99),
+            ..BINDING
+        },
+        Binding {
+            repository: id(99),
+            ..BINDING
+        },
+        Binding {
+            source_tree: id(99),
+            ..BINDING
+        },
+        Binding {
+            parent: OTHER,
+            ..BINDING
+        },
+        Binding {
+            initial_input: id(99),
+            ..BINDING
+        },
+        Binding {
+            plan: Plan {
+                definition: id(99),
+                ..plan
+            },
+            ..BINDING
+        },
+        Binding {
+            plan: Plan {
+                revision: 2,
+                ..plan
+            },
+            ..BINDING
+        },
+        Binding {
+            plan: Plan {
+                input: id(99),
+                ..plan
+            },
+            ..BINDING
+        },
+        Binding {
+            plan: Plan {
+                configuration: id(99),
+                ..plan
+            },
+            ..BINDING
+        },
+        Binding {
+            plan: Plan {
+                task: id(99),
+                ..plan
+            },
+            ..BINDING
+        },
+        Binding {
+            plan: Plan {
+                destination: id(99),
+                ..plan
+            },
+            ..BINDING
+        },
+    ];
+    let mut run = after(0);
+    for step in sequence() {
+        for current in &changed {
+            assert_eq!(refused(&mut run, Event { current, ..step }), Refusal::Stale);
+        }
+        refused(&mut run, event(Evidence::Parent(OTHER), step.action));
+        if matches!(step.evidence, Evidence::Grant { .. }) {
+            for evidence in [
+                Evidence::Grant {
+                    approved: &Binding {
+                        parent: OTHER,
+                        ..BINDING
+                    },
+                    approval: id(16),
+                },
+                Evidence::Grant {
+                    approved: &BINDING,
+                    approval: id(99),
+                },
+                Evidence::Parent(PARENT),
+                Evidence::Owner,
+            ] {
+                refused(&mut run, event(evidence, step.action));
+            }
+        }
+        run.apply(step).unwrap();
+        refused(
+            &mut run,
+            Event {
+                current: &changed[0],
+                ..step
+            },
+        );
+    }
+}
+
+#[test]
+fn neither_skipped_steps_nor_replacements_can_change_the_original_attempt() {
+    let steps = sequence();
+    let mut run = after(3);
+    for i in 3..9 {
+        for (j, step) in steps.iter().enumerate().take(9).skip(3) {
+            if i != j {
+                refused(&mut run, *step);
+            }
+        }
+        if let Action::Launch(_, step) = steps[i].action {
+            for attempt in [
+                Attempt {
+                    frozen_task: 1,
+                    ..ATTEMPT
+                },
+                Attempt {
+                    reservation: id(99),
+                    ..ATTEMPT
+                },
+            ] {
+                refused(&mut run, event(GRANT, Action::Launch(attempt, step)));
+            }
+        }
+        for assignment in [
+            Assignment {
+                attempt: Attempt {
+                    frozen_task: 3,
+                    ..ATTEMPT
+                },
+                ..ASSIGNMENT
+            },
+            Assignment {
+                allocation: id(99),
+                ..ASSIGNMENT
+            },
+            Assignment {
+                session: PARENT.session,
+                ..ASSIGNMENT
+            },
+        ] {
+            for step in [
+                Step::Prepare(assignment),
+                Step::Spawn(assignment),
+                Step::Running(Child {
+                    assignment,
+                    ..CHILD
+                }),
+            ] {
+                refused(&mut run, event(GRANT, Action::Launch(ATTEMPT, step)));
+            }
+        }
+        run.apply(steps[i]).unwrap();
+        refused(&mut run, steps[i]);
+    }
+}
+
+#[test]
+fn first_report_and_result_require_current_authority_even_on_identical_retries() {
+    let steps = sequence();
+    let mut run = after(2);
+    let approval = run.apply(steps[2]).unwrap();
+    for step in &steps[3..9] {
+        run.apply(*step).unwrap();
+    }
+    replay(&mut run, steps[2], approval);
+    assert_eq!(
+        refused(
+            &mut run,
+            ui(Review {
+                context: id(99),
+                ..APPROVAL
+            })
+        ),
+        Refusal::Conflict
+    );
+    let report = run.apply(steps[9]).unwrap();
+    let ready = run.apply(steps[10]).unwrap();
+    let result = run.apply(steps[11]).unwrap();
+    run.apply(steps[12]).unwrap();
+    replay(&mut run, steps[9], report);
+    replay(&mut run, steps[10], ready);
+    replay(&mut run, steps[11], result);
+    refused(
+        &mut run,
+        event(Evidence::Child(OTHER_CHILD), steps[9].action),
+    );
+    refused(
+        &mut run,
+        event(Evidence::CodexStop(OTHER_CHILD), steps[10].action),
+    );
+    refused(&mut run, event(Evidence::Parent(OTHER), steps[11].action));
+    let conflict = Report {
+        request: id(99),
+        ..REPORT
+    };
+    assert_eq!(
+        refused(
+            &mut run,
+            event(Evidence::Child(CHILD), Action::Publish(conflict))
+        ),
+        Refusal::Conflict
+    );
+    let conflict = Coordination {
+        request: id(99),
+        ..RESULT
+    };
+    assert_eq!(
+        refused(&mut run, parent(Action::Coordinate(conflict))),
+        Refusal::Conflict
+    );
+    let finish = run.apply(steps[13]).unwrap();
+    for step in &steps[3..13] {
+        refused(&mut run, *step);
+    }
+    replay(&mut run, steps[13], finish);
+    refused(
+        &mut run,
+        ui(Review {
+            input: APPROVAL.input,
+            ..FINISH
+        }),
+    );
+}
+
+#[test]
+fn readiness_can_precede_the_report_but_cannot_replace_it() {
+    let mut run = after(9);
+    refused(&mut run, event(Evidence::Child(CHILD), Action::Ready));
+    refused(
+        &mut run,
+        event(Evidence::CodexStop(OTHER_CHILD), Action::Ready),
+    );
+    let shown = Review {
+        context: id(33),
+        expected_run: 10,
+        input: BINDING.plan.input,
+        target: Target::Ready {
+            child: CHILD,
+            expected_task: 7,
+        },
+    };
+    refused(
+        &mut run,
+        ui(Review {
+            target: Target::Ready {
+                child: CHILD,
+                expected_task: 2,
+            },
+            ..shown
+        }),
+    );
+    refused(
+        &mut run,
+        ui(Review {
+            target: Target::Ready {
+                child: OTHER_CHILD,
+                expected_task: 7,
+            },
+            ..shown
+        }),
+    );
+    let ready = run.apply(ui(shown)).unwrap();
+    replay(&mut run, sequence()[10], ready);
+    replay(&mut run, ui(shown), ready);
+    assert_eq!(run.readiness.unwrap().request, Readiness::Ui(shown));
+    refused(&mut run, parent(Action::Coordinate(RESULT)));
+    let child = Evidence::Child(CHILD);
+    for expected_task in [1, ATTEMPT.frozen_task, 7] {
+        refused(
+            &mut run,
+            event(
+                child,
+                Action::Publish(Report {
+                    expected_task,
+                    ..REPORT
+                }),
+            ),
+        );
+    }
+    run.apply(event(
+        child,
+        Action::Publish(Report {
+            expected_task: 8,
+            ..REPORT
+        }),
+    ))
+    .unwrap();
+    assert_eq!(run.versions.task, Some(8));
+    run.apply(parent(Action::Coordinate(RESULT))).unwrap();
+    assert_eq!(run.phase, Phase::Synthesizing);
+}
+
+#[test]
+fn a_report_alone_and_a_different_answer_cannot_complete_research() {
+    let mut run = after(9);
+    let action = sequence()[9].action;
+    refused(&mut run, event(Evidence::Child(OTHER_CHILD), action));
+    refused(&mut run, event(Evidence::CodexStop(CHILD), action));
+    run.apply(sequence()[9]).unwrap();
+    let unready = Coordination {
+        expected_task: 7,
+        ..RESULT
+    };
+    refused(&mut run, parent(Action::Coordinate(unready)));
+    assert_eq!(run.phase, Phase::Researching);
+    run.apply(sequence()[10]).unwrap();
+    for request in [
+        unready,
+        Coordination {
+            child: OTHER_CHILD,
+            ..RESULT
+        },
+        Coordination {
+            outcome: Outcome::Completed {
+                head: id(99),
+                value: REPORT.value,
+            },
+            ..RESULT
+        },
+        Coordination {
+            outcome: Outcome::Completed {
+                head: REPORT.head,
+                value: id(99),
+            },
+            ..RESULT
+        },
+    ] {
+        refused(&mut run, parent(Action::Coordinate(request)));
+    }
+    assert!(run.result.is_none());
+    assert!(run.occupied());
+}
+
+fn cancel(run: &ResearchRun) -> Event<'static> {
+    ui(Review {
+        context: id(31),
+        expected_run: run.versions.run,
+        input: run.input,
+        target: Target::Cancel(id(32)),
+    })
+}
+
+fn owner(action: Action) -> Event<'static> {
+    event(Evidence::Owner, action)
+}
+
+#[test]
+fn interrupted_allocation_or_spawn_holds_capacity_even_after_cancellation() {
+    for steps in [5, 8] {
+        let mut run = after(steps);
+        let interruption = owner(Action::Interrupted(ATTEMPT));
+        refused(
+            &mut run,
+            owner(Action::Interrupted(Attempt {
+                reservation: id(99),
+                ..ATTEMPT
+            })),
+        );
+        refused(&mut run, parent(interruption.action));
+        run.apply(interruption).unwrap();
+        assert_eq!(run.phase, Phase::Blocked);
+        assert!(run.occupied());
+        assert!(!run.grant_eligible());
+        refused(&mut run, interruption);
+        refused(&mut run, sequence()[steps]);
+        refused(&mut run, sequence()[steps - 1]);
+        refused(&mut run, owner(Action::Ended(CHILD)));
+        let finish = Review {
+            expected_run: run.versions.run,
+            input: run.input,
+            ..FINISH
+        };
+        refused(&mut run, ui(finish));
+        run.apply(cancel(&run)).unwrap();
+        assert_eq!(run.phase, Phase::Cancelled);
+        assert_eq!(run.attempt, Some(ATTEMPT));
+        assert!(run.occupied());
+        refused(&mut run, sequence()[steps]);
+    }
+}
+
+#[test]
+fn terminal_reconciliation_releases_capacity_and_opens_only_the_result_gate() {
+    let mut run = after(9);
+    let ended = owner(Action::Ended(CHILD));
+    refused(&mut run, owner(Action::Ended(OTHER_CHILD)));
+    refused(&mut run, event(Evidence::Child(CHILD), ended.action));
+    run.apply(ended).unwrap();
+    assert_eq!(run.versions.task, Some(8));
+    assert_eq!(run.readiness.unwrap().request, Readiness::Terminal(CHILD));
+    assert_eq!(run.phase, Phase::Researching);
+    assert!(!run.occupied());
+    assert!(run.result.is_none());
+    refused(&mut run, ended);
+    refused(&mut run, sequence()[9]);
+    refused(&mut run, sequence()[10]);
+    refused(&mut run, sequence()[11]);
+    refused(
+        &mut run,
+        event(
+            GRANT,
+            Action::Reserve {
+                expected_run: 11,
+                reservation: id(99),
+                occupied: 0,
+            },
+        ),
+    );
+    run.apply(parent(Action::Coordinate(Coordination {
+        outcome: Outcome::Failed,
+        ..RESULT
+    })))
+    .unwrap();
+    assert_eq!(run.phase, Phase::Blocked);
+}
+
+#[test]
+fn exit_does_not_replace_readiness_or_erase_an_accepted_report() {
+    let mut run = after(11);
+    let first = run.readiness;
+    run.apply(owner(Action::Ended(CHILD))).unwrap();
+    assert_eq!(run.readiness, first);
+    assert_eq!(run.versions.task, Some(9));
+    refused(&mut run, sequence()[9]);
+    refused(&mut run, sequence()[10]);
+    refused(&mut run, sequence()[11]);
+    run.apply(parent(Action::Coordinate(Coordination {
+        expected_task: 9,
+        ..RESULT
+    })))
+    .unwrap();
+    assert_eq!(run.phase, Phase::Synthesizing);
+    assert!(!run.occupied());
+}
+
+#[test]
+fn blocked_or_failed_results_fence_admission_but_do_not_end_the_child() {
+    for outcome in [Outcome::Blocked, Outcome::Failed] {
+        let mut run = after(9);
+        run.apply(sequence()[10]).unwrap();
+        let result = parent(Action::Coordinate(Coordination { outcome, ..RESULT }));
+        let receipt = run.apply(result).unwrap();
+        replay(&mut run, result, receipt);
+        assert_eq!(run.phase, Phase::Blocked);
+        assert_eq!(run.versions.plan, Some(2));
+        assert!(!run.grant_eligible());
+        assert!(run.occupied());
+        refused(&mut run, sequence()[11]);
+        refused(&mut run, sequence()[12]);
+        refused(&mut run, sequence()[3]);
+        run.apply(owner(Action::Ended(CHILD))).unwrap();
+        assert_eq!(run.phase, Phase::Blocked);
+        assert!(!run.occupied());
+    }
+}
+
+#[test]
+fn cancellation_is_version_bound_at_every_stage_and_never_kills_a_child() {
+    for i in 0..14 {
+        let mut run = after(i);
+        let request = cancel(&run);
+        let before = run.launch;
+        let occupied = run.occupied();
+        let stale = Review {
+            expected_run: run.versions.run + 1,
+            target: Target::Cancel(id(32)),
+            input: run.input,
+            ..FINISH
+        };
+        refused(&mut run, ui(stale));
+        refused(&mut run, parent(request.action));
+        let cancelled = run.apply(request).unwrap();
+        assert_eq!(run.phase, Phase::Cancelled);
+        assert_eq!(run.launch, before);
+        assert_eq!(run.occupied(), occupied);
+        assert!(!run.grant_eligible());
+        for step in sequence() {
+            if !matches!(step.action, Action::Ui(APPROVAL)) {
+                refused(&mut run, step);
+            }
+        }
+        if i >= 9 {
+            run.apply(owner(Action::Ended(CHILD))).unwrap();
+            assert_eq!(run.phase, Phase::Cancelled);
+            assert!(!run.occupied());
+        }
+        replay(&mut run, request, cancelled);
+    }
+}
+
+#[test]
+fn only_a_current_summary_and_exact_review_can_finish_the_run() {
+    let mut run = after(12);
+    refused(
+        &mut run,
+        ui(Review {
+            expected_run: 13,
+            ..FINISH
+        }),
+    );
+    for (expected_run, input, head) in [
+        (12, REPORT.input, REPORT.head),
+        (13, APPROVAL.input, REPORT.head),
+        (13, REPORT.input, id(99)),
+    ] {
+        refused(
+            &mut run,
+            parent(Action::Synthesize {
+                expected_run,
+                input,
+                head,
+                summary: id(27),
+            }),
+        );
+    }
+    run.apply(sequence()[12]).unwrap();
+    refused(
+        &mut run,
+        ui(Review {
+            expected_run: 13,
+            ..FINISH
+        }),
+    );
+    refused(
+        &mut run,
+        ui(Review {
+            input: APPROVAL.input,
+            ..FINISH
+        }),
+    );
+    refused(
+        &mut run,
+        ui(Review {
+            target: Target::FinishResearch(id(99)),
+            ..FINISH
+        }),
+    );
+    refused(
+        &mut run,
+        event(Evidence::Main(&BINDING, APPROVAL), Action::Ui(FINISH)),
+    );
+    run.apply(ui(FINISH)).unwrap();
+    assert!(run.occupied());
+    let cancellation = cancel(&run);
+    refused(&mut run, cancellation);
+    run.apply(owner(Action::Ended(CHILD))).unwrap();
+    assert_eq!(run.phase, Phase::Complete);
+    assert!(!run.occupied());
+    assert_eq!(run.result.unwrap().request, RESULT);
+    assert_eq!(run.summary.unwrap().request, id(27));
+}
+
+#[test]
+fn parent_loss_pauses_without_restoring_authority_or_losing_live_reports() {
+    for i in 1..14 {
+        let mut run = after(i);
+        refused(&mut run, owner(Action::ParentLost(OTHER)));
+        run.apply(owner(Action::ParentLost(PARENT))).unwrap();
+        assert!(!run.grant_eligible());
+        assert_eq!(run.occupied(), i >= 4);
+        for step in sequence() {
+            if matches!(
+                step.evidence,
+                Evidence::Parent(_) | Evidence::Grant { .. } | Evidence::Owner
+            ) {
+                refused(&mut run, step);
+            }
+        }
+        if i == 9 {
+            run.apply(sequence()[9]).unwrap();
+            run.apply(sequence()[10]).unwrap();
+            refused(&mut run, sequence()[11]);
+            assert_eq!(run.phase, Phase::Paused);
+        }
+        run.apply(cancel(&run)).unwrap();
+        assert_eq!(run.phase, Phase::Cancelled);
+    }
+}
+
+#[test]
+fn a_lost_workspace_revokes_even_replay_and_never_frees_a_slot() {
+    for i in 0..14 {
+        let mut run = after(i);
+        run.apply(owner(Action::WorkspaceLost)).unwrap();
+        assert_eq!(run.phase, Phase::Paused);
+        assert!(!run.grant_eligible());
+        assert_eq!(run.occupied(), i >= 4);
+        for step in sequence() {
+            refused(&mut run, step);
+        }
+        refused(&mut run, owner(Action::Ended(CHILD)));
+        let cancellation = cancel(&run);
+        refused(&mut run, cancellation);
+    }
+}
+
+#[test]
+fn revision_and_live_counters_are_bounded_and_never_partially_advance() {
+    for revision in [0, 1, 64, 65] {
+        let plan = Plan {
+            revision,
+            ..BINDING.plan
+        };
+        assert_eq!(
+            ResearchRun::new(Binding { plan, ..BINDING }).is_ok(),
+            (1..=64).contains(&revision)
+        );
+    }
+    let limit = i32::MAX as u32;
+    let mut run = after(9);
+    run.versions.run = limit;
+    assert_eq!(refused(&mut run, sequence()[9]), Refusal::Exhausted);
+    let mut run = after(11);
+    run.versions.plan = Some(limit);
+    assert_eq!(refused(&mut run, sequence()[11]), Refusal::Exhausted);
+    let mut run = after(11);
+    run.versions.task = Some(limit);
+    let request = Coordination {
+        expected_task: limit,
+        ..RESULT
+    };
+    assert_eq!(
+        refused(&mut run, parent(Action::Coordinate(request))),
+        Refusal::Exhausted
+    );
+}
+
+#[test]
+fn the_first_summary_is_idempotent_and_cannot_be_overwritten() {
+    let mut run = after(12);
+    let publish = sequence()[12];
+    let decision = run.apply(publish).unwrap();
+    replay(&mut run, publish, decision);
+    let publish = |summary| {
+        parent(Action::Synthesize {
+            expected_run: 14,
+            head: REPORT.head,
+            input: REPORT.input,
+            summary,
+        })
+    };
+    replay(&mut run, publish(id(27)), decision);
+    assert_eq!(refused(&mut run, publish(id(99))), Refusal::Conflict);
+}
+
+#[test]
+fn the_first_report_must_select_a_fresh_input() {
+    let mut run = after(9);
+    for input in [BINDING.initial_input, BINDING.plan.input] {
+        let request = Report { input, ..REPORT };
+        refused(
+            &mut run,
+            event(Evidence::Child(CHILD), Action::Publish(request)),
+        );
+    }
+}
+
+#[test]
+fn a_current_caller_cannot_reuse_another_review_grant_or_assignment() {
+    let old = Binding {
+        plan: Plan {
+            revision: 2,
+            ..BINDING.plan
+        },
+        ..BINDING
+    };
+    let mut run = after(2);
+    let other_review = event(Evidence::Main(&old, APPROVAL), Action::Ui(APPROVAL));
+    refused(&mut run, other_review);
+    run.apply(ui(APPROVAL)).unwrap();
+    refused(&mut run, other_review);
+    let other_grant = Evidence::Grant {
+        approved: &old,
+        approval: id(16),
+    };
+    for step in &sequence()[3..9] {
+        refused(&mut run, event(other_grant, step.action));
+        run.apply(*step).unwrap();
+    }
+    let stale = Report {
+        child: OTHER_CHILD,
+        ..REPORT
+    };
+    refused(
+        &mut run,
+        event(Evidence::Child(CHILD), Action::Publish(stale)),
+    );
+    assert!(run.report.is_none());
+}
+
+#[test]
+fn closure_retries_still_require_the_original_workspace_and_review() {
+    let mut run = after(13);
+    let receipt = run.apply(ui(FINISH)).unwrap();
+    replay(&mut run, ui(FINISH), receipt);
+    refused(
+        &mut run,
+        event(Evidence::Main(&BINDING, APPROVAL), Action::Ui(FINISH)),
+    );
+    run.apply(owner(Action::WorkspaceLost)).unwrap();
+    assert_eq!(run.phase, Phase::Complete);
+    refused(&mut run, ui(FINISH));
+    refused(&mut run, ui(APPROVAL));
+    assert!(run.occupied());
+}
