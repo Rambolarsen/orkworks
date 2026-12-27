@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, rmSync, unlinkSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { open, provision, restore, transition, snapshot } from './model.mjs';
+import { open, provision, recoverDeletion, restore, retainDeletion, transition, snapshot } from './model.mjs';
 
 const key = [1, 'a'.repeat(64), 'b'.repeat(64)];
 const actor = { key, stream: 'adapter', generation: 1 };
@@ -48,19 +48,28 @@ const inspect = (file, now = 0) => reopen(file, db => {
 });
 
 function interrupt(file, step, point) {
+  runChild(file, `model.transition(model.open('fixture.db'), ${JSON.stringify(step)}, checkpoint)`, point);
+}
+
+function runChild(file, action, point) {
   const child = spawnSync(process.execPath, ['--input-type=module', '-'], {
     cwd: dirname(file),
-    input: `import { writeSync } from 'node:fs';
-      import { open, transition } from ${JSON.stringify(new URL('./model.mjs', import.meta.url).href)};
-      transition(open('fixture.db'), ${JSON.stringify(step)}, (position) => {
-        if (position === '${point}') {
+    input: `import { unlinkSync, writeSync } from 'node:fs';
+      import * as model from ${JSON.stringify(new URL('./model.mjs', import.meta.url).href)};
+      function checkpoint(position) {
+        if (position === ${JSON.stringify(point)}) {
           writeSync(1, position);
           process.kill(process.pid, 'SIGKILL');
         }
-      });`,
+      }
+      ${action}`,
     encoding: 'utf8', timeout: 15000,
   });
   assert.ifError(child.error);
+  if (!point) {
+    assert.equal(child.status, 0, child.stderr);
+    return;
+  }
   assert.equal(child.stdout, point, child.stderr);
   if (process.platform === 'win32') assert.notEqual(child.status, 0);
   else assert.equal(child.signal, 'SIGKILL', child.stderr);
@@ -700,4 +709,88 @@ test('recovery from the previous deletion cannot publish after a second removal'
   assert.equal(restored.fenceUntil, recreate.now + day);
   assert.throws(() => apply(file, recreate), /stale/);
   assert.deepEqual(inspect(file, recreate.now), restored);
+});
+
+function loseOwner(file) {
+  runChild(file, `
+    model.retainDeletion('fixture.db');
+    unlinkSync('fixture.db');
+    checkpoint('removed');
+  `, 'removed');
+  assert.deepEqual(readdirSync(dirname(file)), ['fixture.db.owner']);
+}
+
+test('fresh processes recover the deletion deadline and consume the marker once', t => {
+  const file = fixture(t, 3);
+  apply(file, deletion);
+  loseOwner(file);
+  const recover = "model.recoverDeletion('fixture.db', 2, checkpoint)";
+  runChild(file, recover, 'published');
+  const empty = inspect(file, deletion.now);
+  assert.equal(empty.generation, 2);
+  assert.equal(empty.deleted, true);
+  assert.equal(empty.fenceUntil, recreate.now);
+  assert.equal(empty.slots, 0);
+  assert.equal(empty.actor, null);
+  runChild(file, recover);
+  assert.deepEqual(inspect(file, deletion.now), empty);
+  assert.deepEqual(readdirSync(dirname(file)), ['fixture.db']);
+  assert.throws(() => apply(file, { ...recreate, now: recreate.now - 1 }), /fenced/);
+  apply(file, recreate);
+  apply(file, declare(fresh));
+  apply(file, freshClose);
+  const issued = apply(file, freshRecord);
+  assert.throws(() => recoverDeletion(file, 2), /ENOENT/);
+  assert.equal(apply(file, freshRecord), issued);
+
+  apply(file, { op: 'delete', generation: 2, now: recreate.now });
+  loseOwner(file);
+  assert.throws(() => recoverDeletion(file, 2), /stale/);
+  assert.equal(existsSync(file), false);
+  runChild(file, "model.recoverDeletion('fixture.db', 3)");
+  assert.equal(inspect(file).fenceUntil, recreate.now + day);
+  assert.throws(() => apply(file, recreate), /stale/);
+});
+
+test('missing or damaged owner state cannot initialize an absent database', t => {
+  const file = fixture(t, 3);
+  assert.throws(() => retainDeletion(file), /not deleted/);
+  apply(file, deletion);
+  loseOwner(file);
+  const path = file + '.owner';
+  const saved = readFileSync(path, 'utf8');
+  const changed = saved.replace(String(recreate.now), String(recreate.now - 1));
+  assert.notEqual(changed, saved);
+  for (const damaged of [saved.slice(0, -1), changed]) {
+    writeFileSync(path, damaged);
+    assert.throws(() => recoverDeletion(file, 2), /invalid deletion marker/);
+    assert.equal(existsSync(file), false);
+  }
+  unlinkSync(path);
+  assert.throws(() => recoverDeletion(file, 2), /ENOENT/);
+  assert.equal(existsSync(file), false);
+});
+
+test('an unconsumed marker cannot overwrite an active successor', t => {
+  const file = fixture(t, 3);
+  apply(file, deletion);
+  retainDeletion(file);
+  apply(file, recreate);
+  apply(file, declare(fresh));
+  const active = inspect(file, recreate.now);
+  assert.throws(() => recoverDeletion(file, 2), /conflict/);
+  assert.deepEqual(inspect(file, recreate.now), active);
+});
+
+test('a later deletion cannot be mistaken for an interrupted publication', t => {
+  const file = fixture(t, 3);
+  apply(file, deletion);
+  retainDeletion(file);
+  apply(file, recreate);
+  apply(file, { op: 'delete', generation: 2, now: recreate.now });
+  const later = inspect(file);
+  assert.throws(() => retainDeletion(file), /EEXIST/);
+  assert.throws(() => recoverDeletion(file, 2), /conflict/);
+  assert.deepEqual(inspect(file), later);
+  assert.equal(existsSync(file + '.owner'), true);
 });

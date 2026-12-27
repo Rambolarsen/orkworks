@@ -1,6 +1,6 @@
 // Synthetic workspace model for #3862. No real capabilities or store inputs.
 import { createHash } from 'node:crypto';
-import { linkSync, mkdtempSync, rmSync, statSync } from 'node:fs';
+import { linkSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -42,6 +42,50 @@ function schema(db) {
       state BLOB NOT NULL, lastCommit BLOB NOT NULL
     );
   `);
+}
+
+// The fixture serializes owners and keeps one pending deletion per directory.
+function deletionState(file) {
+  const db = open(file);
+  try {
+    const { deleted, generation, fenceUntil } = snapshot(db);
+    if (!deleted) throw Error('conflict: not deleted');
+    return { generation, fenceUntil };
+  } finally {
+    db.close();
+  }
+}
+
+function ownerRecord({ generation, fenceUntil }) {
+  const fields = [generation, fenceUntil];
+  const checksum = createHash('sha256').update(encode(fields)).digest('hex');
+  return encode([...fields, checksum]);
+}
+
+export function retainDeletion(file) {
+  writeFileSync(file + '.owner', ownerRecord(deletionState(file)), { flag: 'wx', flush: true });
+}
+
+export function recoverDeletion(file, expected, checkpoint = () => {}) {
+  const bytes = readFileSync(file + '.owner');
+  let marker;
+  try {
+    const [generation, fenceUntil] = decode(bytes);
+    marker = { generation, fenceUntil };
+  } catch {
+    throw Error('invalid deletion marker');
+  }
+  if (!bytes.equals(ownerRecord(marker))) throw Error('invalid deletion marker');
+  if (marker.generation !== expected) throw Error('stale recovery');
+  try {
+    restore(file, marker);
+  } catch (error) {
+    // A previous owner may have died after publication but before consumption.
+    if (error.code !== 'EEXIST') throw error;
+    if (!bytes.equals(ownerRecord(deletionState(file)))) throw Error('conflict');
+  }
+  checkpoint('published');
+  unlinkSync(file + '.owner');
 }
 
 // Only the synthetic owner supplies this committed deletion marker.
