@@ -1,5 +1,7 @@
 // Synthetic workspace model for #3862. No real capabilities or store inputs.
 import { createHash } from 'node:crypto';
+import { linkSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 // Synthetic milliseconds. The fixture records the receipt at terminal time.
@@ -10,25 +12,104 @@ const encode = value => Buffer.from(JSON.stringify(value));
 const decode = bytes => JSON.parse(Buffer.from(bytes).toString());
 
 export function open(file, actor) {
-  const db = new DatabaseSync(file);
-  db.exec('PRAGMA journal_mode=DELETE; PRAGMA synchronous=EXTRA;');
+  // The fixture has one owner. Removal occurs only between closed connections.
+  if (!actor) statSync(file);
+  const db = connect(file);
   if (actor) {
-    db.exec(`
-      CREATE TABLE lifecycle (generation INTEGER, deleted INTEGER, fenceUntil INTEGER);
-      CREATE TABLE evidence (stream BLOB, sequence INTEGER, PRIMARY KEY(stream, sequence));
-      CREATE TABLE source (
-        stream BLOB PRIMARY KEY, assignment INTEGER NOT NULL, identity BLOB NOT NULL,
-        closedAt INTEGER, high INTEGER, gap INTEGER, revoked INTEGER
-      );
-      CREATE TABLE usage_finalizations (
-        k BLOB PRIMARY KEY NOT NULL, stream BLOB UNIQUE NOT NULL,
-        state BLOB NOT NULL, lastCommit BLOB NOT NULL
-      );
-    `);
+    schema(db);
     db.prepare('INSERT INTO lifecycle VALUES (?,0,0)').run(actor.generation);
     provision(db, actor, 1);
   }
   return db;
+}
+
+function connect(file) {
+  const db = new DatabaseSync(file);
+  db.exec('PRAGMA journal_mode=DELETE; PRAGMA synchronous=EXTRA;');
+  return db;
+}
+
+function schema(db) {
+  db.exec(`
+    CREATE TABLE lifecycle (generation INTEGER, deleted INTEGER, fenceUntil INTEGER);
+    CREATE TABLE evidence (stream BLOB, sequence INTEGER, PRIMARY KEY(stream, sequence));
+    CREATE TABLE source (
+      stream BLOB PRIMARY KEY, assignment INTEGER NOT NULL, identity BLOB NOT NULL,
+      closedAt INTEGER, high INTEGER, gap INTEGER, revoked INTEGER
+    );
+    CREATE TABLE usage_finalizations (
+      k BLOB PRIMARY KEY NOT NULL, stream BLOB UNIQUE NOT NULL,
+      state BLOB NOT NULL, lastCommit BLOB NOT NULL
+    );
+  `);
+}
+
+// The fixture serializes owners and keeps one pending deletion per directory.
+function deletionState(file) {
+  const db = open(file);
+  try {
+    const { deleted, generation, fenceUntil } = snapshot(db);
+    if (!deleted) throw Error('conflict: not deleted');
+    return { generation, fenceUntil };
+  } finally {
+    db.close();
+  }
+}
+
+function ownerRecord({ generation, fenceUntil }) {
+  const fields = [generation, fenceUntil];
+  const checksum = createHash('sha256').update(encode(fields)).digest('hex');
+  return encode([...fields, checksum]);
+}
+
+export function retainDeletion(file) {
+  writeFileSync(file + '.owner', ownerRecord(deletionState(file)), { flag: 'wx', flush: true });
+}
+
+export function recoverDeletion(file, expected, checkpoint = () => {}) {
+  const bytes = readFileSync(file + '.owner');
+  let marker;
+  try {
+    const [generation, fenceUntil] = decode(bytes);
+    marker = { generation, fenceUntil };
+  } catch {
+    throw Error('invalid deletion marker');
+  }
+  if (!bytes.equals(ownerRecord(marker))) throw Error('invalid deletion marker');
+  if (marker.generation !== expected) throw Error('stale recovery');
+  try {
+    restore(file, marker);
+  } catch (error) {
+    // A previous owner may have died after publication but before consumption.
+    if (error.code !== 'EEXIST') throw error;
+    if (!bytes.equals(ownerRecord(deletionState(file)))) throw Error('conflict');
+  }
+  checkpoint('published');
+  unlinkSync(file + '.owner');
+}
+
+// Only the synthetic owner supplies this committed deletion marker.
+export function restore(file, marker, checkpoint = () => {}) {
+  if (!Number.isSafeInteger(marker?.generation) || marker.generation < 2 ||
+      !Number.isSafeInteger(marker.fenceUntil) || marker.fenceUntil < replayWindow) {
+    throw Error('invalid deletion marker');
+  }
+  const dir = mkdtempSync(join(dirname(file), 'restore-'));
+  try {
+    const staged = join(dir, 'empty.db');
+    const db = connect(staged);
+    try {
+      schema(db);
+      db.prepare('INSERT INTO lifecycle VALUES (?,1,?)').run(marker.generation, marker.fenceUntil);
+    } finally {
+      db.close();
+    }
+    checkpoint('before');
+    linkSync(staged, file); // Publish only if absent, never replace a successor.
+    checkpoint('after');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 // Start each synthetic launch with accepted sequences 1 and 2.
@@ -105,6 +186,7 @@ function advance(db, source, step) {
       }
       return;
     }
+    if (source.fenced) throw Error('fenced');
     db.exec('UPDATE lifecycle SET deleted=0');
     provision(db, step.actor, step.assignment);
     return;

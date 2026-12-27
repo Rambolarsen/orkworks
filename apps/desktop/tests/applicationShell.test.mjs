@@ -2712,6 +2712,12 @@ if (process.versions.electron) {
         await waitFor('document.querySelector(".session-app-menu").textContent.includes("no registered")');
         assert.equal(await evaluate('document.querySelector("[data-session-app-open]").disabled'), true);
         assert.equal(await evaluate('document.querySelector("[data-session-app-vscode]")'), null);
+        await evaluate('delete window.orkworks.sessionApps;fixture.advanceWorkspace()');
+        await waitFor('!document.querySelector(".session-app-popover")');
+        await evaluate('fixture.setSessionState({resume:{harnessSessionId:"12345678-1234-1234-1234-123456789abc"}});document.querySelector("[data-session-app-trigger]").click()');
+        await waitFor('document.querySelector(".session-app-menu").textContent.includes("Restart OrkWorks to enable")');
+        assert.equal(await evaluate('document.querySelector("[data-session-app-open]").disabled'), true);
+        assert.equal(await evaluate('document.querySelector("[data-session-app-vscode]")'), null);
         await evaluate('fixture.setCreating(true)');
         await waitFor('!document.querySelector("[data-session-app-trigger]")');
         await evaluate('fixture.setCreating(false);fixture.select(null)');

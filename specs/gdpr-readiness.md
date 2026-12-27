@@ -158,6 +158,52 @@ Scenario: A new call reaches an existing handler
   Then the assessment check passes
 ```
 
+### Vendor register checks
+
+The owner adopted an automated vendor and subprocessor register on
+2026-12-27. Link every nonlocal processing activity to at least one
+[service scope](../privacy/README.md#vendor-and-subprocessor-reviews)
+with the same recipient ID. A reviewed scope needs a role, a review
+interval, storage and remote access countries, terms and transfer evidence
+references, and an explicit subprocessor inventory. Each listed subprocessor
+needs its own locations, terms, transfer and authorization references.
+
+Require the existing current-head decision for vendor register edits.
+For initial creation with only pending scopes, require a current-head
+assessment. A PR decision accepts the record change only. Pending and
+blocked scopes remain outside verified deployment claims. Apply the daily
+and release checks to recorded notice deadlines and completed review
+intervals. The operator receives notices and checks restricted evidence.
+
+```gherkin
+Scenario: A supplier announces a new subprocessor
+  Given the owner records the response deadline for an affected service
+  When that date arrives in UTC without a recorded resolution
+  Then the daily and release checks fail and identify the service
+  And the report omits contract and authorization references
+```
+
+### Release readiness dashboard
+
+The [dashboard](../privacy/README.md#gdpr-release-readiness-dashboard)
+combines the two registers and a sanitized release evidence checklist.
+Show due and overdue deadlines separately from pending vendor scopes
+and missing operator, drill, notice and build evidence. Keep the same
+UTC clock as the deadline checks. Report only the presence of evidence
+references. A reviewer verifies the underlying records and candidate scope.
+
+```gherkin
+Scenario: Release evidence is incomplete
+  Given no deadlines are due and the private intake has no reference
+  When the owner opens the daily report or offline dashboard
+  Then the intake remains open and the report grants no release approval
+
+Scenario: A checklist cannot be read
+  Given a vendor notice is overdue
+  When the release job cannot read the evidence checklist
+  Then it reports the checklist problem and still fails on the overdue notice
+```
+
 ### Proposed procedure for reviewing processing changes
 
 Status — proposal for [#2177](https://github.com/Rambolarsen/orkworks/issues/2177).

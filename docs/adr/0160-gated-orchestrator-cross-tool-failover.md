@@ -1,15 +1,15 @@
 ---
 type: "Architecture Decision"
 title: "ADR 0160: Gate orchestrator cross-tool failover on verified handover and explicit grants"
-description: "Proposed authority amendment to ADR 0146 and ADR 0077 gating cross-tool orchestrator failover on direct cap evidence, digest-bound grants, verified destination receipts, and loop-free recovery."
+description: "Accepted authority amendment to ADR 0146 and ADR 0077 gating cross-tool orchestrator failover on direct cap evidence, digest-bound grants, verified destination receipts, and loop-free recovery."
 tags: ["orkworks", "architecture", "taskmaster", "orchestration", "failover"]
-status: draft
+status: stable
 ---
 
 # ADR 0160: Gate orchestrator cross-tool failover on verified handover and explicit grants
 
-- Status: proposed; runtime implementation and live dispatch remain gated
-- Deciders: owner
+- Status: accepted on 2026-12-27; Slice 2 offline state machine and fault oracles underway, live dispatch remains gated
+- Deciders: owner (approved ADR 0160 and authorized Slice 2 on 2026-12-27 after [PR #3981](https://github.com/Rambolarsen/orkworks/pull/3981) merged)
 - Date: 2026-12-27
 - Tracking: [#3881](https://github.com/Rambolarsen/orkworks/issues/3881), parent [#3876](https://github.com/Rambolarsen/orkworks/issues/3876)
 - Builds on: [ADR 0146](0146-bounded-fresh-session-continuation.md), [ADR 0077](0077-taskmaster-orchestrated-child-sessions.md), [#3533](https://github.com/Rambolarsen/orkworks/issues/3533) ([handover qualification](../validation/continuation-handover-qualification.md)), [#3877](https://github.com/Rambolarsen/orkworks/issues/3877), [#3878](https://github.com/Rambolarsen/orkworks/issues/3878), [#3879](https://github.com/Rambolarsen/orkworks/issues/3879)

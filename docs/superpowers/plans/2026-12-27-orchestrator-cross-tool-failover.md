@@ -3,8 +3,8 @@ type: "Implementation Plan"
 title: "Gate orchestrator cross-tool failover on verified handover and explicit grants"
 description: "Gated three-slice delivery plan for #3881 separating ADR/authority review, offline state machine and fault-injection oracles, and gated live runtime wiring."
 tags: ["orkworks", "taskmaster", "orchestration", "failover", "planning"]
-status: draft
-workflow_status: proposed
+status: stable
+workflow_status: accepted
 ---
 
 # Gate orchestrator cross-tool failover on verified handover and explicit grants
@@ -36,7 +36,7 @@ dispatch stays disabled until the prerequisite manual takeover, worktree,
 
 ## Delivery slices
 
-### Slice 1: Authority review, ADR 0160, and design specification *(this PR)*
+### Slice 1: Authority review, ADR 0160, and design specification *(completed in PR #3981)*
 
 - **Scope:** Docs-only. Publish proposed [ADR 0160](../../adr/0160-gated-orchestrator-cross-tool-failover.md), [design specification](../specs/2026-12-27-orchestrator-cross-tool-failover-design.md), and this gated plan; update directory indexes and ADR 0077 / ADR 0146 cross-references.
 - **Boundary:** Zero Rust or desktop runtime edits; automatic live dispatch remains disabled.
@@ -46,7 +46,7 @@ dispatch stays disabled until the prerequisite manual takeover, worktree,
   - `bash scripts/doc-check.sh` and `git diff --check` pass.
 - **Exit gate:** Owner reviews and accepts ADR 0160 before Slice 2 starts.
 
-### Slice 2: Offline failover state machine, provenance extension, durable journal, and 12-case fault oracle suite *(gated on ADR 0160 acceptance)*
+### Slice 2: Offline failover state machine, provenance extension, durable journal, and 12-case fault oracle suite *(this PR; ADR 0160 accepted)*
 
 - **Owners:** `crates/orkworksd/src/taskmaster/continuation/` (new `failover.rs`, `failover_journal.rs`, `failover_oracles_tests.rs`; additive updates to `mod.rs` and `state_machine.rs`) and `crates/orkworksd/src/taskmaster/continuation_provenance/` (additive `producerConfigurationDigest`/`failoverGrantId` on `ContinuationProducerProvenance`, `ReportEvidenceSourceV2` transition acceptance, and `mixedToolFailover` exclusion in `#745` `project_learning_observation`).
 - **Deliverables:**

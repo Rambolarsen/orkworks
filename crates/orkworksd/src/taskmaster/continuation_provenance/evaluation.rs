@@ -969,6 +969,8 @@ pub(crate) fn project_legacy_v1_candidate(
         continuation_index: 0,
         child_session_id: assignment_identity.child_session_id.clone(),
         launch_generation: authority.generation,
+        producer_configuration_digest: None,
+        failover_grant_id: None,
     };
     producer_provenance.validate()?;
 
@@ -1010,6 +1012,8 @@ pub(crate) fn project_legacy_v1_result(
         continuation_index: 0,
         child_session_id: assignment_identity.child_session_id.clone(),
         launch_generation: authority.generation,
+        producer_configuration_digest: None,
+        failover_grant_id: None,
     };
     producer_provenance.validate()?;
 
@@ -1055,6 +1059,8 @@ pub(crate) struct LearningDescriptiveMetadata {
     pub continuation_count: u32,
     pub elapsed_milliseconds: Option<u64>,
     pub cost_micro_usd: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mixed_tool_failover: bool,
 }
 
 /// Pure `#744` / `#745` evaluation scoring output (strictly invariant to `continuationCount`).
@@ -1155,7 +1161,8 @@ pub(crate) fn project_learning_observation(
         overall_result,
         completeness_percent,
         quality_rating,
-        eligible_for_learning: overall_result != OverallResult::Unassessed,
+        eligible_for_learning: overall_result != OverallResult::Unassessed
+            && !descriptive_metadata.mixed_tool_failover,
     };
 
     Ok(LearningObservationProjection {

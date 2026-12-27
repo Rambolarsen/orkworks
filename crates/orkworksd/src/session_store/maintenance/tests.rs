@@ -5,6 +5,10 @@ use std::collections::BTreeMap;
 use std::process::Command;
 use std::rc::Rc;
 
+const CONFIRM_SWITCH: &str = "agents stopped\nswitch\n";
+const CONFIRM_BACKUP: &str = "agents stopped\nbackup\n";
+const CONFIRM_RESTORE: &str = "agents stopped\nrestore\n";
+
 const CREATED: &str = "2026-01-01T00:00:00Z";
 
 /// A made-up home folder and workspace. The command never sees the real ones.
@@ -78,6 +82,19 @@ impl Fixture {
 
     fn switch(&self, typed: &str) -> (Outcome<()>, String) {
         self.run(Request::Switch(self.path.clone(), None), typed)
+    }
+
+    fn assert_needs_both_confirmations(&self, request: impl Fn() -> Request, action: &str) {
+        let before = tree(&self.host.home);
+        let (result, shown) = self.run(request(), &format!("{action}\n"));
+        assert!(result.is_err(), "{action} alone was accepted");
+        assert!(shown.contains("Type \"agents stopped\""), "{shown}");
+        assert_eq!(tree(&self.host.home), before);
+
+        let (result, shown) = self.run(request(), "agents stopped\n");
+        assert!(result.is_err(), "missing {action} was accepted");
+        assert!(shown.contains(&format!("Type \"{action}\"")), "{shown}");
+        assert_eq!(tree(&self.host.home), before);
     }
 
     fn target(&self) -> Target {
@@ -212,7 +229,7 @@ fn inspect_of_an_unknown_workspace_creates_nothing() {
     let (outcome, _) = run(
         &host(home.path()),
         Request::Switch(repo.path().into(), None),
-        "switch\n",
+        CONFIRM_SWITCH,
     );
     assert!(outcome.unwrap_err().contains("no saved data"));
     assert!(tree(home.path()).is_empty());
@@ -223,7 +240,7 @@ fn switch_backs_up_then_opens_with_every_session() {
     let fixture = Fixture::new(&[("a", "ended"), ("b", "ended")]);
     let before = tree(&fixture.root);
 
-    let (outcome, said) = fixture.switch("switch\n");
+    let (outcome, said) = fixture.switch(CONFIRM_SWITCH);
 
     outcome.unwrap();
     assert!(said.contains("2 sessions now live in SQLite"), "{said}");
@@ -245,15 +262,37 @@ fn switch_backs_up_then_opens_with_every_session() {
         }
     ));
 
-    let again = fixture.switch("switch\n").0.unwrap_err();
+    let again = fixture.switch(CONFIRM_SWITCH).0.unwrap_err();
     assert!(again.contains("already uses SQLite"), "{again}");
+}
+
+#[test]
+fn ended_sessions_still_need_confirmation_before_switch() {
+    let fixture = Fixture::new(&[("a", "ended")]);
+    fixture
+        .assert_needs_both_confirmations(|| Request::Switch(fixture.path.clone(), None), "switch");
+}
+
+#[test]
+fn ended_sessions_still_need_confirmation_before_backup() {
+    let fixture = Fixture::new(&[("a", "ended")]);
+    fixture
+        .assert_needs_both_confirmations(|| Request::Backup(fixture.path.clone(), None), "backup");
 }
 
 #[test]
 fn nothing_happens_without_the_right_words_from_a_person() {
     let fixture = Fixture::new(&[("a", "ended")]);
     let before = tree(fixture._dirs[0].path());
-    for typed in ["", "\n", "yes\n", "y\n", "Switch!\n"] {
+    for typed in [
+        "",
+        "\n",
+        "yes\n",
+        "y\n",
+        "Switch!\n",
+        "agents stopped\n",
+        "agents stopped\nyes\n",
+    ] {
         let refusal = fixture.switch(typed).0.unwrap_err();
         assert!(refusal.contains("Nothing was changed"), "{refusal}");
     }
@@ -262,7 +301,7 @@ fn nothing_happens_without_the_right_words_from_a_person() {
         &fixture.host,
         &mut Console {
             out: &mut out,
-            input: &mut "switch\n".as_bytes(),
+            input: &mut CONFIRM_SWITCH.as_bytes(),
             interactive: false,
         },
         Request::Switch(fixture.path.clone(), None),
@@ -278,10 +317,13 @@ fn sessions_only_in_the_old_folder_need_their_own_answer() {
     let left = fixture.old_folder_session("old");
     fixture.old_folder_session("a");
 
-    assert!(fixture.switch("switch\n").0.is_err());
+    assert!(fixture.switch(CONFIRM_SWITCH).0.is_err());
     assert!(fixture.uses_json());
 
-    fixture.switch("leave 1 behind\nswitch\n").0.unwrap();
+    fixture
+        .switch("leave 1 behind\nagents stopped\nswitch\n")
+        .0
+        .unwrap();
     assert!(fixture.uses_sqlite());
     assert_eq!(std::fs::read(left).unwrap(), b"{}");
 }
@@ -292,26 +334,29 @@ fn an_old_folder_the_app_still_imports_is_not_left_behind() {
     fixture.old_folder_session("old");
     std::fs::write(fixture.path.join(".orkworks/workspace.json"), "{}").unwrap();
 
-    let refusal = fixture.switch("leave 1 behind\nswitch\n").0.unwrap_err();
+    let refusal = fixture
+        .switch("leave 1 behind\nagents stopped\nswitch\n")
+        .0
+        .unwrap_err();
 
     assert!(refusal.contains("Open this workspace in OrkWorks once"));
     assert!(fixture.uses_json());
 }
 
 #[test]
-fn a_session_never_recorded_as_ended_needs_its_own_answer() {
+fn the_confirmation_lists_sessions_never_recorded_as_ended() {
     let fixture = Fixture::new(&[("a", "running")]);
     let (outcome, said) = fixture.switch("switch\n");
     assert!(outcome.is_err());
     assert!(said.contains("never recorded as ended"), "{said}");
     assert!(fixture.uses_json());
-    fixture.switch("agents stopped\nswitch\n").0.unwrap();
+    fixture.switch(CONFIRM_SWITCH).0.unwrap();
 }
 
 #[test]
 fn a_running_agent_stops_every_change() {
     let mut fixture = Fixture::new(&[("a", "ended")]);
-    let (outcome, _) = fixture.run(Request::Backup(fixture.path.clone(), None), "backup\n");
+    let (outcome, _) = fixture.run(Request::Backup(fixture.path.clone(), None), CONFIRM_BACKUP);
     outcome.unwrap();
     let backup = fixture.backups().remove(0);
     let before = tree(fixture._dirs[0].path());
@@ -375,7 +420,7 @@ fn an_open_workspace_is_left_alone() {
         Request::Recover(fixture.path.clone(), None),
         Request::Backup(fixture.path.clone(), None),
     ] {
-        let refusal = fixture.run(request, "switch\n").0.unwrap_err();
+        let refusal = fixture.run(request, CONFIRM_SWITCH).0.unwrap_err();
         assert!(refusal.contains("Close OrkWorks"), "{refusal}");
     }
 }
@@ -385,7 +430,7 @@ fn too_little_space_is_refused_before_anything_is_written() {
     let mut fixture = Fixture::new(&[("a", "ended")]);
     let before = tree(fixture._dirs[0].path());
     fixture.host.free_space = Box::new(|_| Ok(MARGIN));
-    let refusal = fixture.switch("switch\n").0.unwrap_err();
+    let refusal = fixture.switch(CONFIRM_SWITCH).0.unwrap_err();
     assert!(refusal.contains("Not enough free disk space"), "{refusal}");
     assert_eq!(tree(fixture._dirs[0].path()), before);
 }
@@ -415,7 +460,7 @@ fn a_backup_never_goes_inside_the_workspace() {
     let inside = fixture.path.join("backups/here");
     let (outcome, _) = fixture.run(
         Request::Switch(fixture.path.clone(), Some(inside.clone())),
-        "switch\n",
+        CONFIRM_SWITCH,
     );
     assert!(outcome.unwrap_err().contains("inside the workspace folder"));
     assert!(!inside.exists());
@@ -429,7 +474,7 @@ fn data_of_another_workspace_is_refused() {
         r#"{"canonical_path":"/elsewhere"}"#,
     )
     .unwrap();
-    let refusal = fixture.switch("switch\n").0.unwrap_err();
+    let refusal = fixture.switch(CONFIRM_SWITCH).0.unwrap_err();
     assert!(refusal.contains("belongs to /elsewhere"), "{refusal}");
 }
 
@@ -438,7 +483,7 @@ fn a_damaged_record_leaves_the_json_files_in_use() {
     let fixture = Fixture::new(&[("a", "ended")]);
     std::fs::write(fixture.root.join("sessions/bad.json"), "{").unwrap();
     let before = tree(&fixture.root);
-    let refusal = fixture.switch("agents stopped\nswitch\n").0.unwrap_err();
+    let refusal = fixture.switch(CONFIRM_SWITCH).0.unwrap_err();
     assert!(refusal.contains("sessions/bad.json"), "{refusal}");
     assert_eq!(tree(&fixture.root), before);
     assert!(fixture.backups().is_empty());
@@ -448,7 +493,7 @@ fn a_damaged_record_leaves_the_json_files_in_use() {
 fn an_unsupported_computer_can_inspect_but_not_switch() {
     let mut fixture = Fixture::new(&[("a", "ended")]);
     fixture.host.switch_supported = false;
-    let refusal = fixture.switch("switch\n").0.unwrap_err();
+    let refusal = fixture.switch(CONFIRM_SWITCH).0.unwrap_err();
     assert!(refusal.contains("not supported"), "{refusal}");
     let (outcome, _) = fixture.run(Request::Inspect(fixture.path.clone()), "");
     outcome.unwrap();
@@ -485,7 +530,7 @@ fn a_record_changed_during_the_switch_stops_it() {
     ] {
         let mut fixture = Fixture::new(&[("a", "ended")]);
         change_record_at(&mut fixture, step);
-        let refusal = fixture.switch("switch\n").0.unwrap_err();
+        let refusal = fixture.switch(CONFIRM_SWITCH).0.unwrap_err();
         assert!(refusal.contains("sessions/a.json"), "{step:?}: {refusal}");
         // JSON is still current, so the newer record must stay in use.
         assert!(fixture.uses_json(), "{step:?}");
@@ -498,7 +543,7 @@ fn a_record_changed_during_the_switch_stops_it() {
             !made_backup,
             "{step:?}: {said}"
         );
-        fixture.switch("switch\n").0.unwrap();
+        fixture.switch(CONFIRM_SWITCH).0.unwrap();
     }
 }
 
@@ -506,13 +551,14 @@ fn a_record_changed_during_the_switch_stops_it() {
 fn restore_returns_to_the_backup_and_keeps_what_it_replaced() {
     let fixture = Fixture::new(&[("a", "ended")]);
     let before = tree(&fixture.root);
-    fixture.switch("switch\n").0.unwrap();
+    fixture.switch(CONFIRM_SWITCH).0.unwrap();
     let backup = fixture.backups().remove(0);
 
     let request = || Request::Restore(fixture.path.clone(), backup.clone(), None);
+    fixture.assert_needs_both_confirmations(request, "restore");
     assert!(fixture.run(request(), "yes\n").0.is_err());
     assert!(fixture.uses_sqlite());
-    let (outcome, said) = fixture.run(request(), "restore\n");
+    let (outcome, said) = fixture.run(request(), CONFIRM_RESTORE);
     outcome.unwrap();
 
     assert!(said.contains("Now:    SQLite, 1 sessions"), "{said}");
@@ -527,25 +573,25 @@ fn restore_returns_to_the_backup_and_keeps_what_it_replaced() {
     let refusal = fixture
         .run(
             Request::Restore(fixture.path.clone(), kept, None),
-            "restore\n",
+            CONFIRM_RESTORE,
         )
         .0
         .unwrap_err();
     assert!(refusal.contains("cannot be restored"), "{refusal}");
-    fixture.switch("switch\n").0.unwrap();
+    fixture.switch(CONFIRM_SWITCH).0.unwrap();
 }
 
 #[test]
 fn restore_brings_back_a_lost_data_folder() {
     let fixture = Fixture::new(&[("a", "ended")]);
     let before = tree(&fixture.root);
-    let (outcome, _) = fixture.run(Request::Backup(fixture.path.clone(), None), "backup\n");
+    let (outcome, _) = fixture.run(Request::Backup(fixture.path.clone(), None), CONFIRM_BACKUP);
     outcome.unwrap();
     std::fs::remove_dir_all(&fixture.root).unwrap();
     let backup = fixture.backups().remove(0);
     let (outcome, said) = fixture.run(
         Request::Restore(fixture.path.clone(), backup, None),
-        "restore\n",
+        CONFIRM_RESTORE,
     );
     outcome.unwrap();
     assert!(said.contains("Now:    no saved data"), "{said}");
@@ -589,7 +635,9 @@ fn crash_child() {
         "switch" => Request::Switch(folder.into(), None),
         _ => Request::Restore(folder.into(), backup.into(), None),
     };
-    run(&host, request, &format!("{command}\n")).0.unwrap();
+    run(&host, request, &format!("agents stopped\n{command}\n"))
+        .0
+        .unwrap();
 }
 
 fn kill_at(fixture: &Fixture, command: &str, step: Step, backup: &Path) {
@@ -646,7 +694,11 @@ fn a_switch_killed_at_any_step_can_be_undone_or_finished() {
                 true => Resolution::Finish,
                 false => Resolution::Discard,
             });
-            let words = if finish { "finish\n" } else { "discard\n" };
+            let words = if finish {
+                "agents stopped\nfinish\n"
+            } else {
+                "discard\n"
+            };
             let (outcome, _) =
                 fixture.run(Request::Recover(fixture.path.clone(), resolution), words);
             match can_finish {
@@ -659,7 +711,7 @@ fn a_switch_killed_at_any_step_can_be_undone_or_finished() {
                 _ => {
                     outcome.unwrap();
                     assert_eq!(tree(&fixture.root), before, "{step:?}");
-                    fixture.switch("switch\n").0.unwrap();
+                    fixture.switch(CONFIRM_SWITCH).0.unwrap();
                     assert!(fixture.uses_sqlite(), "{step:?}");
                 }
             }
@@ -691,6 +743,10 @@ fn an_unfinished_import_needs_a_choice() {
         Step::Publish(PublishBoundary::AfterPublishDatabaseBeforeMarker),
         Path::new("-"),
     );
+    fixture.assert_needs_both_confirmations(
+        || Request::Recover(fixture.path.clone(), Some(Resolution::Finish)),
+        "finish",
+    );
     for request in [
         Request::Recover(fixture.path.clone(), None),
         Request::Switch(fixture.path.clone(), None),
@@ -711,9 +767,9 @@ fn a_restore_killed_at_any_step_can_be_run_again() {
         ReplaceBoundary::AfterReplaceBeforeFenceRelease,
     ] {
         let fixture = Fixture::new(&[("a", "ended")]);
-        fixture.switch("switch\n").0.unwrap();
+        fixture.switch(CONFIRM_SWITCH).0.unwrap();
         // A SQLite backup, so that the restore also reaches its marker step.
-        let (outcome, _) = fixture.run(Request::Backup(fixture.path.clone(), None), "backup\n");
+        let (outcome, _) = fixture.run(Request::Backup(fixture.path.clone(), None), CONFIRM_BACKUP);
         outcome.unwrap();
         let backup = fixture.backups().pop().unwrap();
         let before = tree(&fixture.root);
@@ -734,13 +790,8 @@ fn a_restore_killed_at_any_step_can_be_run_again() {
             let named = backup.file_name().unwrap().to_str().unwrap();
             assert!(refusal.contains(named), "{boundary:?}: {refusal}");
         }
-        // Unreadable records cannot show that the last run ended.
-        let words = match fixture.uses_sqlite() {
-            true => "restore\n",
-            false => "agents stopped\nrestore\n",
-        };
         let request = Request::Restore(fixture.path.clone(), backup, None);
-        fixture.run(request, words).0.unwrap();
+        fixture.run(request, CONFIRM_RESTORE).0.unwrap();
         assert_eq!(tree(&fixture.root), before, "{boundary:?}");
     }
 }
@@ -781,7 +832,7 @@ fn a_disk_that_fails_during_the_import_does_not_blame_the_records() {
     assert!(!said.contains("cannot be imported"), "{said}");
     assert_eq!(tree(&fixture.root), before);
     assert_eq!(fixture.backups().len(), 1);
-    fixture.switch("switch\n").0.unwrap();
+    fixture.switch(CONFIRM_SWITCH).0.unwrap();
 }
 
 /// What a real kill leaves while the import is still writing: there is no step
@@ -790,7 +841,7 @@ fn a_disk_that_fails_during_the_import_does_not_blame_the_records() {
 fn an_import_cut_off_midway_is_cleared_by_its_backup() {
     let fixture = Fixture::new(&[("a", "ended")]);
     let before = tree(&fixture.root);
-    let (outcome, _) = fixture.run(Request::Backup(fixture.path.clone(), None), "backup\n");
+    let (outcome, _) = fixture.run(Request::Backup(fixture.path.clone(), None), CONFIRM_BACKUP);
     outcome.unwrap();
     std::fs::create_dir(fixture.root.join("session-store")).unwrap();
     std::fs::write(fixture.root.join("session-store/staging.sqlite"), "part").unwrap();
@@ -799,16 +850,16 @@ fn an_import_cut_off_midway_is_cleared_by_its_backup() {
     let refusal = outcome.unwrap_err();
     assert!(refusal.contains("restoring a backup"), "{refusal}");
     let request = Request::Restore(fixture.path.clone(), fixture.backups().remove(0), None);
-    fixture.run(request, "agents stopped\nrestore\n").0.unwrap();
+    fixture.run(request, CONFIRM_RESTORE).0.unwrap();
 
     assert_eq!(tree(&fixture.root), before);
-    fixture.switch("switch\n").0.unwrap();
+    fixture.switch(CONFIRM_SWITCH).0.unwrap();
 }
 
 #[test]
-fn an_archived_session_that_ended_needs_no_answer_about_agents() {
+fn an_archived_session_that_ended_is_not_listed_as_unfinished() {
     let fixture = Fixture::new(&[("a", "ended"), ("b", "running")]);
-    fixture.switch("agents stopped\nswitch\n").0.unwrap();
+    fixture.switch(CONFIRM_SWITCH).0.unwrap();
     let database = fixture.root.join("session-store/v1.sqlite");
     let connection = rusqlite::Connection::open(&database).unwrap();
     connection
@@ -821,7 +872,7 @@ fn an_archived_session_that_ended_needs_no_answer_about_agents() {
 #[test]
 fn inspect_does_not_count_json_files_that_are_out_of_date() {
     let fixture = Fixture::new(&[("a", "ended")]);
-    fixture.switch("switch\n").0.unwrap();
+    fixture.switch(CONFIRM_SWITCH).0.unwrap();
     std::fs::write(fixture.root.join("session-store/v1.sqlite"), "damaged").unwrap();
     let (outcome, said) = fixture.run(Request::Inspect(fixture.path.clone()), "");
     outcome.unwrap();
@@ -836,11 +887,11 @@ fn backup_paths_may_go_through_a_parent_folder() {
     let before = tree(&fixture.root);
     let up = fixture.host.home.join("workspaces/../saved");
     let request = Request::Backup(fixture.path.clone(), Some(up.clone()));
-    fixture.run(request, "backup\n").0.unwrap();
+    fixture.run(request, CONFIRM_BACKUP).0.unwrap();
     let saved = std::fs::read_dir(fixture.host.home.join("saved")).unwrap();
     let bundle = up.join(saved.last().unwrap().unwrap().file_name());
     let request = Request::Restore(fixture.path.clone(), bundle, None);
-    fixture.run(request, "restore\n").0.unwrap();
+    fixture.run(request, CONFIRM_RESTORE).0.unwrap();
     assert_eq!(tree(&fixture.root), before);
 
     let inside = fixture.path.join("notes");

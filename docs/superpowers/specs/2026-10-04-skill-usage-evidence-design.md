@@ -932,10 +932,40 @@ by name would find a replacement.
   cannot close it, reclaim its evidence or consume capacity. Its own
   terminal timestamp starts the replay and expiry windows.
 
-The fixture retains the generation across deletion and assumes an owner
-has already approved the new binding. It does not establish how production
-registration preserves that identity across file removal or whether an
-owner can recreate a workspace earlier.
+#### Replacing the database file
+
+[File replacement checks #4003](https://github.com/Rambolarsen/orkworks/issues/4003)
+close the connections and remove the temporary database after deletion
+commits. The test owner keeps the generation and fence deadline in memory.
+Ordinary retries leave the path absent. The owner stages an empty, deleted
+database and links it into place only if the path is still absent.
+
+An injected exception before publication leaves no database. After publication
+the deleted state survives. The fixture waits for the fence to expire before
+accepting the new assignment. Duplicate recovery cannot overwrite a live
+receipt, and the owner rejects the previous generation after a second removal.
+
+These checks assume a single surviving owner and a separately approved
+assignment. They leave durable registration, concurrent file removal, power
+loss and the earliest permitted production recreation time unresolved.
+
+#### Losing the owner process
+
+[Owner restart checks #4007](https://github.com/Rambolarsen/orkworks/issues/4007)
+use a separate file in the temporary fixture directory. A child process
+reads the committed deletion, writes and flushes the generation, deadline
+and checksum, removes the database and terminates abruptly. A fresh process
+receives only the expected generation and recovers the deadline from disk.
+
+Recovery publishes an empty, deleted database. If the process dies before
+removing the record, a retry accepts only a matching deleted generation
+and deadline. A missing, truncated or altered record, an old request, an
+active successor or a different deletion cannot authorize recovery.
+
+This experiment assumes serialized owners and a trusted directory. The
+checksum detects accidental damage. It cannot detect rollback of the
+whole directory or authenticate the record. The tests cover process loss,
+leaving power loss and production registration unresolved.
 
 ### Record size and physical comparison
 

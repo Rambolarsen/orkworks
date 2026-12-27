@@ -789,6 +789,7 @@ fn learning_projection_records_descriptive_continuation_count_without_scoring_im
             continuation_count: 0,
             elapsed_milliseconds: Some(15_000),
             cost_micro_usd: Some(42_000),
+            mixed_tool_failover: false,
         },
     )
     .expect("v1/single-session learning projection succeeds");
@@ -812,6 +813,7 @@ fn learning_projection_records_descriptive_continuation_count_without_scoring_im
                 continuation_count: count,
                 elapsed_milliseconds: Some(15_000 * u64::from(count + 1)),
                 cost_micro_usd: Some(42_000 * u64::from(count + 1)),
+                mixed_tool_failover: false,
             },
         )
         .expect("rotated learning projection succeeds");
@@ -841,6 +843,7 @@ fn learning_projection_records_descriptive_continuation_count_without_scoring_im
             continuation_count: 0,
             elapsed_milliseconds: None,
             cost_micro_usd: None,
+            mixed_tool_failover: false,
         },
     )
     .unwrap();
@@ -853,6 +856,7 @@ fn learning_projection_records_descriptive_continuation_count_without_scoring_im
             continuation_count: 4,
             elapsed_milliseconds: None,
             cost_micro_usd: None,
+            mixed_tool_failover: false,
         },
     )
     .unwrap();
@@ -871,6 +875,7 @@ fn learning_projection_records_descriptive_continuation_count_without_scoring_im
             continuation_count: MAX_CONTINUATIONS + 1,
             elapsed_milliseconds: None,
             cost_micro_usd: None,
+            mixed_tool_failover: false,
         },
     );
     assert!(matches!(invalid, Err(ProvenanceError::InvalidInput(_))));
@@ -891,6 +896,8 @@ fn v2_candidate_validates_invariant_matching_launch_generation_and_path_detectio
             continuation_index: 1,
             child_session_id: "child-slot-1".into(),
             launch_generation: hex64('9'), // mismatches authority_generation.generation!
+            producer_configuration_digest: None,
+            failover_grant_id: None,
         },
         outputs: vec![path_output("out-diff", "patch.diff", 'a')],
     };
@@ -1086,6 +1093,7 @@ fn learning_projection_applies_quality_rating_rules_invariantly_across_continuat
                 continuation_count: 0,
                 elapsed_milliseconds: None,
                 cost_micro_usd: None,
+                mixed_tool_failover: false,
             },
         )
         .unwrap();
@@ -1102,6 +1110,7 @@ fn learning_projection_applies_quality_rating_rules_invariantly_across_continuat
                 continuation_count: MAX_CONTINUATIONS,
                 elapsed_milliseconds: None,
                 cost_micro_usd: None,
+                mixed_tool_failover: false,
             },
         )
         .unwrap();
@@ -1119,6 +1128,7 @@ fn learning_projection_applies_quality_rating_rules_invariantly_across_continuat
             continuation_count: 0,
             elapsed_milliseconds: None,
             cost_micro_usd: None,
+            mixed_tool_failover: false,
         },
     )
     .unwrap();
@@ -1131,6 +1141,7 @@ fn learning_projection_applies_quality_rating_rules_invariantly_across_continuat
             continuation_count: 3,
             elapsed_milliseconds: None,
             cost_micro_usd: None,
+            mixed_tool_failover: false,
         },
     )
     .unwrap();

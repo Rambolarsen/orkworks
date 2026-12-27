@@ -3,8 +3,8 @@ type: Implementation Plan
 title: Decide the next step for one research child
 description: A private Rust decision model for a single research proposal, its original attempt and the parent result, with no launch authority.
 tags: [orkworks, taskmaster, research, orchestration]
-status: draft
-workflow_status: awaiting-scoped-approval
+status: stable
+workflow_status: approved
 ---
 
 # Decide the next step for one research child
@@ -19,7 +19,8 @@ replayed report must never advance the run.
 
 ## Boundary
 
-This is a scoped request for a private, data-only Rust component. No process,
+On 2026-12-27 the owner approved this private, data-only Rust component
+under [#4002](https://github.com/Rambolarsen/orkworks/issues/4002). No process,
 filesystem operation, storage reader or writer, network route, credential,
 desktop control or change to ordinary session behavior. Its decisions carry
 no authority. Keep the [storage opener](../../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection.rs)
@@ -68,7 +69,16 @@ bindings, so do not convert its recommendations into approvals.
 
 ## Review
 
-Ready for owner decision on this component only. Dependencies 3/5 for
+The [decision model](../../../crates/orkworksd/src/taskmaster/orchestration.rs)
+accepts one original reservation, first report, first summary and explicit
+research-only finish or cancellation. The [tests](../../../crates/orkworksd/src/taskmaster/orchestration/tests.rs)
+use supplied identities and evidence. They check that the live task version
+advances independently of the frozen assignment and that exact retries return
+the original receipt without changing the run. The trusted UI can read its
+closure receipt after parent and child authority ends. No caller can use this
+module to launch a process or restore a grant.
+
+Dependencies 3/5 for
 accepted contracts and supplied evidence, blast radius 1/5 for a private
 module without callers, state 1/5 for in-memory decisions, reversibility
 1/5 for removing the module, uncertainty 3/5 for unqualified live evidence.
