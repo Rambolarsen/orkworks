@@ -80,12 +80,48 @@ Publish an accessible, versioned privacy notice linked from the site and desktop
 
 A release can claim the specific controls verified for its named build and configurations after the maintainer reviews the evidence, operating procedures and applicable legal obligations. The verification packet covers fresh install and upgrade, outbound payloads and destinations, retention and recovery, access and erasure, isolation, and the request/incident drills. Record build IDs, covered configurations and any unresolved scope. Use the [release pipeline](release-pipeline.md) for artifact identity. Record the actual release candidate tested, the prior build used for upgrades and the signing evidence. An earlier published build or current-source fixture can establish its own behavior only. A Norwegian employer considering monitoring individual workers needs its own assessment of workplace rules and impact. [Datatilsynet workplace-monitoring guidance](https://www.datatilsynet.no/personvern-pa-ulike-omrader/personvern-pa-arbeidsplassen/overvaking-av-ansattes-bruk-av-elektronisk-utstyr/)
 
+### Required PR decision for recipient and retention changes
+
+The owner adopted this narrow rule on 2026-12-26 for the existing required
+privacy job on pull requests to main. Compare the merge result with its
+first parent. Require an explicit approval when a PR adds or removes an
+activity, recipient or retention policy, changes an activity's recipient
+or retention link, edits a recipient destination or region, or changes a
+policy's duration or removal method. Include activities linked before or
+after the edit. If a changed register cannot be compared with the base,
+require a manual decision too. Keep source and dependency hints advisory.
+
+The maintainer may self-review. Record the decision and evidence privately.
+The public [PR statement](../privacy/README.md#priority-privacy-review)
+must identify the current PR head and reference the record without revealing
+its contents. CI checks the statement only. Reviewers verify the decision,
+evidence and reviewer authority. This check grants no vendor or release
+approval. A stale decision requires review of the new head. Correct the
+PR description to rerun the check. Revert the rule through a reviewed PR
+if it prevents valid decisions from being recorded.
+
+```gherkin
+Scenario: A recipient changes region
+  Given a PR changes a registered recipient's region
+  When the privacy job finds no decision for the current PR head
+  Then the job fails even when all activities were declared
+  When the maintainer records approval for that head with an evidence reference
+  Then the decision check passes
+  When the author pushes another commit
+  Then the earlier approval no longer satisfies the check
+
+Scenario: A review date changes
+  Given a PR updates only the date of a register review
+  When the author supplies a valid privacy declaration
+  Then the decision check requires no additional statement
+```
+
 ### Proposed procedure for reviewing processing changes
 
 Status — proposal for [#2177](https://github.com/Rambolarsen/orkworks/issues/2177).
 The existing requirement to reassess material changes before enabling them
-stands. These review steps and intervals await owner adoption. No automated
-gate, vendor approval or release qualification follows from this proposal.
+stands. The decision rule above is adopted. The remaining proposed steps
+and intervals await owner adoption.
 
 #### Decide what changed
 

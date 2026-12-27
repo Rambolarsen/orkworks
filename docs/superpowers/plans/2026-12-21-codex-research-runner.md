@@ -185,7 +185,20 @@ Forced shutdown fails the trial. If group disappearance or directory
 ownership is uncertain, preserve the work tree. Never delete a foreign
 directory. Investigate a missing receipt or unresolved cleanup manually.
 `receipt.json` records the packet digest, outcome, process count, group
-disappearance and removal status only. A new attempt needs a fresh packet.
+disappearance and removal status. A new attempt needs a fresh packet.
+
+The 2026-12-21 native trial stopped after one process. The group exited and
+the owner removed the work tree. The receipt did not identify the cause.
+An offline peer that creates a Codex-style helper symlink triggers the
+storage guard. This reproduces a possible cause. All symlinks remain blocked.
+
+New stopped receipts add `stopReason` for the first observed failure.
+The owner uses `storage-symlink` for any symlink, `storage` for other scan
+failures, `validation` for packet checks, `spawn` for process creation,
+`output` for stream failures or limits, `timeout` for the exchange deadline,
+`interrupted` for a stop signal, `cleanup` for shutdown or removal failures
+and `unknown` otherwise. No path, exception text or stream content is saved.
+Treat a missing reason on an older stopped receipt as unknown.
 
 On 2026-12-21 the 20 launcher tests used synthetic packets and disposable
 Python peers, including a two-process stdio exchange. No native process
