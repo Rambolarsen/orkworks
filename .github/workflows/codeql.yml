@@ -23,12 +23,12 @@ jobs:
     outputs:
       matrix: ${{ steps.route.outputs.matrix }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
       - id: route
@@ -47,7 +47,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.route.outputs.matrix) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -84,7 +84,7 @@ jobs:
           if (paths.length !== 1 || typeof paths[0] !== 'string') throw new Error('Expected one CodeQL database');
           copyFileSync(join(paths[0], 'codeql-database.yml'), 'evidence/database.yml');
           JS
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always() && !cancelled()
         with:
           name: codeql-${{ matrix.language }}-${{ github.run_attempt }}

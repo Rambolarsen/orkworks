@@ -40,11 +40,11 @@ jobs:
             options: -- --test-threads=2
           - os: windows-2022
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
         with:
           version: "12.18.0"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           cache: pnpm
@@ -82,7 +82,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-15, windows-2022]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -124,7 +124,7 @@ jobs:
           - { format: sqlite, records: "724,10000", run: 1, os: windows-2022, system: Windows }
           - { format: json, records: "724,10000", run: 1, os: windows-2022, system: Windows }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -145,7 +145,7 @@ jobs:
         shell: bash
       - name: Keep the measurements
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: session-storage-${{ matrix.format }}-${{ matrix.run }}-${{ runner.os }}
           path: |

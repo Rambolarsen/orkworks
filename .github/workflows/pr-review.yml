@@ -131,7 +131,7 @@ jobs:
             echo "Skipping: PR must be open, non-draft, target main, use this repository's head, and have valid SHAs"
           fi
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: steps.context.outputs.eligible == 'true'
         with:
           ref: ${{ steps.context.outputs.head_sha }}
@@ -330,7 +330,7 @@ jobs:
     outputs:
       review_json: ${{ steps.claude.outputs.structured_output }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.changes.outputs.head_sha }}
           fetch-depth: 0
@@ -356,7 +356,7 @@ jobs:
 
       - name: Run review
         id: claude
-        uses: anthropics/claude-code-action@0a8d3c9443bbff909ab973b6a17a340b913f229f # v1
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
@@ -470,7 +470,7 @@ jobs:
     outputs:
       review_json: ${{ steps.claude.outputs.structured_output }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.changes.outputs.head_sha }}
           fetch-depth: 0
@@ -496,7 +496,7 @@ jobs:
 
       - name: Run review (retry)
         id: claude
-        uses: anthropics/claude-code-action@0a8d3c9443bbff909ab973b6a17a340b913f229f # v1
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ secrets.GITHUB_TOKEN }}

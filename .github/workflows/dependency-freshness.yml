@@ -23,20 +23,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           # Manual dispatches always inspect main; PRs qualify their merge ref.
           ref: ${{ github.event_name == 'pull_request' && github.ref || 'main' }}
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
       - name: Test report fixtures
         run: python3 scripts/dependency-freshness.test.py
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: 12.18.0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
       - name: Prepare pinned APM 0.39.4
@@ -65,7 +65,7 @@ jobs:
           fi
       - name: Retain summary and raw evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dependency-freshness-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/dependency-freshness/
