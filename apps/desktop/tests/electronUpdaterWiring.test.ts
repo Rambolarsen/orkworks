@@ -353,6 +353,25 @@ test("pinned GitHub provider cannot fetch stable fallback when nightly metadata 
   }
 });
 
+test("a download error followed by rejection reports once and detaches listeners before notification", async () => {
+  const { engine, updater } = adapterFixture();
+  const failure = new Error("download interrupted");
+  updater.downloadUpdate = async () => {
+    updater.emit("error", failure);
+    throw failure;
+  };
+  const events: UpdateEngineEvent[] = [];
+  engine.onEvent((event) => {
+    events.push(event);
+    assert.equal(updater.listenerCount("download-progress"), 0);
+    assert.equal(updater.listenerCount("update-downloaded"), 0);
+    assert.equal(updater.listenerCount("error"), 0);
+  });
+
+  await assert.rejects(engine.downloadUpdate(7), (error) => error === failure);
+  assert.deepEqual(events, [{ type: "error", operation: "download", operationId: 7, message: failure.message }]);
+});
+
 test("a delayed event from an old updater operation cannot complete a newer operation", async () => {
   class FakeUpdater extends EventEmitter {
     autoDownload = true;
