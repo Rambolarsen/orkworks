@@ -19,13 +19,13 @@ concurrency:
 
 jobs:
   hunt:
-    name: First tests in small groups (macos-15, try ${{ matrix.try }})
+    name: Loop ${{ matrix.arm }} (macos-15)
     runs-on: macos-15
-    timeout-minutes: 60
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        try: [1, 2, 3, 4, 5]
+        arm: [stalled-1, stalled-2, delayed, others-1, others-2]
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -47,11 +47,11 @@ jobs:
         run: cargo build --locked --manifest-path crates/orkworksd/Cargo.toml
       - name: Use the real path of the temporary folder
         run: echo "TMPDIR=$(realpath "$TMPDIR")/" >> "$GITHUB_ENV"
-      - name: Build all tests, then run the first ones in groups
+      - name: Build all tests, then loop the suspects
         env:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ github.event.pull_request.head.sha }}
-          TRY: ${{ matrix.try }}
+          ARM: ${{ matrix.arm }}
         run: |
           cargo test --locked --features sqlite-activation --no-run --message-format=json \
             --manifest-path crates/orkworksd/Cargo.toml > "$RUNNER_TEMP/build.json"
@@ -60,23 +60,30 @@ jobs:
           binary = [m["executable"] for m in map(json.loads, open(os.environ["RUNNER_TEMP"] + "/build.json"))
                     if m.get("reason") == "compiler-artifact" and m.get("executable")
                     and m["target"]["name"] == "orkworksd" and m["profile"]["test"]][-1]
-          folder = "crates/orkworksd"
+          folder, arm = "crates/orkworksd", os.environ["ARM"]
           listed = subprocess.run([binary, "--list"], cwd=folder, capture_output=True, text=True).stdout
-          tests = [line[:-6] for line in listed.splitlines() if line.endswith(": test")][:300]
+          names = [line[:-6] for line in listed.splitlines() if line.endswith(": test")]
+          group = names[72:84]
+          print("\n".join(group), flush=True)
+          pinned = [name for name in group if name.startswith("git::pinned::")]
+          if arm.startswith("others"):
+              tests = [name for name in group if name not in pinned]
+          else:
+              tests = [name for name in pinned if arm.split("-")[0] in name]
+          assert tests
           started = time.time()
           def say(text):
               text = f"{time.time() - started:.0f}s {text}"[:138]
               print(text, flush=True)
               subprocess.run(["gh", "api", "-X", "POST", f"repos/{os.environ['GITHUB_REPOSITORY']}/statuses/{os.environ['SHA']}",
-                              "-f", "state=success", "-f", f"context=hunt {os.environ['TRY']}", "-f", f"description={text}"],
+                              "-f", "state=success", "-f", f"context=loop {arm}", "-f", f"description={text}"],
                              stdout=subprocess.DEVNULL)
-          for turn in range(3):
-              for first in range(0, len(tests), 12):
-                  group = tests[first:first + 12]
-                  say(f"round {turn} {first}: {group[0][:52]} .. {group[-1][-52:]}")
-                  result = subprocess.run([binary, "--exact", "--test-threads=2", *group], cwd=folder,
-                                          capture_output=True, text=True)
-                  if result.returncode:
-                      print(result.stdout[-3000:], result.stderr[-1000:], flush=True)
-          say("finished")
+          turn = bad = 0
+          while turn < 600 and time.time() - started < 900:
+              if turn % 20 == 0:
+                  say(f"from turn {turn}, {len(tests)} tests, {bad} failed turns")
+              bad += subprocess.run([binary, "--exact", "--test-threads=2", *tests], cwd=folder,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0
+              turn += 1
+          say(f"finished {turn} turns, {bad} failed")
           END
