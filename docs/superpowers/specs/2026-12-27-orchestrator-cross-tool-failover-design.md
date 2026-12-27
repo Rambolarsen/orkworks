@@ -247,9 +247,15 @@ records or splitting logical streams:
    - `ContinuationProducerProvenance` gains optional additive
      `producerConfigurationDigest` and `failoverGrantId` (omitted when equal to
      the initial configuration, keeping all existing v2 digests byte-identical
-     for non-failover continuations). `ReportEvidenceSourceV2` accepts a report
-     when its `producerConfigurationDigest` matches either the stream anchor or
-     a recorded `ConfigurationTransition` for that `continuationIndex`.
+     for non-failover continuations). Subsequent same-tool continuation slots
+     (`m > k`) inherit the active slot's effective `(harnessId,
+     configurationDigest)` and authorizing `failoverGrantId` from the latest
+     `ConfigurationTransition` at slot `<= m`. `ReportEvidenceSourceV2` accepts
+     a report for slot `m` when its `producerConfigurationDigest` matches that
+     slot's effective configuration (either `initialConfigurationDigest` when
+     no failover occurred at `<= m`, or `toConfigurationDigest` of the latest
+     recorded `ConfigurationTransition` at `<= m` with matching
+     `failoverGrantId`).
 3. **`#744` Evaluations and `#745` Configuration learning (`evaluation.rs`):**
    - `ChildAssignmentIdentity` stays anchored on `initialConfigurationDigest`,
      each candidate/result carries the updated `ContinuationProducerProvenance`,
@@ -313,7 +319,14 @@ Every failover transition and idempotency entry is persisted atomically
   The stored entry holds `(requestFingerprint, durableReceipt)`. An exact retry
   matching `requestFingerprint` returns the stored receipt (`200`) with zero
   duplicate spawns; any differing payload under the same key fails closed with
-  `409 Conflict`.
+  `409 Conflict`. When an operator cancels failover or performs exact native
+  resume **before** `failover_reserved` (returning slot `k` to `active` or
+  `successor_active`), the sidecar atomically clears the unconsumed
+  pre-reservation `PauseOnCap` and `CommitFailoverHandover` idempotency entries
+  for slot `k` (mirroring `ContinuationMachine::cancel_pending_manual_continuation`
+  while preserving append-only audit records) so a subsequent cap and
+  replacement handover on slot `k` are accepted; `ReserveFailover` and
+  `ConfirmDestinationReceipt` entries are never cleared once committed.
 - **Stricter crash recovery than ADR 0146:** unlike ADR 0146's
   `recover_after_restart` (which may attach a verified child in same-tool
   `successor_reserved`), failover recovery after a sidecar restart in
@@ -331,8 +344,8 @@ must verify all 12 cases before Slice 3 or any live activation:
 | # | Case | Stimulus | Required outcome |
 | --- | --- | --- | --- |
 | 1 | Direct cap vs. inherited/stale/pending/session-only signals | Broad direct own-session cap vs. `usageLimitInherited = true`, `capacity_check_pending = true`, armed `resume_scan_origin`, stale latch, and `session_only_latch = true`. | Only broad direct cap opens cross-tool failover (`paused_on_cap`); `session_only_latch` pauses for manual/same-tool review unless explicitly disclosed; inherited/stale/pending signals leave state unchanged and consume no grant. |
-| 2 | Missing grant & already-exited capped child | Capped child reaches `paused_on_cap` (both live and already-exited before `UserUi` handover commit) with no `FailoverGrantV1`. | Already-exited child transitions cleanly `paused_on_cap -> quiescing` without deadlock; missing grant stops for manual review with zero spawn; pre-reservation cancel/exact-resume restores `active`. |
-| 3 | Valid failover end-to-end & `#742`/`#744`/`#745` provenance | Valid `FailoverGrantV1` + clean `ProviderEffectiveState::Healthy` recheck + verified `DestinationReceiptV1`. | Reaches `successor_active`, preserves `reservationId`/`assignmentTaskVersion`/remaining budgets/retry limits, records `ConfigurationTransition` + `producerConfigurationDigest`, marks `mixedToolFailover = true` (excluded from `#745` single-config attribution), supersedes path-backed candidates only, and permanently fences predecessor. |
+| 2 | Missing grant, already-exited capped child, & pre-reservation reset | Capped child reaches `paused_on_cap` (both live and already-exited before `UserUi` handover commit) with no `FailoverGrantV1`; then operator cancels or exact-resumes before reservation, followed by a second cap and replacement handover on the same slot `k`. | Already-exited child transitions cleanly `paused_on_cap -> quiescing` without deadlock; missing grant stops for manual review with zero spawn; pre-reservation cancel/exact-resume restores `active` and atomically clears unconsumed `PauseOnCap`/`CommitFailoverHandover` idempotency entries so the later cap and replacement handover succeed on slot `k`. |
+| 3 | Valid failover end-to-end, post-failover continuation, & `#742`/`#744`/`#745` provenance | Valid `FailoverGrantV1` + clean `ProviderEffectiveState::Healthy` recheck + verified `DestinationReceiptV1` (`codex` slot 0 -> `claude-code` slot 1), followed by an ordinary same-tool `claude-code` continuation (slot 2) submitting a `#742` report. | Slot 1 reaches `successor_active`, preserves `reservationId`/`assignmentTaskVersion`/remaining budgets/retry limits, records `ConfigurationTransition` + `producerConfigurationDigest`, marks `mixedToolFailover = true` (excluded from `#745` single-config attribution), supersedes path-backed candidates only, and permanently fences predecessor; slot 2 inherits Claude's effective configuration and authorizing `failoverGrantId` so its `#742` report is accepted under the anchored v2 stream. |
 | 4 | Revoked or expired grant | Grant revoked explicitly, via plan/run cancel, TTL expiry, or `sidecarGeneration` mismatch before reservation. | Fails closed (`409`); transitions to `blocked(GrantRevokedOrDigestMismatch)`; zero spawn. |
 | 5 | Changed handover digest | Submission presents a grant bound to `D1` while committed handover has digest `D2` (e.g., tampered grant or handover replaced after pre-reservation cancel/resume). | Fails closed (`409`); grant rejected without consumption; transitions to `blocked(GrantRevokedOrDigestMismatch)` with visible manual recovery (a fresh grant bound to `D2` is required); zero spawn. |
 | 6 | Both tools capped or destination unhealthy | Destination reports `capped`, `disabled`, `checking_capacity`, `degraded`, or `unknown` at pre-transfer recheck. | Transitions to `blocked(DestinationUnavailableOrCapped)`; visible recovery; zero spawn and zero retry loop. |

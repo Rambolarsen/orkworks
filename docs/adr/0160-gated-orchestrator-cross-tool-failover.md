@@ -90,11 +90,14 @@ gated cross-tool child failover path** as specified in the
      voluntary `auto_on_terminal_checkpoint`), live-child ceiling (`1..=16`),
      and zero implicit retries.
    - Track per-slot `configurationDigest` and `harnessId` on
-     `SlotRuntimeSession`, record an additive `ConfigurationTransition` on the
-     successor slot, add optional `producerConfigurationDigest` +
-     `failoverGrantId` on `ContinuationProducerProvenance`, and mark mixed-tool
-     failover evaluations (`mixedToolFailover: true`) so `#745` configuration
-     learning excludes them from single-configuration attribution.
+     `SlotRuntimeSession` (with subsequent same-tool continuation slots
+     inheriting the effective configuration and authorizing `failoverGrantId`
+     from the latest prior `ConfigurationTransition`), record an additive
+     `ConfigurationTransition` on the failover slot, add optional
+     `producerConfigurationDigest` + `failoverGrantId` on
+     `ContinuationProducerProvenance`, and mark mixed-tool failover evaluations
+     (`mixedToolFailover: true`) so `#745` configuration learning excludes them
+     from single-configuration attribution.
    - Treat handover text (`ContinuationHandoverV1`, ≤ 8 KiB canonical JSON /
      ≤ 16 KiB envelope) strictly as untrusted context.
    - Track the visited coding-tool set per logical attempt and cap cross-tool
@@ -117,7 +120,10 @@ gated cross-tool child failover path** as specified in the
      `(reservationId, continuationIndex, FailoverOperation)` (storing
      `requestFingerprint` in the value) durably before side effects so replayed
      events across restart deduplicate cleanly (`200`) while conflicting
-     payloads fail closed (`409`).
+     payloads fail closed (`409`). Pre-reservation cancel or exact native
+     resume atomically clears unconsumed `PauseOnCap` /
+     `CommitFailoverHandover` entries for that slot while preserving committed
+     `ReserveFailover` / `ConfirmDestinationReceipt` entries permanently.
    - Timeout, mid-paste crash, revoked grant, changed digest, restart before
      receipt, or both tools capped stops safely in `blocked(...)` with visible
      manual recovery, rejects any late receipt (`409`), preserves the worktree
