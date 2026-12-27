@@ -61,7 +61,7 @@ for (const lifecycle of [undefined, "creating", "alive", "stopping"]) {
       const view = TerminalPanel({ ...props, session: { id: "live", lifecycle, status } });
       assert.equal(view.type, children["./CenterPanel"]);
       assert.deepEqual(view.props, {
-        ...props, sessionId: "live", workspaceIdentity: null, codingTool: undefined, suggestion: null, starting: status === "creating",
+        ...props, sessionId: "live", workspaceIdentity: null, codingTool: undefined, promptEnabled: false, promptIdleStamp: undefined, suggestion: null, starting: status === "creating",
       });
     });
   }
@@ -97,6 +97,11 @@ test("a live native completion passes its current suggestion to the terminal", (
   assert.equal(TerminalPanel({ ...props, session }).props.suggestion, promptSuggestion);
   assert.equal(TerminalPanel({ ...props, session: { ...session, harnessId: "codex" } }).props.codingTool, "codex");
   assert.equal(TerminalPanel({ ...props, session: { ...session, provider: "codex" } }).props.codingTool, undefined);
+  const missing = TerminalPanel({ ...props, session: { ...session, promptSuggestion: undefined } });
+  assert.equal(missing.props.promptEnabled, true);
+  assert.equal(missing.props.promptIdleStamp, session.attentionUpdatedAt);
+  assert.equal(missing.props.suggestion, null);
   const waiting = { ...session, attention: "needs_you", attentionReason: "approval" };
   assert.equal(TerminalPanel({ ...props, session: waiting }).props.suggestion, null);
+  assert.equal(TerminalPanel({ ...props, session: waiting }).props.promptIdleStamp, undefined);
 });

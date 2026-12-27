@@ -24,6 +24,10 @@ OrkWorks saves session details so you can reopen work. These can include
 workspace paths, titles, coding-tool identifiers, terminal output, events,
 attached images, observations and reports. Terminal output and screenshots
 can contain other people's information or secrets. Review them before sharing.
+Local debug output can include counts of idle turns and suggested prompts
+received or shown, plus flags for prompt validation and availability. These
+entries omit the prompt text and session identifiers.
+
 Settings, temporary files, diagnostics and recovery copies can also contain
 information about your workspace. The [local data guide](../docs/user/privacy-requests.md)
 describes where to inspect these records.

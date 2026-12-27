@@ -5393,46 +5393,41 @@ button.settings-config-item {
 .peon-health strong { color: var(--text-primary); }
 .peon-health p { margin-top: var(--space-1); }
 
-/* Overlay the scope line without participating in flex sizing or terminal fit. */
-.shell-context-scope:has(.next-prompt-toolbar) { position: relative; }
-.shell-toolbar button.next-prompt-toolbar {
+/* Reserve one row from the first fit. Suggestions never resize the PTY. */
+.terminal-shell[data-prompt-row="true"] { --prompt-height: 26px; padding-bottom: var(--prompt-height); }
+.next-prompt-row:not([hidden]) {
   position: absolute;
-  inset: 0;
-  display: block;
-  width: 100%;
-  min-height: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  text-align: left;
-  font: inherit;
-  padding: 0;
-  border: none;
-  color: var(--accent);
-  background: var(--surface-0);
+  inset: auto 0 0;
+  height: var(--prompt-height);
+  display: flex;
+  align-items: stretch;
+  padding-inline: var(--space-2);
+  background: var(--live-term-bg, var(--term-bg));
+}
+/* Keep Edit in tab order before xterm, which consumes Tab itself. */
+.next-prompt-row[data-visibility="tab-stop"]:not(:focus-within) {
   opacity: 0;
   pointer-events: none;
 }
-.shell-main:has(.terminal-container:focus-within):has(.next-prompt-inline[hidden]) .next-prompt-toolbar,
-.shell-toolbar button.next-prompt-toolbar:focus {
-  opacity: 1;
-  pointer-events: auto;
+.next-prompt-row button {
+  color: var(--text-secondary);
+  background: transparent;
+  border: none;
+  font-size: var(--text-sm);
+  cursor: pointer;
+  padding-inline: var(--space-2);
   outline-offset: -2px;
 }
-.next-prompt-inline {
-  position: absolute;
-  z-index: 3;
-  background: transparent;
-  color: var(--text-secondary);
-  font-style: italic;
-  border: none;
-  padding: 0;
-  cursor: pointer;
+.next-prompt-row button:first-child {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  overflow: hidden;
+  text-align: left;
 }
-.next-prompt-inline:hover { color: var(--accent); }
+.next-prompt-row span, .next-prompt-row button:hover { color: var(--accent); }
+.next-prompt-row button:focus-visible { outline: 2px solid var(--accent-focus); }
 .next-prompt dialog {
   margin: auto;
   width: min(460px, 94vw);

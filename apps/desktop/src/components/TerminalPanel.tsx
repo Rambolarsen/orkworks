@@ -1,5 +1,5 @@
 import { sessionCodingTool } from "../sessionProviderContext";
-import { nextPrompt } from "../nextPrompt";
+import { nextPrompt, promptIdleAt } from "../nextPrompt";
 import { isHistoricalSession } from "../sessionRuntimeState";
 import CenterPanel from "./CenterPanel";
 import HistoricalTerminal from "./HistoricalTerminal";
@@ -31,6 +31,8 @@ function TerminalPanel({ backendStatus, session, workspaceIdentity, onBackendUna
       sessionId={session.id}
       workspaceIdentity={workspaceIdentity ?? null}
       codingTool={sessionCodingTool(session)}
+      promptEnabled={session.nextPromptEnabled === true}
+      promptIdleStamp={session.nextPromptEnabled ? promptIdleAt(session) : undefined}
       suggestion={session.nextPromptEnabled ? nextPrompt(session) : null}
       starting={isSessionStarting(session)}
       onBackendUnavailable={onBackendUnavailable}

@@ -345,6 +345,13 @@ Idle offers **Copy continuation** (Copy continuation prompt). It copies
 Paste the prompt and submit when ready. Published installers may lag this
 source behavior.
 
+With Peon enabled and authorized, a source build can also show one suggested
+follow-up below the focused terminal after the coding tool confirms a turn
+has finished. Click the sentence to read the full prompt and edit it. Choose
+**Copy prompt** to copy the draft, then paste and submit it yourself. Use
+**×** to dismiss the suggestion for this turn. You may see no suggestion
+if the tool is waiting for input or Peon finds no specific next step.
+
 ## Resume an ended session
 
 In current source builds, select an ended session and use the Resume split
