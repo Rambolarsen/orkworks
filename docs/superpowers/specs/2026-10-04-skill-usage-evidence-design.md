@@ -852,7 +852,7 @@ loss and failures inside SQLite commit unqualified.
 
 [Retention checks #3974](https://github.com/Rambolarsen/orkworks/issues/3974)
 use a synthetic clock. Assignment termination and successful recording share
-time zero in the replay cases. The fixture treats the 24-hour and 30-day
+a timestamp in the replay cases. The fixture treats the 24-hour and 30-day
 limits as exclusive deadlines and evicts all raw events together.
 
 - Given early eviction, an authorized retry can recover an existing receipt
@@ -867,7 +867,7 @@ limits as exclusive deadlines and evicts all raw events together.
 
 Only the evidence portion of workspace deletion runs in this model. It
 does not exercise ordinary history, independent correction records, real
-clock changes, delayed first receipts or provisioning a successor.
+clock changes, delayed first receipts or production provisioning.
 
 #### Competing writers
 
@@ -913,6 +913,29 @@ The setup supplies synthetic assignment numbers and candidate streams
 directly to isolate admission. It bypasses launch authorization and the
 separate attachment limit. Counts cover finalization rows only. The tests
 do not establish a disk budget or authorize another launch.
+
+#### Workspace recreation
+
+[Recreation checks #3992](https://github.com/Rambolarsen/orkworks/issues/3992)
+model a later approved assignment in the same temporary file after the
+24-hour fence lapses. The driver supplies a new launch key and deliberately
+reuses a local stream label. This tests stale requests even when a lookup
+by name would find a replacement.
+
+- Given a full workspace, deletion releases all 1,000 slots and advances
+  the evidence generation. Recreating the workspace and refilling it can
+  use all 1,000 slots again.
+- Given a crash before recreation commits, the workspace stays deleted.
+  After commit, a duplicate request preserves the replacement and its
+  receipts. An old deletion waiting on the writer lock cannot remove it.
+- Given a replacement stream, earlier producer and lifecycle requests
+  cannot close it, reclaim its evidence or consume capacity. Its own
+  terminal timestamp starts the replay and expiry windows.
+
+The fixture retains the generation across deletion and assumes an owner
+has already approved the new binding. It does not establish how production
+registration preserves that identity across file removal or whether an
+owner can recreate a workspace earlier.
 
 ### Record size and physical comparison
 
