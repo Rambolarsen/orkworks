@@ -399,7 +399,7 @@ async function startDesktopApp(): Promise<void> {
   disableSpellcheckDownloads(session.defaultSession);
   const appMemory = readWorkspaceMemory(app.getPath("userData"));
   if (appMemory.diagnostic) {
-    console.warn("[main] workspace history diagnostic", appMemory.diagnostic.message);
+    console.warn("[main] workspace history diagnostic");
   }
   const initialHistoryDiagnostic = toWorkspaceHistoryDiagnostic(appMemory.diagnostic);
   const settingsOwner = createSettingsRecovery(app.getPath("userData"));
@@ -456,15 +456,11 @@ async function startDesktopApp(): Promise<void> {
     },
     spawnSidecar: (cwd, openPlanToken): SidecarProcess => {
       const binaryPath = getSidecarPath();
-      console.log(`[main] starting sidecar: ${binaryPath}`);
-      console.log(`[main] sidecar cwd: ${cwd}`);
       const child = spawn(binaryPath, [], {
         cwd,
-        stdio: ["ignore", "pipe", "pipe"],
+        // Readiness uses stdout. Raw sidecar stderr can include workspace content.
+        stdio: ["ignore", "pipe", "ignore"],
         env: { ...process.env, ORKWORKS_OPEN_PLAN_TOKEN: openPlanToken, ORKWORKS_RENDERER_TOKEN: rendererToken },
-      });
-      child.stderr?.on("data", (data: Buffer) => {
-        console.error(`[orkworksd:err] ${data.toString().trim()}`);
       });
       return child as SidecarProcess;
     },
@@ -569,7 +565,7 @@ async function startDesktopApp(): Promise<void> {
       );
     }).catch((error: unknown) => {
       if (error instanceof StaleBackendGenerationError) return;
-      console.warn("[taskmaster] knowledge unavailable:", error instanceof Error ? error.message : "unknown error");
+      console.warn("[taskmaster] knowledge unavailable");
     }).finally(() => {
       knowledgeSync = null;
       if (requestedGeneration !== runtime.getGeneration() && runtime.getLifecycle().state === "ready") {
@@ -678,9 +674,9 @@ async function startDesktopApp(): Promise<void> {
     try {
       const applied = await peonTransaction.syncPersistedSelection(selection, signal, port);
       if (isCurrent()) appliedPeonState = applied;
-    } catch (error) {
+    } catch {
       if (!isCurrent()) return;
-      console.warn(`[main] failed to restore Peon selection: ${error instanceof Error ? error.message : "unknown error"}`);
+      console.warn("[main] failed to restore Peon selection");
     }
   }
 
@@ -1603,7 +1599,7 @@ async function startDesktopApp(): Promise<void> {
       if (result.failure.code === "invalid_destination") {
         const forgotten = await forgetRememberedWorkspaceWithNavigation(app.getPath("userData"), path, workspaceNavigationMemory);
         if (forgotten.navigation && !forgotten.navigation.ok) {
-          console.warn("[main] invalid destination navigation could not be removed", forgotten.navigation.diagnostic);
+          console.warn("[main] invalid destination navigation could not be removed");
         }
       }
       throw new Error(result.failure.message);

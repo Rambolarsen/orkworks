@@ -962,10 +962,41 @@ removing the record, a retry accepts only a matching deleted generation
 and deadline. A missing, truncated or altered record, an old request, an
 active successor or a different deletion cannot authorize recovery.
 
-This experiment assumes serialized owners and a trusted directory. The
+This experiment assumes a trusted temporary directory. The
 checksum detects accidental damage. It cannot detect rollback of the
 whole directory or authenticate the record. The tests cover process loss,
 leaving power loss and production registration unresolved.
+
+#### Competing recovery processes
+
+[Concurrent recovery checks #4015](https://github.com/Rambolarsen/orkworks/issues/4015)
+use a separate SQLite file as a lock in the temporary directory. Its path
+stays fixed when the workspace database is removed. The owner holds a
+writer lock from recording deletion through removal. Recovery takes the
+same lock before reading the record and holds it through publication and
+record consumption.
+
+A second Node process tries both operations before removal, after marker
+validation and after publication. Each attempt returns `SQLITE_BUSY`.
+Process death releases the lock, allowing another process to finish.
+A late retry cannot consume a newer deletion or change an active successor.
+
+#### Deletion with an open workspace connection
+
+[Writer checks #4023](https://github.com/Rambolarsen/orkworks/issues/4023)
+hold a shared lock on the same guard file from before opening the workspace
+until after closing it. Removal and recovery require an exclusive lock.
+A competing process receives `SQLITE_BUSY` even when the workspace path
+is temporarily absent.
+
+While a receipt transaction is writing, SQLite blocks logical deletion.
+After commit or rollback, deletion can advance the generation and revoke
+the old writer. Physical removal still waits for that connection to close.
+If the deleting process dies before commit, a retry starts the deadline.
+After commit, the retry preserves the original deadline.
+
+These checks cover cooperating processes on one machine. They assume the
+guard file stays in place and do not establish production locking policy.
 
 ### Record size and physical comparison
 

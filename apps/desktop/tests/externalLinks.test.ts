@@ -74,7 +74,7 @@ test("denies malformed popup URLs without delegating them", () => {
 
 test("logs rejected external-link handoffs without an unhandled rejection", async () => {
   let popup!: (details: { url: string }) => { action: "deny" };
-  const failure = new Error("shell unavailable");
+  const failure = new Error("https://example.test/?token=private");
   const logged: unknown[][] = [];
   const unhandled: unknown[] = [];
   const originalError = console.error;
@@ -90,7 +90,7 @@ test("logs rejected external-link handoffs without an unhandled rejection", asyn
 
     assert.deepEqual(popup({ url: "https://example.test/docs" }), { action: "deny" });
     await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(logged, [["[main] couldn't open external link", failure]]);
+    assert.deepEqual(logged, [["[main] couldn't open external link"]]);
     assert.deepEqual(unhandled, []);
   } finally {
     console.error = originalError;

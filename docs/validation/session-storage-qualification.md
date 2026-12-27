@@ -75,47 +75,49 @@ sidecar. It showed that:
 ## Windows x64
 
 Measured on 2026-12-26 and 2026-12-27 on GitHub's `windows-2022` runners with the same
-script, budgets and kind of data. Each cell is the worst of eight runs at 724 sessions and of
-four at 10,000 and 100,000, from workflow runs
+script, budgets and kind of data. Each cell is the worst of eleven runs at 724 sessions, six at
+10,000 and five at 100,000, from workflow runs
+[52009877684](https://github.com/Rambolarsen/orkworks/actions/runs/52009877684) (cancelled later),
 [52020374273](https://github.com/Rambolarsen/orkworks/actions/runs/52020374273),
 [52050113820](https://github.com/Rambolarsen/orkworks/actions/runs/52050113820),
-[52074170465](https://github.com/Rambolarsen/orkworks/actions/runs/52074170465) and
-[52094815948](https://github.com/Rambolarsen/orkworks/actions/runs/52094815948).
+[52074170465](https://github.com/Rambolarsen/orkworks/actions/runs/52074170465),
+[52094815948](https://github.com/Rambolarsen/orkworks/actions/runs/52094815948) and
+[52109346132](https://github.com/Rambolarsen/orkworks/actions/runs/52109346132).
 
 | Measure | Budget | 724 | 10,000 | 100,000 |
 | --- | ---: | ---: | ---: | ---: |
-| History page, cold, p95 | 250 | 125 | 61 | 174 |
-| History page, warm, p95 | 100 | 1.4 | 1.5 | 2.1 |
-| Selective search, p95 | 250 | 1.3 | 2.7 | 29.5 |
-| Broad search, p95 | 250 | 1.4 | 3.2 | 26.1 |
-| Typed key until shown, p95 | 50 | 13.3 | 13.2 | 14.1 |
+| History page, cold, p95 | 250 | 125 | 133 | 174 |
+| History page, warm, p95 | 100 | 1.4 | 1.6 | 2.1 |
+| Selective search, p95 | 250 | 1.5 | 3.1 | 29.5 |
+| Broad search, p95 | 250 | 1.7 | 3.2 | 26.1 |
+| Typed key until shown, p95 | 50 | 13.4 | 13.2 | 14.1 |
 | Typed key until shown, p99 | 100 | 18.9 | 18.9 | 19.3 |
 | The same while searching, p95 | 50 | 13.4 | 12.8 | 14.4 |
 | The same while searching, p99 | 100 | 18.6 | 18.0 | 21.0 |
 
-From 724 to 100,000 sessions the sidecar's memory grew by at most 2.5 MiB, the p99 of a key
+From 724 to 100,000 sessions the sidecar's memory grew by at most 2.7 MiB, the p99 of a key
 by at most 1.5 ms, and by at most 5.2 ms during a search. With JSON files on the same kind of
-runner, a refresh of the list took about 5 seconds at 724 sessions and 65 at 10,000.
+runner, a refresh of the list took 5 to 6 seconds at 724 sessions and 65 at 10,000.
 
 | Cost without a budget | 724 | 10,000 | 100,000 |
 | --- | ---: | ---: | ---: |
-| Switching a workspace | 36–76 s | 9–12 min | 86–154 min |
+| Switching a workspace | 36–76 s | 9–14 min | 86–154 min |
 | Opening a switched workspace | 0.2–0.4 s | 2–3 s | 21–41 s |
 
-One of the four runs at 100,000 sessions missed a budget: one of its 20 cold pages waited
+One of the five runs at 100,000 sessions missed a budget: one of its 20 cold pages waited
 longer than a second for the disk and was stopped with an error, where no failed page is
 allowed. [#3973](https://github.com/Rambolarsen/orkworks/pull/3973) now reads such a page a
-second time. The run after it had no slow page, so it does not show that this helps.
+second time. No page waited that long in the two runs after it, so they do not show that this helps.
 
 On 2026-12-27 the owner accepted these speeds for Windows, with the slow switch. A workspace
 of 100,000 sessions is not supported there. The workflow therefore measures Windows up to
 10,000 sessions.
 
 `scripts/prove-session-storage.py` passes on Windows with everything listed above except the
-full disk, which it cannot produce there. In one later run,
-[52109346132](https://github.com/Rambolarsen/orkworks/actions/runs/52109346132), it stopped
+full disk, which it cannot produce there. In the last run above it stopped at first
 because one key took 119 ms after a session was resumed. The script allows 100 ms for its
-slowest key, which is stricter than the p99 budget. The cause is not known. The script now
+slowest key, which is stricter than the p99 budget. The cause is not known, and a rerun of the job
+passed. The script now
 names the tool and the time of every key when that happens.
 
 ## SQLite version

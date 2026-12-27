@@ -105,6 +105,22 @@ class PacketTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             launcher.execute(self.root, self.digest)
 
+    def test_overdue_reader_stops_completed_packet_and_stays_spent(self):
+        self.approve()
+        pump = owner.Owner.pump
+        async def stall_stderr(self, source, remaining, target=None):
+            await pump(self, source, remaining, target)
+            if target is None:
+                await asyncio.Event().wait()
+        with patch.object(owner.Owner, "pump", stall_stderr), patch.object(owner, "GRACE", 0.3):
+            self.assertEqual(launcher.execute(self.root, self.digest), "stopped")
+        expected = dict(packet=self.digest, outcome="stopped", processes=2, groupsGone=True,
+                        rootsRemoved=True, stopReason="cleanup", lastVerified="parent-completed",
+                        cleanupFailures={"readers": "timeout"})
+        self.assertEqual((self.root / "receipt.json").read_bytes(), launcher.canonical(expected))
+        with self.assertRaises(ValueError):
+            launcher.execute(self.root, self.digest)
+
     def test_approval_rechecked_before_spawn(self):
         self.approve()
         async def change_decision(connect, root, assignment):
@@ -204,6 +220,36 @@ class ProcessTests(unittest.IsolatedAsyncioTestCase):
                                       groupsGone=True, rootsRemoved=True))
         self.assertEqual(list(self.root.iterdir()), [self.exe])
 
+    async def test_failed_peers_distinguish_exit_and_signal_without_raw_status(self):
+        self.exe.chmod(0o700)
+        self.exe.write_text(PEER + """
+import signal
+os.write(2, b'private failure detail')
+if cwd.name == 'parent':
+    sys.exit(73)
+os.kill(os.getpid(), signal.SIGTERM)
+""")
+        result = await owner.qualify(self.root, lambda: None)
+        self.assertEqual(result, dict(outcome="stopped", processes=2, groupsGone=True,
+                                      rootsRemoved=True, stopReason="cleanup", lastVerified="parent-completed",
+                                      cleanupFailures={"parent": "nonzero-exit", "child": "signal-exit"}))
+
+    async def test_forced_shutdown_after_clean_output_still_stops(self):
+        self.exe.chmod(0o700)
+        self.exe.write_text(PEER + """
+if cwd.name == 'child':
+    import signal, time
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    os.close(1)
+    time.sleep(60)
+""")
+        with patch.object(owner, "GRACE", 0.3):
+            result = await owner.qualify(self.root, lambda: None)
+        self.assertEqual(result, dict(outcome="stopped", processes=2, groupsGone=True,
+                                      rootsRemoved=True, stopReason="cleanup", lastVerified="parent-completed",
+                                      cleanupFailures={"child": "forced-shutdown"}))
+        self.assertFalse((self.root / "work").exists())
+
     async def test_same_bytes_substituted_during_shutdown_do_not_join(self):
         shutdown = owner.shutdown
         challenge = self.root / "work/child/challenge.txt"
@@ -228,7 +274,8 @@ class ProcessTests(unittest.IsolatedAsyncioTestCase):
         result = await owner.qualify(self.root, validate)
         self.assertEqual(calls, 3)
         self.assertEqual(result, dict(outcome="stopped", processes=1, stopReason="assignment",
-                                      lastVerified="parent-waiting", groupsGone=True, rootsRemoved=True))
+                                      lastVerified="parent-waiting", groupsGone=True, rootsRemoved=True,
+                                      cleanupFailures={"parent": "nonzero-exit"}))
 
     async def test_never_remove_preexisting_work(self):
         work = self.root / "work"
@@ -318,6 +365,8 @@ class Output:"""))
             self.assertEqual(result["processes"], 1)
             self.assertEqual(result["outcome"], "stopped")
             self.assertEqual(result["stopReason"], "timeout")
+            self.assertEqual(result["lastVerified"], "fixture-ready")
+            self.assertEqual(result["cleanupFailures"], {"parent": "forced-shutdown"})
             self.assertTrue(result["groupsGone"] and result["rootsRemoved"])
             task = asyncio.create_task(owner.qualify(self.root, lambda: None))
             await asyncio.sleep(0.2)
@@ -337,7 +386,8 @@ class Output:"""))
         self.assertEqual(calls, 3)
         self.assertEqual(result, dict(outcome="stopped", processes=1,
                                       stopReason="validation", lastVerified="parent-waiting",
-                                      groupsGone=True, rootsRemoved=True))
+                                      groupsGone=True, rootsRemoved=True,
+                                      cleanupFailures={"parent": "nonzero-exit"}))
 
     async def test_uncertain_group_preserves_root(self):
         with patch.object(owner, "gone", return_value=False), patch.object(owner, "GRACE", 0.01), \
@@ -345,5 +395,15 @@ class Output:"""))
             result = await owner.qualify(self.root, lambda: None)
         self.assertFalse(result["groupsGone"] or result["rootsRemoved"])
         self.assertEqual(result["stopReason"], "cleanup")
+        self.assertEqual(result["cleanupFailures"], {"parent": "group-unconfirmed",
+                                                    "child": "group-unconfirmed"})
         self.assertEqual(result["outcome"], "stopped")
+        self.assertTrue((self.root / "work").is_dir())
+
+    async def test_group_check_error_preserves_root_without_exception_detail(self):
+        with patch.object(owner, "gone", side_effect=PermissionError("private failure detail")):
+            result = await owner.qualify(self.root, lambda: None)
+        self.assertEqual(result, dict(outcome="stopped", processes=2, groupsGone=False,
+                                      rootsRemoved=False, stopReason="cleanup", lastVerified="parent-completed",
+                                      cleanupFailures={"parent": "group-unconfirmed", "child": "group-unconfirmed"}))
         self.assertTrue((self.root / "work").is_dir())

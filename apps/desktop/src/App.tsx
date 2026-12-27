@@ -60,7 +60,7 @@ import {
 import { harnessDisplayName, sessionCodingTool } from "./sessionProviderContext";
 import { applyMainProcessAppearance, normalizeAppearanceSettings, resolveAppearance } from "./theme";
 import { disposeTerminal, getTerminal, pruneTerminals, getLiveTerminalCount, getLiveTerminalIds } from "./terminalStore";
-import { captureRendererHealth, type RendererHealthSample } from "./rendererHealthProbe";
+import { captureRendererHealth, captureRendererMetrics, type RendererHealthSample } from "./rendererHealthProbe";
 import type { AppSettings } from "./appSettingsTypes";
 import type { CreateSessionOptions } from "./harnessTypes";
 import type { ActiveHarnessSaveResult, BackendLifecycleEvent, InitialWorkspaceSnapshot, IntegrationKey, UpdateStatus, WorkspaceHistoryDiagnostic } from "./orkworksWindow";
@@ -386,7 +386,7 @@ function App() {
       liveTerminalIdsProvider: () => getLiveTerminalIds(),
     };
     const timer = window.setInterval(() => {
-      const sample = captureRendererHealth(deps);
+      const sample = captureRendererMetrics(deps);
       console.info("[orkworks:health]", sample);
     }, intervalMs);
     (window as unknown as { __orkworksCaptureRendererHealth?: () => RendererHealthSample }).__orkworksCaptureRendererHealth =

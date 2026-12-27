@@ -58,9 +58,88 @@ function rows(value: unknown): SessionInfo[] {
   }
   return value as SessionInfo[];
 }
-function ids(value: unknown): string[] {
-  if (!Array.isArray(value) || value.some(id => typeof id !== "string" || !id) || new Set(value).size !== value.length) return invalid();
-  return value;
+function ids(value: unknown): Set<string> {
+  if (!Array.isArray(value)) return invalid();
+  const result = new Set<string>();
+  for (const id of value) {
+    if (typeof id !== "string" || !id || result.has(id)) return invalid();
+    result.add(id);
+  }
+  return result;
+}
+
+function readSnapshot(message: Record<string, unknown>) {
+  const sessions = rows(message.sessions);
+  if (message.capability === undefined) return { sessions, split: false };
+  if (message.capability !== capability) return invalid();
+  for (const row of sessions) {
+    enrichmentRevision(row as unknown as Record<string, unknown>);
+    freshness(row.enrichment);
+  }
+  return { sessions, split: true };
+}
+
+function statusRows(changed: unknown, previous: ReadonlyMap<string, SessionInfo>): SessionInfo[] {
+  if (!Array.isArray(changed)) return invalid();
+  return rows(changed.map(raw => {
+    const status = record(raw);
+    const revision = enrichmentRevision(status);
+    if (enrichmentFields.some(key => key in status) || "enrichment" in status) return invalid();
+    const old = previous.get(String(status.id));
+    if (old?.enrichmentRevision !== revision) {
+      return { ...status, cwd: "", enrichment: { state: "pending", checkedAt: null } };
+    }
+    const retained: Record<string, unknown> = {};
+    for (const field of enrichmentFields) {
+      if (field in old) retained[field] = old[field];
+    }
+    return { ...status, ...retained, enrichment: old.enrichment };
+  }));
+}
+
+function applyEnrichment(changed: unknown, next: Map<string, SessionInfo>): SessionInfo[] {
+  if (!Array.isArray(changed)) return invalid();
+  const seen = new Set<string>();
+  for (const raw of changed) {
+    const update = record(raw), data = record(update.data);
+    if (typeof update.id !== "string" || seen.has(update.id)) return invalid();
+    seen.add(update.id);
+    const old = next.get(update.id);
+    if (!old || update.revision !== old.enrichmentRevision
+      || Object.keys(data).some(key => !enrichmentFields.includes(key as typeof enrichmentFields[number]))) return invalid();
+    const nextFreshness = freshness({ state: update.state, checkedAt: update.checkedAt });
+    if (typeof data.cwd !== "string") return invalid();
+    if (sameEnrichment(old, data, nextFreshness)) continue;
+    const info = rows([{ ...withoutEnrichment(old), ...data, enrichment: nextFreshness }])[0];
+    next.set(old.id, info);
+  }
+  return [...next.values()];
+}
+
+function applyDelta(message: Record<string, unknown>, baseline: SessionInfo[], split: boolean): SessionInfo[] {
+  const next = new Map(baseline.map(row => [row.id, row]));
+  if (split && message.type === "session-enrichment-delta") return applyEnrichment(message.changed, next);
+  if (message.type !== (split ? "session-status-delta" : "sessions-delta")) return invalid();
+
+  const changed = split ? statusRows(message.changed, next) : rows(message.changed);
+  const removed = ids(message.removed);
+  for (const id of removed) {
+    if (!next.delete(id)) return invalid();
+  }
+  for (const row of changed) {
+    if (removed.has(row.id)) return invalid();
+    next.set(row.id, row);
+  }
+  if (message.order === undefined) return [...next.values()];
+  const order = ids(message.order);
+  if (order.size !== next.size) return invalid();
+  return Array.from(order, id => next.get(id) ?? invalid());
+}
+
+const enrichmentLifetimeMs = 5000;
+
+function canExpire(enrichment: SessionInfo["enrichment"]): enrichment is { state: "ready"; checkedAt: number } {
+  return enrichment?.state === "ready" && Number.isFinite(enrichment.checkedAt);
 }
 
 /** Validate a whole message before committing either its baseline or cursor. */
@@ -76,95 +155,40 @@ export function createStreamState(workspacePath: string) {
       || !Number.isSafeInteger(message.sequence) || (message.sequence as number) < 0) return invalid();
     if (message.type === "snapshot") {
       if (identity) return invalid();
-      const next = rows(message.sessions);
-      if (message.capability !== undefined && message.capability !== capability) return invalid();
-      const negotiated = message.capability === capability;
-      if (negotiated) for (const row of next) {
-        enrichmentRevision(row as unknown as Record<string, unknown>); freshness(row.enrichment);
-      }
-      split = negotiated;
+      const snapshot = readSnapshot(message);
+      split = snapshot.split;
       identity = { instance: message.instance, generation: message.generation as number };
-      sequence = message.sequence as number; baseline = next;
-      return { sessions: next, recommendationsInvalidated: true };
+      sequence = message.sequence as number;
+      baseline = snapshot.sessions;
+      return { sessions: baseline, recommendationsInvalidated: true };
     }
     if (!identity || message.instance !== identity.instance || message.generation !== identity.generation
       || message.base !== sequence || message.sequence !== sequence + 1) return invalid();
     if (message.type === "recommendations-invalidated") {
       sequence++; return { recommendationsInvalidated: true };
     }
-    if (split && message.type === "session-enrichment-delta") {
-      if (!Array.isArray(message.changed)) return invalid();
-      const next = new Map(baseline.map(row => [row.id, row]));
-      const seen = new Set<string>();
-      for (const raw of message.changed) {
-        const update = record(raw), data = record(update.data);
-        if (typeof update.id !== "string" || seen.has(update.id)) return invalid();
-        seen.add(update.id);
-        const old = next.get(update.id);
-        if (!old || update.revision !== old.enrichmentRevision
-          || Object.keys(data).some(key => !enrichmentFields.includes(key as typeof enrichmentFields[number]))) return invalid();
-        const nextFreshness = freshness({ state: update.state, checkedAt: update.checkedAt });
-        if (typeof data.cwd !== "string") return invalid();
-        if (sameEnrichment(old, data, nextFreshness)) continue;
-        const info = rows([{ ...withoutEnrichment(old), ...data, enrichment: nextFreshness }])[0];
-        next.set(old.id, info);
-      }
-      baseline = [...next.values()]; sequence++;
-      return { sessions: baseline };
-    }
-    const statusOnly = split && message.type === "session-status-delta";
-    if (!statusOnly && (split || message.type !== "sessions-delta")) return invalid();
-    let changed: SessionInfo[];
-    if (statusOnly) {
-      if (!Array.isArray(message.changed)) return invalid();
-      const previous = new Map(baseline.map(row => [row.id, row]));
-      changed = rows(message.changed.map(raw => {
-        const status = record(raw), revision = enrichmentRevision(status);
-        if (enrichmentFields.some(key => key in status) || "enrichment" in status) return invalid();
-        const old = previous.get(String(status.id));
-        const same = old?.enrichmentRevision === revision;
-        const retained: Record<string, unknown> = { cwd: "", enrichment: { state: "pending", checkedAt: null } };
-        if (old && same) {
-          for (const field of enrichmentFields) if (field in old) retained[field] = old[field];
-          retained.enrichment = old.enrichment;
-        }
-        return { ...status, ...retained };
-      }));
-    } else changed = rows(message.changed);
-    const removed = ids(message.removed);
-    const next = new Map(baseline.map(row => [row.id, row]));
-    for (const id of removed) { if (!next.delete(id)) return invalid(); }
-    for (const row of changed) { if (removed.includes(row.id)) return invalid(); next.set(row.id, row); }
-    const order = message.order === undefined ? [...next.keys()] : ids(message.order);
-    if (order.length !== next.size || order.some(id => !next.has(id))) return invalid();
-    const result = order.map(id => next.get(id)!);
-    baseline = result; sequence++;
-    return { sessions: result };
+    baseline = applyDelta(message, baseline, split);
+    sequence++;
+    return { sessions: baseline };
   }, expire(now: number): Result {
-    let anyExpired = false;
-    for (const row of baseline) {
-      if (row.enrichment?.state === "ready" && typeof row.enrichment.checkedAt === "number"
-        && Number.isFinite(row.enrichment.checkedAt) && now - row.enrichment.checkedAt >= 5000) {
-        anyExpired = true;
-        break;
+    let next: SessionInfo[] | undefined;
+    for (let i = 0; i < baseline.length; i++) {
+      const row = baseline[i];
+      const { enrichment } = row;
+      if (canExpire(enrichment) && now - enrichment.checkedAt >= enrichmentLifetimeMs) {
+        next ??= baseline.slice();
+        next[i] = { ...row, enrichment: { ...enrichment, state: "stale" } };
       }
     }
-    if (!anyExpired) return {};
-    const next = baseline.map(row => {
-      if (row.enrichment?.state !== "ready" || typeof row.enrichment.checkedAt !== "number"
-        || !Number.isFinite(row.enrichment.checkedAt) || now - row.enrichment.checkedAt < 5000) return row;
-      return { ...row, enrichment: { ...row.enrichment, state: "stale" as const } };
-    });
+    if (!next) return {};
     baseline = next;
     return { sessions: baseline };
   }, nextExpiryAt(): number | null {
     let earliest: number | null = null;
-    for (const row of baseline) {
-      if (row.enrichment?.state === "ready" && typeof row.enrichment.checkedAt === "number"
-        && Number.isFinite(row.enrichment.checkedAt)) {
-        const deadline = row.enrichment.checkedAt + 5000;
-        if (earliest === null || deadline < earliest) earliest = deadline;
-      }
+    for (const { enrichment } of baseline) {
+      if (!canExpire(enrichment)) continue;
+      const deadline = enrichment.checkedAt + enrichmentLifetimeMs;
+      if (earliest === null || deadline < earliest) earliest = deadline;
     }
     return earliest;
   } };

@@ -577,7 +577,7 @@ Done on 2026-12-26: every budget was met in three macOS arm64 runs. See the
 [evidence and its limits](../../validation/session-storage-qualification.md).
 
 Windows x64 was measured on 2026-12-27. It met the budgets up to 10,000 records. At 100,000
-one page failed in one of four runs, and the switch takes hours. The owner accepted these
+one page failed in one of five runs, and the switch takes hours. The owner accepted these
 speeds that day. A workspace of 100,000 records is not supported on Windows.
 
 ### 10. Roll out

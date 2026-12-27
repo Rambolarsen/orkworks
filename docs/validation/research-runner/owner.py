@@ -1,6 +1,7 @@
 """POSIX process lifetime for the isolated research transport only."""
 import asyncio
 from contextlib import ExitStack
+from enum import Enum
 import os
 import shutil
 import signal
@@ -14,6 +15,7 @@ GRACE = 2
 STDERR = 256 * 1024
 STDOUT = 4 << 20
 STORAGE = 32 << 20
+ROLES = ("parent", "child")
 
 
 class StorageSymlink(ValueError):
@@ -58,10 +60,20 @@ async def settle(process):
     return True
 
 
+class Shutdown(Enum):
+    CLEAN = "clean"
+    NONZERO = "nonzero-exit"
+    SIGNAL = "signal-exit"
+    FORCED = "forced-shutdown"
+    UNCONFIRMED = "group-unconfirmed"
+
+
 async def shutdown(process):
     process.stdin.close()
     if await settle(process):
-        return True, process.returncode == 0
+        if process.returncode == 0:
+            return Shutdown.CLEAN
+        return Shutdown.SIGNAL if process.returncode < 0 else Shutdown.NONZERO
     for sig in (signal.SIGTERM, signal.SIGKILL):
         try:
             os.killpg(process.pid, sig)
@@ -69,8 +81,8 @@ async def shutdown(process):
             pass
         if await settle(process):
             # Forced cleanup is never evidence of a successful exchange.
-            return True, False
-    return False, False
+            return Shutdown.FORCED
+    return Shutdown.UNCONFIRMED
 
 
 class Owner:
@@ -137,7 +149,8 @@ class Owner:
                 target.feed_eof()
 
     async def connect(self, role, home, cwd):
-        check((len(self.children), role) in ((0, "parent"), (1, "child")))
+        index = len(self.children)
+        check(index < len(ROLES) and role == ROLES[index])
         user = self.work / (role + "-user")
         temp = self.work / (role + "-tmp")
         check(cwd == self.work / role and home == temp / "codex")
@@ -184,7 +197,7 @@ class Owner:
         stack.callback(os.close, self.work_fd)
         self.validate_packet()
         check(not self.failed.is_set())
-        for role in ("parent", "child"):
+        for role in ROLES:
             (self.work / role).mkdir(mode=0o700)
         self.assignment = Assignment(stack, self.work / "child")
         self.sample_storage()
@@ -197,7 +210,7 @@ class Owner:
                 self.record("timeout")
             check(done == {trial})
             await trial
-            check(len(self.children) == 2)
+            check(len(self.children) == len(ROLES))
         finally:
             for task in (trial, guard):
                 task.cancel()
@@ -205,14 +218,19 @@ class Owner:
 
     async def cleanup(self, joined):
         results = await asyncio.gather(*(shutdown(p) for p in self.children), return_exceptions=True)
-        groups_gone = all(isinstance(r, tuple) and r[0] for r in results)
-        clean = groups_gone and all(r[1] for r in results)
+        # gather preserves admission order. An exception leaves group exit unconfirmed.
+        outcomes = [r if isinstance(r, Shutdown) else Shutdown.UNCONFIRMED for r in results]
+        groups_gone = Shutdown.UNCONFIRMED not in outcomes
+        failures = {role: state.value for role, state in zip(ROLES, outcomes)
+                    if state is not Shutdown.CLEAN}
         if self.readers:
             _, pending = await asyncio.wait(self.readers, timeout=GRACE)
             for task in pending:
                 task.cancel()
             await asyncio.gather(*self.readers, return_exceptions=True)
-            clean = clean and not pending
+            if pending:
+                failures["readers"] = "timeout"
+        clean = not failures
         removed = False
         try:
             removable = groups_gone and self.owns_work()
@@ -240,6 +258,8 @@ class Owner:
             self.record("interrupted" if self.failed.is_set() else "cleanup")
             receipt["stopReason"] = self.reason
             receipt["lastVerified"] = self.assignment.last_verified if self.assignment else "none"
+            if failures:
+                receipt["cleanupFailures"] = failures
         return receipt
 
 
