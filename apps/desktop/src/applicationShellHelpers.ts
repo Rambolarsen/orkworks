@@ -138,6 +138,7 @@ export function resolveReturnTarget(
   } else if (selector) {
     target = root.querySelector<HTMLElement>(selector);
   }
+  if (target?.closest(".shell-toolbar-commands[hidden]")) return root.querySelector("[data-toolbar-more]");
   const closedDisclosure = target?.closest("details:not([open])");
   if (closedDisclosure) return closedDisclosure.querySelector<HTMLElement>("summary");
   return target;

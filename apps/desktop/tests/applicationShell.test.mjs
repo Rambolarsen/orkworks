@@ -2732,7 +2732,17 @@ if (process.versions.electron) {
         };
         await win.setContentSize(483,265);
         await waitFor('document.querySelector(".shell-layout").dataset.mode==="compact"');
-        await evaluate('document.getElementById("root").style.paddingTop="38px";fixture.setSessionState({cwd:"/tmp/available-vscode",label:"Inspect a long session title while keeping all navigation controls"})');
+        await evaluate('document.getElementById("root").style.paddingTop="38px";fixture.setSessionState({cwd:"/tmp/available-vscode",branch:"feature",label:"Inspect a long session title while keeping all navigation controls"})');
+        const openMore = async () => {
+          await waitFor('document.querySelector("[data-toolbar-more]")');
+          await evaluate('document.querySelector("[data-toolbar-more]").focus()');
+          win.webContents.sendInputEvent({type:'keyDown',keyCode:'Enter'});
+          win.webContents.sendInputEvent({type:'char',keyCode:String.fromCharCode(13)});
+          win.webContents.sendInputEvent({type:'keyUp',keyCode:'Enter'});
+          await waitFor('document.querySelector("[data-toolbar-more]").getAttribute("aria-expanded")==="true"');
+          await reachable('.shell-session-controls','[data-shell-command=changes]','[data-toolbar-more]');
+        };
+        await openMore();
         await evaluate('const b=document.querySelector("[data-session-app-trigger]");b.focus();b.click()');
         await waitFor('document.querySelector("[data-session-app-vscode]")');
         await reachable('.session-app-popover','[data-session-app-vscode]','[data-session-app-trigger]');
@@ -2743,6 +2753,8 @@ if (process.versions.electron) {
         await waitFor('!document.querySelector(".session-app-popover")');
         assert.ok(await evaluate('document.activeElement.hasAttribute("data-session-app-trigger")'),'Open in returns focus to its invoker');
 
+        await evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))');
+        await waitFor('document.activeElement.matches("[data-toolbar-more][aria-expanded=false]")');
         await evaluate('document.querySelector(".shell-navigation-menu summary").click()');
         await waitFor('document.querySelector(".shell-navigation-menu").open');
         await reachable('.shell-navigation-popover','.shell-navigation-popover [data-shell-settings]','.shell-navigation-menu summary');
@@ -2755,11 +2767,19 @@ if (process.versions.electron) {
 
         await evaluate('fixture.setSessionState({lifecycle:"dead",status:"ended",memoryState:"resumable",resumeStrategy:"exact",resumeOptions:[{strategy:"exact",available:true,label:"Exact",preferred:true},{strategy:"latest_cwd",available:true,label:"Latest in folder"},{strategy:"latest_repo",available:true,label:"Latest in repo"}]})');
         await waitFor('document.querySelector("[data-resume-toggle]")');
+        const point = await evaluate(`(()=>{const r=document.querySelector('[data-toolbar-more]').getBoundingClientRect();
+          return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)}})()`);
+        win.webContents.sendInputEvent({type:'mouseDown',button:'left',clickCount:1,...point});
+        win.webContents.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,...point});
+        await waitFor('document.querySelector("[data-resume-toggle]").checkVisibility()');
         await evaluate('const b=document.querySelector("[data-resume-toggle]");b.focus();b.click()');
         await waitFor('document.querySelector("[data-resume-options]")');
         await reachable('[data-resume-options]','[data-resume-strategy=latest_repo]','[data-resume-toggle]');
         await evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))');
         assert.ok(await evaluate('document.activeElement.hasAttribute("data-resume-toggle")'),'Resume returns focus to its invoker');
+        await win.setContentSize(1500,700);
+        await waitFor('!document.querySelector("[data-toolbar-more]") && document.querySelector("[data-resume-toggle]").checkVisibility()');
+        assert.ok(await evaluate('document.activeElement.hasAttribute("data-resume-toggle")'),'widening keeps command focus');
         assert.deepEqual(await evaluate('fixture.resumed'),[],'navigation never resumes a session');
         assert.deepEqual(await evaluate('fixture.nativeOpened'),[],'checking reachability never launches another app');
         assert.deepEqual(await evaluate('fixture.errors'),[],'menu positioning produces no renderer errors');
@@ -3018,6 +3038,12 @@ if (process.versions.electron) {
         };
         const tick = (ms = 25) => new Promise(resolve => setTimeout(resolve, ms));
         const tabTo = async (selector, shift = false, maxTabs = 40) => {
+          if (selector.startsWith('.shell-toolbar ') && await evaluate('!!document.querySelector("[data-toolbar-more][aria-expanded=false]")')) {
+            await tabTo('[data-toolbar-more]', shift, maxTabs);
+            await pressKey('Enter');
+            await waitFor('document.querySelector("[data-toolbar-more][aria-expanded=true]")');
+            shift = false;
+          }
           for (let i = 0; i < maxTabs; i += 1) {
             if (await evaluate(`document.activeElement === document.querySelector(${JSON.stringify(selector)})`)) return;
             await evaluate('window.__prevFocus = document.activeElement');
@@ -4248,6 +4274,7 @@ if (process.versions.electron) {
         }
         for (const sample of measurements) {
           const context=sample.surface+' '+sample.viewport.join('x')+' zoom '+sample.zoom;
+          assert.ok(sample.toolbar<=65,context+' keeps one toolbar row: '+sample.toolbar);
           assert.ok(sample.content>0,context+' has central content space: '+JSON.stringify(sample));
           assert.ok(sample.controls.every(control=>control.inBounds),context+' toolbar and notice controls remain in bounds: '+JSON.stringify(sample.controls));
           assert.equal(sample.counts.length,2,context+' keeps both Actions source counts');
@@ -4985,6 +5012,11 @@ if (process.versions.electron) {
           await waitFor('document.querySelector("[data-shell-terminal-focus]")?.textContent==="coding"');
           assert.equal(await evaluate('document.querySelector("[data-shell-terminal-focus]").title'), 'coding', 'the whole selected session title remains available');
           assert.ok(await evaluate(surface('Terminal')), 'initial central surface is explicit');
+          assert.ok(await evaluate(`(()=>{
+            const title=document.querySelector('.shell-context h1').getBoundingClientRect();
+            const scope=document.querySelector('.shell-context-scope').getBoundingClientRect();
+            return scope.left>=title.right && scope.top<title.bottom;
+          })()`),'title and context share one line');
           const scope = () => evaluate('document.querySelector(".shell-context-scope").textContent.trim()');
           const waitForTool = name => waitFor(`document.querySelector(".shell-context-scope")?.textContent.trim()===${javascriptLiteral('Terminal \u00b7 '+name)}`);
           assert.equal(await scope(), 'Terminal \u00b7 Codex', 'registered tool name replaces the backend id');
@@ -5066,7 +5098,9 @@ if (process.versions.electron) {
           await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
           const endedRows = await evaluate('(()=>{const bounds=selector=>{const r=document.querySelector(selector).getBoundingClientRect();return {top:r.top,bottom:r.bottom}};return {actions:bounds("[data-shell-command=actions]"),details:bounds("[data-shell-command=details]"),resume:bounds("[data-shell-resume]")}})()');
           assert.ok(Math.abs((endedRows.details.top+endedRows.details.bottom)-(endedRows.actions.top+endedRows.actions.bottom))<=2,`Details shares the ended-session Actions row: ${JSON.stringify(endedRows)}`);
-          assert.ok(endedRows.actions.top>=endedRows.resume.bottom,'ended-session summary gets a full row below Resume');
+          assert.equal(endedRows.resume.bottom,0,'Resume lives in the closed More menu');
+          assert.ok(await evaluate('document.querySelector("[data-toolbar-more]")?.checkVisibility()'));
+          assert.ok(await evaluate('document.querySelector(".shell-toolbar").offsetHeight<65'),'one row for ended sessions');
           await evaluate('document.querySelector("[data-shell-command=actions]").focus()');
           for (const command of ['next-action','details']) {
             win.webContents.sendInputEvent({type:'keyDown',keyCode:'Tab'});
@@ -5617,6 +5651,9 @@ if (process.versions.electron) {
           assert.equal(await evaluate('document.activeElement.hasAttribute("data-resume-toggle")'),true);
           await win.setContentSize(360,700);
           await waitFor('document.querySelector(".shell-layout").dataset.mode==="compact"');
+          await waitFor('document.querySelector("[data-toolbar-more]")');
+          await evaluate('document.querySelector("[data-toolbar-more][aria-expanded=false]")?.click()');
+          await waitFor('document.querySelector("[data-resume-toggle]").checkVisibility()');
           await evaluate('document.querySelector("[data-resume-toggle]").click()');
           await waitFor('document.querySelector("[data-resume-options]")');
           assert.ok(await evaluate('(()=>{const r=document.querySelector("[data-resume-options]").getBoundingClientRect();return r.x>=0&&r.right<=innerWidth})()'),'choices stay inside compact viewport');
@@ -5661,7 +5698,7 @@ if (process.versions.electron) {
           assert.equal(await evaluate('fixture.resumed.length'),2,'Enter from compact Sessions still requires fallback confirmation');
           win.webContents.sendInputEvent({type:'keyDown',keyCode:'Escape'});
           win.webContents.sendInputEvent({type:'keyUp',keyCode:'Escape'});
-          await waitFor('!document.querySelector("[data-resume-warning]") && document.activeElement.hasAttribute("data-shell-resume")');
+          await waitFor('!document.querySelector("[data-resume-warning]") && document.activeElement.matches("[data-toolbar-more][aria-expanded=false]")');
           assert.equal(await evaluate('fixture.resumed.length'),2,'Escape cancels the requested fallback');
           await click('sessions');
           await waitFor('document.activeElement.id==="sessions-list"');
@@ -6652,14 +6689,9 @@ if (process.versions.electron) {
                 })()`);
                 assert.ok(row?.aligned,'Recommendations title, path and controls share one row at '+width);
                 assert.equal(row.scope,row.full,'the full path remains available on hover');
-                if (width>=1180) assert.equal(row.overflow,false,'the path yields space to controls');
-                if (row.overflow) {
-                  assert.ok(await evaluate(`(()=>{
-                    const details=document.querySelector('.shell-toolbar [data-shell-command=details]');
-                    details.focus();
-                    const r=details.getBoundingClientRect();
-                    return document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)?.closest('button')===details;
-                  })()`),'keyboard focus reveals the last control');
+                assert.equal(row.overflow,false,'no horizontal scroll at '+width);
+                if (width===360 || width===1280) {
+                  assert.equal(await evaluate('!!document.querySelector("[data-toolbar-more]")'),width===360,'More only when needed');
                 }
               } else if (await evaluate('!!document.querySelector("[data-shell-region=utility]")')) {
                 const geometry = await evaluate(`(()=>{
