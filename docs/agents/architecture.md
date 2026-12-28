@@ -1583,6 +1583,12 @@ and qualification evidence. Rechecking a selection can invalidate it but
 cannot change its route. The ordinary trial remains separate. No production
 caller supplies native qualifications or acts on a selection.
 
+[ADR 0168](../adr/0168-native-research-adapter.md) assigns execution to
+the harness and approval, capacity and result validation to Taskmaster.
+It is accepted for offline qualification only. The
+[adapter checks](../validation/native-controls.md#adapter-qualification)
+leave both Codex and Claude ineligible for native research.
+
 [ADR 0090](../adr/0090-workspace-hierarchy-sqlite-transactions.md) separately
 records the accepted one-workspace SQLite/private-worker DELETE/EXTRA direction
 for further hierarchy design and qualification only. Detailed storage contracts

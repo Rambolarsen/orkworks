@@ -1,15 +1,15 @@
 ---
 type: Architecture Decision
 title: Keep native research execution in the harness
-description: Propose how Taskmaster could authorize one read-only assignment and verify its outcome without running a second scheduler.
+description: Define what a harness must prove before Taskmaster can delegate one read-only assignment.
 tags: [orkworks, taskmaster, orchestration]
-status: draft
-workflow_status: proposed
+status: stable
+workflow_status: accepted
 ---
 
 # Keep native research execution in the harness
 
-- Status: proposed for offline qualification only
+- Status: accepted for offline qualification only
 - Deciders: Repository owner
 - Date: 2026-12-28
 - Tracking: [#610](https://github.com/Rambolarsen/orkworks/issues/610)
@@ -32,7 +32,7 @@ accepts supplied evidence. No runtime supplies that evidence today.
 
 ## Decision
 
-Propose a separate adapter for each harness that can meet the following
+Qualify a separate adapter for each harness that can meet the following
 contract. Reuse its supported native execution and lifecycle controls.
 Taskmaster retains plan review, reservations and result validation.
 The adapter translates between those owners. It owns no queue, retry
@@ -40,7 +40,7 @@ policy, terminal, session store or independent child session.
 
 Start with **one assignment, one parent generation and one approved
 input**. Keep ordinary sessions for independent work and for every
-existing plan. This proposal grants no launch authority.
+existing plan. This decision grants no launch authority.
 
 ### What each owner must do
 
@@ -114,7 +114,8 @@ with a supported interface, stop work on that adapter.
 
 ## Consequences
 
-**Neither adapter qualifies today.** Keep the installed integrations
+**Neither adapter qualifies today.** See the [offline findings](../validation/native-controls.md#adapter-qualification).
+Keep the installed integrations
 observational for this feature. Building a replacement scheduler or a
 private harness fork would defeat the goal of reusing the installed tool.
 The [ordinary research trial](0162-one-file-research-qualification.md)
@@ -139,6 +140,6 @@ continues independently.
    Also verify input isolation, denied writes, resource ceilings and
    child attribution before claiming eligibility.
 
-Accepting this proposal would authorize offline design and qualification
-work only. Any production plan format, storage change, live trial or
-activation still needs its applicable review and explicit approval.
+The owner approved offline design and qualification only. Any production
+plan format, storage change, live trial or activation still needs its
+applicable review and explicit approval.
