@@ -426,6 +426,9 @@ impl Database {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if org_parity::session_has_transfer_fence(&tx, id)? {
+            return Err(StoreError::Conflict);
+        }
         let state: Option<String> = tx
             .query_row(
                 "SELECT state FROM sessions WHERE id=?1 AND created_at=?2 AND deleted=0",

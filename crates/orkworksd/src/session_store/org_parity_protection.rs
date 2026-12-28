@@ -7,8 +7,8 @@
 use super::org_parity::{
     checked_next_revision, choice_str, decode_organization_row_on_conn,
     decode_raw_organization_row, export_all_transfer_fences_in_tx, is_valid_rfc3339_timestamp,
-    validate_record_for_schema_v3, SchemaV3ParityStore, ORDINARY_ORG_PARITY_SCHEMA_V3,
-    ORDINARY_ORG_PARITY_SCHEMA_VERSION,
+    session_has_transfer_fence, validate_record_for_schema_v3, SchemaV3ParityStore,
+    ORDINARY_ORG_PARITY_SCHEMA_V3, ORDINARY_ORG_PARITY_SCHEMA_VERSION,
 };
 use super::{bump_generation, queries, recorded_state, Result, StoreError, APP_ID};
 use crate::metadata::session_transactions::RevisionedSession;
@@ -942,6 +942,9 @@ pub(super) fn begin_manual_delete_on_conn(
     }
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if session_has_transfer_fence(&tx, &request.id)? {
+        return Err(StoreError::Conflict);
+    }
 
     let row: Option<(String, String, String, i64)> = tx
         .query_row(
@@ -2473,7 +2476,59 @@ mod tests {
         store2
             .import_legacy_transfer_fence("only-fenced", "only-fenced")
             .unwrap();
+
+        // Fenced sessions must be rejected before tombstoning or mutating organization state,
+        // so `deletion_jobs` never strands an uncompletable job against `ON DELETE RESTRICT`.
+        assert!(matches!(
+            begin_manual_delete(
+                &mut store2,
+                ManualDeleteRequest {
+                    id: "only-fenced".into(),
+                    created_at: CREATED.into(),
+                    expected_metadata_revision: "1".into(),
+                    expected_organization_revision: 0,
+                    runtime_active: false,
+                    now: NOW_ISO.into(),
+                    worktree_outcome: None,
+                },
+            ),
+            Err(StoreError::Conflict)
+        ));
+        assert!(list_pending_deletions(&store2, 10).unwrap().is_empty());
+        let deleted_flag: i64 = store2
+            .conn()
+            .query_row(
+                "SELECT deleted FROM sessions WHERE id = 'only-fenced'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(deleted_flag, 0);
+
+        assert!(matches!(
+            store2.apply_organization_mutation(
+                crate::session_store::org_parity::OrganizationMutation {
+                    id: "only-fenced".into(),
+                    created_at: CREATED.into(),
+                    expected_revision: 0,
+                    now: NOW_ISO.into(),
+                    intent: crate::session_store::org_parity::OrganizationMutationIntent::Archive {
+                        cleanup: None,
+                    },
+                },
+            ),
+            Err(StoreError::Conflict)
+        ));
         drop(store2);
+
+        // Database::organize must also reject fenced sessions with Conflict.
+        let mut db = crate::session_store::Database::open(&db_only_fence, WORKSPACE).unwrap();
+        assert!(matches!(
+            db.organize("only-fenced", CREATED, "0", "archived"),
+            Err(StoreError::Conflict)
+        ));
+        drop(db);
+
         assert_eq!(
             evaluate_workspace_gc_protection(&db_only_fence, WORKSPACE),
             WorkspaceGcProtectionDecision::Protected {

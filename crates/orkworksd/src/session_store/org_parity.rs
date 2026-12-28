@@ -1834,11 +1834,25 @@ pub(super) fn apply_organization_mutation_on_conn(
     Ok(next_record)
 }
 
+pub(super) fn session_has_transfer_fence(conn: &Connection, session_id: &str) -> Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT 1 FROM transfer_fences WHERE session_id=?1",
+            [session_id],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?
+        .is_some())
+}
+
 /// The caller owns the transaction and the history generation.
 pub(super) fn apply_organization_mutation_in(
     tx: &rusqlite::Transaction<'_>,
     mutation: OrganizationMutation,
 ) -> Result<OrganizationRecord> {
+    if session_has_transfer_fence(tx, &mutation.id)? {
+        return Err(StoreError::Conflict);
+    }
     let metadata_json: Option<String> = tx
         .query_row(
             "SELECT metadata FROM sessions WHERE id=?1 AND created_at=?2 AND deleted=0",
