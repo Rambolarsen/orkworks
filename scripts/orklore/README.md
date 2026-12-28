@@ -89,3 +89,48 @@ subdirectory. From the directory containing the downloaded artifacts run
 `shasum -a 256 -c /absolute/path/to/scripts/orklore/inputs/SHA256SUMS`.
 Verify the publisher's two original signed lists separately. This combined
 subset does not carry Canonical's signature.
+
+## Offline controller and guest preparation
+
+The controller exercises the fixed request, a bounded reply and one
+monotonic ten-second deadline through completion. It accepts no arguments
+and uses in-process synthetic channels. No VM, project or study store is
+opened. Build and test it from the repository root.
+
+```sh
+out=$(mktemp -d)
+rustc --edition 2021 -Dwarnings --test scripts/orklore/offline_controller.rs -o "$out/controller-tests"
+"$out/controller-tests"
+rustc --edition 2021 -Dwarnings -C opt-level=2 --remap-path-prefix="$PWD"=/orklore scripts/orklore/offline_controller.rs -o "$out/controller"
+"$out/controller"
+```
+
+A local ad hoc signature can check the integrity of a macOS test build.
+It provides no reviewed signer identity. Do not substitute a local build
+for the independently signed runner.
+
+### Prepare the two Linux images
+
+Use the eight original files and layout described above. Verify the two
+publisher signatures before assembly. The builder checks the corresponding
+four digests for each architecture and reads partition 1 of the verified
+disk in memory. It never mounts a filesystem or executes a guest binary.
+Use a separate Python 3.12 environment with the pinned build dependencies.
+The following example uses a fresh directory and leaves the originals alone.
+
+```sh
+out=$(mktemp -d)
+uv venv --python 3.12 "$out/tools"
+uv pip install --python "$out/tools/bin/python" -r scripts/orklore/guest/requirements.txt
+for arch in arm64 amd64; do
+  "$out/tools/bin/python" -B scripts/orklore/guest/prepare.py "$arch" "$inputs" "$out/$arch"
+  cat "$out/$arch/inventory.json"
+done
+```
+
+Set `inputs` to the local release directory before running these commands.
+Each output directory must be new. Treat a failed or incomplete output as
+unusable. Each inventory records the architecture, kernel and uncompressed
+initramfs digests. Build a second time in fresh directories and compare both
+files before review. These are unbooted inputs. The x64 pair still needs a
+reviewed Hyper-V boot path. See the [qualification record](../../specs/orklore-qualification.md#offline-controller-and-guest-builds).

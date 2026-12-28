@@ -32,3 +32,10 @@ jobs:
           rustc --version --verbose
           rustc --edition 2021 -Dwarnings --test scripts/orklore/test_host_assertion.rs -o "$RUNNER_TEMP/host-assertion.exe"
           "$RUNNER_TEMP/host-assertion.exe"
+      - name: Exercise standalone controller without a guest
+        shell: bash
+        run: |
+          rustc --edition 2021 -Dwarnings --test scripts/orklore/offline_controller.rs -o "$RUNNER_TEMP/controller-tests.exe"
+          "$RUNNER_TEMP/controller-tests.exe"
+          rustc --edition 2021 -Dwarnings scripts/orklore/offline_controller.rs -o "$RUNNER_TEMP/controller.exe"
+          "$RUNNER_TEMP/controller.exe"
