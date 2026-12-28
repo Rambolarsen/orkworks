@@ -1122,27 +1122,13 @@ async fn activated_sql_transfer_post_claim_failure_and_cancellation_release_root
             id = claimed_rx => id.unwrap(),
         };
         // Simulate HTTP client disconnect by dropping the outer future while root claim is held.
+        // Without touching the predecessor, CallerAliveGuard alone must abort before
+        // `exec_req.grant()` so we neither commit an orphaned `creating` session nor strand
+        // `root-<sha256>.owner`.
         drop(admit_fut);
-
-        // Make predecessor live so the detached spawned task fails ExecutionRequest and rolls back.
-        let mut live_info = crate::test_support::test_session_info(
-            "codex-postclaim-pred",
-            "Raced during cancel",
-            root_str.clone(),
-            "running",
-            CREATED,
-        );
-        live_info.lifecycle = "alive".into();
-        live_info.lifecycle_phase = "active".into();
-        let (live_handle, _rx) = crate::session_application::sql_fixture::live_handle(live_info);
-        f.state
-            .sessions
-            .lock()
-            .unwrap()
-            .insert("codex-postclaim-pred".into(), live_handle);
         let _ = proceed_tx.send(());
 
-        // Wait up to 3s for the detached spawned task to finish rollback & release root claim.
+        // Wait up to 3s for the detached spawned task to abort & release root claim.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
         loop {
             let released = {
@@ -1163,11 +1149,6 @@ async fn activated_sql_transfer_post_claim_failure_and_cancellation_release_root
             );
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
-        f.state
-            .sessions
-            .lock()
-            .unwrap()
-            .remove("codex-postclaim-pred");
         assert!(!f
             .state
             .sessions
@@ -1175,5 +1156,67 @@ async fn activated_sql_transfer_post_claim_failure_and_cancellation_release_root
             .unwrap()
             .contains_key(&cancelled_to_id));
         assert!(f.store.get(cancelled_to_id).await.unwrap().is_none());
+        let writes = f.application.sql_writes().unwrap();
+        assert!(
+            !writes
+                .organization("codex-postclaim-pred", CREATED, false)
+                .await
+                .unwrap()
+                .transfer_blocked,
+            "cancelled transfer must not fence predecessor"
+        );
+    }
+
+    // C. Active peer session committed in SQLite with a matching `worktreeBinding.root`
+    //    (even before mirroring into `state.sessions`) must cause SQLite transfer admission
+    //    to reject with Conflict and release `root-<sha256>.owner`.
+    {
+        let peer_store = f.store.clone();
+        let peer_ws = ws_path.clone();
+        let peer_root = root_str.clone();
+        let peer_common = canonical_common.to_string_lossy().into_owned();
+        install_post_claim_hook(root_str.clone(), move |_to_id, _root| async move {
+            let mut peer_meta = crate::test_support::test_session_metadata(
+                "active-sql-peer",
+                "Active SQL peer",
+                peer_ws,
+                "running",
+                CREATED,
+                "2026-01-02T00:00:00Z",
+            );
+            peer_meta.lifecycle = "alive".into();
+            peer_meta.lifecycle_phase = "active".into();
+            peer_meta.worktree_binding = Some(WorktreeBinding {
+                root: peer_root,
+                common_dir: peer_common,
+            });
+            peer_store
+                .create(serde_json::to_value(&peer_meta).unwrap())
+                .await
+                .unwrap();
+        });
+
+        let (cmd, _) = handover_command("codex-postclaim-pred", "Blocked by active SQL peer.");
+        let res = admit_for_test(
+            f.state.clone(),
+            cmd,
+            Request {
+                root: root_str.clone(),
+                branch: "sql-postclaim".into(),
+                workspace: ws_path,
+                closed_token,
+                background_jobs_stopped: true,
+            },
+        )
+        .await;
+        assert!(matches!(res, Err(SessionError::Conflict)));
+        {
+            let workspace = f.state.workspace.lock().unwrap();
+            let org = &workspace.as_ref().unwrap().metadata.organization;
+            assert!(
+                org.permits_root(&root_str, "other-session"),
+                "SQLite competing-active-binding rejection must release root-<sha256>.owner"
+            );
+        }
     }
 }

@@ -63,6 +63,7 @@ impl Drop for Resolving {
 /// session guards. No file or store work is allowed here.
 pub(crate) struct View<'a> {
     pub(crate) state: &'a Arc<AppState>,
+    pub(crate) organization: &'a Arc<crate::session_archive::OrganizationStore>,
     pub(crate) handle: &'a mut crate::SessionHandle,
     pub(crate) label_epoch: u64,
 }
@@ -745,6 +746,7 @@ impl SessionWrites {
             ws,
             &mut View {
                 state: &self.state,
+                organization: &ws.metadata.organization,
                 handle,
                 label_epoch,
             },

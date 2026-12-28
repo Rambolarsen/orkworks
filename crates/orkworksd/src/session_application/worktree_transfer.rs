@@ -330,8 +330,17 @@ pub(crate) async fn start(
         .as_ref()
         .ok_or(SessionError::Conflict)?;
     check_note(&request, lineage)?;
-    let admitted = admit_with_transfer(state.clone(), request, git::detect, Some(transfer)).await?;
-    Ok(start_admitted(state, admitted).await)
+    // Keep transfer admission through detached startup handoff inside one
+    // spawned task so cancelling the outer HTTP request after SQLite commit
+    // cannot orphan a `creating` successor before hook reconciliation and
+    // `start_admitted` run.
+    tokio::spawn(async move {
+        let admitted =
+            admit_with_transfer(state.clone(), request, git::detect, Some(transfer)).await?;
+        Ok(start_admitted(state, admitted).await)
+    })
+    .await
+    .map_err(|_| SessionError::Internal("worktree transfer startup task failed"))?
 }
 
 #[cfg(test)]

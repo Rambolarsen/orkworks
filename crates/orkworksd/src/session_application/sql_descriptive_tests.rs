@@ -1222,3 +1222,64 @@ async fn fenced_or_unowned_root_agent_patch_is_rejected_by_validate_and_apply() 
         .unwrap();
     assert_eq!(updated["summary"], "Allowed while fenced");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn agent_patch_recheck_rejects_root_claimed_after_intent_resolution() {
+    let f = in_repository("sql-desc-recheck-root").await;
+    let wt_parent = tempfile::tempdir().unwrap();
+    let wt_dir = wt_parent.path().join("recheck-wt");
+    {
+        let repo = git2::Repository::open(f._dir.path()).unwrap();
+        repo.worktree("desc-recheck", &wt_dir, None).unwrap();
+    }
+    let canonical_wt = crate::session_location::canonical_git_path(&wt_dir).unwrap();
+    let wt_str = canonical_wt.to_string_lossy().into_owned();
+
+    let writes = f.application.sql_writes().unwrap();
+    let runtime = f.live(|handle| handle.runtime.identity());
+    let org = {
+        let workspace = f.state.workspace.lock().unwrap();
+        workspace.as_ref().unwrap().metadata.organization.clone()
+    };
+    let rev = f.revision().await;
+    let envelope: AgentPatchEnvelope = serde_json::from_value(json!({
+        "metadataRevision": rev,
+        "patch": { "agentMetadata": { "worktreePath": wt_str } }
+    }))
+    .unwrap();
+
+    // `admit` runs once before `intent` (while `wt_str` is unowned so `intent` succeeds)
+    // and once inside `recheck` right before `ExecutionGrant`: claim the root for another
+    // session right before `recheck` validates ownership.
+    let admit_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let admit_calls_hook = admit_calls.clone();
+    let org_hook = org.clone();
+    let wt_hook = wt_str.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        apply_agent_patch_sql(
+            &writes,
+            f.id,
+            runtime,
+            envelope,
+            move |_| {
+                if admit_calls_hook.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+                    let _leases = org_hook
+                        .acquire_transfer_root_and_leases("transfer-successor", &wt_hook)
+                        .unwrap();
+                }
+                true
+            },
+            |_| true,
+        )
+    })
+    .await
+    .unwrap();
+
+    assert!(matches!(result, Err(AgentPatchError::Conflict)));
+    assert_eq!(admit_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert!(
+        f.record().await.worktree_binding.is_none(),
+        "recheck must prevent committing a worktreeBinding after another session claimed the root"
+    );
+    org.release_root(&wt_str, "transfer-successor").unwrap();
+}

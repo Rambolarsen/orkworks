@@ -449,6 +449,11 @@ pub(super) fn apply_agent_patch_sql(
     let (saved_record, saved) = mpsc::channel();
     let (owner, finisher) = (writes.clone(), writes.clone());
     let (paths, documented) = mpsc::channel();
+    let checked_roots = Arc::new(std::sync::Mutex::new(
+        None::<(Option<String>, Option<String>)>,
+    ));
+    let intent_roots = checked_roots.clone();
+    let recheck_roots = checked_roots;
     let ticket = writes.submit(id, runtime, move |view| {
         if !admit(view.handle) {
             return Step::Done(Err(AgentPatchError::Unauthorized));
@@ -466,14 +471,22 @@ pub(super) fn apply_agent_patch_sql(
                 let resolved = patch
                     .resolve(record, &metadata_revision, managed, &documents)
                     .map_err(Err)?;
-                if patch.touches_worktree_binding()
-                    && !owner.worktree_binding_allowed(
+                if patch.touches_worktree_binding() {
+                    if !owner.worktree_binding_allowed(
                         &record.metadata.id,
                         record.metadata.worktree_binding.as_ref(),
                         resolved.worktree_binding(),
-                    )
-                {
-                    return Err(Err(AgentPatchError::Conflict));
+                    ) {
+                        return Err(Err(AgentPatchError::Conflict));
+                    }
+                    *intent_roots.lock().unwrap() = Some((
+                        record
+                            .metadata
+                            .worktree_binding
+                            .as_ref()
+                            .map(|b| b.root.clone()),
+                        resolved.worktree_binding().map(|b| b.root.clone()),
+                    ));
                 }
                 let _ = paths.send(resolved.clone());
                 Ok(InternalMutation::AgentPatch {
@@ -482,9 +495,22 @@ pub(super) fn apply_agent_patch_sql(
                 })
             }),
             recheck: Box::new(move |view| {
-                admit(view.handle)
-                    .then_some(())
-                    .ok_or(Err(AgentPatchError::Unauthorized))
+                if !admit(view.handle) {
+                    return Err(Err(AgentPatchError::Unauthorized));
+                }
+                if let Some((existing_root, target_root)) = recheck_roots.lock().unwrap().as_ref() {
+                    let id = view.handle.info.id.as_str();
+                    if existing_root
+                        .as_deref()
+                        .is_some_and(|root| !view.organization.permits_root(root, id))
+                        || target_root
+                            .as_deref()
+                            .is_some_and(|root| !view.organization.permits_root(root, id))
+                    {
+                        return Err(Err(AgentPatchError::Conflict));
+                    }
+                }
+                Ok(())
             }),
             publish: Box::new(move |view, stored, _| {
                 if let Some(stored) = stored {

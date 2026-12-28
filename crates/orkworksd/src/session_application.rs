@@ -9136,6 +9136,21 @@ where
         let task_root = current.binding.root.clone();
         let task_runtime_key = current.runtime_key.clone();
 
+        // Track whether the caller future is still awaiting admission. If the
+        // caller drops before `ExecutionRequest`, abort before `exec_req.grant()`
+        // so we neither commit an orphaned `creating` session nor strand
+        // `root-<sha256>.owner`.
+        struct CallerAliveGuard(Arc<std::sync::atomic::AtomicBool>, bool);
+        impl Drop for CallerAliveGuard {
+            fn drop(&mut self) {
+                if !self.1 {
+                    self.0.store(false, std::sync::atomic::Ordering::Release);
+                }
+            }
+        }
+        let caller_alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let mut caller_alive_guard = CallerAliveGuard(caller_alive.clone(), false);
+
         // Run root-claim acquisition, SQLite transfer commit, and rollback in a
         // spawned task so cancelling the outer HTTP request future never
         // strands `root-<sha256>.owner` on disk without a committed successor.
@@ -9164,9 +9179,13 @@ where
             let auth_to_id = task_to_id.clone();
             let auth_root = task_root.clone();
             let auth_runtime_key = task_runtime_key;
+            let auth_caller_alive = caller_alive;
 
             let admit_result = task_writes
                 .admit_worktree_transfer(admission, resources, move |exec_req| {
+                    if !auth_caller_alive.load(std::sync::atomic::Ordering::Acquire) {
+                        return Err(crate::session_store::StoreError::Conflict);
+                    }
                     let workspace = auth_state.workspace.lock().unwrap();
                     let Some(ws) = workspace.as_ref() else {
                         return Err(crate::session_store::StoreError::Conflict);
@@ -9232,9 +9251,11 @@ where
             Ok(())
         });
 
-        admit_task
+        let admitted_ok = admit_task
             .await
-            .map_err(|_| SessionError::Internal(CREATED_RECORD_NOT_SAVED))??;
+            .map_err(|_| SessionError::Internal(CREATED_RECORD_NOT_SAVED))?;
+        caller_alive_guard.1 = true;
+        admitted_ok?;
         if let Some(bundle) = staged_images.bundle.as_mut() {
             bundle.accept();
         }
