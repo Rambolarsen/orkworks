@@ -2,7 +2,13 @@ import type { SessionInfo } from "./api.ts";
 import type { ContinuationLineage } from "./harnessTypes.ts";
 
 export const MAX_CONTINUATION_HANDOVER_BYTES = 8 * 1024;
+export const STALE_HANDOVER_NOTE_MS = 60 * 60 * 1000;
 const HANDOVER_DIGEST_DOMAIN = "orkworks.continuation-handover.v1\n";
+
+export interface OrdinaryContinuationDraftOptions {
+  workspacePath?: string;
+  nowMs?: number;
+}
 
 export interface OrdinaryContinuationDraft {
   lineageId: string;
@@ -119,32 +125,73 @@ function safePath(path: unknown): path is string {
     && screened(path) === path;
 }
 
-function cappedEvidence(session: SessionInfo): string[] {
+function normalizeWorkspacePath(value: string): string {
+  const trimmed = value.trim();
+  if (/^[a-zA-Z]:[\\/]+$/.test(trimmed)) return trimmed.slice(0, 3);
+  return trimmed.replace(/[\\/]+$/, "") || trimmed;
+}
+
+export function isHandoverNoteStale(
+  observedAt: string | undefined,
+  nowMs: number = Date.now(),
+  newerObservedAt?: string,
+): boolean {
+  const observed = observationTime(observedAt);
+  if (observed === "unknown") return false;
+  const observedMs = Date.parse(observed);
+  if (!Number.isFinite(nowMs) || observedMs > nowMs) return false;
+  if (nowMs - observedMs >= STALE_HANDOVER_NOTE_MS) return true;
+  const newer = observationTime(newerObservedAt);
+  return newer !== "unknown" && Date.parse(newer) > observedMs;
+}
+
+function cappedEvidence(session: SessionInfo, nowMs: number): string[] {
+  const summaryObserved = observationTime(session.summaryObservedAt);
+  const summaryStale = isHandoverNoteStale(session.summaryObservedAt, nowMs);
   return [
-    `Summary observed: ${observationTime(session.summaryObservedAt)}`,
+    `Summary observed: ${summaryObserved}${summaryStale ? " (stale)" : ""}`,
     `Changed files: ${session.changedFiles ?? "unknown"}`,
     `Historical command: ${historicalExcerpt(session.failedCommand, testCommand)}`,
     `Historical failure: ${historicalExcerpt(session.failedTest, testFailure)}`,
   ];
 }
 
-export function buildOrdinaryContinuationDraft(session: SessionInfo): OrdinaryContinuationDraft {
+export function buildOrdinaryContinuationDraft(
+  session: SessionInfo,
+  options?: OrdinaryContinuationDraftOptions,
+): OrdinaryContinuationDraft {
   const lineageId = session.continuationLineage?.lineageId ?? session.id;
   const continuationIndex = (session.continuationLineage?.continuationIndex ?? 0) + 1;
+  const nowMs = options?.nowMs ?? Date.now();
   const field = (value: string, bytes: number) => session.atUsageLimit ? boundedField(screened(value), bytes) : screened(value);
   const checkpoint = session.atUsageLimit ? session.handoverCheckpoint : undefined;
+  const activeWorkspace = options?.workspacePath?.trim();
+  const workspaceChanged = Boolean(
+    session.atUsageLimit
+    && activeWorkspace
+    && session.cwd?.trim()
+    && normalizeWorkspacePath(session.cwd) !== normalizeWorkspacePath(activeWorkspace),
+  );
   const lines: string[] = [
     `Task: ${field(session.label || session.id, 512)}`,
     `Branch: ${field(session.branch?.trim() || "unknown", 512)}`,
-    `Worktree: ${field(session.cwd || "unknown", 1024)}`,
+    `Worktree: ${field(session.cwd || "unknown", workspaceChanged ? 640 : 1024)}`,
   ];
+  if (workspaceChanged && activeWorkspace) {
+    lines.push(`Workspace mismatch: session recorded in another workspace (active: ${field(activeWorkspace, 256)}) — verify before reuse.`);
+  }
   if (checkpoint?.text) {
     const kind = checkpoint.kind === "structured" ? "structured" : "automatic";
-    const head = checkpoint.headChanged === true ? "HEAD changed, verify before use"
+    const head = workspaceChanged
+      ? (checkpoint.headChanged === true ? "HEAD changed, verify before use" : "HEAD unverified")
+      : checkpoint.headChanged === true ? "HEAD changed, verify before use"
       : checkpoint.headChanged === false ? "HEAD matched at last check" : "HEAD unverified";
-    const warning = checkpoint.branch && session.branch && checkpoint.branch !== session.branch
-      ? `branch changed, ${head}` : head;
-    lines.push(`Checkpoint (${kind}, ${observationTime(checkpoint.observedAt)}, ${warning}): ${field(checkpoint.text, 2048)}`);
+    const flags: string[] = [];
+    if (workspaceChanged) flags.push("workspace changed");
+    if (checkpoint.branch && session.branch && checkpoint.branch !== session.branch) flags.push("branch changed");
+    if (isHandoverNoteStale(checkpoint.observedAt, nowMs, session.summaryObservedAt)) flags.push("stale note");
+    flags.push(head);
+    lines.push(`Checkpoint (${kind}, ${observationTime(checkpoint.observedAt)}, ${flags.join(", ")}): ${field(checkpoint.text, 2048)}`);
     const commit = checkpoint.reportedBoundary === "commit";
     if (commit || checkpoint.reportedBoundary === "testsPassed") {
       lines.push(`Agent reported: ${commit ? "commit" : "tests passed"}`);
@@ -165,7 +212,7 @@ export function buildOrdinaryContinuationDraft(session: SessionInfo): OrdinaryCo
   if (!checkpoint?.text || checkpoint.text.trim() !== summary) {
     lines.push(`${session.atUsageLimit ? "Reported summary" : "Completed"}: ${field(summary || "none recorded", checkpoint ? 512 : 2048)}`);
   }
-  if (session.atUsageLimit) lines.push(...cappedEvidence(session));
+  if (session.atUsageLimit) lines.push(...cappedEvidence(session, nowMs));
   if (session.blockerDescription?.trim()) {
     lines.push(`Blockers: ${field(session.blockerDescription.trim(), 1024)}`);
   }

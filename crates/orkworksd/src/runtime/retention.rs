@@ -3060,4 +3060,68 @@ mod tests {
             .unwrap()
             .contains_key(&session_id));
     }
+
+    #[tokio::test]
+    async fn retention_preserves_handover_checkpoint_across_restart_until_expiry_then_deletes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_app_state_with_workspace(dir.path());
+        let session_id = "checkpoint-retention-session".to_string();
+        let root = {
+            let ws_guard = state.workspace.lock().unwrap();
+            let ws = ws_guard.as_ref().unwrap();
+            let mut meta = test_session_metadata(
+                session_id.clone(),
+                "Handover Retention Session",
+                dir.path().display().to_string(),
+                "running",
+                "2024-01-01T00:00:00Z",
+                "2024-01-01T00:00:00Z",
+            );
+            meta.lifecycle = "alive".into();
+            meta.lifecycle_phase = "active".into();
+            let note = "Progress: wired retention check | Decision: delete with session | Tried/failed: none | Verification: cargo test passed | Next: verify restart";
+            let patch: crate::metadata::agent_patch::AgentPatchEnvelope =
+                serde_json::from_value(serde_json::json!({
+                    "metadataRevision": "0",
+                    "patch": {"agentMetadata": {"summary": note}}
+                }))
+                .unwrap();
+            patch.patch.apply(&mut meta, None).unwrap();
+            meta.status = "ended".into();
+            meta.lifecycle = "dead".into();
+            meta.lifecycle_phase = "ended".into();
+            meta.last_activity = "2024-01-01T00:00:00Z".into();
+            assert!(meta.provenance.handover_checkpoint.is_some());
+            ws.metadata.write_session(&meta);
+            ws.metadata
+                .organization
+                .write_at(
+                    &session_id,
+                    "2024-01-01T00:00:00Z",
+                    crate::session_archive::SessionState::Archived,
+                    "2024-01-10T00:00:00Z",
+                )
+                .unwrap();
+            ws.metadata.root_path()
+        };
+
+        // Reopen store to verify persisted handoverCheckpoint survives restart while within retention window.
+        apply_test_retention(&state, 7, true, 30).await;
+        retention_cleanup_once(&state, utc("2024-01-20T00:00:00Z")).await;
+        let reopened = crate::metadata::MetadataStore::new(&root);
+        let retained = reopened.read_session(&session_id).expect(
+            "archived session within retention window should remain readable after restart",
+        );
+        assert!(retained
+            .provenance
+            .handover_checkpoint
+            .as_ref()
+            .is_some_and(|cp| cp.text.starts_with("Progress: wired retention check")));
+
+        // Once the archived session exceeds delete_archived_after_days, retention purges the record and checkpoint.
+        state.retention_config.write().await.last_tick_at = None;
+        retention_cleanup_once(&state, utc("2024-03-01T00:00:00Z")).await;
+        let reopened_after_expiry = crate::metadata::MetadataStore::new(&root);
+        assert!(reopened_after_expiry.read_session(&session_id).is_none());
+    }
 }
