@@ -28,10 +28,10 @@ found useful evidence for individual facts.
 
 | Source | What it can establish | Missing evidence |
 | --- | --- | --- |
-| [Session workflow](../docs/agents/development-workflow.md) and [Taskmaster task keys](../crates/orkworksd/src/taskmaster/hierarchy_storage/mechanics/rows.rs) | A session can host sequential tasks. A hierarchy key identifies work within a particular run and plan revision. | Continuity across handoffs and a complete count of eligible starts outside that run |
-| [Completion verification](../crates/orkworksd/src/taskmaster/completion.rs) | A supplied verification revision must match the packet snapshot. | Independent execution, earlier failures, tasks without packets and the full required suite |
-| [Repository verifier](../scripts/verify-repo.sh) | Changed-surface selection considers staged, unstaged and untracked files. | A commit alone cannot identify all the inputs a local check saw. |
-| [Actions job evidence](../scripts/actions-job-evidence.py) | A job and check run can be matched to the same head, with an attempt number for that workflow run. | A new run can start at attempt one again. The job cannot enumerate tasks or rule out earlier runs. |
+| [Session workflow](../docs/agents/development-workflow.md) and [Taskmaster task keys](https://github.com/Rambolarsen/orkworks/blob/695bb70e1608e3dffef5cc231688e9ce5fa122a6/crates/orkworksd/src/taskmaster/hierarchy_storage/mechanics/rows.rs) | A session can host sequential tasks. A hierarchy key identifies work within a particular run and plan revision. | Continuity across handoffs and a complete count of eligible starts outside that run |
+| [Completion verification](https://github.com/Rambolarsen/orkworks/blob/695bb70e1608e3dffef5cc231688e9ce5fa122a6/crates/orkworksd/src/taskmaster/completion.rs) | A supplied verification revision must match the packet snapshot. | Independent execution, earlier failures, tasks without packets and the full required suite |
+| [Repository verifier](https://github.com/Rambolarsen/orkworks/blob/695bb70e1608e3dffef5cc231688e9ce5fa122a6/scripts/verify-repo.sh) | Changed-surface selection considers staged, unstaged and untracked files. | A commit alone cannot identify all the inputs a local check saw. |
+| [Actions job evidence](https://github.com/Rambolarsen/orkworks/blob/695bb70e1608e3dffef5cc231688e9ce5fa122a6/scripts/actions-job-evidence.py) | A job and check run can be matched to the same head, with an attempt number for that workflow run. | A new run can start at attempt one again. The job cannot enumerate tasks or rule out earlier runs. |
 
 Reconstructing a cohort from completed packets or pull requests would omit
 abandoned work. Monitoring shell commands would expose sensitive content
@@ -154,7 +154,7 @@ and rights rules. No external route is part of this proposal.
 | A repository emits a fabricated success or a previous grant replays a result | The runner supplies no matching evidence | No accepted result |
 | Withdrawal races a late result | The user rejoins | The old result cannot enter the new baseline |
 
-The [offline calculator](../scripts/orklore/calculator.py) assumes scoped
+The [offline calculator](https://github.com/Rambolarsen/orkworks/blob/695bb70e1608e3dffef5cc231688e9ce5fa122a6/scripts/orklore/calculator.py) assumes scoped
 facts. It cannot prove their origin. A synthetic adapter should exercise
 these scenarios before mapping facts into that calculator. Keep a task
 without a candidate in the denominator without fabricating a revision.
