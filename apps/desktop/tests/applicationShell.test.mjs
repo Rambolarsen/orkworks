@@ -4826,6 +4826,15 @@ if (process.versions.electron) {
         return;
       } else if (scenario === 'app-tool-setup') {
         const setup = 'document.querySelector(".new-session-tool-setup")';
+        const listPending = '!!fixture.releaseList && document.querySelector("#nsd-prompt")';
+        await waitFor(listPending);
+        assert.equal(await evaluate(setup), null, 'waiting for the tool list is not a negative result');
+        await evaluate('fixture.releaseList(false)');
+        await waitFor(setup + '?.innerText.includes("Could not load")');
+        assert.equal(await evaluate(setup + '.querySelector("a")'), null, 'a failed list request does not suggest installation');
+        await fresh();
+        await waitFor(listPending);
+        await evaluate('fixture.releaseList(true)');
         await waitFor('!!fixture.releaseDetection && document.querySelector("#nsd-prompt")');
         assert.equal(await evaluate(setup), null, 'checking is not a negative result');
         await evaluate('fixture.toolDetected=false;fixture.deferDetection=false;fixture.releaseDetection()');
@@ -8069,6 +8078,11 @@ if (process.versions.electron) {
                   group(state, "claude", "Claude Code"),
                   group(state, "copilot", "GitHub Copilot CLI"),
                 ] : [group(state)]);
+              }
+              if(path==='/harnesses' && ${scenario === 'app-tool-setup'} && !fixture.listLoaded) {
+                const success = await new Promise(resolve => fixture.releaseList=resolve);
+                if(!success) throw new Error('offline');
+                fixture.listLoaded=true;
               }
               if(path==='/harnesses')return response({harnesses:${javascriptLiteral(harnesses)}.map(definition=>({definition,origin:'builtin',compatibility:{profile:null,sessionSignals:null,integration:null}})),documentRevision:null});
               if(path==='/harnesses/usage/refresh'){

@@ -28,6 +28,7 @@ interface NewSessionDialogProps {
   recommendationSeed?: RecommendationComposerSeed | null;
   onConfirm: (opts: CreateSessionOptions, attemptId?: number) => Promise<void>;
   onCancel: () => void;
+  harnessListStatus?: "loading" | "ready" | "failed";
   onOpenCodingTools?: () => void;
   onOpenUsage?: (trigger: HTMLButtonElement) => void;
 }
@@ -577,6 +578,7 @@ function renderLocationControls({
 }
 
 function codingToolSetup(
+  listStatus: NewSessionDialogProps["harnessListStatus"],
   harnesses: HarnessConfig[],
   statuses: Record<string, IntegrationStatusResult | undefined>,
 ) {
@@ -584,6 +586,9 @@ function codingToolSetup(
     .filter(tool => tool.id !== "generic-shell" && !tool.retired)
     .map(tool => statuses[tool.id]);
   if (results.some(result => !result || (result.ok && result.status.toolDetected))) return null;
+  if (listStatus === "failed") {
+    return { message: "Could not load coding tools.", showInstallLink: false };
+  }
   if (results.some(result => !result?.ok)) {
     return { message: "Could not check all enabled coding tools.", showInstallLink: false };
   }
@@ -845,6 +850,7 @@ export default function NewSessionDialog({
   recommendationSeed = null,
   onConfirm,
   onCancel,
+  harnessListStatus = "ready",
   onOpenCodingTools,
   onOpenUsage,
 }: Readonly<NewSessionDialogProps>) {
@@ -1299,8 +1305,8 @@ export default function NewSessionDialog({
     readBranches.current();
   }
 
-  const setup = detectionComplete && !continuationSeed && !recommendationSeed
-    ? codingToolSetup(harnesses, detectionStatuses)
+  const setup = harnessListStatus !== "loading" && detectionComplete && !continuationSeed && !recommendationSeed
+    ? codingToolSetup(harnessListStatus, harnesses, detectionStatuses)
     : null;
   const showRecoveredToolUnavailable = reviewRecoveredSelection && detectionComplete
     && !canStartNewSession(selectable, draft.harnessId, detectedHarnessIds);
