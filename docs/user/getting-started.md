@@ -18,6 +18,10 @@ The source desktop app starts in the workspace picker. On first use, choose
 If you cancel or the folder fails to open, you can try again. Once a workspace
 opens, clearing workspace history won’t bring the guide back.
 
+To read the steps again, choose **Help → Getting Started**. On Windows, press
+**Alt** to reveal the menu. Select **Close** or press **Escape** to return
+to your work.
+
 On later visits, select a pinned or recent workspace to reopen it, or choose
 **Open other folder…** to browse. Pinned and Recent show full paths for
 workspaces with the same folder name. You can browse while history loads or

@@ -762,6 +762,12 @@ if (process.versions.electron) {
         await waitFor('document.querySelector(".recommendation-fix")');
         await evaluate('document.querySelector(".recommendation-fix").click()');
         await waitFor('document.activeElement.id==="fix-with-ai-prompt"');
+        await evaluate('fixture.fixPrompt = document.activeElement; fixture.menu({action:"getting-started"})');
+        await waitFor('document.querySelector("dialog:modal")?.innerText.includes("Getting Started")');
+        win.webContents.sendInputEvent({type:'keyDown',keyCode:'Escape'});
+        win.webContents.sendInputEvent({type:'keyUp',keyCode:'Escape'});
+        await waitFor('!fixture.fixPrompt.isConnected || !document.querySelector("dialog:modal")');
+        assert.equal(await evaluate('document.activeElement === fixture.fixPrompt'), true, 'Escape closes only Help and restores the original Fix with AI prompt');
         await evaluate('fixture.menu({ action: "jump-to-session" })');
         await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
         assert.equal(await evaluate('!!document.querySelector(".session-jump-dialog")'), false,
@@ -2226,6 +2232,17 @@ if (process.versions.electron) {
         assert.equal(await evaluate('document.activeElement.getBoundingClientRect().bottom <= innerHeight'), true);
         assert.equal(await evaluate('document.querySelector(".workspace-picker-card").scrollWidth <= document.querySelector(".workspace-picker-card").clientWidth'), true);
         await captureReplay('getting-started-narrow');
+        const openHelp = 'fixture.menu({action:"getting-started"})';
+        const dialog = 'document.querySelector("dialog:modal")';
+        await evaluate(openHelp);
+        await waitFor(dialog);
+        await evaluate(openHelp);
+        assert.equal(await evaluate('document.querySelectorAll("dialog:modal").length'), 1);
+        assert.equal(await evaluate(dialog + '.querySelector("ol").innerText'), await evaluate('document.querySelector(".workspace-picker-card ol").innerText'));
+        assert.equal(await evaluate('document.getElementById(' + dialog + '.getAttribute("aria-labelledby")).closest("dialog") === ' + dialog), true);
+        await captureReplay('getting-started-help');
+        await evaluate(dialog + '.querySelector("button").click()');
+        await waitFor('!document.querySelector("dialog:modal") && document.activeElement === ' + folder);
 
         await evaluate(folder + '.click()');
         await waitFor('!!fixture.cancelWorkspacePicker && ' + folder + '.disabled');
@@ -2242,6 +2259,12 @@ if (process.versions.electron) {
         await fresh();
         await waitFor('document.querySelector(".workspace-history-empty")');
         assert.equal(await evaluate(guide), null, 'empty history after a successful open does not repeat onboarding');
+        await evaluate(openHelp);
+        await waitFor(dialog);
+        await evaluate(dialog + '.querySelector("button").click()');
+        await fresh();
+        await waitFor('document.querySelector(".workspace-history-empty")');
+        assert.equal(await evaluate(guide), null, 'Help does not reset completion');
         assert.deepEqual(await evaluate('fixture.errors'), []);
         return;
       } else if (scenario === 'app-skills-picker') {
@@ -2494,7 +2517,12 @@ if (process.versions.electron) {
 
         await evaluate('fixture.setAttention("other", "working")');
         await waitFor('document.querySelector("[data-session-id=other]")?.dataset.attention === "working"');
+        await evaluate('fixture.menu({action:"getting-started"})');
+        await waitFor('document.querySelector("dialog:modal")');
         await evaluate('fixture.setAttention("other", "needs_you")');
+        await waitFor('document.querySelector("[data-session-id=other]")?.textContent.includes("Needs you")');
+        assert.equal(await evaluate('fixture.desktopAlerts.length'), 1, 'Getting Started defers navigation alerts');
+        await evaluate('document.querySelector("dialog:modal button").click()');
         await waitFor('fixture.desktopAlerts.length === 2');
         await evaluate('fixture.setAttention("other", "working")');
         await waitFor('fixture.closedAlerts.includes(fixture.desktopAlerts[1].id)');
@@ -4796,6 +4824,13 @@ if (process.versions.electron) {
         assert.equal(await evaluate('fixture.posts'),0,'empty workspace never launches automatically');
         assert.equal(await evaluate('!!document.querySelector("[role=dialog]")'),false);
         await evaluate(`(()=>{const prompt=document.querySelector('#nsd-prompt');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(prompt,'My initial task');prompt.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+        await evaluate('document.querySelector("#nsd-prompt").focus();fixture.menu({action:"getting-started"})');
+        await waitFor('document.querySelector("dialog:modal")?.innerText.includes("Getting Started")');
+        win.webContents.sendInputEvent({type:'keyDown',keyCode:'Escape'});
+        win.webContents.sendInputEvent({type:'keyUp',keyCode:'Escape'});
+        await waitFor('!document.querySelector("dialog:modal") && document.activeElement.id === "nsd-prompt"');
+        assert.equal(await evaluate('document.activeElement.value'), 'My initial task');
+        assert.equal(await evaluate('fixture.posts'), 0);
         await evaluate(`(() => {
           for (const method of ['setItem', 'removeItem']) {
             const original = Storage.prototype[method];

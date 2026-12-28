@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { FolderOpen, Pin, PinOff } from "lucide-react";
 import { hasOpenedWorkspace, rememberWorkspaceOpened } from "../gettingStarted";
 import { VOCAB } from "../labels";
+import GettingStarted from "./GettingStarted";
 import type { WorkspaceHistorySnapshot } from "../orkworksWindow";
 
 export interface WorkspaceHistoryListProps {
@@ -158,15 +159,7 @@ export function WorkspaceHistoryList({
         </>
       )}
       {gettingStarted ? (
-        <section className="getting-started" aria-labelledby="getting-started-title">
-          <h1 id="getting-started-title">Getting Started</h1>
-          <p>OrkWorks keeps your coding sessions together by project.</p>
-          <ol>
-            <li>Open your project folder as a <strong>workspace</strong>.</li>
-            <li>In <strong>{VOCAB.newSession}</strong>, choose an installed coding tool.</li>
-            <li>Describe your task and select <strong>Start session</strong>.</li>
-          </ol>
-        </section>
+        <GettingStarted titleId="getting-started-title" />
       ) : isEmpty && !diagnostic && (
         <p className="workspace-history-empty">{VOCAB.workspaceHistoryEmpty}</p>
       )}
