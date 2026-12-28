@@ -1148,6 +1148,7 @@ function App() {
             capacitySessions={shownSessions}
             recommendationSeed={recommendationSeed}
             recovery={buildComposerRecoveryProps(Boolean(continuationSeed || recommendationSeed), draftRecovery, creationScope)}
+            onOpenCodingTools={() => void openSettings("tools")}
             onOpenUsage={trigger => void openSettings("tools", trigger)}
             onConfirm={handleConfirmNewSession} onCancel={() => requestShellCommand("cancel-new-session")} /> : null,
           onCreate: handleCreateSession,

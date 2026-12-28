@@ -1,6 +1,7 @@
 import CappedContinuation from "./CappedContinuation";
 import { claudeStartTarget, type CapacitySession } from "../cappedContinuation";
 import Button from "./Button";
+import CodingToolSetupLink from "./CodingToolSetupLink";
 import { backendFetch } from "../backendAccess.ts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpRight, ChevronDown, Paperclip } from "lucide-react";
@@ -27,6 +28,7 @@ interface NewSessionDialogProps {
   recommendationSeed?: RecommendationComposerSeed | null;
   onConfirm: (opts: CreateSessionOptions, attemptId?: number) => Promise<void>;
   onCancel: () => void;
+  onOpenCodingTools?: () => void;
   onOpenUsage?: (trigger: HTMLButtonElement) => void;
 }
 
@@ -574,6 +576,23 @@ function renderLocationControls({
   );
 }
 
+function codingToolSetup(
+  harnesses: HarnessConfig[],
+  statuses: Record<string, IntegrationStatusResult | undefined>,
+) {
+  const results = harnesses
+    .filter(tool => tool.id !== "generic-shell" && !tool.retired)
+    .map(tool => statuses[tool.id]);
+  if (results.some(result => !result || (result.ok && result.status.toolDetected))) return null;
+  if (results.some(result => !result?.ok)) {
+    return { message: "Could not check all enabled coding tools.", showInstallLink: false };
+  }
+  return {
+    message: results.length ? "No enabled coding tool was detected." : "No coding tools are enabled in this workspace.",
+    showInstallLink: true,
+  };
+}
+
 function renderWorkspaceContextRow(
   workspacePath: string,
   workspaceDisplayPath: string | undefined,
@@ -826,6 +845,7 @@ export default function NewSessionDialog({
   recommendationSeed = null,
   onConfirm,
   onCancel,
+  onOpenCodingTools,
   onOpenUsage,
 }: Readonly<NewSessionDialogProps>) {
   const harnessesKey = useMemo(
@@ -1279,6 +1299,9 @@ export default function NewSessionDialog({
     readBranches.current();
   }
 
+  const setup = detectionComplete && !continuationSeed && !recommendationSeed
+    ? codingToolSetup(harnesses, detectionStatuses)
+    : null;
   const showRecoveredToolUnavailable = reviewRecoveredSelection && detectionComplete
     && !canStartNewSession(selectable, draft.harnessId, detectedHarnessIds);
 
@@ -1320,6 +1343,15 @@ export default function NewSessionDialog({
             })}
           </p>
           {renderWorkspaceContextRow(workspacePath, workspaceDisplayPath, startInWorktree, harnesses, confirmBusy, onOpenUsage)}
+          {setup && (
+            <div className="new-session-tool-setup">
+              <span role="status">{setup.message}</span>
+              {setup.showInstallLink && <CodingToolSetupLink />}
+              {onOpenCodingTools && (
+                <Button size="sm" disabled={confirmBusy} onClick={onOpenCodingTools}>Open Coding tools</Button>
+              )}
+            </div>
+          )}
           <output id="nsd-model-status" className="new-session-lookup-status">
             {modelLookupPending ? "Checking available models…" : ""}
           </output>

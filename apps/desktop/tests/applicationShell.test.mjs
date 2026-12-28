@@ -4612,6 +4612,7 @@ if (process.versions.electron) {
           await waitFor('document.querySelector("#nsd-effort")');
           await choose('#nsd-effort','high');
           await setPrompt(prompt);
+          assert.equal(await evaluate('document.querySelector(".new-session-tool-setup")'), null, 'an available coding tool hides setup');
           const usageButton = '.new-session-tool-usage button';
           await waitFor('document.querySelector(' + javascriptLiteral(usageButton) + ')');
           await evaluate('fixture.getUsageSettings = window.orkworks.getSettings; window.orkworks.getSettings = () => new Promise(resolve => { fixture.releaseUsageSettings = () => resolve(fixture.getUsageSettings()); });');
@@ -4823,6 +4824,24 @@ if (process.versions.electron) {
         await waitFor('document.querySelector("[data-shell-region=terminal]")');
         assert.deepEqual(await evaluate('fixture.errors'), []);
         return;
+      } else if (scenario === 'app-tool-setup') {
+        const setup = 'document.querySelector(".new-session-tool-setup")';
+        await waitFor('!!fixture.releaseDetection && document.querySelector("#nsd-prompt")');
+        assert.equal(await evaluate(setup), null, 'checking is not a negative result');
+        await evaluate('fixture.toolDetected=false;fixture.deferDetection=false;fixture.releaseDetection()');
+        await waitFor(setup);
+        assert.match(await evaluate(setup + '.innerText'), /no enabled coding tool was detected/i);
+        assert.equal(await evaluate(setup + '.querySelector("a").href'), 'https://rambolarsen.github.io/orkworks/docs/user/coding-tools.html#before-your-first-session');
+        assert.ok(await evaluate('!!document.querySelector(".new-session-tool-usage button")'), 'usage stays accessible');
+        await captureReplay('tool-setup');
+        await evaluate('fixture.lifecycle({state:"opening"})');
+        await waitFor('!document.querySelector("#nsd-prompt")');
+        await evaluate('window.orkworks.getHarnessIntegrationStatus=async()=>({ok:false,error:"offline"});fixture.lifecycle({state:"ready",workspace:{path:"/tmp/other",workspaceIdentity:"/tmp/other",lastActiveSessionId:null,activeHarnessIds:["codex"]},historyDiagnostic:null})');
+        await waitFor(setup + '?.innerText.includes("Could not check")');
+        assert.equal(await evaluate(setup + '.querySelector("a")'), null);
+        assert.equal(await evaluate('fixture.posts'), 0);
+        assert.deepEqual(await evaluate('fixture.errors'), []);
+        return;
       } else if (scenario === 'app-new-session') {
         await waitFor('document.querySelector("[data-shell-region=new-session] textarea")');
         await waitFor('document.querySelector("#nsd-harness")?.options.length===1');
@@ -4831,6 +4850,15 @@ if (process.versions.electron) {
         assert.equal(await evaluate('fixture.posts'),0,'empty workspace never launches automatically');
         assert.equal(await evaluate('!!document.querySelector("[role=dialog]")'),false);
         await evaluate(`(()=>{const prompt=document.querySelector('#nsd-prompt');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(prompt,'My initial task');prompt.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+        const setupButton = 'document.querySelector(".new-session-tool-setup button")';
+        await waitFor(setupButton);
+        assert.match(await evaluate('document.querySelector(".new-session-tool-setup").innerText'), /no coding tools are enabled/i);
+        await evaluate(setupButton + '.focus();document.activeElement.click()');
+        await waitFor('document.querySelector(".settings-nav-button--active")?.textContent==="Coding tools"');
+        win.webContents.sendInputEvent({type:'keyDown',keyCode:'Escape'});
+        win.webContents.sendInputEvent({type:'keyUp',keyCode:'Escape'});
+        await waitFor('!document.querySelector(".settings-modal") && document.activeElement===' + setupButton);
+        assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'), 'My initial task');
         await evaluate('document.querySelector("#nsd-prompt").focus();fixture.menu({action:"getting-started"})');
         await waitFor('document.querySelector("dialog:modal")?.innerText.includes("Getting Started")');
         win.webContents.sendInputEvent({type:'keyDown',keyCode:'Escape'});
@@ -7621,13 +7649,13 @@ if (process.versions.electron) {
   const { tmpdir } = await import('node:os');
   const { join, resolve } = await import('node:path');
   const { build } = await import('esbuild');
-  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-nav-shortcuts','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-breakdown-actions','recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history','recommendation-action-dismiss','recommendation-action-dismiss-failed','app-review-branch-documents','app-review-round-trip','jump-to-session','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','peon-capture-inspector','app-skills-picker','app-getting-started','app-workspace-picker-connecting','app-peon-health','app-workspace-hook-notice','app-session-attention-alerts','app-session-auto-archive-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-active-save-queue','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-short-chrome','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-replay-cancel','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','app-creation-draft-recovery','app-creation-draft-late','app-creation-draft-budget','app-creation-draft-selection','app-creation-draft-predispatch','app-creation-draft-invalid','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-queued-arrows','sessions-browse','session-attention-filter','session-group-context','terminal-copy-context-menu','terminal-launch-color','terminal-warm-browse-fit','terminal-renderer-lifecycle','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','document-offline-switch','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
+  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-nav-shortcuts','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-breakdown-actions','recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history','recommendation-action-dismiss','recommendation-action-dismiss-failed','app-review-branch-documents','app-review-round-trip','jump-to-session','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','peon-capture-inspector','app-skills-picker','app-getting-started','app-workspace-picker-connecting','app-peon-health','app-workspace-hook-notice','app-session-attention-alerts','app-session-auto-archive-alerts','app-session-alert-resume-warning','app-startup-composer','app-tool-setup','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-active-save-queue','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-short-chrome','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-replay-cancel','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','app-creation-draft-recovery','app-creation-draft-late','app-creation-draft-budget','app-creation-draft-selection','app-creation-draft-predispatch','app-creation-draft-invalid','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-queued-arrows','sessions-browse','session-attention-filter','session-group-context','terminal-copy-context-menu','terminal-launch-color','terminal-warm-browse-fit','terminal-renderer-lifecycle','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','document-offline-switch','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
     const require = createRequire(import.meta.url);
     const root = fileURLToPath(new URL('../', import.meta.url));
     const alertScenario = ['app-session-attention-alerts', 'app-session-auto-archive-alerts', 'app-session-alert-resume-warning'].includes(scenario);
     const settingsUsage = scenario === 'app-settings-keyboard';
     const harnesses = [];
-    if (settingsUsage || ['app-creation-draft-selection', 'app-creation-draft-predispatch'].includes(scenario)) {
+    if (settingsUsage || ['app-tool-setup', 'app-creation-draft-selection', 'app-creation-draft-predispatch'].includes(scenario)) {
       harnesses.push({id:'codex', name:'Codex', retired:false, launch:{kind:'command-template', command:'codex', args:[], modelPrefix:null}, defaultModel:null, integration:settingsUsage ? {kind:'codex'} : null});
       if (settingsUsage) {
         harnesses.push({id:'copilot', name:'GitHub Copilot', retired:false, launch:{kind:'command-template', command:'copilot', args:[], modelPrefix:null}, defaultModel:null, integration:null});
@@ -7638,7 +7666,7 @@ if (process.versions.electron) {
       : scenario === 'app-coding-tools-keyboard' ? [] : ['generic-shell'];
     const directory = mkdtempSync(join(tmpdir(), 'orkworks-shell-'));
     const replayArtifacts = ['app-review-replay','app-review-terminal-fill'].includes(scenario)
-      || (['jump-to-session','app-getting-started','app-settings-keyboard','session-attention-filter','app-creation-draft-selection','actions','region-focus','document-offline-switch'].includes(scenario) && !!process.env.ORKWORKS_REPLAY_ARTIFACT_DIR)
+      || (['jump-to-session','app-getting-started','app-tool-setup','app-settings-keyboard','session-attention-filter','app-creation-draft-selection','actions','region-focus','document-offline-switch'].includes(scenario) && !!process.env.ORKWORKS_REPLAY_ARTIFACT_DIR)
       ? (process.env.ORKWORKS_REPLAY_ARTIFACT_DIR ? resolve(process.env.ORKWORKS_REPLAY_ARTIFACT_DIR) : mkdtempSync(join(tmpdir(), 'orkworks-replay-artifacts-')))
       : scenario === 'app-review-terminal-links'
         ? mkdtempSync(join(tmpdir(), 'orkworks-terminal-links-artifacts-'))
@@ -7859,6 +7887,7 @@ if (process.versions.electron) {
             rebuildShellLayout:async()=>{fixture.rebuildCalls++;if(fixture.cancelRebuild)return {ok:false,diagnostic:'user_cancelled'};fixture.snapshot.diagnostic=null;return {ok:true}}
           });
           if ((${javascriptLiteral(scenario)}.startsWith('app-'))) {
+            if(${scenario === 'app-tool-setup'}) fixture.deferDetection=true;
             fixture.posts=0;fixture.navigation=[];fixture.navigationRebuilds=0;fixture.cancelNavigationRebuild=true;fixture.navigationDiagnostic=${javascriptLiteral(scenario)}.includes('navigation-recovery')?'corrupt_record':null;fixture.activeWrites=0;fixture.reads=[];
             fixture.plan='# Current plan';fixture.planSelections=[];fixture.documentKinds=[];fixture.documentSelectionIds=[];
             if(${javascriptLiteral(scenario)}==='app-review-terminal-links')fixture.plan='# Clicked document';fixture.savedSurface=${javascriptLiteral(scenario)}.includes('restore')||${javascriptLiteral(scenario)}==='app-review-opening-navigation'?'review':'terminal';
@@ -7960,7 +7989,7 @@ if (process.versions.electron) {
               window.orkworks.showSessionAttentionNotification=(id,kind)=>new Promise(complete=>fixture.desktopAlerts.push({id,kind,complete}));
               window.orkworks.closeSessionAttentionNotification=async id=>{fixture.closedAlerts.push(id)};
             }
-            if (${['app-peon-health','app-workspace-hook-notice','app-session-attention-alerts','app-session-auto-archive-alerts','app-settings-keyboard','app-coding-tools-keyboard','app-creation-draft-selection','app-review-nav-shortcuts'].includes(scenario)}) {
+            if (${['app-peon-health','app-workspace-hook-notice','app-session-attention-alerts','app-session-auto-archive-alerts','app-settings-keyboard','app-coding-tools-keyboard','app-new-session','app-creation-draft-selection','app-review-nav-shortcuts'].includes(scenario)}) {
               window.orkworks.getSettings=async()=>({
                 hotkeys:${scenario === 'app-settings-keyboard' ? '{newSession:"CmdOrCtrl+Shift+S"}' : '{}'},defaultHotkeys:{},retention:{version:2,autoArchiveAfterDays:7,autoArchiveActiveSessions:${scenario !== 'app-creation-draft-selection'},deleteArchivedAfterDays:30},desktopSessionNotifications:fixture.desktopEnabled,
                 debug:{showSessionIds:false,rendererHealthLogMs:0},
