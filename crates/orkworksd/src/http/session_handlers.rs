@@ -834,6 +834,22 @@ pub(crate) async fn report_attention_with_headers(
     report_attention_with_application(SessionApplication::new(state), id, headers, req).await
 }
 
+#[cfg(test)]
+pub(crate) async fn report_attention_with_fixture_home(
+    state: Arc<AppState>,
+    home: &std::path::Path,
+    id: String,
+    req: AttentionReportRequest,
+) -> axum::response::Response {
+    report_attention_with_application(
+        SessionApplication::new(state).with_fixture_codex_reporter_home(home),
+        id,
+        HeaderMap::new(),
+        req,
+    )
+    .await
+}
+
 async fn report_attention_with_application(
     application: SessionApplication,
     id: String,
