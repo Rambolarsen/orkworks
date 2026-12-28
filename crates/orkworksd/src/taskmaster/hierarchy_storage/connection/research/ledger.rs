@@ -475,7 +475,7 @@ impl RetainedBalance {
     }
 }
 
-fn sequence(link: &Value) -> Option<u64> {
+pub(super) fn sequence(link: &Value) -> Option<u64> {
     commit(link).ok()?;
     link["commitSequence"].as_str()?.parse().ok()
 }

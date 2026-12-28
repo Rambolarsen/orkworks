@@ -684,6 +684,15 @@ jobs:
             "session_application::tests::pty_delivery_same_workspace_reopen_preserves_finalization",
             "session_application::tests::pty_delivery_replacement_lease_rejects_stale_finalization",
             "session_application::research_bridge::tests::research_admission_uses_the_child_id_frozen_before_creation",
+            "session_application::research_bridge::tests::research_startup_uses_the_linked_child_under_the_parent_lease",
+            "session_application::research_bridge::tests::research_admission_refuses_the_parent_and_foreign_or_unlinked_roots",
+            "session_application::research_bridge::tests::directory_replacement_before_or_during_scan_refuses_admission",
+            "session_application::research_bridge::tests::research_rejects_a_substitution_restored_before_the_scan_returns",
+            "session_application::research_bridge::tests::research_refuses_a_missing_or_mismatched_git_scan",
+            "session_application::research_bridge::tests::a_workspace_switch_cannot_redirect_the_research_scan",
+            "session_application::research_bridge::tests::replacing_the_allocated_directory_after_admission_consumes_the_attempt",
+            "taskmaster::hierarchy_storage::connection::research::tests::research_directory_requires_the_original_approved_group_and_worktree",
+            "taskmaster::hierarchy_storage::connection::research::tests::research_preparation_must_use_the_same_allocation_and_commit",
             "session_application::research_bridge::tests::reused_child_cannot_replace_a_saved_session_without_a_live_handle",
             "session_application::research_bridge::tests::reused_child_preserves_unreadable_and_quarantined_records",
             "session_application::research_bridge::tests::launch_generation_is_fresh_and_fenced_by_the_original_owner",
@@ -933,6 +942,15 @@ jobs:
           cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd
           -- --exact
           session_application::research_bridge::tests::research_admission_uses_the_child_id_frozen_before_creation
+          session_application::research_bridge::tests::research_startup_uses_the_linked_child_under_the_parent_lease
+          session_application::research_bridge::tests::research_admission_refuses_the_parent_and_foreign_or_unlinked_roots
+          session_application::research_bridge::tests::directory_replacement_before_or_during_scan_refuses_admission
+          session_application::research_bridge::tests::research_rejects_a_substitution_restored_before_the_scan_returns
+          session_application::research_bridge::tests::research_refuses_a_missing_or_mismatched_git_scan
+          session_application::research_bridge::tests::a_workspace_switch_cannot_redirect_the_research_scan
+          session_application::research_bridge::tests::replacing_the_allocated_directory_after_admission_consumes_the_attempt
+          taskmaster::hierarchy_storage::connection::research::tests::research_directory_requires_the_original_approved_group_and_worktree
+          taskmaster::hierarchy_storage::connection::research::tests::research_preparation_must_use_the_same_allocation_and_commit
           session_application::research_bridge::tests::reused_child_cannot_replace_a_saved_session_without_a_live_handle
           session_application::research_bridge::tests::reused_child_preserves_unreadable_and_quarantined_records
           session_application::research_bridge::tests::launch_generation_is_fresh_and_fenced_by_the_original_owner

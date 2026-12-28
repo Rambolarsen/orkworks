@@ -57,6 +57,10 @@ impl WorkspaceIdentity {
         &self.canonical_path
     }
 
+    pub(crate) fn directory_stamp(&self) -> io::Result<crate::held_dir::Stamp> {
+        crate::held_dir::stamp(&self._directory)
+    }
+
     #[cfg(all(windows, target_arch = "x86_64"))]
     pub(crate) fn directory(&self) -> &File {
         &self._directory
