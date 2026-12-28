@@ -4572,32 +4572,38 @@ button.settings-config-item {
 .session-row-dismiss:not(:disabled):is(:hover, :focus-visible),
 .session-row-more:not(:disabled):is(:hover, :focus-visible, [aria-expanded="true"]) { background: var(--surface-active); color: var(--text-primary); }
 .session-row-dismiss:disabled, .session-row-more:disabled { opacity: 0.5; cursor: default; }
-/* At narrow Sessions widths, status and title outrank the relative age.
-   Keep age text in the accessibility tree and restore it when widened. */
+/* Use the row's existing padding for a metadata line. Standard and dense
+   rows keep their 45px and 40px footprints until warnings need to wrap. */
+@container session-list (max-width: 320px) {
+  .session-row {
+    gap: var(--space-1);
+    padding-block: var(--space-1);
+    min-height: 45px;
+    contain-intrinsic-block-size: auto 36px;
+  }
+  .shell-layout[data-density="high"] .session-row {
+    padding-block: 2px;
+    min-height: 40px;
+    contain-intrinsic-block-size: auto 35px;
+  }
+  .session-row-select { flex-direction: column; align-items: stretch; gap: 1px; }
+  .session-row-leading { flex: none; line-height: 18px; }
+  .session-row-primary { gap: var(--space-1); }
+  .session-row-secondary { min-width: 0; flex-wrap: wrap; line-height: 16px; }
+  .session-row-worktree-warning { line-height: 14px; }
+  .session-row-meta { display: contents; }
+  .session-row-tool { order: -1; flex: none; width: 14px; }
+  .session-row-time { inline-size: auto; }
+  .session-row-secondary:has(> :not(.session-row-meta)) .session-row-time { margin-inline-start: auto; }
+}
+/* Leave the age accessible when a status needs its space. */
 @container session-list (max-width: 240px) {
-  .session-row, .session-row-select, .session-row-primary { gap: var(--space-1); }
-  .session-row-meta { column-gap: var(--space-1); }
-  .session-row-secondary:has(> :not(.session-row-meta)) .session-row-meta { grid-template-columns: 12px; column-gap: 0; }
   .session-row-secondary:has(> :not(.session-row-meta)) .session-row-time {
     position: absolute;
     inline-size: 1px;
     block-size: 1px;
     overflow: hidden;
     clip-path: inset(50%);
-  }
-}
-/* Multiple status/warning messages can exceed even the expanded sidebar.
-   Give only those rows a separate title line and let the messages wrap. */
-@container session-list (max-width: 320px) {
-  .session-row:has(.session-row-dismiss) .session-row-select,
-  .session-row-select:has(.session-row-secondary > :not(.session-row-meta) + :not(.session-row-meta)) {
-    flex-direction: column;
-    align-items: stretch;
-    gap: var(--space-1);
-  }
-  .session-row-secondary:has(> :not(.session-row-meta) + :not(.session-row-meta)) {
-    min-inline-size: 0;
-    flex-wrap: wrap;
   }
 }
 .session-status-overview {
