@@ -1165,6 +1165,7 @@ function App() {
             recommendationSeed={recommendationSeed}
             recovery={buildComposerRecoveryProps(Boolean(continuationSeed || recommendationSeed), draftRecovery, creationScope)}
             harnessListStatus={harnessListStatus}
+            onRetryHarnessList={refreshHarnesses}
             onOpenCodingTools={() => void openSettings("tools")}
             onOpenUsage={trigger => void openSettings("tools", trigger)}
             onConfirm={handleConfirmNewSession} onCancel={() => requestShellCommand("cancel-new-session")} /> : null,
