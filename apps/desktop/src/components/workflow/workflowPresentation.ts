@@ -18,8 +18,14 @@ export interface WorkflowTask {
   blockedReason?: string;
   dependencies?: readonly string[];
   gitReference?: string;
+  // One synthetic row per observed child, with repeats folded into that row.
+  subagents?: readonly SubagentReport[];
   skills: readonly WorkflowSkill[];
 }
+export type SubagentReport =
+  | { evidence: "start"; repeatedStart?: boolean }
+  | { evidence: "matched"; repeatedStart?: boolean; repeatedStop?: boolean }
+  | { evidence: "unmatched"; repeatedStop?: boolean };
 export interface WorkflowStage {
   id: string;
   revision: number;
@@ -28,6 +34,7 @@ export interface WorkflowStage {
   tasks: readonly WorkflowTask[];
 }
 export interface Workflow {
+  inspectFirstTask?: boolean;
   id: string;
   goal: string;
   parentUnavailable?: boolean;
@@ -76,7 +83,9 @@ export interface PresentationState {
   collapseReasons: readonly string[];
 }
 export function initialPresentation(workflow: Workflow): PresentationState {
-  return { focusedKey: rootKey(workflow), inspectedKey: rootKey(workflow), collapsed: [], collapseReasons: [] };
+  const key = workflow.inspectFirstTask ? outline(workflow, []).find(row => row.task)?.key : undefined;
+  const initial = key ?? rootKey(workflow);
+  return { focusedKey: initial, inspectedKey: initial, collapsed: [], collapseReasons: [] };
 }
 export type PresentationEvent =
   | { type: "focus" | "inspect" | "toggle"; key: string }

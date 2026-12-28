@@ -120,6 +120,32 @@ if (process.versions.electron) {
       await wait('document.activeElement.innerText.includes("Missing session")');
       await key(' ');
       assert.equal(await evaluate('!!document.querySelector("[data-terminal-command]")'), false);
+      await evaluate('(()=>{const s=document.querySelector("[data-scenario]");s.value="agents";s.dispatchEvent(new Event("change",{bubbles:true}))})()');
+      await wait('document.querySelector("[aria-selected=true]").innerText.includes("Subagent activity")');
+      const activity = '[aria-selected=true] .workflow-subagents';
+      const reports = await evaluate(`Array.from(document.querySelectorAll('${activity} li'), item => item.innerText)`);
+      assert.deepEqual(reports, ['Start observed · Repeated start', 'Start and stop matched · Repeated stop', 'Stop without a matching start']);
+      assert.equal(await evaluate(`document.querySelectorAll('${activity} button, ${activity} a').length`), 0);
+      assert.equal(await evaluate('document.querySelectorAll("[data-kind=task]").length'), 2);
+      assert.match(await evaluate('document.querySelector("[data-workflow-details]").innerText'), /Working[\s\S]*Unassessed/);
+      assert.match(await evaluate('document.querySelector("[aria-selected=true]").getAttribute("aria-label")'), /Synthetic Claude Code.*Repeated start.*Repeated stop/);
+      await click('[data-view=tree]');
+      await wait('document.querySelector("button[data-view=tree]").getAttribute("aria-pressed")==="true"');
+      assert.equal(await evaluate(`document.querySelectorAll('${activity} li').length`), 3);
+      if (process.env.ORKWORKS_WORKFLOW_CAPTURE) {
+        const { writeFileSync } = await import('node:fs');
+        await win.setContentSize(1280, 1080);
+        await evaluate('window.scrollTo(0,0);new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+        writeFileSync(process.env.ORKWORKS_WORKFLOW_CAPTURE + '-subagents.png', (await win.webContents.capturePage()).toPNG());
+      }
+      await win.setContentSize(360, 900);
+      await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+      assert.ok(await evaluate('document.documentElement.scrollWidth <= innerWidth + 1'), 'subagent reports fit narrow layouts');
+      await click('[data-kind=task]:last-child');
+      await wait('document.querySelector("[aria-selected=true]").innerText.includes("Check recovery")');
+      assert.equal(await evaluate(`!!document.querySelector('${activity}')`), false);
+      assert.equal(await evaluate('document.querySelectorAll(".workflow-subagents").length'), 1);
+      assert.doesNotMatch(await evaluate('document.querySelector("[data-workflow-details]").innerText'), /Subagent activity/);
       // Dense content and real layout at logical widths, including text zoom.
       await evaluate('(()=>{const s=document.querySelector("[data-scenario]");s.value="dense";s.dispatchEvent(new Event("change",{bubbles:true}))})()');
       await wait('document.querySelectorAll("[data-kind=task]").length >= 30');

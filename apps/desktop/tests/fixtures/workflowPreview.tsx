@@ -34,12 +34,23 @@ const dense: Workflow = { id: "preview-dense", goal: "Review a large workflow wi
     blockedReason: index % 7 === 0 ? "Waiting for the declared predecessor result" : undefined,
   })) },
 ] };
-const scenarios = { mixed, edge, dense };
+const agents: Workflow = { id: "preview-agents", inspectFirstTask: true, goal: "Trace a startup failure", stages: [
+  { id: "diagnosis", revision: 1, title: "Compare startup paths", approval: "Approved · research", tasks: [
+    { ...research, skills: [], subagents: [
+      { evidence: "start", repeatedStart: true },
+      { evidence: "matched", repeatedStop: true },
+      { evidence: "unmatched" },
+    ] },
+    { ...research, id: "recovery", label: "Check recovery behavior", skills: [] },
+  ] },
+] };
+const scenarios = { mixed, agents, edge, dense };
 function Preview() {
   const [scenario, setScenario] = useState<keyof typeof scenarios>("mixed");
   return <main className="workflow-preview"><div className="workflow-preview-banner"><strong>Synthetic workflow preview</strong>
     <label>Scenario <select data-scenario value={scenario} onChange={event => setScenario(event.target.value as keyof typeof scenarios)}>
-      <option value="mixed">Research → execution</option><option value="edge">Missing sessions & revisions</option><option value="dense">Many tasks & long labels</option>
+      <option value="mixed">Research → execution</option><option value="agents">Subagent activity</option>
+      <option value="edge">Missing sessions & revisions</option><option value="dense">Many tasks & long labels</option>
     </select></label></div><WorkflowOverview workflow={scenarios[scenario]} /></main>;
 }
 createRoot(document.getElementById("root")!).render(<Preview />);

@@ -1,16 +1,28 @@
 import { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { initialPresentation, outline, transition } from "./workflowPresentation";
-import type { OutlineNode, PresentationEvent, Workflow, WorkflowSkill } from "./workflowPresentation";
+import type { OutlineNode, PresentationEvent, SubagentReport, Workflow, WorkflowSkill } from "./workflowPresentation";
 import "./WorkflowOverview.css";
 
 const deliveryLabel = (skill: WorkflowSkill) => ({ selected: "Selected", unconfirmed: "Delivery unconfirmed", loaded: "Loaded", stale: "Evidence unavailable" })[skill.delivery];
 const usageLabel = (skill: WorkflowSkill) => skill.delivery === "stale" ? "Usage unknown" : ({ unknown: "Usage unknown", reported: "Reported use", observed: "Observed use" })[skill.usage];
 const phaseLabel = { planned: "Planned · not started", starting: "Starting · session not available", session: "Live session", remembered: "Remembered session", unavailable: "Session unavailable" };
 
+const evidenceLabel = { start: "Start observed", matched: "Start and stop matched", unmatched: "Stop without a matching start" };
+const activityHeading = "Subagent activity · Synthetic Claude Code reports";
+
+function reportLabel(child: SubagentReport) {
+  const labels = [evidenceLabel[child.evidence]];
+  if ("repeatedStart" in child && child.repeatedStart) labels.push("Repeated start");
+  if ("repeatedStop" in child && child.repeatedStop) labels.push("Repeated stop");
+  return labels.join(" · ");
+}
+
 function outlineNodeAccessibleName(row: OutlineNode): string {
   if (row.task) {
-    return `${row.task.role}: ${row.label}. ${phaseLabel[row.task.phase]}. ${row.task.status}. ${row.task.result}`;
+    const reports = row.task.subagents?.map(reportLabel);
+    const activity = reports?.length ? `. ${activityHeading}. ${reports.join(". ")}` : "";
+    return `${row.task.role}: ${row.label}. ${phaseLabel[row.task.phase]}. ${row.task.status}. ${row.task.result}${activity}`;
   }
   if (row.stage) {
     return `Stage: ${row.label}, revision ${row.stage.revision}. ${row.stage.approval}`;
@@ -161,6 +173,10 @@ function Overview({ workflow }: Readonly<{ workflow: Workflow }>) {
               <span className="workflow-node-role">{row.task?.role ?? (row.stage ? `Stage · revision ${row.stage.revision}` : "Orchestrator")}</span>
               <span className="workflow-node-label">{row.label}</span>
               <span className="workflow-node-status">{row.task ? `${phaseLabel[row.task.phase]} · ${row.task.status}` : row.stage?.approval ?? "Run overview"}</span>
+              {!!row.task?.subagents?.length && <div className="workflow-subagents">
+                <strong>{activityHeading}</strong>
+                <ul>{row.task.subagents.map((child, index) => <li key={index}>{reportLabel(child)}</li>)}</ul>
+              </div>}
               {row.task?.blockedReason && <span className="workflow-blocker">Blocked · {row.task.blockedReason}</span>}
               {row.kind !== "task" && row.blockerCount > 0 && <span className="workflow-blocker">{row.blockerCount} blocker{row.blockerCount === 1 ? "" : "s"} in this group</span>}
               {row.task && <div className="workflow-badges">{row.task.skills.slice(0, 3).map(skill =>
