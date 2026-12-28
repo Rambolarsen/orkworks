@@ -1227,7 +1227,7 @@ export default function SettingsModal({ sessions, sessionsSourceStatus, initialS
 
 
             {activeSection === "recommendations" && (
-              <TaskmasterSettings currentWorkspacePath={currentWorkspacePath} />
+              <TaskmasterSettings enabledToolIds={savedToolIds} />
             )}
 
             {activeSection === "appearance" && (

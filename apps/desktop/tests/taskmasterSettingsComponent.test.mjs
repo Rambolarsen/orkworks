@@ -17,6 +17,7 @@ const compiled = await compile("TaskmasterSettings");
 async function fixture(t, {
   state = "ready",
   missing = false,
+  enabledToolIds = ["codex", "claude-code"],
   effort,
   supportsEffort = false,
   provider = "codex",
@@ -104,7 +105,7 @@ async function fixture(t, {
     module,
     module.exports,
   );
-  const render = () => { stateIndex = 0; effectIndex = 0; return module.exports.default({ currentWorkspacePath: workspacePath }); };
+  const render = () => { stateIndex = 0; effectIndex = 0; return module.exports.default({ enabledToolIds }); };
   const settle = async () => { while (effects.length) effects.shift()(); await new Promise(setImmediate); };
   render(); await settle();
   return {
@@ -244,6 +245,42 @@ test("Provider select includes only Not configured, Codex, and Claude Code (excl
   assert.deepEqual(options.map((o) => o.props.value), ["", "codex", "claude-code"]);
   assert.equal(text(options[0]), "Not configured");
   assert.equal(options.some((o) => o.props.value === "ollama" || o.props.value === "custom"), false);
+});
+
+test("no enabled coding tools leaves only Not configured and explains how to enable a provider", async (t) => {
+  const view = await fixture(t, { provider: "", enabledToolIds: [] });
+  const tree = view.render();
+  const picker = nodes(tree).find(node => node.props["aria-label"] === "Provider");
+  assert.deepEqual(nodes(picker).filter(node => node.type === "option").map(text), ["Not configured"]);
+  assert.match(text(tree), /Enable Codex or Claude Code in Coding tools/);
+});
+
+test("only enabled Brain coding tools appear as provider choices", async (t) => {
+  for (const id of ["codex", "claude-code"]) {
+    const view = await fixture(t, { provider: "", enabledToolIds: [id, "custom", "generic-shell"] });
+    const picker = nodes(view.render()).find(node => node.props["aria-label"] === "Provider");
+    assert.deepEqual(nodes(picker).filter(node => node.type === "option").map(node => node.props.value), ["", id]);
+    assert.equal(picker.props.value, "");
+  }
+});
+
+test("a disabled saved tool stays clearable without loading or editing its models", async (t) => {
+  const view = await fixture(t, { provider: "codex", enabledToolIds: ["claude-code"] });
+  const tree = view.render();
+  await view.settle();
+  assert.equal(view.modelRefresh(), 0);
+  assert.equal(nodes(tree).some(node => node.props["aria-label"] === "Model"), false);
+  const picker = nodes(tree).find(node => node.props["aria-label"] === "Provider");
+  assert.equal(picker.props.value, "codex");
+  const saved = nodes(picker).find(node => node.type === "option" && node.props.value === "codex");
+  assert.equal(saved.props.disabled, true);
+  assert.match(text(saved), /disabled in Coding tools/);
+  picker.props.onChange({ target: { value: "" } });
+  assert.doesNotMatch(text(view.render()), /disabled in Coding tools/);
+  assert.equal(view.saves.length, 0);
+  nodes(view.render()).find(node => node.type === "button" && text(node) === "Save recommendation settings").props.onClick();
+  await view.settle();
+  assert.equal(view.saves[0].selection, null);
 });
 
 test("unsupported saved providers (Ollama or custom) show an informational disabled option without model controls and let the user switch cleanly", async (t) => {

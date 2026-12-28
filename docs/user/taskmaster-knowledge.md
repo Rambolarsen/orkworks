@@ -7,9 +7,15 @@ tags: ["orkworks", "user-guide"]
 
 # Recommendation knowledge and background analysis
 
-Open **Settings → Recommendations** to choose a Taskmaster model provider and
-model. This selection is independent of Peon. Without a configured supported
-model, the existing deterministic recommendations remain available.
+In current source builds, enable Codex or Claude Code in **Settings → Coding
+tools**, then choose a provider and model in **Settings → Recommendations**.
+If neither tool is enabled and you have no saved selection, the only option is
+**Not configured**. If you disable a previously selected tool, its saved
+selection stays visible. To clear it, choose **Not configured** and click
+**Save recommendation settings**.
+
+This selection is independent of Peon. Without a configured supported model,
+deterministic recommendations remain available.
 
 Current source builds include a reviewed, signed starter that enables Brain
 analysis offline when a supported Taskmaster provider/model is configured.
@@ -23,8 +29,8 @@ with the signed starter and matching key is required.
 The configured inference transports support Ollama, Codex, and Claude Code. CLI profiles require
 Codex 0.153.4 or later in the 0.x series, or Claude Code 2.1.236 or later in the
 2.x series. Each call checks the installed version before sending context;
-unrecognized versions and failed checks do not run inference. Other providers
-are shown as unavailable; they never fall back to Peon's selection.
+unrecognized versions and failed checks do not run inference. Brain analysis
+never falls back to Peon's selection.
 CLI providers reuse existing logins; no separate API credentials are required.
 Native and custom inference use a preparation-time copy of the login/configuration
 environment with OrkWorks capability variables and shell startup variables
@@ -43,11 +49,11 @@ verified inference-only transport before they
 can be used for unattended analysis; ordinary coding-tool launch commands do
 not satisfy that requirement.
 
-In current source builds, Recommendations settings automatically loads built-in
-Codex and Ollama model suggestions and offers a dropdown plus custom model entry.
-Claude Code and custom providers use static suggestions. An empty model defaults
-to the first suggestion without saving; existing IDs and edits during loading
-are kept. Use **Refresh model suggestions** to retry. Older installers may
+When you select an enabled Codex provider, Recommendations loads model
+suggestions automatically. Use **Refresh model suggestions** to retry.
+Claude Code uses static suggestions. You can also enter a custom model ID.
+An empty model defaults to the first suggestion without saving. Existing IDs
+and edits made during loading are kept. Older installers may
 require manual refresh. Model IDs must be nonempty, at most
 256 UTF-8 bytes, and contain no control characters. Built-in Codex and Claude
 profiles additionally require ASCII letters, digits, or `-._/:@+`; unsupported
