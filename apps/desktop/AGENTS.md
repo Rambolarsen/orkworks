@@ -18,6 +18,10 @@ pnpm install --frozen-lockfile
 # Run Vite + Electron; this builds and auto-launches the Rust sidecar
 pnpm dev
 
+# The same with SQLite session storage. Needed for a workspace moved to SQLite:
+# plain `pnpm dev` builds a sidecar that refuses to open it.
+pnpm dev:sqlite
+
 # Dev server port: defaults to 5173 and fails loudly when it is taken
 # (strictPort). When another checkout already holds 5173 — for example while
 # UI-verifying a change from a sibling worktree — run this checkout on its own

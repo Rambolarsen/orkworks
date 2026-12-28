@@ -12,6 +12,7 @@
   "scripts": {
     "postinstall": "node scripts/setup-electron.mjs",
     "dev": "pnpm build:rust && pnpm build:native && tsc -p tsconfig.node.json && node scripts/build-preload.mjs && node scripts/dev.mjs",
+    "dev:sqlite": "pnpm build:rust --features sqlite-activation && pnpm build:native && tsc -p tsconfig.node.json && node scripts/build-preload.mjs && node scripts/dev.mjs",
     "build": "pnpm build:native && tsc -p tsconfig.node.json && node scripts/build-preload.mjs && vite build",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.node.json --noEmit",
     "test": "node --experimental-strip-types --test tests/*.test.ts tests/*.test.mjs",

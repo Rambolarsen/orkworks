@@ -81,7 +81,7 @@ test("sortSessions orders by most recent activity when timestamps differ", () =>
   assert.deepEqual(ordered.map((item) => item.id), ["keep going", "4Seems the branch"]);
 });
 
-test("sortSessions uses recent output when it is newer than meaningful activity", () => {
+test("sortSessions keeps a live session in place after a terminal repaint", () => {
   const stale = { ...session("stale", "alive", "idle"), lastActivityAt: "2026-07-28T21:00:00.000Z" };
   const recentOutput = {
     ...session("recent-output", "alive", "idle"),
@@ -89,7 +89,7 @@ test("sortSessions uses recent output when it is newer than meaningful activity"
     lastOutputAt: "2026-07-28T22:00:00.000Z",
   };
 
-  assert.deepEqual(sortSessions([stale, recentOutput]).map((item) => item.id), ["recent-output", "stale"]);
+  assert.deepEqual(sortSessions([stale, recentOutput]).map((item) => item.id), ["stale", "recent-output"]);
 });
 
 test("mergeSessionsById returns a [list, nextLastResortAt] tuple for an initial empty list, with nextLastResortAt === now", () => {

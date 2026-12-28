@@ -4,9 +4,17 @@ use crate::probe_process::{self, ProbePolicy};
 use crate::runtime::{claude_process::Sample, prompt_authority::PromptAuthorityRegistry};
 use std::{process::Command, time::Duration};
 
+#[cfg(target_arch = "aarch64")]
+static INVENTORY_LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
 const BUDGET: Duration = Duration::from_millis(500);
 
-async fn read(cmd: &mut Command, pid: u32, native: &str) -> Option<u64> {
+async fn read(
+    cmd: &mut Command,
+    pid: u32,
+    native: &str,
+    budget: Duration,
+) -> Option<super::Observation> {
     let output = probe_process::run(
         cmd,
         ProbePolicy {
@@ -14,14 +22,14 @@ async fn read(cmd: &mut Command, pid: u32, native: &str) -> Option<u64> {
             reject_overflow: true,
             require_success: true,
         },
-        BUDGET,
+        budget,
     )
     .await
     .ok()?;
     if !output.stderr.is_empty() {
         return None;
     }
-    Some(observation(&output.stdout, pid, native).ok()?.started_at)
+    observation(&output.stdout, pid, native).ok()
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -35,14 +43,11 @@ impl PromptAuthorityRegistry {
         before: &mut Sample,
     ) -> bool {
         let (reject, started) = self
-            .compare_with(
-                session,
-                generation,
-                native,
-                end,
-                before,
-                self.inventory_start(native, before),
-            )
+            .compare_with(session, generation, native, end, before, async {
+                Self::inventory_sample(native, before, BUDGET)
+                    .await
+                    .map(|row| row.started_at)
+            })
             .await;
         before.inventory_start = started;
         reject
@@ -72,23 +77,35 @@ impl PromptAuthorityRegistry {
         (reject_registration, started)
     }
 
-    async fn inventory_start(&self, native: &str, before: &Sample) -> Option<u64> {
+    async fn with_inventory_slot<T>(
+        probe: impl std::future::Future<Output = Option<T>>,
+    ) -> Option<T> {
+        let _permit = INVENTORY_LIMIT.try_acquire().ok()?;
+        probe.await
+    }
+
+    pub(super) async fn inventory_sample(
+        native: &str,
+        before: &Sample,
+        budget: Duration,
+    ) -> Option<super::Observation> {
         use crate::privacy_authority::InventoryImage;
-        static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
-        let _permit = LIMIT.try_acquire().ok()?;
-        let id = uuid::Uuid::try_parse(native).ok()?;
-        if id.is_nil() || id.to_string() != native {
-            return None;
-        }
-        let image = before.image.upgrade()?.get()?.clone();
-        if !InventoryImage::supports(before.pid) {
-            return None;
-        }
-        let mut cmd = image.command()?;
-        let started = tokio::time::timeout(BUDGET, read(&mut cmd, before.pid, native))
-            .await
-            .ok()??;
-        (InventoryImage::supports(before.pid) && image.current()).then_some(started)
+        Self::with_inventory_slot(async {
+            let id = uuid::Uuid::try_parse(native).ok()?;
+            if id.is_nil() || id.to_string() != native {
+                return None;
+            }
+            let image = before.image.upgrade()?.get()?.clone();
+            if !InventoryImage::supports(before.pid) {
+                return None;
+            }
+            let mut cmd = image.command()?;
+            let row = tokio::time::timeout(budget, read(&mut cmd, before.pid, native, budget))
+                .await
+                .ok()??;
+            (InventoryImage::supports(before.pid) && image.current()).then_some(row)
+        })
+        .await
     }
 }
 
@@ -121,7 +138,8 @@ mod tests {
             .env("HOME", self.home)
             .env("PATH", "/usr/bin:/bin")
             .current_dir(self.home);
-            before.inventory_start = Some(read(&mut cmd, before.pid, native).await?);
+            before.inventory_start =
+                Some(read(&mut cmd, before.pid, native, BUDGET).await?.started_at);
             let after = self
                 .registry
                 .sample_claude_root(self.session, self.generation)?;
@@ -219,6 +237,52 @@ mod tests {
     }
 
     #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn claude_completion_is_superseded_by_jobs_reset_and_replacement() {
+        use crate::runtime::prompt_authority::{ClaudeJobs::*, TaskPresence::Empty};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fixture");
+        let registry = PromptAuthorityRegistry::default();
+        let (_probe, mut child, _owner) = setup(&registry, dir.path(), &path);
+        let report = |event| {
+            registry
+                .observe_claude_jobs("s", "gen", OLD, event)
+                .unwrap()
+        };
+        let parent = || report(Stop { tasks: Empty }).completion.unwrap();
+        let first = parent();
+        assert!(first.current());
+        assert!(first.empty_parent);
+        let agent = "a".repeat(64);
+        assert!(report(SubagentStart {
+            agent: agent.clone()
+        })
+        .completion
+        .is_none());
+        assert!(!first.current());
+        let waiting = parent();
+        assert!(waiting.active);
+        let last = report(SubagentStop {
+            agent,
+            tasks: Empty,
+        })
+        .completion
+        .unwrap();
+        assert!(!waiting.current());
+        assert!(!last.active && !last.empty_parent);
+        let second = parent();
+        assert!(!last.current());
+        assert!(registry.reserve_reset("s", "claude-code", "/clear"));
+        assert!(!second.current());
+        registry.issue_with_native_id("s", "claude-code", "gen", Some(OLD));
+        let third = parent();
+        registry.issue_with_native_id("s", "claude-code", "gen", Some(OLD));
+        assert!(!third.current());
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+
+    #[cfg(target_arch = "aarch64")]
     #[tokio::test]
     async fn claude_untyped_start_cannot_join_a_reset_reserved_during_inventory() {
         let dir = tempfile::tempdir().unwrap();
@@ -309,5 +373,32 @@ mod tests {
         assert!(registry.native_id_matches("s", "claude-code", "gen", OLD));
         assert!(probe.sample(OLD).await.is_none());
         drop(owner);
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[tokio::test]
+    async fn claude_contended_clear_probe_never_invents_a_baseline() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fixture");
+        let registry = PromptAuthorityRegistry::default();
+        let (_probe, mut child, _owner) = setup(&registry, dir.path(), &path);
+        let before = registry.sample_claude_root("s", "gen").unwrap();
+        let busy = INVENTORY_LIMIT.acquire().await.unwrap();
+        let sample = || {
+            registry.compare_with(
+                "s",
+                "gen",
+                OLD,
+                true,
+                &before,
+                PromptAuthorityRegistry::with_inventory_slot(async { Some(42) }),
+            )
+        };
+        assert_eq!(sample().await, (false, None));
+        drop(busy);
+        assert_eq!(sample().await, (false, Some(42)));
+        assert!(registry.native_id_matches("s", "claude-code", "gen", OLD));
+        child.kill().unwrap();
+        child.wait().unwrap();
     }
 }

@@ -5,7 +5,7 @@ mod claude_clear;
 #[cfg(test)]
 mod claude_comparison;
 #[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
-mod claude_inventory;
+pub(crate) mod claude_inventory;
 #[cfg(test)]
 mod claude_jobs;
 mod claude_membership;

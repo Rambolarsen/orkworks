@@ -1,0 +1,185 @@
+# OrkLore research on repository readiness
+
+**Proposed for review in [#4076](https://github.com/Rambolarsen/orkworks/issues/4076).**
+This proposal authorizes no collection, upload, hosted service or experiment.
+Use synthetic fixtures until the pilot gates below are met.
+
+The [local measurement and consent design](orklore-local.md) works through
+the first study with synthetic inputs. It leaves live sources and transport closed.
+
+## Research question
+
+Does changing a repository help coding agents complete comparable work correctly?
+A maintainer might split a large root guide into instructions beside the code
+they cover. OrkWorks could compare verification outcomes locally before and
+after that change. OrkLore would pool those comparisons and report where the
+evidence supports the practice, where it suggests harm and where it falls short.
+
+Use the fourteen [readiness concepts](repository-agent-readiness.md) to name
+interventions. Keep the existing rubric, manual assessment and history intact.
+A score increase, recommendation acceptance or [Taskmaster completion](taskmaster.md)
+alone cannot establish effectiveness. Joining never triggers an assessment,
+provider request, repository edit or change to signed guidance.
+
+## What the participant chooses
+
+Offer one locally rendered invitation during onboarding or the first eligible
+upgrade. Give both choices equal prominence, with neither preselected.
+
+> **Help improve how repositories support coding agents?**
+>
+> OrkWorks can compare verification results before and after you change
+> repository instructions. With your permission it will send a summary for
+> each repository you select to OrkLore for this study. The report excludes
+> code, prompts and repository names. You can use every feature if you decline
+> and stop sharing at any time in Settings → Privacy.
+>
+> [See an example and privacy details] [No thanks] [Choose repositories]
+
+Choosing repositories opens a local list with nothing selected. Show the
+study, exact fields, operating legal entity, recipients, retention, risks,
+rights and contact details before **Join and share**. Explain automatic
+submission 24 hours after both windows have final results. Offer a synthetic
+preview before joining and the actual report during that 24-hour period. Require no account.
+
+- Until confirmation, create no study measurements, identifiers or queues and
+  make no research requests, including invitation analytics. Store the decision
+  locally. Dismissal and refusal leave sharing off and suppress repeat prompts.
+  Users may independently open Settings → Privacy later.
+- Record affirmative action, time, notice and study versions, selected scope
+  and withdrawal locally. Keep repository mappings on device. Bind permission
+  to the selected repository. New, replaced or ambiguously matched repositories
+  stay off. Exclusion overrides enrollment. Start from consent with no history
+  import, including when rejoining.
+- Start with personal, single-contributor repositories. Exclude shared,
+  employer and client work from the pilot. Stop if eligibility becomes unclear.
+  A participant cannot enroll colleagues. Prohibit employee monitoring,
+  individual comparisons, advertising, model training and unrelated analytics.
+- Offer preview, export, exclude, withdraw and delete in Settings → Privacy.
+  Withdrawal must be as easy as joining. A material change to purpose, fields,
+  recipients or retention stops affected processing until fresh agreement.
+  Persistent cross-report tracking requires a separate proposal and opt-in.
+
+## First study and minimum report
+
+Proposed pilot parameters are testable defaults pending review. Register the
+hypothesis, eligibility, windows, exclusions, minimum useful effect, guardrails
+and analysis before enrollment. Freeze the definition for the study version.
+
+For `instruction-scoping`, compare the first 28 days of enrolled baseline
+with 28 days beginning when the participant confirms the scoped guides are in
+use. Exclude any intervening gap. If adoption interrupts baseline, discard the
+pair. Count each eligible coding task once in its start window. Require an
+unchanged task category, harness, model version and required verification suite
+within the pair. Check these locally. Omit pairs with unknown comparability,
+overlapping interventions or tasks spanning the change. No parsing of prompts,
+terminal output or source for research is permitted.
+
+Use structured task and check results. The first complete required suite
+passes only if every required check passes on its first attempt. A known
+failure remains a failure after a successful retry. Missing, interrupted or
+unlinked results count as unknown. Freeze outcomes seven days after each
+window closes. Suppress reports with fewer than 20 known outcomes in either
+window. If trustworthy task boundaries or result signals are unavailable,
+skip the study for that repository. Do not infer success from a closed session.
+
+Example of the entire analytical payload, using invented counts:
+
+```json
+{
+  "study": "instruction-scoping-v1",
+  "before": {"eligible": 42, "known": 40, "passed_first": 24},
+  "after": {"eligible": 44, "known": 40, "passed_first": 30}
+}
+```
+
+Both ends reject extra fields, unrecognized studies and impossible counts.
+Require nonnegative integers with passed_first ≤ known ≤ eligible. Bound
+counts and review rare combinations before launch. Exclude free text,
+names, paths, content, prompts, commands, commits, secrets, timestamps,
+stable user or repository IDs and hashes of those values. Add coarse
+repository characteristics only through a separately reviewed study revision.
+
+The example moves from 60% to 75% (+15 percentage points). Coverage falls
+from 40/42 to 40/44. Show both. Check sensitivity by counting all unknowns
+as failures and then as successes in each window. Flag selective dropout,
+changes in task difficulty and unobserved confounding. No conclusion about
+all developers follows from volunteers who completed both windows.
+
+Give each pair equal weight. Report the distribution of paired differences,
+coverage, sample size in reports, uncertainty and limitations. Reports can
+come from the same person. Do not claim independent participants or publish
+precision estimates that assume independence without supporting evidence.
+Suppress small groups and overlapping breakdowns that reveal contributions.
+Predefine a disclosure threshold and test differencing attacks before release.
+
+Label untested practices **hypotheses** and descriptive findings **observed**.
+Reserve **validated** for independently reviewed, replicated evidence with
+a credible causal comparison and no material guardrail regression. Publish
+negative and inconclusive results under the same rules. Keep a versioned
+evidence record with methods, scope and review date. Any change to guidance
+follows the [existing knowledge review](taskmaster-knowledge.md).
+
+## Withdrawal, erasure and recovery
+
+Treat submissions and transport metadata as potentially personal. Prefer a
+single paired report over a stream of events. Avoid a global installation ID.
+Prepare a separate receipt before each upload so participants can access, export
+and request deletion without an account. Separate rights handling and
+consent evidence from analysis. Never log receipt secrets. Provide a way to
+save receipts and explain recovery limits before submission. A missing receipt
+routes to the operator for proportionate verification without promising lookup
+of an unidentifiable report.
+
+Recheck current consent and repository scope at capture, enqueue, dispatch
+and retry. On withdrawal or exclusion, stop immediately, cancel pending work,
+clear affected local study data and invalidate queued retries across restarts.
+Keep rights requests available. Reconcile in-flight deliveries and request
+erasure of affected linkable reports, including uncertain deliveries. Show
+pending status while offline until the service confirms the outcome. Document
+any lawful retention exception. Never treat a timeout as proof of deletion.
+
+Delete expired records from working stores, caches and derived datasets.
+Reapply deletions before restored copies can serve data. Explain when a
+verified anonymous published statistic can no longer be linked or reversed.
+Aggregation alone gives no assurance of anonymity.
+
+## Conditions for a pilot
+
+Follow the [GDPR readiness process](gdpr-readiness.md) and
+[processing register review](../privacy/README.md). Block real participation
+until the owner and privacy reviewer record the following decisions.
+
+1. Identify the controller, processors and affected people. Review the basis
+   for each operation, including consent evidence, rights handling and logs.
+   Assess device access under Norwegian law, transfers and subprocessors.
+   Prefer EEA hosting. Screen for a DPIA and complete it before processing
+   where required. Resolve residual risk and any prior consultation.
+2. Approve the hosted boundary, recipient list, consent proof, authenticated
+   receipt and recovery design, abuse controls and incident procedure. Set
+   enforceable expiry periods for incomplete studies, queues, reports, logs,
+   receipts, proof and backups. Review IP handling at every intermediary.
+3. Approve the field list, study protocol, disclosure thresholds and notice.
+   Include complaint channels, withdrawal effects and retention limits.
+   Update the register and recipient assessment before enabling the route.
+   Require separate approval for implementation and activation.
+4. Verify the named macOS and Windows builds and service with synthetic data.
+   Record fresh-install and upgrade traces, outbound destinations and bodies,
+   deletion and restore drills, and unresolved gaps. Any failed gate keeps
+   research disabled.
+
+Legal review should cover the [GDPR](https://eur-lex.europa.eu/eli/reg/2016/679/oj/eng),
+[Datatilsynet guidance on lawful bases](https://www.datatilsynet.no/rettigheter-og-plikter/virksomhetenes-plikter/om-behandlingsgrunnlag/)
+and [Nkom guidance on device access](https://nkom.no/informasjonskapsler).
+
+## Acceptance scenarios
+
+| Given | When | Then |
+| --- | --- | --- |
+| A fresh install or upgrade | The user ignores or declines the invitation and restarts | No study traffic or measurements appear and ordinary features still work |
+| Only repository A is enrolled | A and B both complete tasks | Only post-consent eligible tasks in A enter the comparison |
+| A report is queued offline | Consent expires or the user excludes A before reconnecting | Restart and retry transmit no report |
+| A send races with withdrawal | The service accepted the report but the reply was lost | Reconciliation resolves deletion without a duplicate upload |
+| A receipt holder requests erasure | An older backup is restored | The erased contribution stays unavailable |
+| A report contains a path or impossible count | Either endpoint validates it | The endpoint rejects it without logging the payload |
+| The score rises but checks are missing | OrkLore evaluates the intervention | The pair contributes no unsupported success claim |

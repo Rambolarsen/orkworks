@@ -57,6 +57,18 @@ export function attachWebglAddon<T extends DisposableWebglAddon>(
   return () => dispose(true);
 }
 
+export const WEBGL_BROWSE_DELAY_MS = 250;
+
+// The terminal panel remounts on every selection. Keep timing in its workspace region.
+export function createWarmSwitchTracker() {
+  let previous: { id: string; at: number } | null = null;
+  return (id: string | null, at = performance.now()) => {
+    const rapid = id !== null && previous !== null && previous.id !== id && at - previous.at < WEBGL_BROWSE_DELAY_MS;
+    previous = id === null ? null : { id, at };
+    return rapid;
+  };
+}
+
 /** Keep the default renderer visible while a brief session-selection burst settles. */
 export function deferWebglPromotion(attach: () => () => void, delayMs = 80): () => void {
   let release: (() => void) | undefined;

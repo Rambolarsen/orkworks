@@ -20,7 +20,7 @@ status: stable
 The workspace retains hundreds of ordinary session records and roughly a GiB
 of event/replay files. The complete session projection feeds routine list and
 push refresh; indexed metadata queries and bounded pages are useful independently
-of the live-capacity scan fix in ADR 0102. The sidecar already bundles rusqlite.
+of the live-capacity scan fix in [ADR 0102](0102-terminal-projection-input-fence.md). The sidecar already bundles rusqlite.
 Existing agents can still write JSON directly, and organization state is stored
 separately; a database is not authoritative until those writers are migrated.
 
@@ -485,6 +485,6 @@ Replaces item 1 of the amendment above for Windows. Its stores were
 under [#3950](https://github.com/Rambolarsen/orkworks/issues/3950), so a build with
 the `sqlite-activation` feature can switch a workspace on Windows x64 too. The owner
 accepted the measured speeds, with the slow switch, and no support there for a
-workspace of 100,000 sessions. Everything else above applies unchanged: no packaged
-build enables the feature, and each switch of a live workspace needs separate owner
+workspace of 100,000 sessions. Everything else above applies unchanged: no release
+enables the feature, and each switch of a live workspace needs separate owner
 approval.

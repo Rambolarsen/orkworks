@@ -979,3 +979,50 @@ for (const point of ['before', 'after']) {
     assert.equal(inspect(file, deadline).slots, 1);
   });
 }
+
+for (const point of ['before', 'after']) {
+  test(`surviving writer continues after peer dies ${point} receipt commit`, t => {
+    const file = fixture(t, 2);
+    reopen(file, survivor => {
+      provision(survivor, left, 2);
+      transition(survivor, declare(left));
+      const own = () => snapshot(survivor, 0, left.stream);
+      const pending = own();
+      const peer = snapshot(survivor);
+
+      // Keep this exact connection through the crash, retry and deletion.
+      interrupt(file, steps[2], point);
+      assert.deepEqual(own(), pending);
+      const recovered = snapshot(survivor);
+      if (point === 'before') assert.deepEqual(recovered, peer);
+      else {
+        assert.deepEqual(recovered.state, states[2]);
+        assert.equal(recovered.revision, 3);
+      }
+
+      transition(survivor, { ...steps[1], stream: left.stream });
+      const record = { ...steps[2], actor: left };
+      const issued = transition(survivor, record);
+      assert.equal(issued, JSON.stringify([left.key, left.stream, states[2]]));
+      assert.deepEqual(snapshot(survivor), recovered);
+      const finished = own();
+      assert.equal(transition(survivor, steps[2]), receipt);
+      const saved = snapshot(survivor);
+      assert.equal(saved.revision, 3);
+      assert.equal(saved.slots, 2);
+      assert.equal(transition(survivor, steps[2]), receipt);
+      assert.deepEqual(snapshot(survivor), saved);
+      assert.deepEqual(own(), finished);
+
+      apply(file, deletion);
+      assert.throws(() => transition(survivor, record), /stale/);
+      expectBusyOwner(file);
+    });
+    loseOwner(file);
+    recoverDeletion(file, 2);
+    const restored = inspect(file);
+    assert.equal(restored.deleted, true);
+    assert.equal(restored.slots, 0);
+    assert.equal(restored.fenceUntil, recreate.now);
+  });
+}

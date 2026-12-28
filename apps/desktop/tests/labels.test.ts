@@ -451,6 +451,17 @@ test("Antigravity quota redraws keep the detection time until the cap clears", (
   assert.equal(lastActivityTimestamp({ ...session, harnessId: "codex" }), session.lastActivityAt);
 });
 
+test("selecting a live terminal and repainting it does not reset its age", () => {
+  const now = new Date("2026-06-19T13:00:00Z");
+  for (const attention of ["working", "idle", "needs_you", "blocked", "failed", "capped"] as const) {
+    const session = baseSession({ lifecycle: "alive", attention, lastActivityAt: "2026-06-19T12:00:00Z" });
+    const repaint = { ...session, lastOutputAt: now.toISOString(), peonLastInference: now.toISOString() };
+    assert.equal(lastActivity(repaint, now), "1h ago", attention);
+    assert.equal(lastActivity({ ...repaint, lastActivityAt: now.toISOString() }, now), "just now");
+    assert.equal(lastActivityTimestamp({ ...repaint, lastActivityAt: "invalid" }), repaint.lastOutputAt);
+  }
+});
+
 test("lastActivity uses the newest valid output or meaningful-activity timestamp", () => {
   const now = new Date("2026-06-19T13:00:00Z");
   // peonLastInference advances on every Peon tick even without real session

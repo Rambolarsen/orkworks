@@ -277,11 +277,6 @@ export function nextRelativeTimeDeadlineMs(
   return nextDeadlineMs;
 }
 
-// lastActivityAt only advances when the backend observes a genuine change in
-// session situation; peonLastInference advances on every Peon tick, including
-// ones that reach the same conclusion (e.g. non-substantive TUI redraw output),
-// so it takes priority but peonLastInference remains a fallback for sessions
-// predating this field.
 export function lastActivity(s: SessionInfo, now: Date = new Date()): string {
   return relativeTime(lastActivityTimestamp(s), now);
 }
@@ -293,6 +288,11 @@ export function lastActivityTimestamp(s: SessionInfo): string | undefined {
       && !s.usageLimitInherited && s.usageLimitLatchedAt
       && Number.isFinite(Date.parse(s.usageLimitLatchedAt))) {
     return s.usageLimitLatchedAt;
+  }
+  // Focusing a live terminal can repaint it in any attention state. Raw PTY
+  // output and Peon polls alone do not establish that the agent did work.
+  if (s.lifecycle === "alive" && s.lastActivityAt && Number.isFinite(Date.parse(s.lastActivityAt))) {
+    return s.lastActivityAt;
   }
   const candidates = [s.lastOutputAt, s.lastActivityAt]
     .map((timestamp) => ({ timestamp, milliseconds: timestamp ? Date.parse(timestamp) : Number.NaN }))

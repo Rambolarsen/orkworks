@@ -2596,6 +2596,20 @@ fn write_back_session_capacity_handle(
                 .insert(info_id.to_owned(), evidence);
         }
     } else if final_observation.clear_latch {
+        // Physical row counts can outrun logical ring revisions after blank
+        // or wrapped redraws (ADR 0065). Exclude the cleared prefix using the
+        // exact snapshot we scanned, never output that arrived during analysis.
+        if let Some(prepared) = ctx.prepared.get(info_id) {
+            let input = &prepared.input;
+            if matches!(input.patterns.as_deref(), Some([pattern])
+                if pattern.eq_ignore_ascii_case(crate::peon::ANTIGRAVITY_INDIVIDUAL_QUOTA))
+            {
+                if let Some(&(revision, _)) = input.lines.last() {
+                    handle.capacity.antigravity_progress =
+                        Some((revision, input.state.scan_bytes_seen));
+                }
+            }
+        }
         handle.runtime.usage_limit_latched_at = None;
         handle.runtime.usage_limit_evidence = None;
     }
@@ -4814,6 +4828,42 @@ mod tests {
         append("completed", true);
         append(quota, false);
         assert_eq!(projection.list().unwrap()[0].at_usage_limit, Some(true));
+        assert_eq!(projection.list().unwrap()[0].at_usage_limit, Some(true));
+    }
+
+    #[test]
+    fn antigravity_redraw_cannot_recover_a_cleared_quota_from_scrollback() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        let _receiver = insert_live_session(&state, dir.path(), "agy", "antigravity");
+        let projection = SessionProjection::new(state.clone());
+        let quota =
+            "⚠ Individual quota reached. Please upgrade your subscription to increase your limits.";
+        let append = |text: &str| {
+            let mut sessions = state.sessions.lock().unwrap();
+            let h = sessions.get_mut("agy").unwrap();
+            let rows: Vec<_> = text.lines().map(str::to_owned).collect();
+            for line in crate::peon::rejoin_hard_wrapped_rows_streaming(&mut None, &rows, 100) {
+                h.output_buffer.push(line);
+            }
+            h.scan_buf.push_str(text);
+            h.scan_buf.push('\n');
+            h.capacity
+                .record_output(rows.len() as u64, text.len() as u64 + 1);
+        };
+        append(quota);
+        assert_eq!(projection.list().unwrap()[0].at_usage_limit, Some(true));
+        crate::runtime::terminal_runtime::record_terminal_input(&state, "agy", "retry\r");
+        append("working again");
+        assert_eq!(projection.list().unwrap()[0].at_usage_limit, Some(false));
+
+        crate::runtime::terminal_runtime::record_terminal_input(&state, "agy", "\x1b[I");
+        // Blank physical rows are skipped by the logical output buffer.
+        append("\n\nterminal repaint");
+        let clear = projection.list().unwrap().remove(0);
+        assert_eq!(clear.at_usage_limit, Some(false));
+        assert!(clear.usage_limit_evidence.is_none());
+        append(quota);
         assert_eq!(projection.list().unwrap()[0].at_usage_limit, Some(true));
     }
 

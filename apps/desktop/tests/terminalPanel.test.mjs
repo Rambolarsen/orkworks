@@ -26,7 +26,7 @@ new Function("require", "module", "exports", outputText)((id) => {
   return require(id);
 }, component, component.exports);
 const TerminalPanel = component.exports.default;
-const props = { backendStatus: "ready", onBackendUnavailable() {}, onRetryBackend() {}, async onSelectPlan() {} };
+const props = { backendStatus: "ready", recordWarmSwitch() { return false; }, onBackendUnavailable() {}, onRetryBackend() {}, async onSelectPlan() {} };
 
 test("terminal without a selection shows the empty state", () => {
   const view = TerminalPanel({ ...props, session: null });

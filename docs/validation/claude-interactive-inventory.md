@@ -10,7 +10,7 @@ status: stable
 
 **Limited to comparison.** [#3758](https://github.com/Rambolarsen/orkworks/issues/3758)
 exercises the first Claude adapter in the [rollout plan](../superpowers/plans/2026-12-20-harness-attention.md).
-Foreground status projection remains test-only. The decoder also checks
+Eligible Apple silicon launches compare foreground status after completion. The decoder also checks
 [authenticated clear events](../agents/harness-integration-contracts.md#claude-clear-comparison)
 in eligible source builds.
 The macOS command fixture runs a temporary script with synthetic rows.
@@ -105,6 +105,16 @@ With an isolated synthetic record the signed CLI preserved idle, busy
 and two waiting variants in 55–63 ms. An old synthetic timestamp alone
 did not reproduce the delay. Do not extend the synchronous hook deadline
 or treat this disagreement as proof of readiness.
+
+## Isolated completion on 2026-12-28
+
+On macOS Claude Code 2.1.352 with no unrelated jobs visible, a parent ran
+Stop hooks while waiting for one child. The sidecar reported active three
+times and inactive twice. After the answer, the bound local record showed
+idle while OrkWorks showed Working from Peon. The earlier run with a
+background shell had remained active. These observations establish a
+disagreement and the need for a separate foreground sample. They do not
+identify the type or ordering of each callback or exercise the new observer.
 
 ## Reproduce offline
 

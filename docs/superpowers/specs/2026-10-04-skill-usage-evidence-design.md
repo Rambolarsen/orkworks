@@ -1004,6 +1004,13 @@ same deletion and retries preserve its deadline. Closing only one connection
 still blocks removal. Once both close, recovery permits the new assignment
 and rejects both earlier streams.
 
+[Surviving writer checks #4059](https://github.com/Rambolarsen/orkworks/issues/4059)
+keep one connection open while a peer process dies just before or after
+committing a receipt. The survivor sees the last committed state, finishes
+its own stream and retries the peer request without duplicating a receipt.
+After logical deletion, the survivor rejects further writes and still
+blocks physical removal until it closes.
+
 These checks cover cooperating processes on one machine. They assume the
 guard file stays in place and do not establish production locking policy.
 

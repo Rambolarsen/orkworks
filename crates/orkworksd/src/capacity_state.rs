@@ -39,7 +39,7 @@ pub(crate) struct CapacityState {
     /// recheck window was armed.
     pub(crate) resume_scan_origin: Option<(u64, u64)>,
     pub(crate) pending_capacity_visible_once: bool,
-    /// Last native AGY command completion, in logical ring revisions and raw bytes.
+    /// Last native AGY command completion or clean quota recheck, in logical ring revisions and raw bytes.
     pub(crate) antigravity_progress: Option<(u64, u64)>,
 }
 

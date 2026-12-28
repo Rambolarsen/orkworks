@@ -5,6 +5,7 @@
 #![allow(dead_code)] // Deliberately private until the runtime gates are met.
 
 mod challenge;
+mod strategy;
 
 #[cfg(test)]
 mod tests;

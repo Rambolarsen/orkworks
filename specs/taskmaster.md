@@ -343,6 +343,38 @@ milestone. Record the last verified step on failure and stop without automatic
 retry. Passing demonstrates this path only. The remaining #610 release criteria
 still apply.
 
+#### Research execution strategy
+
+[ADR 0163](../docs/adr/0163-native-delegation.md) defines an approved offline
+selection model for research. The first milestone above and existing plans always
+use ordinary sessions. No native launch, schema or UI change is enabled.
+
+Before approval, prefer a native subagent only for one read-only research
+task in the parent's harness. Writing, independent resume, a separate worktree,
+a different harness or an independent review requires an ordinary session.
+Use the ordinary route when native evidence is incomplete. That choice
+still requires all ordinary-session checks and approval.
+
+For the exact harness build and configuration, require verified evidence of
+all six capabilities together.
+
+- Block unapproved spawns, nested delegation, new instructions and follow-up
+  turns before they take effect, including when the approval hook is unavailable.
+- Bind one child to the current parent generation, run, revision and assignment.
+- Restrict reads to approved inputs and prevent writes.
+- Enforce the approved concurrency and resource limits.
+- Confirm termination after cancellation. An interrupt request alone is insufficient.
+- Deliver a verifiable child result to the same parent. A completed spawn,
+  idle notification or parent-authored summary alone cannot settle the task.
+
+Bind the route and qualification evidence to the reviewed plan. Revalidate
+before dispatch. If evidence changes or the route becomes unavailable, stop
+and require a new review. Never switch routes under an existing grant.
+After an ambiguous dispatch, hold capacity until reconciliation proves the
+child has stopped. Reject stale or duplicate reports without repeating work.
+Keep native activity under the parent and omit raw tool arguments and
+messages from diagnostics.
+
 #### Run and plan authority
 
 A user explicitly creates an orchestrator run with an immutable reviewed

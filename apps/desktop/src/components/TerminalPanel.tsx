@@ -13,13 +13,14 @@ interface TerminalPanelProps {
   backendStatus: string;
   session: SessionInfo | null;
   workspaceIdentity?: string | null;
+  recordWarmSwitch?: (id: string | null) => boolean;
   onBackendUnavailable: () => void;
   onReviewSource?: () => void;
   onRetryBackend: () => void;
   onSelectPlan?: (sessionId: string, path: string) => Promise<void>;
 }
 
-function TerminalPanel({ backendStatus, session, workspaceIdentity, onBackendUnavailable, onRetryBackend, onReviewSource, onSelectPlan }: TerminalPanelProps) {
+function TerminalPanel({ backendStatus, session, workspaceIdentity, recordWarmSwitch, onBackendUnavailable, onRetryBackend, onReviewSource, onSelectPlan }: TerminalPanelProps) {
   if (!session) {
     return <EmptyState message="Select a session to open its terminal." />;
   }
@@ -29,6 +30,7 @@ function TerminalPanel({ backendStatus, session, workspaceIdentity, onBackendUna
     <CenterPanel
       backendStatus={backendStatus}
       sessionId={session.id}
+      recordWarmSwitch={recordWarmSwitch}
       workspaceIdentity={workspaceIdentity ?? null}
       codingTool={sessionCodingTool(session)}
       promptEnabled={session.nextPromptEnabled === true}

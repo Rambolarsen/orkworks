@@ -139,7 +139,7 @@ See [ADR 0001](./0001-record-architecture-decisions.md) for the rationale.
 
 - [Readiness evidence before candidates](0099-readiness-evidence-before-candidates.md) — Approved #1175 evidence-first investigation after two independently failed fixed sets; live qualification remains separate.
 
-- [ADR 0102 — Slow terminal projections compute outside the input fence](0102-terminal-projection-input-fence.md) — Accepted; scoped implementation approved.
+- [ADR 0102 — Slow terminal projections compute outside the input fence](0102-terminal-projection-input-fence.md) — Accepted; scoped implementation approved. Published 0102 URL intentionally preserved alongside `0102-branch-document-association.md` per [#3769](https://github.com/Rambolarsen/orkworks/issues/3769) (cite both by full link).
 
 - [ADR 0103: Ordinary sessions use SQLite with bounded history reads](0103-sqlite-session-storage.md) — Accepted session storage/migration; linked-profile worker separation superseded in part by [0106](0106-joint-child-preparation.md); implementation/qualification pending. The dated 2026-11-07 amendment accepts additive retained-source recovery for qualification only.
 
@@ -234,9 +234,11 @@ See [ADR 0001](./0001-record-architecture-decisions.md) for the rationale.
 - [Verify Claude conversation changes after clear](0154-claude-clear.md) — Accepted native clear evidence for #3766, pending qualification.
 - [Separate packaged Git inspection from the sidecar](0155-git-scanner.md) — Accepted macOS helper qualification boundary for #2173.
 - [Validate the suspended Git scanner before resuming it](0156-scanner-identity.md) — Accepted qualification-only process identity check for #2173.
-- [Compare Claude delegated work through authenticated hooks](0157-claude-job-comparison.md) — Comparison only for #3856.
+- [Compare Claude delegated work through authenticated hooks](0157-claude-job-comparison.md) — Superseded by [ADR 0164](0164-claude-foreground-readiness.md).
 - [Upgrade the bundled SQLite before storage qualification](0158-bundled-sqlite-upgrade.md) — Accepted move to 3.54.0 or later, replacing the 3.46.0 pin in ADR 0119; implemented with SQLite 3.54.1.
 - [Allow one unsigned alpha outside the signed channels](0159-unsigned-alpha.md) — Accepted one-off exception to ADR 0058 for v0.3.0-alpha.1.
 - [Gate orchestrator cross-tool failover on verified handover and explicit grants](0160-gated-orchestrator-cross-tool-failover.md) — Accepted on 2026-12-27 for #3881; offline implementation underway, live dispatch remains gated.
 - [Bound overlapping background work](0161-bound-background-work.md) — Limit observation, package preparation, document discovery and local verification.
 - [Bind the research fixture to one ordinary child](0162-one-file-research-qualification.md) — Accepted one-file qualification for #610. No live read or launch authority.
+- [Choose how to delegate research before plan approval](0163-native-delegation.md) — Accepted offline selection rules for research. No launch authority.
+- [Check Claude foreground readiness after completion](0164-claude-foreground-readiness.md) — Accepted asynchronous comparison and qualification for #4058.

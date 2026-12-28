@@ -1,8 +1,12 @@
 //! Read-only qualification of Claude Code interactive inventory snapshots.
 //! No persistence, attention writes or transcript reads.
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod completion;
 #[cfg(target_os = "macos")]
 mod probe;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(crate) use completion::schedule;
 
 const MAX_BYTES: usize = 256 * 1024;
 
@@ -42,7 +46,6 @@ pub(super) fn decode(bytes: &[u8], pid: u32, session: &str) -> Result<Signal, Un
 }
 
 pub(super) struct Observation {
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) signal: Signal,
     pub(super) started_at: u64,
 }
@@ -90,12 +93,10 @@ pub(super) fn observation(
     })
 }
 
-#[cfg(test)]
-pub(super) use super::claude_jobs::Candidate;
+pub(super) use super::claude_membership::Candidate;
 
 /// A comparison candidate only. An idle foreground cannot certify that
 /// the harness reported every delegated job or authorize automatic cleanup.
-#[cfg(test)]
 pub(super) fn project(signal: Signal, prompt_pending: bool, background: bool) -> Candidate {
     match signal {
         Signal::Permission | Signal::Question => Candidate::NeedsYou,
@@ -103,6 +104,20 @@ pub(super) fn project(signal: Signal, prompt_pending: bool, background: bool) ->
         Signal::Busy => Candidate::Working,
         Signal::Idle if background => Candidate::Working,
         Signal::Idle => Candidate::Idle,
+    }
+}
+
+fn readiness(
+    signal: Option<Signal>,
+    prompt: bool,
+    active: bool,
+    empty_parent: bool,
+) -> Option<Candidate> {
+    match signal.map(|s| project(s, prompt, active)) {
+        Some(Candidate::Idle) if !empty_parent => None,
+        None if prompt => Some(Candidate::NeedsYou),
+        None if active => Some(Candidate::Working),
+        candidate => candidate,
     }
 }
 
@@ -200,5 +215,39 @@ mod tests {
         for signal in [Signal::Permission, Signal::Question] {
             assert_eq!(project(signal, false, true), NeedsYou);
         }
+    }
+}
+
+#[cfg(test)]
+mod readiness_tests {
+    use super::*;
+
+    #[test]
+    fn claude_readiness_requires_independent_idle_and_empty_parent_stop() {
+        use Candidate::*;
+        assert_eq!(readiness(None, false, false, true), None);
+        assert_eq!(readiness(Some(Signal::Idle), false, false, false), None);
+        assert_eq!(
+            readiness(Some(Signal::Idle), false, true, true),
+            Some(Working)
+        );
+        assert_eq!(
+            readiness(Some(Signal::Idle), false, false, true),
+            Some(Idle)
+        );
+        assert_eq!(
+            readiness(Some(Signal::Busy), false, false, true),
+            Some(Working)
+        );
+        assert_eq!(readiness(None, false, true, false), Some(Working));
+        assert_eq!(readiness(None, true, true, false), Some(NeedsYou));
+        assert_eq!(
+            readiness(Some(Signal::Question), false, true, false),
+            Some(NeedsYou)
+        );
+        assert_eq!(
+            readiness(Some(Signal::Permission), false, true, false),
+            Some(NeedsYou)
+        );
     }
 }
