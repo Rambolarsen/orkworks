@@ -1011,6 +1011,13 @@ its own stream and retries the peer request without duplicating a receipt.
 After logical deletion, the survivor rejects further writes and still
 blocks physical removal until it closes.
 
+[Interrupted replay checks #4075](https://github.com/Rambolarsen/orkworks/issues/4075)
+also terminate the survivor while it retries the peer request. A fresh
+connection sees the peer receipt if either attempt committed. Only two
+pre-commit crashes leave that receipt pending. In all four cases, the
+survivor’s own receipt remains intact, retries finish with exactly two
+receipts, and both processes release their locks for workspace removal.
+
 These checks cover cooperating processes on one machine. They assume the
 guard file stays in place and do not establish production locking policy.
 

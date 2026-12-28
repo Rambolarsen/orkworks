@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
+import { interrupt, runChild } from './writer-process.mjs';
 import { withWorkspace as reopen, provision, recoverDeletion, restore, retainDeletion, transition, snapshot } from './model.mjs';
 
 const key = [1, 'a'.repeat(64), 'b'.repeat(64)];
@@ -37,34 +37,6 @@ const inspect = (file, now = 0) => reopen(file, db => {
   assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
   return snapshot(db, now);
 });
-
-function interrupt(file, step, point) {
-  runChild(file, `model.withWorkspace('fixture.db', db => model.transition(db, ${JSON.stringify(step)}, checkpoint))`, point);
-}
-
-function runChild(file, action, point) {
-  const child = spawnSync(process.execPath, ['--input-type=module', '-'], {
-    cwd: dirname(file),
-    input: `import { unlinkSync, writeSync } from 'node:fs';
-      import * as model from ${JSON.stringify(new URL('./model.mjs', import.meta.url).href)};
-      function checkpoint(position) {
-        if (position === ${JSON.stringify(point)}) {
-          writeSync(1, position);
-          process.kill(process.pid, 'SIGKILL');
-        }
-      }
-      ${action}`,
-    encoding: 'utf8', timeout: 15000,
-  });
-  assert.ifError(child.error);
-  if (!point) {
-    assert.equal(child.status, 0, child.stderr);
-    return;
-  }
-  assert.equal(child.stdout, point, child.stderr);
-  if (process.platform === 'win32') assert.notEqual(child.status, 0);
-  else assert.equal(child.signal, 'SIGKILL', child.stderr);
-}
 
 for (const [index, step] of steps.entries()) {
   for (const point of ['before', 'after']) {
@@ -1025,4 +997,52 @@ for (const point of ['before', 'after']) {
     assert.equal(restored.slots, 0);
     assert.equal(restored.fenceUntil, recreate.now);
   });
+}
+
+for (const peer of ['before', 'after']) {
+  for (const replay of ['before', 'after']) {
+    test(`peer dies ${peer} receipt commit, survivor dies ${replay} replay commit`, t => {
+      const file = fixture(t, 2);
+      const own = { ...steps[2], actor: left };
+      const ownReceipt = JSON.stringify([left.key, left.stream, states[2]]);
+      // The survivor opens first and never reconnects between the two crashes.
+      runChild(file, `
+        import { interrupt } from ${JSON.stringify(new URL('./writer-process.mjs', import.meta.url).href)};
+        model.withWorkspace('fixture.db', db => {
+          model.provision(db, ${JSON.stringify(left)}, 2);
+          model.transition(db, ${JSON.stringify(declare(left))});
+          const request = ${JSON.stringify(steps[2])};
+          interrupt('fixture.db', request, '${peer}');
+          model.transition(db, ${JSON.stringify({ ...steps[1], stream: left.stream })});
+          model.transition(db, ${JSON.stringify(own)});
+          model.transition(db, request, checkpoint);
+        });
+      `, replay);
+
+      const committed = peer === 'after' || replay === 'after';
+      const recovered = inspect(file);
+      assert.deepEqual(recovered.state, states[committed ? 2 : 1]);
+      assert.equal(recovered.revision, committed ? 3 : 2);
+      assert.equal(recovered.slots, 2);
+      reopen(file, db => {
+        const survivor = snapshot(db, 0, left.stream);
+        assert.deepEqual(survivor.state, states[2]);
+        assert.equal(survivor.revision, 3);
+        assert.equal(transition(db, steps[2]), receipt);
+        const saved = snapshot(db);
+        if (committed) assert.deepEqual(saved, recovered);
+        assert.equal(saved.revision, 3);
+        assert.equal(saved.slots, 2);
+        assert.equal(transition(db, own), ownReceipt);
+        assert.equal(transition(db, steps[2]), receipt);
+        assert.deepEqual(snapshot(db), saved);
+        assert.deepEqual(snapshot(db, 0, left.stream), survivor);
+      });
+
+      apply(file, deletion);
+      retainDeletion(file, () => unlinkSync(file));
+      recoverDeletion(file, 2);
+      assert.equal(inspect(file).slots, 0);
+    });
+  }
 }
