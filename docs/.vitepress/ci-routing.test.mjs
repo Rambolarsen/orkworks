@@ -98,7 +98,7 @@ test('ordinary documentation skips SDK controller and workspace reporting jobs w
 
 test('PR text edits validate privacy without replacing native checkpoint results', () => {
   const workflow = parse(readFileSync(resolve(root, '.github/workflows/privacy-review.yml'), 'utf8'));
-  const { privacy, 'native-checkpoint': native } = workflow.jobs;
+  const { privacy, route, 'native-checkpoint': native } = workflow.jobs;
   assert.equal(workflow.concurrency, undefined, 'an edit must not cancel the entire run');
   assert.equal(privacy.if, undefined);
   assert.ok(privacy.steps.some(step => step.run === 'python3 -B scripts/privacy_review.py --pr'));
@@ -107,7 +107,7 @@ test('PR text edits validate privacy without replacing native checkpoint results
   assert.notEqual(native.concurrency.group, privacy.concurrency.group);
   assert.deepEqual(workflow.on.pull_request.types, ['opened', 'reopened', 'synchronize', 'edited', 'ready_for_review']);
   // This condition uses only property lookups and boolean operators shared with JS.
-  const shouldRun = new Function('github', `return Boolean(${native.if})`);
+  const shouldRun = new Function('github', `return Boolean(${route.if})`);
   for (const [action, changes, expected] of [
     ['opened', {}, true], ['reopened', {}, true], ['synchronize', {}, true],
     ['ready_for_review', {}, true], ['edited', { body: {} }, false],

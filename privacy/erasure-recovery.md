@@ -196,9 +196,11 @@ The product still has the JSON recovery gaps above.
 
 ## Native checkpoint probes
 
-The PR privacy workflow runs `scripts/qualification/erasure_native.py` on
-disposable GitHub-hosted macOS and Windows accounts. Leave these helpers on
-those runners. For a local controller check with fake storage only, run
+For erasure, privacy, authority and probe changes, the PR privacy workflow runs
+`scripts/qualification/erasure_native.py` on disposable GitHub-hosted macOS and
+Windows accounts. An incomplete comparison also runs both probes. The required
+register and declaration check runs independently on every eligible PR event.
+Leave these helpers on those runners. For a local controller check with fake storage only, run
 `python3 -B scripts/qualification/erasure_native_test.py`.
 
 The controller creates two temporary synthetic file versions. Three random
