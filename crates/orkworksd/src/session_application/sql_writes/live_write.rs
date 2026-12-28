@@ -526,7 +526,6 @@ impl SessionWrites {
 
     /// Persists reconciled harness hook notes/files for a managed worktree,
     /// including while a transferred successor holds its startup fence.
-    #[cfg_attr(not(test), allow(dead_code))] // Consumed by ActivatedSql transfer admission in Slice 3.
     pub(crate) async fn update_managed_worktree_hooks(
         &self,
         id: &str,
@@ -549,7 +548,6 @@ impl SessionWrites {
 
     /// Checks whether another session in this SQLite workspace owns a protected
     /// managed worktree at `canonical_root`.
-    #[cfg_attr(not(test), allow(dead_code))] // Consumed by ActivatedSql transfer admission in Slice 3.
     pub(crate) async fn has_competing_managed_worktree(
         &self,
         exclude_session_id: &str,
@@ -563,7 +561,6 @@ impl SessionWrites {
     /// Atomically admits a SQLite worktree transfer using the worker's
     /// `ExecutionRequest`/`ExecutionGrant` handshake so runtime currentness is
     /// rechecked under short locks without holding locks across `.await`.
-    #[cfg_attr(not(test), allow(dead_code))] // Consumed by ActivatedSql transfer admission in Slice 3.
     pub(crate) async fn admit_worktree_transfer<F>(
         &self,
         params: crate::session_store::SqlWorktreeTransferAdmission,
@@ -615,7 +612,6 @@ impl SessionWrites {
     }
 
     /// Removes only the successor's startup fence after confirmed PTY launch.
-    #[cfg_attr(not(test), allow(dead_code))] // Consumed by ActivatedSql transfer admission in Slice 3.
     pub(crate) async fn finish_worktree_transfer(
         &self,
         successor_id: &str,
@@ -633,13 +629,13 @@ impl SessionWrites {
         self.owns_workspace(ws)
     }
 
-    /// The managed worktree OrkWorks created for a session. Only for a blocking
+    /// The effective organization view for a session. Only for a blocking
     /// thread that holds no application guard.
-    pub(crate) fn managed_worktree(
+    pub(crate) fn organization_blocking(
         &self,
         id: &str,
         created: &str,
-    ) -> Result<Option<crate::session_archive::ManagedWorktreeRecord>, StoreError> {
+    ) -> Result<crate::session_store::EffectiveOrganizationView, StoreError> {
         let lookup = self
             .store
             .effective_organization(id.to_owned(), created.to_owned(), true);
@@ -647,13 +643,23 @@ impl SessionWrites {
             .map_err(|_| StoreError::Unavailable)?
             .block_on(lookup)?;
         match lookup {
-            crate::session_store::EffectiveOrganizationLookup::Known(view) => {
-                Ok(view.managed_worktree_custody)
-            }
+            crate::session_store::EffectiveOrganizationLookup::Known(view) => Ok(view),
             crate::session_store::EffectiveOrganizationLookup::SessionMissing => {
                 Err(StoreError::Missing)
             }
         }
+    }
+
+    /// The managed worktree OrkWorks created for a session. Only for a blocking
+    /// thread that holds no application guard.
+    pub(crate) fn managed_worktree(
+        &self,
+        id: &str,
+        created: &str,
+    ) -> Result<Option<crate::session_archive::ManagedWorktreeRecord>, StoreError> {
+        Ok(self
+            .organization_blocking(id, created)?
+            .managed_worktree_custody)
     }
 
     fn enqueue<T: Send + 'static>(

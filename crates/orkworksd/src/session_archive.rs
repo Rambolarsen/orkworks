@@ -1197,7 +1197,6 @@ impl OrganizationStore {
     /// Acquires the exclusive cross-workspace root claim and all sibling
     /// workspace leases (inspecting both LegacyJson and SQLite siblings
     /// read-only). Releases the tentative root claim if any check fails.
-    #[cfg_attr(not(test), allow(dead_code))] // Consumed by ActivatedSql transfer admission in Slice 3.
     pub(crate) fn acquire_transfer_root_and_leases(
         &self,
         to: &str,

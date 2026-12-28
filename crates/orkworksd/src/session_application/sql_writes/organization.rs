@@ -465,6 +465,14 @@ impl CapturedOrganization {
                 cleanup_note: outcome.note(),
             };
             self.save(intent).await?;
+            if outcome == CleanupOutcome::Removed {
+                release_root_claim_async(
+                    self.memory.organization.clone(),
+                    worktree.root.clone(),
+                    self.id.clone(),
+                )
+                .await;
+            }
             self.owner.state.updates.sessions_changed();
             self.saved_projection().await.map(Some)
         });
@@ -626,7 +634,21 @@ impl CapturedOrganization {
         tokio::spawn(async move {
             let mut settled = None;
             let store = self.owner.store.clone();
+            let org = self.memory.organization.clone();
             let id = self.id.clone();
+            let had_protected_worktree = self
+                .worktree()
+                .is_some_and(|wt| wt.cleanup_status.protects_from_deletion());
+            let (launch_cwd, binding_root) = self
+                .metadata()
+                .ok()
+                .map(|meta| {
+                    (
+                        Some(meta.cwd),
+                        meta.worktree_binding.map(|binding| binding.root),
+                    )
+                })
+                .unwrap_or((None, None));
             let custody = self.mutation(OrganizationMutationIntent::UpdateManagedWorktreeCleanup {
                 cleanup_status: ManagedWorktreeCleanupStatus::Removed,
                 cleanup_note: None,
@@ -644,6 +666,23 @@ impl CapturedOrganization {
             let removed = settled
                 .as_ref()
                 .is_some_and(|settled| settled.outcome == CleanupOutcome::Removed);
+            if result.is_ok() {
+                if removed {
+                    if let Some(settled) = settled.as_ref() {
+                        release_root_claim_async(org.clone(), settled.root.clone(), id.clone())
+                            .await;
+                    }
+                } else if action == SessionAction::Delete && !had_protected_worktree {
+                    if let Some(cwd) = launch_cwd.as_ref() {
+                        release_root_claim_async(org.clone(), cwd.clone(), id.clone()).await;
+                    }
+                    if let Some(root) = binding_root.as_ref() {
+                        if launch_cwd.as_deref() != Some(root.as_str()) {
+                            release_root_claim_async(org.clone(), root.clone(), id.clone()).await;
+                        }
+                    }
+                }
+            }
             if let (Err(error), true) = (&result, removed) {
                 // The session stays, so its custody must not claim a directory
                 // that is gone. The CAS refuses if anything else moved first.
@@ -651,6 +690,12 @@ impl CapturedOrganization {
                     Ok(custody) => store.apply_organization_mutation(custody).await.is_ok(),
                     Err(_) => false,
                 };
+                if recorded {
+                    if let Some(settled) = settled.as_ref() {
+                        release_root_claim_async(org.clone(), settled.root.clone(), id.clone())
+                            .await;
+                    }
+                }
                 tracing::warn!(session_id=%id,?action,%error,recorded,"action refused after the managed worktree was removed");
             }
             let result = result.map(|write| ActionWrite {
@@ -948,6 +993,21 @@ impl CapturedOrganization {
 
 fn settles_worktree(action: SessionAction) -> bool {
     matches!(action, SessionAction::Archive | SessionAction::Delete)
+}
+
+async fn release_root_claim_async(org: Arc<OrganizationStore>, root: String, id: String) {
+    let normalized = crate::session_location::normalize_windows_path(&root);
+    let session_id = id.clone();
+    let released = tokio::task::spawn_blocking(move || org.release_root(&normalized, &id)).await;
+    match released {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            tracing::warn!(session_id = %session_id, %error, "failed to release worktree root claim");
+        }
+        Err(error) => {
+            tracing::warn!(session_id = %session_id, %error, "worktree root claim release task failed");
+        }
+    }
 }
 
 #[path = "deletion.rs"]
