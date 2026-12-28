@@ -154,12 +154,11 @@ and rights rules. No external route is part of this proposal.
 | A repository emits a fabricated success or a previous grant replays a result | The runner supplies no matching evidence | No accepted result |
 | Withdrawal races a late result | The user rejoins | The old result cannot enter the new baseline |
 
-The [offline calculator](https://github.com/Rambolarsen/orkworks/blob/695bb70e1608e3dffef5cc231688e9ce5fa122a6/scripts/orklore/calculator.py) assumes scoped
-facts. It cannot prove their origin. A synthetic adapter should exercise
-these scenarios before mapping facts into that calculator. Keep a task
-without a candidate in the denominator without fabricating a revision.
-The prototype currently requires a nonempty task revision, so this case
-requires an explicit representation and a regression test before integration.
+The [offline exercise](https://github.com/Rambolarsen/orkworks/tree/main/scripts/orklore)
+uses invented producer records and local deliveries. It represents a task
+without a submission using a missing revision and retains that task in the
+denominator. The exercise assumes trustworthy fixture inputs. It cannot
+establish the authority or completeness of a live source.
 
 Before live use, approve the population and runner trust boundary, choose
 and qualify a concrete producer for every row, record architecture and

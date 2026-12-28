@@ -41,6 +41,15 @@ class CalculatorTests(unittest.TestCase):
             "after": {"eligible": 20, "known": 20, "passed_first": 20},
         })
 
+    def test_no_submission_stays_eligible_and_unknown_even_with_unbound_checks(self):
+        extra = replace(task("unsubmitted", 0), revision=None)
+        for checks in ([], passes([extra]), [Check(extra.key, None, "test", 1, "fail", 1)]):
+            with self.subTest(checks=checks):
+                report = self.report([extra], checks)
+                self.assertIsNotNone(report)
+                self.assertEqual(report["before"],
+                                 {"eligible": 21, "known": 20, "passed_first": 20})
+
     def test_failure_survives_retry_and_missing_or_interrupted_peer(self):
         extras = [task("retry", 0), task("partial", 0), task("unknown", 0)]
         checks = [
@@ -92,7 +101,7 @@ class CalculatorTests(unittest.TestCase):
             self.assertIsNone(calculate(0, ADOPTION, NOW, self.tasks + unknown, checks))
 
     def test_unknown_or_changed_conditions_and_ambiguous_tasks_block_pair(self):
-        for fields in (dict(model="v2"), dict(category=""), dict(harness="other"),
+        for fields in (dict(model="v2"), dict(revision=""), dict(category=""), dict(harness="other"),
                        dict(suite=()), dict(suite=("lint",)), dict(end=-1),
                        dict(key="b0", revision="r2")):
             with self.subTest(fields=fields):
