@@ -43,7 +43,13 @@ function fixture(t, extraEnv = {}) {
   // compiling the product or modifying dependency caches.
   write(
     'bin/cargo',
-    '#!/bin/sh\nif [ "${1:-}" = "--version" ]; then printf "cargo 1.85.0\\n"; exit 0; fi\nprintf reached > "$VERIFIER_CARGO_MARKER"\nexit 77\n',
+    `#!/bin/sh
+case "$*" in
+  --version) echo "cargo 1.85.0" ;;
+  "fmt --version") echo "rustfmt 1.8.0" ;;
+  *) printf reached > "$VERIFIER_CARGO_MARKER"; exit 77 ;;
+esac
+`,
   );
   chmodSync(join(root, 'bin/cargo'), 0o755);
   write(
@@ -578,6 +584,35 @@ test('missing or failing cargo stops verification in prerequisites for Rust', t 
   assert.doesNotMatch(normalRes.stdout, /Rust formatting/);
 });
 
+test('unavailable rustfmt blocks only Rust checks before lock acquisition', t => {
+  const f = fixture(t, { CI: '', GITHUB_ACTIONS: '' });
+  assert.equal(spawnSync('git', ['init', '-q', f.root]).status, 0);
+  f.write('bin/cargo', `#!/bin/sh
+case "$*" in
+  --version) echo "cargo 1.85.0" ;;
+  "fmt --version") echo probed > "$VERIFIER_CARGO_MARKER"; exit 1 ;;
+  *) exit 77 ;;
+esac
+`);
+
+  for (const surface of ['--desktop', '--docs']) {
+    const result = f.result('--prerequisites-only', surface);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.equal(f.reached(), false);
+  }
+  for (const args of [['--rust'], ['--prerequisites-only']]) {
+    const result = f.result(...args);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stderr, /rust-toolchain\.toml/);
+    assert.match(result.stderr, /rustup component add rustfmt/);
+    assert.match(result.stderr, /cargo fmt --version/);
+    assert.doesNotMatch(result.stdout, /Waiting for local verification|Rust formatting/);
+    assert.equal(existsSync(join(f.root, '.git/orkworks-verify.lock')), false);
+    assert.equal(f.reached(), true);
+    rmSync(join(f.root, 'cargo-reached'));
+  }
+});
+
 test('missing or mismatched pnpm stops verification in prerequisites for Desktop and Docs', t => {
   const f = fixture(t);
   f.write('bin/pnpm', '#!/bin/sh\nexit 127\n');
@@ -731,6 +766,9 @@ test('local verification waits for the common Git lock and releases it after fai
 import fcntl, os, sys
 if sys.argv[1] == "--version":
     print("cargo 1.85.0")
+    sys.exit(0)
+if sys.argv[1:] == ["fmt", "--version"]:
+    print("rustfmt 1.8.0")
     sys.exit(0)
 with open(".git/orkworks-verify.lock", "a") as lock:
     try:
