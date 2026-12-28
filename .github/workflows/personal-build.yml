@@ -1,21 +1,22 @@
-name: Personal Windows build
+name: Personal build
 
-# An unsigned Windows installer with SQLite session storage, for the owner's own use
-# (ADR 0159, amendment of 2026-12-27). It creates no release and cannot sign anything.
+# Unsigned macOS arm64 and Windows x64 installers with SQLite session storage, for the
+# owner's own use (ADR 0159, amendment of 2026-12-27). It creates no release and has no
+# signing credentials.
 # Pull requests only check that it still builds and works.
 
 on:
   workflow_dispatch:
   pull_request:
     paths:
-      - '.github/workflows/personal-windows-build.yml'
+      - '.github/workflows/personal-build.yml'
       - 'apps/desktop/electron-builder*.yml'
       - 'apps/desktop/scripts/package-release.mjs'
       - 'apps/desktop/scripts/packageReleaseConfig.mjs'
-      - 'apps/desktop/scripts/personalWindowsBuild.mjs'
+      - 'apps/desktop/scripts/personalBuild.mjs'
 
 concurrency:
-  group: personal-windows-build-${{ github.ref }}
+  group: personal-build-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -23,11 +24,27 @@ permissions:
 
 jobs:
   build:
-    runs-on: windows-2022
+    name: Personal build (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            target: windows
+            arch: x64
+            installer: OrkWorks-*-win-x64.exe
+          - os: macos-15
+            target: mac
+            arch: arm64
+            installer: OrkWorks-*-mac-arm64.dmg
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     env:
-      ORKWORKS_RELEASE_CHANNEL: personal-windows
+      ORKWORKS_RELEASE_CHANNEL: personal
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      # Without this, electron-builder leaves the macOS app unsigned in a pull request, and
+      # its signature is invalid. The signature is ad hoc, so no credential is involved.
+      CSC_FOR_PULL_REQUEST: "true"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -49,22 +66,44 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Stage the personal version
         working-directory: apps/desktop
-        run: node scripts/personalWindowsBuild.mjs --stage
+        run: node scripts/personalBuild.mjs --stage
       - name: Build frontend
         working-directory: apps/desktop
         run: pnpm build
+      - name: Verify runner architecture
+        shell: bash
+        run: test "$(node -p process.arch)" = "${{ matrix.arch }}"
       - name: Package the installer
         working-directory: apps/desktop
         run: pnpm package:release
       - name: Verify packaged contents and absence of update files
         working-directory: apps/desktop
-        run: node scripts/personalWindowsBuild.mjs --verify
+        run: node scripts/personalBuild.mjs --verify
       - name: Qualify packaged privacy recovery
         working-directory: apps/desktop
         # As in PR CI: PowerShell 7 would pass its module path to Windows PowerShell.
         shell: bash
         run: pnpm qualify:packaged-privacy -- --build-id "${{ github.sha }}"
-      - name: Install it and prove the installed sidecar
+      - name: Install it and prove the installed sidecar (macOS)
+        if: matrix.target == 'mac'
+        shell: bash
+        run: |
+          set -euo pipefail
+          installer="$(echo apps/desktop/release/OrkWorks-*-mac-arm64.dmg)"
+          mounted="$(mktemp -d)"
+          hdiutil attach "$installer" -readonly -nobrowse -mountpoint "$mounted"
+          trap 'hdiutil detach "$mounted"' EXIT
+          cp -R "$mounted/OrkWorks.app" "$RUNNER_TEMP/OrkWorks.app"
+          for path in "$RUNNER_TEMP/OrkWorks.app" "$RUNNER_TEMP/OrkWorks.app/Contents/Resources/orkworksd"; do
+            codesign --verify --deep --strict --verbose=2 "$path"
+            codesign --display --verbose=2 "$path" 2>&1 | tee "$RUNNER_TEMP/signature"
+            grep -qx 'Signature=adhoc' "$RUNNER_TEMP/signature"
+          done
+          python3 scripts/prove-session-storage.py \
+            --binary "$RUNNER_TEMP/OrkWorks.app/Contents/Resources/orkworksd"
+          shasum -a 256 "$installer"
+      - name: Install it and prove the installed sidecar (Windows)
+        if: matrix.target == 'windows'
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -82,7 +121,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@v4
         with:
-          name: orkworks-personal-windows
-          path: apps/desktop/release/OrkWorks-*-win-x64.exe
+          name: orkworks-personal-${{ matrix.target }}
+          path: apps/desktop/release/${{ matrix.installer }}
           if-no-files-found: error
           retention-days: 3

@@ -1,4 +1,4 @@
-# One-off unsigned v0.3.0-alpha.1 only (ADR 0159). Signed stable and nightly
+# Unsigned v0.3.0-alpha.1 and the owner's personal build only (ADR 0159). Signed stable and nightly
 # builds use electron-builder.yml. Null publish settings leave out update files.
 extends: ./electron-builder.yml
 publish: null

@@ -3,7 +3,7 @@ import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
 import { createReleaseBuildPlan, electronBuilderInvocation, sidecarFeatures } from "./packageReleaseConfig.mjs";
-import { assertPersonalWindowsVersion } from "./personalWindowsBuild.mjs";
+import { assertPersonalVersion } from "./personalBuild.mjs";
 import { assertUnsignedAlphaVersion } from "./unsignedAlpha.mjs";
 import { verifyWindowsSidecar } from "./windowsSidecar.mjs";
 
@@ -28,7 +28,7 @@ function stageSidecarBinary(step) {
 const channel = process.env.ORKWORKS_RELEASE_CHANNEL ?? "latest";
 const { version } = JSON.parse(readFileSync(resolve(appRoot, "package.json"), "utf8"));
 if (channel === "unsigned-alpha") assertUnsignedAlphaVersion(version);
-if (channel === "personal-windows") assertPersonalWindowsVersion(version);
+if (channel === "personal") assertPersonalVersion(version);
 
 for (const step of createReleaseBuildPlan(process.platform, process.arch)) {
   const cargoArgs = ["build", "--release", "--manifest-path", sidecarManifestPath, "--target", step.rustTarget];

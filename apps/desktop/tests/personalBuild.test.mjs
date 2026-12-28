@@ -8,39 +8,43 @@ import { channelForVersion } from "../electron/updateService.ts";
 import {
   createReleaseBuildPlan, electronBuilderInvocation, sidecarFeatures,
 } from "../scripts/packageReleaseConfig.mjs";
-import { assertPersonalWindowsVersion, PERSONAL_WINDOWS_VERSION } from "../scripts/personalWindowsBuild.mjs";
+import { assertPersonalVersion, PERSONAL_VERSION } from "../scripts/personalBuild.mjs";
 import { UNSIGNED_ALPHA_VERSION } from "../scripts/unsignedAlpha.mjs";
 
-test("only the personal Windows build can store sessions in SQLite", () => {
+test("only the personal builds can store sessions in SQLite", () => {
   const features = (platform, arch, channel) => sidecarFeatures(createReleaseBuildPlan(platform, arch)[0], channel);
   for (const channel of ["latest", "nightly", "unsigned-alpha"]) {
     assert.deepEqual(features("win32", "x64", channel), []);
     assert.deepEqual(features("darwin", "arm64", channel), ["vendored-git"]);
   }
-  assert.deepEqual(features("win32", "x64", "personal-windows"), ["sqlite-activation"]);
+  assert.deepEqual(features("win32", "x64", "personal"), ["sqlite-activation"]);
+  assert.deepEqual(features("darwin", "arm64", "personal"), ["vendored-git", "sqlite-activation"]);
 });
 
 test("the personal build has its own version, which never updates", () => {
-  assert.equal(channelForVersion(PERSONAL_WINDOWS_VERSION), null);
-  assert.doesNotThrow(() => assertPersonalWindowsVersion(PERSONAL_WINDOWS_VERSION));
+  assert.equal(channelForVersion(PERSONAL_VERSION), null);
+  assert.doesNotThrow(() => assertPersonalVersion(PERSONAL_VERSION));
   for (const version of ["0.3.0", UNSIGNED_ALPHA_VERSION]) {
-    assert.throws(() => assertPersonalWindowsVersion(version), /personal build must be/);
+    assert.throws(() => assertPersonalVersion(version), /personal build must be/);
   }
 });
 
-test("the personal build packages Windows only, without signing", () => {
+test("the personal build packages macOS and Windows, without signing", () => {
   const args = (builderTarget) => electronBuilderInvocation(
-    "node", "cli.js", { builderTarget, electronArch: "x64" }, { channel: "personal-windows" },
+    "node", "cli.js", { builderTarget, electronArch: "x64" }, { channel: "personal" },
   ).args;
   assert.deepEqual(args("win"), [
     "cli.js", "--win", "--x64", "--publish", "never", "--config", "electron-builder.alpha.yml",
   ]);
-  for (const target of ["mac", "linux"]) assert.throws(() => args(target), /only Windows/);
+  assert.deepEqual(args("mac"), [
+    "cli.js", "--mac", "dmg", "--x64", "--publish", "never", "--config", "electron-builder.alpha.yml",
+  ]);
+  assert.throws(() => args("linux"), /only macOS and Windows/);
 });
 
-test("the workflow keeps the installer out of releases and pull requests", () => {
+test("the workflow keeps the installers out of releases and pull requests", () => {
   const source = readFileSync(
-    resolve(import.meta.dirname, "../../../.github/workflows/personal-windows-build.yml"), "utf8");
+    resolve(import.meta.dirname, "../../../.github/workflows/personal-build.yml"), "utf8");
   const workflow = yamlLoad(source);
   assert.deepEqual(workflow.permissions, { contents: "read" });
   assert.doesNotMatch(source, /secrets\.|environment:|gh release/);

@@ -4,7 +4,7 @@ desktop:
   - 'docs/user/taskmaster.md'
   - '.github/workflows/release.yml'
   - '.github/workflows/unsigned-alpha.yml'
-  - '.github/workflows/personal-windows-build.yml'
+  - '.github/workflows/personal-build.yml'
   - 'apps/desktop/**'
   - 'crates/orkworksd/resources/**'
   - 'tests/fixtures/**'

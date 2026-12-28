@@ -51,7 +51,7 @@ export function sidecarFeatures({ builderTarget }, channel) {
   // The packaged sidecar cannot depend on the signing machine's Homebrew libraries.
   if (builderTarget === "mac") features.push("vendored-git");
   // Lets the owner move a workspace to SQLite. No release has it.
-  if (channel === "personal-windows") features.push("sqlite-activation");
+  if (channel === "personal") features.push("sqlite-activation");
   return features;
 }
 
@@ -65,20 +65,16 @@ export function electronBuilderInvocation(
     macBundleVersion,
   } = {},
 ) {
-  if (!["latest", "nightly", "unsigned-alpha", "personal-windows"].includes(channel)) {
-    throw new Error("release channel must be latest, nightly, unsigned-alpha or personal-windows");
+  if (!["latest", "nightly", "unsigned-alpha", "personal"].includes(channel)) {
+    throw new Error("release channel must be latest, nightly, unsigned-alpha or personal");
   }
   const args = [cliPath, `--${builderTarget}`, `--${electronArch}`, "--publish", "never"];
-  if (channel === "unsigned-alpha") {
+  if (channel === "unsigned-alpha" || channel === "personal") {
     if (builderTarget !== "mac" && builderTarget !== "win") {
-      throw new Error("the unsigned alpha supports only macOS and Windows");
+      throw new Error("unsigned builds support only macOS and Windows");
     }
     // Lists merge across extended configs, so name the only macOS target here.
     if (builderTarget === "mac") args.splice(2, 0, "dmg");
-    args.push("--config", "electron-builder.alpha.yml");
-  }
-  if (channel === "personal-windows") {
-    if (builderTarget !== "win") throw new Error("the personal build supports only Windows");
     args.push("--config", "electron-builder.alpha.yml");
   }
   if (channel === "nightly") {
