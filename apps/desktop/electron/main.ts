@@ -447,7 +447,6 @@ async function startDesktopApp(): Promise<void> {
   async function duringPeonAuthorityChange<T>(operation: () => Promise<T>): Promise<T> {
     peonAuthorityChanges++;
     invalidatePeonCapture();
-    invalidateCodexDiagnostics();
     try {
       return await operation();
     } finally {
