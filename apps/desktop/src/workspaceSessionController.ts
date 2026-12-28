@@ -631,7 +631,9 @@ export function createWorkspaceSessionController(
     const row = list.find(session => session.id === id);
     if (!row) throw new Error("This session is no longer saved.");
     pastRow = isHistoricalSession(row) ? { id, isStale: false } : null;
-    publishSessions([...sessions.filter(session => session.id !== id), row]);
+    // Keep live updates received during the read, but replace the previous history row.
+    const live = sessions.filter(session => session.id !== id && !isHistoricalSession(session));
+    publishSessions([...live, row]);
     return selectSession(id);
   }
 
