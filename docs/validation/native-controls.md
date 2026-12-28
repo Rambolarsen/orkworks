@@ -18,7 +18,8 @@ also require read isolation and resource limits. These checks leave both open.
 ## Reproduce the observations
 
 Run from the repository root with Node, Bash and Python 3. The Codex cases
-exercise the POSIX reporter and skip Windows. The Claude case runs on both.
+and the POSIX interrupt case skip Windows. The Claude assignment comparison
+also runs on Windows.
 
 ```sh
 node --test docs/validation/native-controls.test.mjs
@@ -26,9 +27,9 @@ node --test docs/validation/native-controls.test.mjs
 
 The [fixtures](https://github.com/Rambolarsen/orkworks/blob/main/docs/validation/native-controls.test.mjs) feed synthetic JSON to the repository
 reporters with temporary homes and synthetic credentials. A stub catches curl
-calls and an in-process HTTP replacement records the Claude body. No harness,
-sidecar or child runs. The tests measure reporter behavior for those inputs.
-They cannot show whether a harness delivered a hook or how many children ran.
+calls and an in-process HTTP replacement records the Claude body. The
+interrupt test starts one disposable Node process. No coding harness or
+sidecar runs.
 
 ## Codex 0.180.0
 
@@ -66,6 +67,24 @@ The transport identifies the parent generation and agent. A stale answer and
 a fresh answer require independent checks against the assignment, plan
 revision and approved input. This comparison covers the repository reporter
 only. It leaves hook delivery and cancellation on a specific Claude build open.
+
+### Interrupted child
+
+The POSIX fixture sends `SIGINT` to its own Node child. The child acknowledges
+the signal and answers a new calculation before any stop callback. The test
+then supplies two synthetic callbacks to the reporter.
+
+- With `stop_hook_active: true`, the reporter sends nothing. An observer
+  sees the same silence as when a callback never arrives.
+- With `stop_hook_active: false` and an empty task list, the reporter sends
+  `SubagentStop`. The child still answers another calculation.
+
+The fixture closes the IPC channel and independently observes a clean exit.
+A final synthetic stop after exit produces exactly the same report as the
+one sent while the child could still work. The fixture controls callback
+timing. It cannot establish how Claude delivers interrupts or orders hooks.
+Keep capacity reserved until independent evidence confirms termination of
+the assigned child.
 
 ## Check the decision boundary
 

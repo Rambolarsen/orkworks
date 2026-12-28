@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -76,8 +77,7 @@ test('Codex mailbox publication failure produces no hook decision', posix, t => 
   assert.ok(!readdirSync(env.HOME).includes('unexpected-post'));
 });
 
-test('Claude lifecycle observations cannot distinguish two assignments on one agent', t => {
-  const env = fixture(t);
+function claudeObserver(env) {
   // Run the reporter with a local observer in place of its HTTP transport.
   const capture = `
 import http.client, runpy, sys
@@ -86,25 +86,33 @@ sys.argv = sys.argv[1:]
 with patch.object(http.client, "HTTPConnection") as transport:
     runpy.run_path(sys.argv[0], run_name="__main__")
     client = transport.return_value
-    client.request.assert_called_once()
     with open("body", "x") as output:
-        output.write(client.request.call_args.args[2])
+        if client.request.called:
+            client.request.assert_called_once()
+            output.write(client.request.call_args.args[2])
+        else:
+            output.write("null")
 `;
-  function observe(event, answer) {
+  return function observe(event, answer, continuing = false) {
     const body = join(env.HOME, 'body');
     const python = process.platform === 'win32' ? 'python' : 'python3';
     invoke(python, ['-I', '-c', capture, join(scripts, 'report-claude-jobs.py'),
       '--marker', 'orkworks:harness-integration:v2:claude-code', '--event', event],
     env, {
       session_id: 'parent', hook_event_name: event, agent_id: 'child', agent_type: 'Explore',
-      stop_hook_active: false, background_tasks: [], last_assistant_message: answer,
+      stop_hook_active: continuing, background_tasks: [], last_assistant_message: answer,
     });
     const report = JSON.parse(readFileSync(body));
     rmSync(body);
+    if (report === null) return null;
     assert.equal(report.harnessSessionId, 'parent');
     assert.equal(report.source, 'claude_jobs');
     return report;
-  }
+  };
+}
+
+test('Claude lifecycle observations cannot distinguish two assignments on one agent', t => {
+  const observe = claudeObserver(fixture(t));
   const start = observe('SubagentStart');
   const stop = observe('SubagentStop', 'fresh');
   assert.match(start.claudeJobs.agent, /^[a-f0-9]{64}$/);
@@ -112,4 +120,48 @@ with patch.object(http.client, "HTTPConnection") as transport:
     kind: 'SubagentStop', agent: start.claudeJobs.agent, tasks: 'empty',
   });
   assert.deepEqual(stop, observe('SubagentStop', 'stale'));
+});
+
+test('Claude stop reports cannot prove an interrupted child exited', {
+  skip: process.platform === 'win32' && 'Requires POSIX SIGINT delivery',
+}, async t => {
+  const env = fixture(t);
+  const observe = claudeObserver(env);
+  const child = spawn(process.execPath, ['-e', `
+    process.on('SIGINT', () => process.send('interrupted'));
+    process.on('message', n => process.send(n * 2));
+    process.send('ready');
+  `], {
+    cwd: env.HOME, env, stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+    timeout: 60000, killSignal: 'SIGKILL',
+  });
+  const exit = once(child, 'exit');
+  const message = () => once(child, 'message', { signal: AbortSignal.timeout(10000) });
+  async function checkWork(n) {
+    const reply = message();
+    child.send(n);
+    assert.equal((await reply)[0], n * 2);
+  }
+  try {
+    assert.equal((await message())[0], 'ready');
+    const start = observe('SubagentStart');
+    const interrupted = message();
+    assert.ok(child.kill('SIGINT'));
+    assert.equal((await interrupted)[0], 'interrupted');
+
+    await checkWork(7); // No callback yet.
+    assert.equal(observe('SubagentStop', 'continuing', true), null);
+    const beforeExit = observe('SubagentStop', 'interrupted');
+    assert.deepEqual(beforeExit.claudeJobs, {
+      kind: 'SubagentStop', agent: start.claudeJobs.agent, tasks: 'empty',
+    });
+    await checkWork(21); // Even a reported empty task list cannot establish exit.
+
+    child.disconnect();
+    assert.deepEqual(await exit, [0, null]);
+    assert.deepEqual(observe('SubagentStop', 'finished'), beforeExit);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await exit;
+  }
 });
