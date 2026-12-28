@@ -51,7 +51,7 @@ authority is qualified. Existing hook activation rules above still apply.
 The [parent and delegated work replay](../validation/claude-interactive-inventory.md#parent-and-delegated-work)
 checks the documented SubagentStart and SubagentStop identities and
 parent task snapshots from Stop and SubagentStop. The example accepts
-synthetic evidence only. Under [ADR 0157](../adr/0157-claude-job-comparison.md)
+synthetic evidence only. Under [ADR 0164](../adr/0164-claude-foreground-readiness.md)
 explicit integration setup on macOS also installs three synchronous hooks
 with a separate sidecar-bundled Python 3 reporter. The installed build has
 no qualified ordering, final stop or job completeness guarantee.
@@ -72,7 +72,17 @@ of a typed reset discards this evidence even on cancellation. Revocation
 and replacement also discard it. HTTP 202 acknowledges comparison only.
 Debug fields `active` and `idle_conflict` describe positive delegated
 evidence and whether it conflicts with displayed Idle. False cannot prove
-readiness. No CLI probe, attention change or identity registration follows.
+readiness. On eligible Apple silicon launches a completion schedules a separate
+sandboxed foreground comparison. It never delays the hook for a listing.
+Keep the latest pending completion per session, with eight pending sessions
+at most. Wait 750 ms for redraws, then allow up to four seconds for the
+foreground slot and four seconds for the read. The delay proves nothing.
+The worker requires the same owned child, launch, exact bound interactive
+row and unchanged runtime input, output and attention across the read.
+Later job events supersede the result. A pending prompt wins over work.
+An idle candidate requires an empty parent Stop, no outstanding jobs and
+independent idle evidence. Unknown covers missing readiness. No candidate
+changes attention, retention eligibility or identity.
 
 ### Claude clear comparison
 
@@ -121,11 +131,14 @@ requirement. Run a sandboxed `--version` check with an empty private
 configuration during preparation. Use the signed Claude catalog bundled from the release-list
 branch or a compatible newer local cache, with the same seven-day freshness
 limit and no download. Reject invalid evidence. The bundled list expires
-2026-12-27 at 08:58:51 UTC. An unavailable image skips comparison.
+2027-01-03 at 18:47:59 UTC. An unavailable image skips comparison.
 
 For an eligible bound end and then a different-ID start with a matching
 baseline, run only `agents --json` outside the prompt fence. Allow one
-probe at a time, 500 ms and 256 KiB per stream. Clear the environment,
+probe at a time across clear and foreground checks, with 500 ms for a
+clear probe and 256 KiB per stream. A busy probe slot skips the comparison.
+A clear callback never waits behind a foreground read. Without a baseline
+the pair has no inventory match and identity rules stay unchanged. Clear the environment,
 use a private working directory, deny network and writes, and restrict
 user data reads to the default Claude sessions directory. Discard output.
 The debug flag `inventory_matched` requires root continuity around both

@@ -123,6 +123,26 @@ pub(crate) enum ClaudeJobs {
     Stop { tasks: TaskPresence },
 }
 
+pub(crate) struct JobObservation {
+    pub(crate) active: bool,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(crate) completion: Option<Completion>,
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(crate) struct Completion {
+    marker: std::sync::Weak<()>,
+    pub(super) active: bool,
+    pub(super) empty_parent: bool,
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+impl Completion {
+    pub(super) fn current(&self) -> bool {
+        self.marker.strong_count() != 0
+    }
+}
+
 #[derive(Default)]
 struct SessionAuthority {
     instance: AuthorityInstance,
@@ -135,6 +155,8 @@ struct SessionAuthority {
     reset: Option<ResetReservation>,
     // Comparison only. Never included in authority or persistence decisions.
     claude_jobs: super::claude_membership::Membership,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    completion: Option<Arc<()>>,
     claude_root: Option<Root>,
     claude_clear_end: Option<ClearEnd>,
     reset_retry_scheduled: bool,
@@ -294,7 +316,7 @@ impl PromptAuthorityRegistry {
         generation: &str,
         native: &str,
         event: ClaudeJobs,
-    ) -> Option<bool> {
+    ) -> Option<JobObservation> {
         let mut sessions = self.sessions.lock().unwrap();
         let entry = sessions.get_mut(session)?;
         if entry.revoked
@@ -316,6 +338,15 @@ impl PromptAuthorityRegistry {
                 return None;
             }
         }
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        let stopped = !matches!(event, ClaudeJobs::SubagentStart { .. });
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        let empty_parent = matches!(
+            event,
+            ClaudeJobs::Stop {
+                tasks: TaskPresence::Empty
+            }
+        );
         match event {
             ClaudeJobs::SubagentStart { agent } => {
                 if !jobs.start(agent) {
@@ -329,7 +360,20 @@ impl PromptAuthorityRegistry {
             }
             ClaudeJobs::Stop { tasks } => jobs.tasks = tasks.busy(),
         }
-        Some(jobs.active())
+        let active = jobs.active();
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        {
+            entry.completion = stopped.then(|| Arc::new(()));
+        }
+        Some(JobObservation {
+            active,
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            completion: entry.completion.as_ref().map(|marker| Completion {
+                marker: Arc::downgrade(marker),
+                active,
+                empty_parent,
+            }),
+        })
     }
 
     #[cfg(all(test, target_os = "macos"))]
@@ -394,6 +438,10 @@ impl PromptAuthorityRegistry {
             .is_none_or(|end| now.saturating_duration_since(end.at) >= CLAUDE_CLEAR_WINDOW)
         {
             let matched = sample.filter(|s| entry.matches_root(s));
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            {
+                entry.completion = None;
+            }
             entry.claude_clear_end = Some(ClearEnd {
                 at: now,
                 root_matched: matched.is_some(),
@@ -544,6 +592,10 @@ impl PromptAuthorityRegistry {
         });
         entry.claude_clear_end = None;
         entry.claude_jobs = Default::default();
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        {
+            entry.completion = None;
+        }
         entry.reset = Some(ResetReservation {
             retired_native_session_id,
             superseded: previous,
@@ -958,6 +1010,10 @@ impl PromptAuthorityRegistry {
                 entry.claude_root = None;
                 entry.claude_clear_end = None;
                 entry.claude_jobs = Default::default();
+                #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                {
+                    entry.completion = None;
+                }
                 entry.active = false;
                 entry.reset = None;
             }

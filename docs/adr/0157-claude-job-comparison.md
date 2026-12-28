@@ -8,7 +8,7 @@ status: stable
 
 # Compare Claude delegated work through authenticated hooks
 
-- Status: accepted
+- Status: superseded by [ADR 0164](0164-claude-foreground-readiness.md)
 - Deciders: Repository owner
 - Date: 2026-12-21
 

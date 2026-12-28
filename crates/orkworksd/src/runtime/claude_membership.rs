@@ -2,6 +2,18 @@
 //! agent IDs are different namespaces. A task snapshot replaces, never adds.
 use std::collections::HashSet;
 
+#[cfg_attr(
+    not(any(test, all(target_os = "macos", target_arch = "aarch64"))),
+    allow(dead_code)
+)]
+#[derive(Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Candidate {
+    Working,
+    Idle,
+    NeedsYou,
+}
+
 pub(super) const MAX_JOBS: usize = 256;
 
 #[derive(Default)]
