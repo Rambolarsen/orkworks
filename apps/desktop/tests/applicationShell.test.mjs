@@ -5356,7 +5356,12 @@ if (process.versions.electron) {
             const tool=row.querySelector('.session-row-tool'),more=row.querySelector('.session-row-more');
             const inside=el=>{const r=el.getBoundingClientRect(),b=row.getBoundingClientRect();return r.width>0&&r.left>=b.left&&r.right<=b.right};
             const title=label.getBoundingClientRect(), secondary=row.querySelector('.session-row-secondary').getBoundingClientRect();
+            const icon=tool.getBoundingClientRect(),status=row.querySelector('.status-indicator')?.getBoundingClientRect();
+            const activity=row.querySelector('.session-row-activity');
             return {height:row.getBoundingClientRect().height,title:label.clientWidth,age:age.clientWidth,ageText:age.textContent,
+              toolLeading:icon.right<title.left && icon.top<title.bottom && icon.bottom>secondary.top,
+              statusBelow:status && status.top>=title.bottom && status.left===title.left,
+              activity:activity?.innerText,ageRight:age.getBoundingClientRect().right===secondary.right,
               separate:inside(label)&&title.bottom<=secondary.top&&title.right<=more.getBoundingClientRect().left,
               signal:signal?.textContent,signalVisible:signal?inside(signal):null,tool:inside(tool),more:inside(more)&&more.clientWidth===24};
           })()`);
@@ -5370,7 +5375,8 @@ if (process.versions.electron) {
           assert.ok(narrow.signalVisible&&narrow.tool&&narrow.more,'attention, tool, and More remain in the row');
           assert.equal(narrow.height,45,'a single attention indicator retains the compact height');
           const ordinary=await rowSpace('coding');
-          assert.ok(ordinary.separate && ordinary.age>1 && ordinary.tool && ordinary.height===45,'ordinary rows keep age and tool below the title');
+          assert.ok(ordinary.separate && ordinary.age>1 && ordinary.toolLeading && ordinary.statusBelow &&
+            ordinary.activity==='Idle' && ordinary.ageRight && ordinary.height===45,'tool leads with activity below and time at right: '+JSON.stringify(ordinary));
           await evaluate('fixture.setPreferences(old=>({...old,density:"high"}));fixture.setSessionOverrides({other:{favorited:true,attentionReason:"approval"}})');
           await waitFor('document.querySelector("[data-session-id=other] .session-row-favorite")');
           const dense=await rowSpace('other');
@@ -5407,8 +5413,9 @@ if (process.versions.electron) {
           await waitFor('!document.querySelector("[data-session-id=other] .session-row-worktree-warning")');
           await sidebarWidth(320);
           const expanded=await rowSpace('other');
-          assert.ok(expanded.separate && expanded.title>=240 && expanded.age>1 && expanded.signalVisible && expanded.more,
+          assert.ok(expanded.separate && expanded.title>=240 && expanded.toolLeading && expanded.statusBelow && expanded.ageRight && expanded.age>1 && expanded.signalVisible && expanded.more,
             'expanded sidebar restores metadata without displacing the title: '+JSON.stringify(expanded));
+          await captureReplay('session-activity-wide');
           await sidebarWidth(240);
           await evaluate('fixture.setSessionState({detectedQuestion:["First?","","Second?"].join(String.fromCharCode(10))})');
           await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
@@ -6589,7 +6596,9 @@ if (process.versions.electron) {
                     expectedAttention: tokenColor('attention-needs-you'),
                     rememberedTitle: getComputedStyle(remembered.querySelector('.session-row-label')).color,
                     timestamp: getComputedStyle(remembered.querySelector('.session-row-time')).color,
+                    selectedTime: getComputedStyle(selected.querySelector('.session-row-time')).color,
                     expectedMetadata: tokenColor('text-secondary'),
+                    muted: tokenColor('text-muted'),
                     states: [
                       selected.querySelector('.session-row-select').getAttribute('aria-pressed'),
                       attention.querySelector('.session-row-select').getAttribute('aria-pressed'),
@@ -6615,7 +6624,8 @@ if (process.versions.electron) {
             assert.deepEqual(sample.selection, sample.expectedSelection, context + ' selected row');
             assert.deepEqual(sample.attention, [sample.expectedAttention, sample.expectedAttention], context + ' attention indicator and text');
             assert.equal(sample.rememberedTitle, sample.expectedMetadata, context + ' remembered title');
-            assert.equal(sample.timestamp, sample.expectedMetadata, context + ' timestamp');
+            assert.equal(sample.timestamp, sample.muted, context + ' timestamp');
+            assert.equal(sample.selectedTime, sample.expectedMetadata, context + ' selected timestamp');
             assert.deepEqual(sample.states, ['true', 'false', 'Needs you', 'Needs you', true, '1'], context + ' accessible row state');
           }
           const readsBeforeBrowsing = await evaluate('fixture.summaryReads');

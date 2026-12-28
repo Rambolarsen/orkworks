@@ -38,7 +38,7 @@ function row(session) {
 function summary(session, recency) {
   return {
     id: session.id, createdAt: CREATED, state: session.state, organizationRevision: String(session.revision),
-    revision: "1", recency, title: session.label, summary: null, repository: "/fixture/repo", branch: "main",
+    revision: "1", recency, title: session.label, summary: null, repository: "/fixture/repo", branch: session.facts.branch ?? "main",
     harness: "codex", model: "", nativeId: null, previewTruncated: false,
     ...(session.state === "active" ? { lifecyclePhase: "active" } : {}),
   };

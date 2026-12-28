@@ -65,6 +65,32 @@ if (process.versions.electron) {
       progress("evaluate: browse and search");
       await click(".session-view-switch button:last-child");
       await waitFor(`document.querySelector('${id("paged-list-scroller")}')?.dataset.loadedRows === "51"`, "first page");
+      const separator = '[role="separator"][aria-label="Sessions width"]';
+      for (const [key, width] of [["Home", 200], ["End", 320]]) {
+        await run(`document.querySelector('${separator}').dispatchEvent(new KeyboardEvent("keydown", { key: "${key}", bubbles: true }))`);
+        await waitFor(`document.querySelector('${separator}').getAttribute("aria-valuenow") === "${width}"`, "resize Sessions");
+        const layout = await run(`
+          const scroller = document.querySelector('${id("paged-list-scroller")}');
+          const row = document.querySelector('${pageRow("past-0")}');
+          const title = row.querySelector('${id("paged-row-title")}');
+          const tool = row.querySelector('.harness-icon')?.getBoundingClientRect();
+          const state = row.querySelector('${id("paged-row-state")}').getBoundingClientRect();
+          const branch = row.querySelector('${id("paged-row-branch")}');
+          return {
+            rowHeight: row.offsetHeight, listHeight: scroller.scrollHeight,
+            fits: scroller.scrollWidth === scroller.clientWidth,
+            titleAbove: title.getBoundingClientRect().bottom <= state.top,
+            toolLeading: !!tool && tool.right < state.left && tool.top < state.top && tool.bottom > state.top,
+            fullWidth: title.clientWidth >= row.clientWidth - 42 && title.getBoundingClientRect().left === state.left,
+            branchAfterState: branch.getBoundingClientRect().left > state.right,
+            hoverDetails: [title, branch].every(el => el.scrollWidth > el.clientWidth && el.title === el.textContent),
+          };`);
+        await capture(`paged-${width}`);
+        assert.deepEqual(layout, {
+          rowHeight: 48, listHeight: 51 * 48, fits: true, titleAbove: true, toolLeading: true, fullWidth: true,
+          branchAfterState: true, hoverDetails: true,
+        }, `history rows at ${width}px`);
+      }
       await click(id("paged-load-older"));
       await waitFor(`document.querySelector('${id("paged-list-scroller")}').dataset.loadedRows === "62"`, "second page");
       await run(`const input = document.querySelector('${id("paged-search-input")}');
@@ -165,6 +191,8 @@ if (process.versions.electron) {
     let sidecar;
     try {
       const past = Array.from({ length: 60 }, (_, index) => savedSession(`past-${index}`, "closed", index === 55 ? "Needle task" : `Past task ${index}`));
+      past[0].label = "Review the deployment checklist and confirm the staging environment is ready";
+      past[0].facts.branch = "feature/staging-environment-deployment-checklist-and-release-validation";
       sidecar = await startPagedSidecar({
         json: [savedSession("json-live", "active"), savedSession("json-past", "closed")],
         sql: [savedSession("live-1", "active", "Running task"), savedSession("retry", "closed", "Failed continuation", {
