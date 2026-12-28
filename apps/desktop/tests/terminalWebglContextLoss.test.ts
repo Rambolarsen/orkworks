@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { attachWebglAddon, deferWebglPromotion } from "../src/terminalWebgl.ts";
+import { attachWebglAddon, createWarmSwitchTracker, deferWebglPromotion } from "../src/terminalWebgl.ts";
 
 test("attachWebglAddon disposes the addon when WebGL context is lost", () => {
   let contextLossHandler: (() => void) | undefined;
@@ -168,4 +168,14 @@ test("warm session browsing avoids WebGL churn across slower repeated arrow taps
   assert.equal(attachments, 1, "the settled selection promotes exactly once");
   final();
   assert.equal(releases, 1);
+});
+
+test("only consecutive distinct warm terminals inside the browse delay form a burst", () => {
+  const record = createWarmSwitchTracker();
+  assert.equal(record("a", 0), false);
+  assert.equal(record("b", 249), true);
+  assert.equal(record("a", 499), false, "the full delay has elapsed");
+  assert.equal(record("a", 500), false, "reattaching the same terminal is not a switch");
+  assert.equal(record(null, 501), false, "a cold attachment breaks the burst");
+  assert.equal(record("b", 502), false);
 });
