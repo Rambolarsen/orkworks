@@ -1,10 +1,10 @@
 import { harnessIconKey } from "../harnessIcons";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { SessionInfo } from "../api";
 import type { HarnessConfig } from "../harnessTypes";
 import type { formatHotkeyLabel } from "../hotkeyLabel";
 import type { ActionsSourceStatus } from "../actionsOverview";
-import { jumpCandidates, sessionJumpLocation, sessionJumpStatusMetadata } from "../sessionJump";
+import { jumpCandidates, jumpMatchRanges, jumpSearchTerms, sessionJumpLocation, sessionJumpStatusMetadata } from "../sessionJump";
 import { attentionTone, lastActivityTimestamp, minDelay, nextRelativeTimeRefreshMs, relativeTime } from "../labels";
 import { useStableRelativeTimeNow } from "../useStableRelativeTimeNow";
 import HarnessIcon from "./HarnessIcon";
@@ -70,13 +70,44 @@ function handleOptionKeyDown(
   }
 }
 
+function revealLocationMatch(line: HTMLElement, width: number, overflow: number) {
+  const hit = line.querySelector("mark");
+  if (!hit) {
+    if (line.scrollLeft) line.scrollLeft = 0;
+    return;
+  }
+  const fade = 10; // Keep the edge fades in App.css outside the first match.
+  const start = hit.offsetLeft;
+  const end = start + hit.offsetWidth;
+  const shift = end > width - fade
+    ? Math.min(overflow, start - Math.max(0, (width - hit.offsetWidth) / 2))
+    : 0;
+  line.scrollLeft = shift;
+  line.toggleAttribute("data-cut-start", shift > 0 && start - shift >= fade);
+  line.toggleAttribute("data-cut-end", shift < overflow && end - shift <= width - fade);
+}
+
+function highlightMatches(value: string, terms: readonly string[]) {
+  const hits = jumpMatchRanges(value, terms);
+  if (!hits.length) return value;
+  let cursor = 0;
+  const parts = [];
+  for (const { start, end } of hits) {
+    parts.push(value.slice(cursor, start), <mark key={start}>{value.slice(start, end)}</mark>);
+    cursor = end;
+  }
+  return <span>{parts}{value.slice(cursor)}</span>;
+}
+
 function renderSessionJumpOptionContent(
   session: SessionInfo,
   harnesses: HarnessConfig[],
   isRecent: boolean,
   now: Date,
+  terms: readonly string[],
 ) {
   const { branch, worktrees } = sessionJumpLocation(session);
+  const highlight = (value: string) => highlightMatches(value, terms);
   const metadata = sessionJumpStatusMetadata(session, harnesses);
   const { toolId, codingTool, lifecycleBadge, attentionLabel, rawStatus, worktreeBadge } = metadata;
 
@@ -88,25 +119,27 @@ function renderSessionJumpOptionContent(
         <HarnessIcon tool={codingTool} size={17} />
       </span>}
       <span className="session-jump-subject">
-        <span className="session-jump-title">{session.label}</span>
+        <span className="session-jump-title">{highlight(session.label)}</span>
         {isRecent && <span className="session-jump-recent">Recent</span>}
       </span>
       <span className="session-jump-meta session-jump-activity">
-        {lifecycleBadge && <span data-jump-state={lifecycleBadge}>{lifecycleBadge}</span>}
+        {lifecycleBadge && <span data-jump-state={lifecycleBadge}>{highlight(lifecycleBadge)}</span>}
         {(attentionLabel || !lifecycleBadge) && (
           <span data-jump-state={rawStatus}>
             <span aria-hidden="true"><StatusIndicator tone={attentionTone(rawStatus)} label={attentionLabel} /></span>
-            {attentionLabel || "Unknown"}
+            {metadata.searchableAttention ? highlight(metadata.searchableAttention) : attentionLabel || "Unknown"}
           </span>
         )}
-        {codingTool && <span data-jump-tool={harnessIconKey(toolId ?? codingTool)}>{codingTool}</span>}
-        {worktreeBadge && <span data-jump-state={worktreeBadge}>{worktreeBadge}</span>}
+        {codingTool && <span data-jump-tool={harnessIconKey(toolId ?? codingTool)}>{highlight(codingTool)}</span>}
+        {worktreeBadge && <span data-jump-state={worktreeBadge}>{highlight(worktreeBadge)}</span>}
         {age && <time dateTime={timestamp}>{age}</time>}
       </span>
       {(branch || worktrees.length > 0) && (
         <span className="session-jump-meta session-jump-location">
-          {branch && <span>Branch: {branch}</span>}
-          {worktrees.length > 0 && <span>Worktree: {worktrees.join(" · ")}</span>}
+          {branch && <span>Branch: <span className="session-jump-name">{highlight(branch)}</span></span>}
+          {worktrees.length > 0 && <span>Worktree: <span className="session-jump-name">
+            {worktrees.map((name, index) => <Fragment key={name}>{index > 0 && " · "}{highlight(name)}</Fragment>)}
+          </span></span>}
         </span>
       )}
     </>
@@ -137,6 +170,7 @@ export default function SessionJumpPicker({
     }
     return delay;
   }, [sessions]));
+  const terms = jumpSearchTerms(query);
   const candidates = jumpCandidates(sessions, query, recentIds, harnesses);
   const sourceHint = jumpSourceHint(sourceStatus, candidates.length);
   const recent = new Set(recentIds);
@@ -168,11 +202,17 @@ export default function SessionJumpPicker({
     if (!results) return;
 
     const updateToggle = () => {
-      const lines = results.querySelectorAll<HTMLElement>(".session-jump-location > span");
+      const lines = results.querySelectorAll<HTMLElement>(".session-jump-name");
       // Keep the collapse control while any location is shown in full.
       if (fullNames && lines.length > 0) return;
 
-      const clipped = Array.from(lines).some(line => line.scrollWidth > line.clientWidth);
+      let clipped = false;
+      for (const line of lines) {
+        const width = line.clientWidth;
+        const overflow = line.scrollWidth - width;
+        if (overflow > 0) clipped = true;
+        revealLocationMatch(line, width, overflow);
+      }
       if (!clipped && document.activeElement === fullNamesRef.current) inputRef.current?.focus();
       setLocationDisplay(clipped ? "preview" : "unavailable");
     };
@@ -271,7 +311,7 @@ export default function SessionJumpPicker({
               onClick={() => onPick(session.id)}
               onKeyDown={(event) => handleOptionKeyDown(event, session.id, onPick)}
             >
-              {renderSessionJumpOptionContent(session, harnesses, recent.has(session.id), now)}
+              {renderSessionJumpOptionContent(session, harnesses, recent.has(session.id), now, terms)}
             </li>
           ))}
         </ul>
