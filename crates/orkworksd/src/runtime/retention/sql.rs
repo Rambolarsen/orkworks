@@ -18,12 +18,18 @@ pub(super) async fn clean_up(
     close_wait: Duration,
 ) {
     if let Err(error) = expire(state, writes, RetentionStage::Archive, now).await {
-        tracing::warn!(%error, "retention: closed sessions could not be listed");
+        tracing::warn!(
+            temporary = error.is_temporary(),
+            "retention: closed sessions could not be listed"
+        );
         return;
     }
     archive_idle(state, writes, now, close_wait).await;
     if let Err(error) = expire(state, writes, RetentionStage::Delete, now).await {
-        tracing::warn!(%error, "retention: archived sessions could not be listed");
+        tracing::warn!(
+            temporary = error.is_temporary(),
+            "retention: archived sessions could not be listed"
+        );
     }
 }
 
@@ -59,7 +65,11 @@ async fn expire(
                 RetentionStage::Delete => delete_archived(state, writes, &row.id, now).await,
             };
             if let Err(error) = done {
-                tracing::warn!(session_id = %row.id, ?stage, %error, "retention: session left as it is");
+                tracing::warn!(
+                    ?stage,
+                    temporary = error.is_temporary(),
+                    "retention: session left as it is"
+                );
             }
         }
         after = page.last().cloned();
@@ -84,7 +94,7 @@ async fn archive_closed(
     if captured.is_expired(stage, now, limit)? {
         let archived = captured.apply_with_timeout(SessionAction::Archive, Duration::ZERO);
         archived.await?;
-        tracing::info!(session_id = %id, "retention: auto-archived closed session");
+        tracing::info!("retention: auto-archived closed session");
     }
     Ok(())
 }
@@ -108,7 +118,7 @@ async fn delete_archived(
     }
     let deleted = captured.begin_delete_with_timeout(Duration::ZERO).await?;
     drop(config);
-    tracing::info!(session_id = %id, "retention: deleted expired archived session");
+    tracing::info!("retention: deleted expired archived session");
     // Files that cannot be removed yet stay with their pending deletion.
     writes
         .settle_deletion(&deleted.id, &deleted.created_at)
@@ -147,7 +157,10 @@ async fn archive_idle(
             if !error.is_temporary() {
                 clear_warning(state, &id);
             }
-            tracing::warn!(session_id = %id, %error, "retention: idle session left as it is");
+            tracing::warn!(
+                temporary = error.is_temporary(),
+                "retention: idle session left as it is"
+            );
         }
     }
 }
@@ -172,13 +185,13 @@ async fn watch(
     let captured = writes.capture_organization(id.into()).await?;
     let is_protected = captured.is_protected();
     let record = captured.metadata()?;
-    let (name, seen) = (id.to_owned(), record.clone());
+    let seen = record.clone();
     let (changed, due) = captured
         .with_runtime(move |handle| {
             if is_protected || !may_idle(handle, &seen) {
                 return (handle.runtime.clear_auto_archive_warning(), None);
             }
-            let watched = watch_idle_session(clock, &name, handle, &seen.last_activity);
+            let watched = watch_idle_session(clock, handle, &seen.last_activity);
             (watched.changed, watched.due)
         })
         .await?;
@@ -193,7 +206,7 @@ async fn watch(
         may_idle(handle, &record) && warning_is_due(handle, warned_at, clock.now)
     };
     captured.archive_running(close_wait, may_stop).await?;
-    tracing::info!(session_id = %id, "retention: auto-archived idle session after closing it");
+    tracing::info!("retention: auto-archived idle session after closing it");
     Ok(())
 }
 
@@ -210,7 +223,10 @@ pub(super) fn trim_evidence(writes: &SessionWrites, now: DateTime<Utc>) -> Vec<S
             removed
         }
         Err(error) => {
-            tracing::warn!(%error, "repeated evidence was not trimmed");
+            tracing::warn!(
+                temporary = error.is_temporary(),
+                "repeated evidence was not trimmed"
+            );
             Vec::new()
         }
     }
