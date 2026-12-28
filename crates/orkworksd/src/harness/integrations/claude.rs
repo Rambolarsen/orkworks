@@ -251,6 +251,16 @@ fn file_has_external_status_line(path: &Path) -> bool {
     }
 }
 
+fn workspace_allows_status_line(workspace_root: &Path) -> bool {
+    // On Windows the native home ignores HOME. Only an isolated test child
+    // can supply a user settings directory; other tests have project scope only.
+    #[cfg(test)]
+    let home = crate::test_support::isolated_git_fixture::installation_home();
+    #[cfg(not(test))]
+    let home = dirs::home_dir();
+    !has_external_status_line(workspace_root, home.as_deref())
+}
+
 fn has_external_status_line(workspace_root: &Path, user_home: Option<&Path>) -> bool {
     if file_has_external_status_line(&workspace_root.join(".claude/settings.json")) {
         return true;
@@ -342,7 +352,7 @@ pub(super) fn probe_for_workspace(
     workspace_root: &Path,
     contract: &ToolHookContract,
 ) -> Result<FragmentState, IntegrationError> {
-    let allow_status_line = !has_external_status_line(workspace_root, dirs::home_dir().as_deref());
+    let allow_status_line = workspace_allows_status_line(workspace_root);
     probe_bundle(
         document,
         reporter,
@@ -431,7 +441,7 @@ pub(super) fn merge_for_workspace(
     workspace_root: &Path,
     contract: &ToolHookContract,
 ) -> Result<(), IntegrationError> {
-    let allow_status_line = !has_external_status_line(workspace_root, dirs::home_dir().as_deref());
+    let allow_status_line = workspace_allows_status_line(workspace_root);
     merge_bundle(
         document,
         reporter,
@@ -738,6 +748,7 @@ mod tests {
             "orkworks-reporter-git-",
             "claude.rs",
         ).await else { return; };
+        crate::test_support::isolated_git_fixture::bind_installation_home(&home);
         let workspace = home.join("workspace");
         std::fs::create_dir(&workspace).unwrap();
         git2::Repository::init(workspace.as_path()).unwrap();
@@ -839,6 +850,21 @@ mod tests {
         );
         assert!(clear.is_file());
 
+        // A custom user command must make the owned local override drift.
+        assert!(is_owned_status_line(&persisted["statusLine"]));
+        assert_eq!(
+            claude.status(&ctx).unwrap().registration,
+            IntegrationRegistration::Installed
+        );
+        let user_settings = home.join(".claude/settings.json");
+        std::fs::create_dir_all(user_settings.parent().unwrap()).unwrap();
+        let custom = r#"{"statusLine":{"type":"command","command":"custom"}}"#;
+        std::fs::write(&user_settings, custom).unwrap();
+        assert_eq!(
+            claude.status(&ctx).unwrap().registration,
+            IntegrationRegistration::Drifted
+        );
+
         let removed = handler(&IntegrationBinding::Claude)
             .uninstall(&ctx)
             .unwrap();
@@ -862,6 +888,9 @@ mod tests {
             IntegrationRegistration::Installed,
             "re-install"
         );
+        let local: Value = serde_json::from_slice(&std::fs::read(&target).unwrap()).unwrap();
+        assert!(local.get("statusLine").is_none());
+        assert_eq!(std::fs::read_to_string(user_settings).unwrap(), custom);
     }
 
     #[test]
