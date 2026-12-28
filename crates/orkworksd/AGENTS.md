@@ -37,7 +37,7 @@ PR CI runs `cargo fmt --check` as a blocking gate, so format before committing.
 
 - `metadata.rs` — `SessionMetadata` and the on-disk metadata store, the source of truth for session state.
 - `metadata/session_storage.rs` — the per-workspace JSON-or-SQL choice and the only route to the legacy `sessions/` and `session-state/` directories. Obtain record paths through it, including descriptor-based access.
-- `session_store.rs` and `session_store/` — private, source-only ordinary SQLite adapter; no production selection before the qualified migration gates.
+- `session_store.rs` and `session_store/` — ordinary SQLite adapter, enabled by `sqlite-activation` in development and the owner's macOS arm64 and Windows x64 personal builds. Signed releases still have the feature off. Switching a real workspace requires separate owner approval under the [rollout plan](../../docs/superpowers/plans/2026-12-22-sqlite-activation.md#10-roll-out).
 - `session_store/legacy_drift.rs` — compares the JSON files from before the switch with the import manifest, one entry at a time, after opening and for `inspect`.
 - `session_store/maintenance.rs` — the owner's offline `workspace-storage` command (inspect, switch, recover, backup, restore), compiled only with `sqlite-activation`. It runs before any router or runtime and must keep needing words typed by a person.
 - `held_dir.rs` — file operations relative to a directory that stays open, for Unix and Windows x64. Use it instead of new `openat` or `NtCreateFile` calls.

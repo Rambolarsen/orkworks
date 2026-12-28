@@ -149,12 +149,18 @@ def has_outstanding_findings(value):
     # A separate outstanding state still blocks, regardless of what follows it.
     status = re.sub(r"\b(?:no|zero|0)\s+(?:pending|unresolved|unaddressed)\b", "", value.lower())
     status = re.sub(
+        r"\b(?:no|zero|0)\s+(?:review\s+)?(?:findings?|issues?)\s+"
+        r"(?:remains?|(?:(?:is|are)\s+)?still)\s+open\b",
+        "",
+        status,
+    )
+    status = re.sub(
         r"\b(?:fixed|resolved|addressed)\s+(?:(?:a|an|the)\s+)?"
         r"(?:pending|unresolved|unaddressed)(?=[- ]\w)",
         "",
         status,
     )
-    return bool(INCOMPLETE.search(status))
+    return bool(INCOMPLETE.search(status) or re.search(r"\b(?:remains?|still)\s+open\b", status))
 
 
 def extract_review_fields(text):
