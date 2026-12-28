@@ -7277,11 +7277,23 @@ if (process.versions.electron) {
           assert.ok(await evaluate('fixture.runtime().terminal.cols!==fixture.entryGrid[0]'),'the selected terminal refits after layout even without entering it');
           await evaluate('fixture.select("other")');
           await waitFor('fixture.activeSessionId==="other" && fixture.runtime()?.terminal.element?.isConnected');
-          await evaluate('fixture.runtime().terminal.focus();fixture.startPromotionProbe();fixture.select("coding")');
-          await waitFor('fixture.activeSessionId==="coding" && fixture.originalRuntime.wrapper.isConnected && fixture.attachObservations===3');
-          await evaluate('fixture.restorePromotionProbe()');
-          assert.deepEqual(await evaluate('fixture.promotionDelays'),[80], 'non-list attachment keeps the default WebGL delay');
-          assert.equal(await evaluate('fixture.immediateFits'),1,'unfocused programmatic attachment retains immediate fit');
+          // Control the interval between selections without relying on CI frame timing.
+          await evaluate(`fixture.switchTime=performance.now()+1000;
+            performance.now=()=>fixture.switchTime;
+            fixture.runtime().terminal.focus();fixture.startPromotionProbe();fixture.select("coding")`);
+          await waitFor('fixture.activeSessionId==="coding" && fixture.attachObservations===3');
+          assert.deepEqual(await evaluate('fixture.promotionDelays'),[80], 'an isolated warm switch keeps the default delay');
+          assert.equal(await evaluate('fixture.immediateFits'),1,'programmatic attachment retains immediate fit');
+          await evaluate('fixture.switchTime+=140;fixture.select("other")');
+          await waitFor('fixture.activeSessionId==="other" && fixture.promotionDelays.length>=2');
+          await evaluate('fixture.switchTime+=140;fixture.select("coding")');
+          await waitFor('fixture.activeSessionId==="coding" && fixture.attachObservations===4');
+          assert.deepEqual(await evaluate('fixture.promotionDelays'),[80,250,250], 'a warm burst defers only GPU promotion');
+          assert.equal(await evaluate('fixture.immediateFits'),2,'a rapid switch still fits immediately');
+          await evaluate('fixture.switchTime+=140;fixture.advanceWorkspace();fixture.select("other")');
+          await waitFor('fixture.activeSessionId==="other" && fixture.promotionDelays.length>=4');
+          assert.deepEqual(await evaluate('fixture.promotionDelays'),[80,250,250,80], 'a new workspace starts with no burst');
+          await evaluate('fixture.restorePromotionProbe();delete performance.now');
           assert.equal(await evaluate('fixture.detachedFits'),0,'detached terminals are never fitted by stale work');
           assert.equal(await evaluate('fixture.socketCount'),2);
         } else if (scenario === 'terminal-renderer-lifecycle') {

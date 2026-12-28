@@ -1,3 +1,4 @@
+import { WEBGL_BROWSE_DELAY_MS } from "../terminalWebgl";
 import { invalidatePrompt, promptTerminal, subscribePromptReadiness } from "../terminalStore";
 import NextPrompt from "./NextPrompt";
 import type { PromptSuggestion } from "../nextPrompt";
@@ -24,6 +25,7 @@ interface CenterPanelProps {
   backendStatus: string;
   sessionId: string | null;
   workspaceIdentity?: string | null;
+  recordWarmSwitch?: (id: string | null) => boolean;
   starting: boolean;
   codingTool?: string;
   promptEnabled?: boolean;
@@ -34,7 +36,7 @@ interface CenterPanelProps {
   onSelectPlan?: (sessionId: string, path: string) => Promise<void>;
 }
 
-function CenterPanel({ codingTool, promptEnabled, promptIdleStamp, suggestion, backendStatus, sessionId, workspaceIdentity = null, starting, onBackendUnavailable, onRetryBackend, onSelectPlan }: CenterPanelProps) {
+function CenterPanel({ codingTool, promptEnabled, promptIdleStamp, suggestion, backendStatus, sessionId, workspaceIdentity = null, recordWarmSwitch, starting, onBackendUnavailable, onRetryBackend, onSelectPlan }: CenterPanelProps) {
   const readyTerminal = useSyncExternalStore(
     subscribePromptReadiness,
     () => promptTerminal(sessionId, suggestion?.observedAt, suggestion?.outputCursor),
@@ -42,6 +44,8 @@ function CenterPanel({ codingTool, promptEnabled, promptIdleStamp, suggestion, b
   const containerRef = useRef<HTMLDivElement>(null);
   const activeIdRef = useRef<string | null>(null);
   const fitOnFocus = useRef<ReturnType<typeof getTerminal>>(undefined);
+  const recordWarmSwitchRef = useRef(recordWarmSwitch);
+  recordWarmSwitchRef.current = recordWarmSwitch;
   const startingRef = useRef(starting);
   startingRef.current = starting;
   const workspaceIdentityRef = useRef<string | null>(workspaceIdentity);
@@ -205,12 +209,12 @@ function CenterPanel({ codingTool, promptEnabled, promptIdleStamp, suggestion, b
     // Warm live terminals retain their grid while hidden. During list browsing,
     // let the existing host ResizeObserver refit after layout instead of
     // forcing a synchronous measurement for every intermediate selection.
-    const deferFit = !!handle.terminal.element && !handle.ended && !handle.unavailable
-      && document.activeElement?.id === "sessions-list";
+    const warm = !!handle.terminal.element && !handle.ended && !handle.unavailable;
+    const deferFit = warm && document.activeElement?.id === "sessions-list";
     fitOnFocus.current = deferFit ? handle : undefined;
-    // Ordinary arrow taps can be slower than the default 80 ms GPU delay.
-    // Keep the default renderer visible while warm list browsing settles.
-    showTerminal(handle, deferFit ? 250 : undefined);
+    // Rapid switches outside the list still need an immediate fit for typing.
+    const rapidSwitch = recordWarmSwitchRef.current?.(warm ? id : null);
+    showTerminal(handle, deferFit || rapidSwitch ? WEBGL_BROWSE_DELAY_MS : undefined);
     syncTerminalSurface(handle);
 
     handle.resizeObserver.observe(handle.terminalHost);

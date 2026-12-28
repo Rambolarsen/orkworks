@@ -65,6 +65,7 @@ import ActionsOverview from "./ActionsOverview";
 import { buildActionsOverview, selectNextAttentionSessionId, type ActionRow, type ActionsSourceStatus } from "../actionsOverview";
 import { useActionsRecommendations } from "../useActionsRecommendations";
 import RegionSeparator from "./RegionSeparator";
+import { createWarmSwitchTracker } from "../terminalWebgl";
 import { disposeAllTerminals } from "../terminalStore";
 import { useCompactPopover } from "../useCompactPopover";
 import { useSessionAttentionAlerts } from "../useSessionAttentionAlerts";
@@ -1219,12 +1220,14 @@ function ShellTerminalRegion(props: Readonly<{
   const reviewSource = sessions.onContinueInFreshSession;
   const autoArchiveWarning = resolveAutoArchiveWarning(session);
   const workspaceIdentity = workspace.isSwitching ? null : (workspace.info?.workspaceIdentity ?? workspace.info?.path ?? null);
+  const recordWarmSwitch = useMemo(createWarmSwitchTracker, [workspace.generation, workspaceIdentity]);
   return <section className="shell-region shell-region--central" aria-label="Terminal" data-shell-region="terminal">
     {session && autoArchiveWarning && <AutoArchiveWarningBanner key={autoArchiveWarning.scheduledAt} scheduledAt={autoArchiveWarning.scheduledAt} variant="terminal"
       disabled={!sourcesReady || !sessions.onAction || !session.sessionActionToken || bannerAction.isPending(session.id)}
       onKeep={() => bannerAction.runAction(session.id, session.sessionActionToken, "favorite", "Could not favorite session.")}
       onArchiveNow={() => bannerAction.runAction(session.id, session.sessionActionToken, "archive", "Could not archive session.")} />}
     <TerminalPanel key={`${session?.id ?? "none"}-${sessions.resumeTick}`} backendStatus={workspace.backendStatus} session={session}
+      recordWarmSwitch={recordWarmSwitch}
       workspaceIdentity={workspaceIdentity}
       onReviewSource={source && reviewSource ? () => reviewSource(source) : undefined}
       onBackendUnavailable={workspace.onBackendUnavailable} onRetryBackend={workspace.onRetryBackend} onSelectPlan={(id, path) => {
