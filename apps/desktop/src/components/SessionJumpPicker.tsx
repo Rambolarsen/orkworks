@@ -1,11 +1,15 @@
 import { harnessIconKey } from "../harnessIcons";
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { SessionInfo } from "../api";
 import type { HarnessConfig } from "../harnessTypes";
 import type { formatHotkeyLabel } from "../hotkeyLabel";
 import type { ActionsSourceStatus } from "../actionsOverview";
 import { jumpCandidates, sessionJumpLocation, sessionJumpStatusMetadata } from "../sessionJump";
+import { attentionTone, lastActivityTimestamp, minDelay, nextRelativeTimeRefreshMs, relativeTime } from "../labels";
+import { useStableRelativeTimeNow } from "../useStableRelativeTimeNow";
+import HarnessIcon from "./HarnessIcon";
 import ModalBackdrop from "./ModalBackdrop";
+import StatusIndicator from "./StatusIndicator";
 
 interface Props {
   sessions: SessionInfo[];
@@ -70,23 +74,34 @@ function renderSessionJumpOptionContent(
   session: SessionInfo,
   harnesses: HarnessConfig[],
   isRecent: boolean,
+  now: Date,
 ) {
   const { branch, worktrees } = sessionJumpLocation(session);
   const metadata = sessionJumpStatusMetadata(session, harnesses);
   const { toolId, codingTool, lifecycleBadge, attentionLabel, rawStatus, worktreeBadge } = metadata;
 
+  const timestamp = lastActivityTimestamp(session);
+  const age = relativeTime(timestamp, now);
   return (
     <>
-      <span className="session-jump-title">{session.label}</span>
-      <span className="session-jump-meta">
-        {codingTool && <><span data-jump-tool={harnessIconKey(toolId ?? codingTool)}>{codingTool}</span> | </>}
+      {codingTool && <span className="session-jump-icon" aria-hidden="true">
+        <HarnessIcon tool={codingTool} size={17} />
+      </span>}
+      <span className="session-jump-subject">
+        <span className="session-jump-title">{session.label}</span>
+        {isRecent && <span className="session-jump-recent">Recent</span>}
+      </span>
+      <span className="session-jump-meta session-jump-activity">
         {lifecycleBadge && <span data-jump-state={lifecycleBadge}>{lifecycleBadge}</span>}
-        {lifecycleBadge && attentionLabel && " | "}
         {(attentionLabel || !lifecycleBadge) && (
-          <span data-jump-state={rawStatus}>{attentionLabel || "Unknown"}</span>
+          <span data-jump-state={rawStatus}>
+            <span aria-hidden="true"><StatusIndicator tone={attentionTone(rawStatus)} label={attentionLabel} /></span>
+            {attentionLabel || "Unknown"}
+          </span>
         )}
-        {worktreeBadge && <> | <span data-jump-state={worktreeBadge}>{worktreeBadge}</span></>}
-        {isRecent && <> | <span className="session-jump-recent">Recent</span></>}
+        {codingTool && <span data-jump-tool={harnessIconKey(toolId ?? codingTool)}>{codingTool}</span>}
+        {worktreeBadge && <span data-jump-state={worktreeBadge}>{worktreeBadge}</span>}
+        {age && <time dateTime={timestamp}>{age}</time>}
       </span>
       {(branch || worktrees.length > 0) && (
         <span className="session-jump-meta session-jump-location">
@@ -115,6 +130,13 @@ export default function SessionJumpPicker({
   const inputRef = useRef<HTMLInputElement>(null);
   const fullNamesRef = useRef<HTMLButtonElement>(null);
   const resultsRef = useRef<HTMLUListElement>(null);
+  const now = useStableRelativeTimeNow(useCallback((currentNow: Date) => {
+    let delay: number | null = null;
+    for (const session of sessions) {
+      delay = minDelay(delay, nextRelativeTimeRefreshMs(lastActivityTimestamp(session), currentNow));
+    }
+    return delay;
+  }, [sessions]));
   const candidates = jumpCandidates(sessions, query, recentIds, harnesses);
   const sourceHint = jumpSourceHint(sourceStatus, candidates.length);
   const recent = new Set(recentIds);
@@ -249,7 +271,7 @@ export default function SessionJumpPicker({
               onClick={() => onPick(session.id)}
               onKeyDown={(event) => handleOptionKeyDown(event, session.id, onPick)}
             >
-              {renderSessionJumpOptionContent(session, harnesses, recent.has(session.id))}
+              {renderSessionJumpOptionContent(session, harnesses, recent.has(session.id), now)}
             </li>
           ))}
         </ul>
