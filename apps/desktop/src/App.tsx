@@ -220,6 +220,8 @@ function App() {
   const [resumingSessionIds, setResumingSessionIds] = useState<ReadonlySet<string>>(new Set());
   const [resumeTick, setResumeTick] = useState(0);
   const [harnesses, setHarnesses] = useState<HarnessConfigEntry[]>([]);
+  const [harnessListStatus, setHarnessListStatus] = useState<"loading" | "ready" | "failed">("loading");
+  const harnessListRequest = useRef(0);
   const [harnessDocumentRevision, setHarnessDocumentRevision] = useState<string | null>(null);
   const [activeHarnessIds, setActiveHarnessIds] = useState<string[]>([]);
   const [newSessionOpen, setNewSessionOpen] = useState(false);
@@ -436,18 +438,32 @@ function App() {
   const refreshSessions = useCallback(() => workspaceSessionController.refreshSessions(), [workspaceSessionController]);
 
   const refreshHarnesses = useCallback(async (): Promise<HarnessListResponse> => {
-    const baseUrl = await window.orkworks.getBackendUrl();
-    const list = await listHarnesses(baseUrl);
-    setHarnesses(list.harnesses);
-    setHarnessDocumentRevision(list.documentRevision);
-    return list;
+    const request = ++harnessListRequest.current;
+    setHarnessListStatus("loading");
+    try {
+      const baseUrl = await window.orkworks.getBackendUrl();
+      const list = await listHarnesses(baseUrl);
+      if (request === harnessListRequest.current) {
+        setHarnesses(list.harnesses);
+        setHarnessDocumentRevision(list.documentRevision);
+        setHarnessListStatus("ready");
+      }
+      return list;
+    } catch (error) {
+      if (request === harnessListRequest.current) setHarnessListStatus("failed");
+      throw error;
+    }
   }, []);
 
   useEffect(() => {
-    if (backendStatus !== "connected") return;
+    if (backendStatus !== "connected") {
+      setHarnessListStatus("loading");
+      return;
+    }
     void refreshHarnesses().catch(() => {
-      // Non-fatal: dialog will show empty list, user can still create bare sessions
+      // New session reports the failed lookup and keeps Shell available.
     });
+    return () => { harnessListRequest.current += 1; };
   }, [backendStatus, refreshHarnesses]);
 
   const filteredHarnesses = activeNewSessionHarnesses(harnesses, activeHarnessIds);
@@ -1148,6 +1164,8 @@ function App() {
             capacitySessions={shownSessions}
             recommendationSeed={recommendationSeed}
             recovery={buildComposerRecoveryProps(Boolean(continuationSeed || recommendationSeed), draftRecovery, creationScope)}
+            harnessListStatus={harnessListStatus}
+            onOpenCodingTools={() => void openSettings("tools")}
             onOpenUsage={trigger => void openSettings("tools", trigger)}
             onConfirm={handleConfirmNewSession} onCancel={() => requestShellCommand("cancel-new-session")} /> : null,
           onCreate: handleCreateSession,
