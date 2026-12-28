@@ -70,9 +70,12 @@ OrkLore fixture workflow also runs the tests on Windows.
 out=$(mktemp -d)
 rustc --edition 2021 -Dwarnings --test scripts/orklore/test_host_assertion.rs -o "$out/host-tests"
 "$out/host-tests"
-rustc --edition 2021 --crate-type rlib -Dwarnings scripts/orklore/host_assertion.rs -o "$out/libhost_assertion.rlib"
+rustc --edition 2021 --crate-type rlib -Dwarnings --remap-path-prefix="$PWD"=/orklore scripts/orklore/host_assertion.rs -o "$out/libhost_assertion.rlib"
 shasum -a 256 scripts/orklore/host_assertion.rs "$out/libhost_assertion.rlib"
 ```
+
+Run from the physical repository root and keep the output filename as shown.
+The path remapping keeps the local checkout name out of the library.
 
 The assertion is a pure function on invented responses. It has no transport,
 clock, guest execution or permission to record results. Its tests require

@@ -152,10 +152,11 @@ a sender or authenticate completion.
 | Repeated local build | SHA-256 |
 | --- | --- |
 | Rust assertion source | `5847421eea73fd8ca4d34accb7c2259dadd2911260c65339fadf4feb44dd7919` |
-| Unsigned Rust library, aarch64-apple-darwin, rustc 1.96.0 (ac68faa20) | `11abc26ee564b4c27e525f1e3de3aa424f157425516970f4fe781a9e8c2feb64` |
+| Unsigned Rust library, aarch64-apple-darwin, rustc 1.96.0 (ac68faa20) | `7539ec7e8409ca5a74b9b57bde91188c938eb924d288e880c3917c432b620397` |
 
 Two [local builds](https://github.com/Rambolarsen/orkworks/tree/main/scripts/orklore#offline-host-assertion)
-produced identical library bytes. The library is only the assertion.
+from different checkout paths produced identical library bytes after
+remapping the build root and fixing the output filename. The library is only the assertion.
 A complete manifest still needs a signed controller with source and binary
 pins, tested privileges, native peer checks, final guest and suite builds
 and shutdown evidence. Windows also needs its own host and VM build record.
