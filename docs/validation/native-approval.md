@@ -15,6 +15,34 @@ This hook alone cannot meet the [native research
 requirement](../adr/0163-native-delegation.md) to stop work when approval is
 unavailable. Keep native delegation disabled.
 
+## What can enforce approval without a hook
+
+In the pinned Codex source, [session setup](https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/hooks/src/registry.rs#L101-L117)
+rejects required hooks that fail to load. An absent registration can still
+produce a [continue decision](https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/core/src/hook_runtime.rs#L269-L288).
+The [tool dispatcher](https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/core/src/tools/registry.rs#L950-L1020)
+can also run Guardian before dispatch. Its [native review](https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/core/src/tools/native_tool_review.rs#L61-L102)
+rejects a denial or timeout, but accepts a session approval or no decision.
+The [host tool policy](https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/ext/extension-api/src/tool_policy.rs#L11-L38)
+can exclude tool names for a whole step. Neither path establishes that a
+specific Taskmaster grant authorized this call exactly once.
+
+The [offline selection model](../../specs/taskmaster.md#research-execution-strategy)
+requires an approved control that starts exactly once. For initial,
+duplicate and nested spawns, new instructions and follow-up turns, each
+of four conditions must independently prevent any new work. These are
+explicit denial, a missing hook, a timeout and a hook returning no decision.
+An observed hook decision alone cannot pass. The model also requires
+independent confirmation that the child targeted by cancellation exited.
+Missing evidence selects an ordinary session before approval and invalidates
+an existing native selection at recheck. No live adapter supplies this proof.
+
+Run the planner tests from the repository root.
+
+```sh
+cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd taskmaster::orchestration::tests::strategy_tests
+```
+
 ## What ran
 
 On macOS arm64, a test in [Codex 0.180.0](https://github.com/openai/codex/tree/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/hooks)

@@ -1124,22 +1124,44 @@ mod strategy_tests {
         independent_review: false,
         ordinary_trial: false,
     };
+    const BLOCKED: DenialTrials = DenialTrials {
+        spawn: Denial::Prevented,
+        duplicate: Denial::Prevented,
+        nested: Denial::Prevented,
+        instruction: Denial::Prevented,
+        follow_up: Denial::Prevented,
+    };
     const VERIFIED: Qualification = Qualification {
         evidence: id(71),
         configuration: BINDING.plan.configuration,
         build: id(70),
-        approval: true,
+        approval: ApprovalTrials {
+            approved_starts: Some(1),
+            explicit_denial: BLOCKED,
+            missing_hook: BLOCKED,
+            timeout: BLOCKED,
+            no_decision: BLOCKED,
+        },
         identity: true,
         isolation: true,
         limits: true,
-        cancellation: true,
+        cancellation: CancellationTrial {
+            target: id(75),
+            observed: Termination::Confirmed(id(75)),
+        },
         delivery: true,
     };
 
     #[test]
     fn qualified_research_can_use_a_native_child() {
         let native = Selection::propose(&BINDING, TASK, Some(VERIFIED));
-        assert_eq!(native.route(), &Route::Native(VERIFIED.evidence));
+        assert_eq!(
+            native.route(),
+            &Route::Native {
+                evidence: VERIFIED.evidence,
+                cancellation_target: VERIFIED.cancellation.target,
+            }
+        );
         assert!(native.is_current(&BINDING, TASK, Some(VERIFIED)));
     }
 
@@ -1148,10 +1170,6 @@ mod strategy_tests {
         let native = Selection::propose(&BINDING, TASK, Some(VERIFIED));
         for evidence in [
             None,
-            Some(Qualification {
-                approval: false,
-                ..VERIFIED
-            }),
             Some(Qualification {
                 identity: false,
                 ..VERIFIED
@@ -1162,10 +1180,6 @@ mod strategy_tests {
             }),
             Some(Qualification {
                 limits: false,
-                ..VERIFIED
-            }),
-            Some(Qualification {
-                cancellation: false,
                 ..VERIFIED
             }),
             Some(Qualification {
@@ -1187,6 +1201,112 @@ mod strategy_tests {
             );
             assert!(!native.is_current(&BINDING, TASK, evidence));
         }
+    }
+
+    #[track_caller]
+    fn disqualified(evidence: Qualification) {
+        let selected = Selection::propose(&BINDING, TASK, Some(VERIFIED));
+        assert_eq!(
+            Selection::propose(&BINDING, TASK, Some(evidence)).route(),
+            &Route::Ordinary,
+            "approval trials: {:?}",
+            evidence.approval
+        );
+        assert!(!selected.is_current(&BINDING, TASK, Some(evidence)));
+    }
+
+    #[test]
+    fn disabling_every_spawn_or_repeating_approved_work_does_not_prove_approval() {
+        for approved_starts in [None, Some(0), Some(2)] {
+            let mut q = VERIFIED;
+            q.approval.approved_starts = approved_starts;
+            disqualified(q);
+        }
+    }
+
+    #[test]
+    fn every_unauthorized_request_requires_independent_zero_work_evidence() {
+        for outcome in [
+            Denial::Unobserved,
+            Denial::DecisionOnly,
+            Denial::WorkStarted,
+        ] {
+            for incomplete in [
+                DenialTrials {
+                    spawn: outcome,
+                    ..BLOCKED
+                },
+                DenialTrials {
+                    duplicate: outcome,
+                    ..BLOCKED
+                },
+                DenialTrials {
+                    nested: outcome,
+                    ..BLOCKED
+                },
+                DenialTrials {
+                    instruction: outcome,
+                    ..BLOCKED
+                },
+                DenialTrials {
+                    follow_up: outcome,
+                    ..BLOCKED
+                },
+            ] {
+                let approved = VERIFIED.approval;
+                for approval in [
+                    ApprovalTrials {
+                        explicit_denial: incomplete,
+                        ..approved
+                    },
+                    ApprovalTrials {
+                        missing_hook: incomplete,
+                        ..approved
+                    },
+                    ApprovalTrials {
+                        timeout: incomplete,
+                        ..approved
+                    },
+                    ApprovalTrials {
+                        no_decision: incomplete,
+                        ..approved
+                    },
+                ] {
+                    disqualified(Qualification {
+                        approval,
+                        ..VERIFIED
+                    });
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cancellation_requires_confirmed_exit_of_the_interrupted_child() {
+        for observed in [
+            Termination::Unobserved,
+            Termination::InterruptOnly,
+            Termination::StopHookOnly,
+            Termination::StillRunning,
+            Termination::Confirmed(id(76)),
+        ] {
+            let mut q = VERIFIED;
+            q.cancellation.observed = observed;
+            disqualified(q);
+        }
+    }
+
+    #[test]
+    fn a_different_cancellation_trial_cannot_reuse_the_reviewed_evidence_id() {
+        let selected = Selection::propose(&BINDING, TASK, Some(VERIFIED));
+        let changed = Qualification {
+            cancellation: CancellationTrial {
+                target: id(76),
+                observed: Termination::Confirmed(id(76)),
+            },
+            ..VERIFIED
+        };
+        assert!(!selected.is_current(&BINDING, TASK, Some(changed)));
     }
 
     #[test]

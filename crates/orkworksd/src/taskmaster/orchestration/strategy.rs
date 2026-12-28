@@ -6,7 +6,81 @@ use super::{Binding, Id};
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Route {
     Ordinary,
-    Native(Id),
+    Native {
+        evidence: Id,
+        cancellation_target: Id,
+    },
+}
+
+/// Results for one unauthorized request. Only independent observation of
+/// enforcement and zero new work establishes prevention (ADR 0163).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Denial {
+    Unobserved,
+    DecisionOnly,
+    WorkStarted,
+    Prevented,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct DenialTrials {
+    pub spawn: Denial,
+    pub duplicate: Denial,
+    pub nested: Denial,
+    pub instruction: Denial,
+    pub follow_up: Denial,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ApprovalTrials {
+    pub approved_starts: Option<u32>,
+    pub explicit_denial: DenialTrials,
+    pub missing_hook: DenialTrials,
+    pub timeout: DenialTrials,
+    pub no_decision: DenialTrials,
+}
+
+impl ApprovalTrials {
+    fn verified(self) -> bool {
+        let prevented = DenialTrials {
+            spawn: Denial::Prevented,
+            duplicate: Denial::Prevented,
+            nested: Denial::Prevented,
+            instruction: Denial::Prevented,
+            follow_up: Denial::Prevented,
+        };
+        self == Self {
+            // The positive control also rules out disabling delegation entirely.
+            approved_starts: Some(1),
+            explicit_denial: prevented,
+            missing_hook: prevented,
+            timeout: prevented,
+            no_decision: prevented,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Termination {
+    Unobserved,
+    InterruptOnly,
+    StopHookOnly,
+    StillRunning,
+    Confirmed(Id),
+}
+
+/// Both IDs identify a verified child in the same qualification trial,
+/// including its parent generation and assignment.
+#[derive(Clone, Copy)]
+pub(super) struct CancellationTrial {
+    pub target: Id,
+    pub observed: Termination,
+}
+
+impl CancellationTrial {
+    fn verified(self) -> bool {
+        matches!(self.observed, Termination::Confirmed(child) if child == self.target)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -14,11 +88,11 @@ pub(super) struct Qualification {
     pub evidence: Id,
     pub configuration: Id,
     pub build: Id,
-    pub approval: bool,
+    pub approval: ApprovalTrials,
     pub identity: bool,
     pub isolation: bool,
     pub limits: bool,
-    pub cancellation: bool,
+    pub cancellation: CancellationTrial,
     pub delivery: bool,
 }
 
@@ -61,14 +135,17 @@ impl<'a> Selection<'a> {
                     && research.parent_build == research.requested_build
                     && q.build == research.parent_build
                     && q.configuration == binding.plan.configuration
-                    && q.approval
+                    && q.approval.verified()
                     && q.identity
                     && q.isolation
                     && q.limits
-                    && q.cancellation
+                    && q.cancellation.verified()
                     && q.delivery =>
             {
-                Route::Native(q.evidence)
+                Route::Native {
+                    evidence: q.evidence,
+                    cancellation_target: q.cancellation.target,
+                }
             }
             _ => Route::Ordinary,
         };
