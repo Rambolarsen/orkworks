@@ -2,7 +2,7 @@ import { useCallback } from "react";
 import { nextRelativeTimeRefreshMs, relativeTime } from "../labels";
 import { useStableRelativeTimeNow } from "../useStableRelativeTimeNow";
 import type { PeonDiagnostics, SessionInfo } from "../api";
-import { hasLivePeonSession } from "../peonHealthMonitor";
+import { hasLivePeonSession, isPeonInferenceFailure } from "../peonHealthMonitor";
 
 // Raw error summaries can contain provider output. Keep Settings to known causes.
 function attemptReason(diagnostic: PeonDiagnostics): string {
@@ -10,7 +10,7 @@ function attemptReason(diagnostic: PeonDiagnostics): string {
     if (diagnostic.reason === "timeout" || /\b(?:timed out|timeout)\b/i.test(diagnostic.errorSummary ?? "")) {
       return "The provider timed out. Check the connection or try another model.";
     }
-    if (diagnostic.reason === "provider_exhausted") return "No provider succeeded. Verify the Peon provider below.";
+    if (diagnostic.reason === "provider_exhausted") return "The provider request failed. Check the Peon provider below.";
     return "The provider request failed. Check Session details for diagnostics.";
   }
   switch (diagnostic.reason) {
@@ -48,7 +48,12 @@ export function renderPeonHealth(sessions: readonly SessionInfo[] | null) {
     if (success && Date.parse(success) > (last ? Date.parse(last) : -Infinity)) last = success;
     switch (diagnostic.schedulerState) {
       case "in_flight": running++; break;
-      case "failed": failed++; reasons.add(attemptReason(diagnostic)); break;
+      case "failed":
+        if (isPeonInferenceFailure(diagnostic)) {
+          failed++;
+          reasons.add(attemptReason(diagnostic));
+        }
+        break;
       case "blocked": blocked++; reasons.add(attemptReason(diagnostic)); break;
     }
   }

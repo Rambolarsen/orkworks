@@ -228,6 +228,7 @@ export default function SettingsModal({ sessions, sessionsSourceStatus, initialS
   const initialPeonSelection = peonSelectionFromProviders(initialSettings.providers);
   const [peonSelection, setPeonSelection] = useState<PeonSelection>(initialPeonSelection);
   const [peonVerification, setPeonVerification] = useState<PeonProviderVerificationResponse | null>(null);
+  const [peonRestoring, setPeonRestoring] = useState(initialSettings.peonSelectionRestoring === true);
   const [peonApplied, setPeonApplied] = useState<PeonAppliedState | null>(null);
   const [peonLocallyApplied, setPeonLocallyApplied] = useState(false);
   const [peonBusy, setPeonBusy] = useState(false);
@@ -373,6 +374,8 @@ export default function SettingsModal({ sessions, sessionsSourceStatus, initialS
       if (mounted) setPeonApplied(applied);
     }).catch(() => {
       if (mounted) setPeonError("Couldn't load the applied Peon configuration.");
+    }).finally(() => {
+      if (mounted) setPeonRestoring(false);
     });
     return () => { mounted = false; };
   }, []);
@@ -1056,6 +1059,7 @@ export default function SettingsModal({ sessions, sessionsSourceStatus, initialS
                 key={JSON.stringify([currentWorkspacePath, workspaceGeneration, providerDraft.revision, peonApplied])}
                 sessions={workspaceGeneration !== null && currentWorkspacePath && sessionsSourceStatus === "ready" ? sessions : null}
                 appliedPeon={peonApplied}
+                peonRestoring={peonRestoring}
                 settingsRecoveryRequired={peonSettingsBlocked}
               />
             )}

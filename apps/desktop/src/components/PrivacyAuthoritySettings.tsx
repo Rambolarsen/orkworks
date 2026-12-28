@@ -43,6 +43,8 @@ const permissionLabels = {
   missing: "Approval needed",
   unavailable: "Cannot verify permission",
   checking: "Checking…",
+  restoring: "Restoring Peon configuration…",
+  unapplied: "No provider applied",
 } as const;
 
 type PermissionLineState = keyof typeof permissionLabels;
@@ -212,12 +214,13 @@ type PermissionLineProps = Readonly<{
   loading: boolean;
   recovery: boolean;
   label?: string;
+  configuration?: "restoring" | "unapplied";
 }>;
 
-function renderPermissionLine({ view, busy, route, status, policy, loading, recovery, label }: PermissionLineProps) {
+function renderPermissionLine({ view, busy, route, status, policy, loading, recovery, label, configuration }: PermissionLineProps) {
   const product = route?.provider === "claude-code" ? "Claude Code" : "Codex";
   const blocked = recovery || view?.state !== "stored" || view.locallyDenied;
-  const state = resolvePermissionLineState(busy, loading, blocked, status);
+  const state = configuration ?? resolvePermissionLineState(busy, loading, blocked, status);
   return <div className="permission-line">
     {label ? <strong>{label}</strong> : <h4 id="peon-consent-review-heading">Peon</h4>}
     <strong role="status" data-state={state}>{permissionLabels[state]}</strong>
@@ -254,6 +257,7 @@ function renderAuthorityRecoveryBanner({ view, busy, onUpdate }: AuthorityRecove
 }
 
 type PeonConsentFieldsetProps = Readonly<{
+  peonRestoring: boolean;
   sessions: readonly SessionInfo[] | null;
   appliedPeon: PeonAppliedState | null;
   view: PrivacyAuthorityView | null;
@@ -287,16 +291,19 @@ function updateChoice(review: PeonDisclosureReview | TaskmasterDisclosureReview,
 }
 
 function renderPeonConsentFieldset({
-  sessions, appliedPeon, view, busy, preview, previewBusy, previewError, review, reviewBusy, reviewError,
+  sessions, appliedPeon, peonRestoring, view, busy, preview, previewBusy, previewError, review, reviewBusy, reviewError,
   settingsRecoveryRequired, canStartPeonReview, onApprove, onClearReview, onStartReview,
 }: PeonConsentFieldsetProps) {
   const currentRoute = preview ?? (appliedPeon?.provider
     ? { provider: appliedPeon.provider, model: appliedPeon.model ?? "Default model" }
     : null);
+  const configuration = currentRoute || settingsRecoveryRequired ? undefined
+    : peonRestoring ? "restoring" : appliedPeon?.provider === null ? "unapplied" : undefined;
   return <fieldset className="permission-card" aria-labelledby="peon-consent-review-heading">
-    {renderPermissionLine({ view, busy, route: currentRoute, status: preview?.authorization, policy: preview?.codexPolicy ?? preview?.claudePolicy, loading: previewBusy, recovery: settingsRecoveryRequired })}
+    {renderPermissionLine({ view, busy, configuration, route: currentRoute, status: preview?.authorization, policy: preview?.codexPolicy ?? preview?.claudePolicy, loading: previewBusy, recovery: settingsRecoveryRequired })}
     {renderPeonHealth(sessions)}
-    {previewError && <p role="status">{previewError}</p>}
+    {configuration === "unapplied" && <p>Choose a Peon provider below and click Apply.</p>}
+    {!configuration && previewError && <p role="status">{previewError}</p>}
     {review ? <>
       <p className="settings-section-copy">Check the workspace and data below. Approving authorizes Peon automatic observation for this workspace only until revoked or the route changes.</p>
       {renderPeonDisclosureFacts(review)}
@@ -305,7 +312,7 @@ function renderPeonConsentFieldset({
       <button type="button" disabled={busy} onClick={onClearReview}>Cancel review</button>
     </> : <>
       {reviewError && <p role="alert">{reviewError}</p>}
-      <button className="permission-review" type="button" disabled={!canStartPeonReview} onClick={() => onStartReview()}>{reviewBusy ? "Preparing Peon review…" : preview?.authorization === "authorized" ? "Review disclosure" : "Review Peon disclosure for approval"}</button>
+      <button className="permission-review" type="button" disabled={!!configuration || !canStartPeonReview} onClick={() => onStartReview()}>{reviewBusy ? "Preparing Peon review…" : preview?.authorization === "authorized" ? "Review disclosure" : "Review Peon disclosure for approval"}</button>
     </>}
   </fieldset>;
 }
@@ -416,13 +423,14 @@ function renderStoredGrantsDetails({ view, busy, onUpdate }: StoredGrantsDetails
 }
 
 type PrivacyAuthoritySettingsProps = Readonly<{
+  peonRestoring?: boolean;
   taskmasterHistory?: TaskmasterHistory;
   settingsRecoveryRequired?: boolean;
   sessions: readonly SessionInfo[] | null;
   appliedPeon: PeonAppliedState | null;
 }>;
 
-export default function PrivacyAuthoritySettings({ taskmasterHistory, settingsRecoveryRequired = false, sessions, appliedPeon }: PrivacyAuthoritySettingsProps) {
+export default function PrivacyAuthoritySettings({ taskmasterHistory, peonRestoring = false, settingsRecoveryRequired = false, sessions, appliedPeon }: PrivacyAuthoritySettingsProps) {
   const [view, setView] = useState<PrivacyAuthorityView | null>(null);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -605,6 +613,7 @@ export default function PrivacyAuthoritySettings({ taskmasterHistory, settingsRe
     {renderPeonConsentFieldset({
       sessions,
       appliedPeon,
+      peonRestoring,
       view,
       busy,
       preview,

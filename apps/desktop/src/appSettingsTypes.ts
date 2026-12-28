@@ -61,6 +61,7 @@ export interface AppSettings {
   defaultHotkeys: HotkeySettings;
   settingsRecoveryRequired?: true;
   providerSettingsRestorePending?: true;
+  peonSelectionRestoring?: true;
   retention: RetentionSettings;
   debug: DebugSettings;
   providers: ProviderSettings;

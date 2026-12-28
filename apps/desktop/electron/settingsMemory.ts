@@ -49,6 +49,7 @@ export interface RendererSettings extends AppSettings {
   defaultHotkeys: HotkeySettings;
   settingsRecoveryRequired?: true;
   providerSettingsRestorePending?: true;
+  peonSelectionRestoring?: true;
 }
 
 export interface HotkeySettings {
@@ -280,7 +281,7 @@ function normalizeSettingsWithDefinitions(
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return defaultSettings();
   }
-  const { desktopSessionNotifications, settingsRecoveryRequired: _settingsRecoveryRequired, providerSettingsRestorePending: _providerSettingsRestorePending, ...parsed } = value as Record<string, unknown>;
+  const { desktopSessionNotifications, settingsRecoveryRequired: _settingsRecoveryRequired, providerSettingsRestorePending: _providerSettingsRestorePending, peonSelectionRestoring: _peonSelectionRestoring, ...parsed } = value as Record<string, unknown>;
   return {
     ...parsed,
     ...(desktopSessionNotifications === true ? { desktopSessionNotifications: true } : {}),

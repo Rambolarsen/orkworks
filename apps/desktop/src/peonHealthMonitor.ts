@@ -1,4 +1,4 @@
-import type { SessionInfo } from "./api.ts";
+import type { PeonDiagnostics, SessionInfo } from "./api.ts";
 import { isSessionAlive } from "./sessionRuntimeState.ts";
 
 const FAILURE_WINDOW = 10 * 60_000;
@@ -7,6 +7,11 @@ const ATTEMPT_DEADLINE = 120_000;
 
 export function hasLivePeonSession(session: SessionInfo): boolean {
   return isSessionAlive(session) && session.sessionState !== "closed" && session.memoryState === "live";
+}
+
+// The scheduler can fail before it has a provider to call.
+export function isPeonInferenceFailure(diagnostic: PeonDiagnostics): boolean {
+  return diagnostic.schedulerState === "failed" && diagnostic.reason !== "provider_not_applied";
 }
 
 // One monitor per workspace. Only retain the two latest observed failed start
@@ -26,7 +31,7 @@ export function createPeonHealthMonitor() {
       const cutoff = Math.max(now - FAILURE_WINDOW, Number.isFinite(success) ? success : -Infinity);
       const times = (failures.get(key) ?? []).filter(time => time > cutoff && time <= now);
       const start = Date.parse(d.lastAttemptAt ?? "");
-      if (d.schedulerState === "failed" && start > cutoff && start <= now && start > (times.at(-1) ?? -Infinity)) {
+      if (isPeonInferenceFailure(d) && start > cutoff && start <= now && start > (times.at(-1) ?? -Infinity)) {
         times.push(start);
         if (times.length > 2) times.shift();
       }

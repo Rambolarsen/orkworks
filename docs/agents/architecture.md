@@ -336,6 +336,13 @@ grant revisions and commits any release advance before spawning. Both
 launch and publication use the verified admission with the authority owner
 innermost. The exact admission paths below remain the default.
 
+If automatic observation starts with no applied provider, the scheduler
+records a failed check with reason `provider_not_applied`. Peon health and
+the repeated failure notice exclude that reason from inference failures.
+Settings reads the transient `peonSelectionRestoring` flag while the saved
+selection is being restored. The applied selection read waits for that
+restore to settle and supplies the current provider state.
+
 Source-level live Peon callers (`runtime/peon_runtime.rs` title and
 output inference, plus `runtime/terminal_runtime.rs` + `final_scan.rs` final
 ending scan) route through `privacy_authority::peon_dispatch` for both direct

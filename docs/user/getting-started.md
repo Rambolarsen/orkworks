@@ -92,6 +92,11 @@ disclosure for approval**, read what Peon can send, then choose **Confirm
 Peon approval** if you agree. **Authorized** means the permission matches
 the current setup. It does not confirm that a model request succeeded.
 
+In current source builds, **Restoring Peon configuration…** means OrkWorks
+is checking the saved selection. If **No provider applied** appears, choose
+a Peon provider and model below and click **Apply**. Checks with no applied
+provider do not count toward failed sessions or the repeated failure notice.
+
 If Peon is already authorized, choose **Review disclosure** to revisit the
 details. Expand the active session count to see the exact time of the latest
 successful inference across active sessions in this workspace. That result
