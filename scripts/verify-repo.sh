@@ -293,7 +293,7 @@ run_prerequisites() {
     return 1
   fi
   if [ "$run_rust" -eq 1 ] && ! cargo fmt --version >/dev/null 2>&1; then
-    echo '[verify] Rust verification requires working cargo fmt support (rustfmt).' >&2
+    echo '[verify] Rust verification requires the rustfmt component for the toolchain in rust-toolchain.toml.' >&2
     echo '[verify] With rustup, run rustup component add rustfmt, then confirm cargo fmt --version in the same shell.' >&2
     return 1
   fi

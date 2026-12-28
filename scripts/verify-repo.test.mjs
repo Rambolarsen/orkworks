@@ -603,6 +603,7 @@ esac
   for (const args of [['--rust'], ['--prerequisites-only']]) {
     const result = f.result(...args);
     assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stderr, /rust-toolchain\.toml/);
     assert.match(result.stderr, /rustup component add rustfmt/);
     assert.match(result.stderr, /cargo fmt --version/);
     assert.doesNotMatch(result.stdout, /Waiting for local verification|Rust formatting/);
