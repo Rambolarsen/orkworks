@@ -94,6 +94,7 @@ interface HarnessOptions {
   autoExitOnKill?: boolean;
   cleanupTimeoutMs?: number;
   spawnError?: Error;
+  log?: (...args: unknown[]) => void;
 }
 
 function createHarness(options: HarnessOptions = {}) {
@@ -157,7 +158,7 @@ function createHarness(options: HarnessOptions = {}) {
       ...(options.cleanupTimeoutMs === undefined ? {} : { cleanupTimeoutMs: options.cleanupTimeoutMs }),
     },
     logger: {
-      log: (...args) => logs.push({ level: "log", args }),
+      log: options.log ?? ((...args) => logs.push({ level: "log", args })),
       warn: (...args) => logs.push({ level: "warn", args }),
       error: (...args) => logs.push({ level: "error", args }),
     },
@@ -239,6 +240,19 @@ test("openWorkspace restores workspace, persists history, publishes ready, and f
 
   unsubscribe();
   harness.runtime.dispose();
+});
+
+test("a closed stdout pipe in Electron cannot interrupt workspace restoration", async (t) => {
+  const log = t.mock.fn(() => { throw Object.assign(new Error("write EPIPE"), { code: "EPIPE" }); });
+  const harness = createHarness({ log });
+  t.after(() => harness.runtime.dispose());
+
+  await harness.openReady("/repo/alpha", 4301);
+
+  assert.equal(log.mock.callCount(), 0);
+  assert.equal(harness.runtime.getLifecycle().state, "ready");
+  assert.equal(harness.runtime.getWorkspacePath(), "/repo/alpha");
+  assert.equal(await harness.runtime.getBackendUrl(), "http://127.0.0.1:4301");
 });
 
 test("pickWorkspace cancels cleanly on null selection and opens selected path", async () => {
