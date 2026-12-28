@@ -2224,6 +2224,11 @@ if (process.versions.electron) {
         await waitFor(guide + ' || document.querySelector(".workspace-history-empty")');
         assert.equal(await evaluate(guide + '?.textContent'), 'Getting Started');
         assert.equal(await evaluate(folder + '.textContent.trim()'), 'Open workspace…');
+        const setup = '.querySelector(".getting-started a")';
+        const setupUrl = 'https://rambolarsen.github.io/orkworks/docs/user/coding-tools.html#before-your-first-session';
+        assert.equal(await evaluate('document' + setup + '?.href'), setupUrl);
+        assert.equal(await evaluate('document' + setup + '.target'), '_blank');
+        assert.match(await evaluate('document' + setup + '.parentElement.innerText'), /install.*sign in/i);
         await captureReplay('getting-started');
         await win.setContentSize(450, 290);
         await waitFor('innerWidth === 450');
@@ -2240,6 +2245,8 @@ if (process.versions.electron) {
         assert.equal(await evaluate('document.querySelectorAll("dialog:modal").length'), 1);
         assert.equal(await evaluate(dialog + '.querySelector("ol").innerText'), await evaluate('document.querySelector(".workspace-picker-card ol").innerText'));
         assert.equal(await evaluate('document.getElementById(' + dialog + '.getAttribute("aria-labelledby")).closest("dialog") === ' + dialog), true);
+        assert.equal(await evaluate(dialog + setup + '?.href'), setupUrl);
+        assert.equal(await evaluate('document.activeElement === ' + dialog + '.querySelector("button")'), true);
         await captureReplay('getting-started-help');
         await evaluate(dialog + '.querySelector("button").click()');
         await waitFor('!document.querySelector("dialog:modal") && document.activeElement === ' + folder);

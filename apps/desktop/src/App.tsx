@@ -1224,7 +1224,7 @@ function App() {
         />
       )}
       {gettingStartedOpen && (
-        <ModalBackdrop className="new-session-backdrop" labelledBy="getting-started-help-title"
+        <ModalBackdrop className="new-session-backdrop" labelledBy="getting-started-help-title" focusOnOpen="button"
           dismissOnBackdrop onCancel={() => setGettingStartedOpen(false)}>
           <div className="new-session-dialog">
             <div className="new-session-body">
