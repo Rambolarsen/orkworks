@@ -32,6 +32,14 @@ Settings, temporary files, diagnostics and recovery copies can also contain
 information about your workspace. The [local data guide](../docs/user/privacy-requests.md)
 describes where to inspect these records.
 
+In current source builds, Codex hooks ask the local sidecar whether a
+temporary check is active using the session credential and observation time.
+If you confirm a check, the sidecar compares turn and tool-use identifiers
+in memory. You see numbered matches, event order, field presence and
+delivery outcomes. No prompt, tool input or response content is included.
+Recording stops at 16 events or 15 minutes. The preview disappears after
+at most ten minutes. Older hook files can remain on the device indefinitely.
+
 With the Claude integration installed, current source builds on Apple
 silicon can check Claude’s local session list during a clear. The listing
 may include other sessions’ names, paths, IDs and status. The check blocks

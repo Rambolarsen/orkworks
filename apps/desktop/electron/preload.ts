@@ -137,6 +137,13 @@ contextBridge.exposeInMainWorld("orkworks", {
   getAdviceRecommendation: (workspacePath: string, expectedBackendUrl: string, id: string): Promise<Record<string, unknown>> => ipcRenderer.invoke("get-advice-recommendation", workspacePath, expectedBackendUrl, id),
   dismissAdviceRecommendation: (workspacePath: string, id: string, reason?: string): Promise<Record<string, unknown>> => ipcRenderer.invoke("dismiss-advice-recommendation", workspacePath, id, reason),
   acceptAdviceRecommendation: (workspacePath: string, id: string, options: TaskmasterAcceptOptions): Promise<Record<string, unknown>> => ipcRenderer.invoke("accept-advice-recommendation", workspacePath, id, options),
+  onCodexDiagnosticsCleared: (callback: () => void) => {
+    const handler = () => callback();
+    ipcRenderer.on("codex-diagnostics:cleared", handler);
+    return () => ipcRenderer.removeListener("codex-diagnostics:cleared", handler);
+  },
+  codexDiagnostics: (action: "start" | "finish" | "status" | "dismiss", subject: PeonCaptureTarget) =>
+    ipcRenderer.invoke("codex-diagnostics", action, subject),
   peonCapture: {
     select: (subject: PeonCaptureTarget | null): Promise<void> => ipcRenderer.invoke("peon-capture:select", subject),
     arm: (): Promise<PeonCaptureView | null> => ipcRenderer.invoke("peon-capture:arm"),

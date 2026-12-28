@@ -32,6 +32,7 @@ def endpoint(replies):
             self.end_headers()
             self.wfile.write(value if isinstance(value, bytes) else json.dumps(value).encode())
 
+        do_POST = handle_request
         do_GET = handle_request
         do_PATCH = handle_request
 
@@ -68,6 +69,51 @@ class ProducerTests(unittest.TestCase):
         if proxy_url is not None:
             arguments += ["--http-proxy", proxy_url]
         return subprocess.run(arguments, input=body, text=True, capture_output=True, env=env, timeout=15)
+
+    @unittest.skipIf(os.name == "nt", "POSIX hook entry timing")
+    def test_diagnostic_time_precedes_delayed_stdin(self):
+        import time
+        with tempfile.TemporaryDirectory() as home, endpoint([(409, {}, {})]) as (port, requests):
+            # Synchronize at the first stdin read rather than assuming process startup time.
+            cat = Path(home) / "cat"
+            cat.write_text('#!/bin/sh\ntouch "$HOME/reading"\nexec /bin/cat\n')
+            cat.chmod(0o700)
+            env = dict(HOME=home, PATH=home + os.pathsep + os.environ["PATH"],
+                       ORKWORKS_SESSION_ID="session-1", ORKWORKS_PORT=str(port),
+                       ORKWORKS_REPORT_TOKEN=TOKEN, ORKWORKS_CODEX_DIAGNOSTIC_PROTOCOL="1")
+            with subprocess.Popen(["bash", str(SCRIPT.with_name("report-harness-event.sh")),
+                                   "--marker", "orkworks:harness-integration:v2:codex", "--event", "PreToolUse"],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env) as child:
+                deadline = time.monotonic() + 5
+                while not (Path(home) / "reading").exists() and time.monotonic() < deadline:
+                    time.sleep(.01)
+                before_input = time.time_ns() // 1000
+                output = child.communicate(b"{}", timeout=10)
+                self.assertTrue((Path(home) / "reading").exists())
+                self.assertEqual(output, (b"", b""))
+                self.assertEqual(len(requests), 1)
+                self.assertLess(requests[0][3]["observed"], before_input)
+
+    def test_hook_diagnostic_ticket(self):
+        ticket = "1622771d-3af3-42af-a20b-1b20b383ccc4"
+        args = ["hook-diagnostic", "PreToolUse", "skipped_capture_only", "123"]
+        payload = '{"turn_id":"turn","tool_use_id":"call","tool_input":"secret","model":"private"}'
+        with endpoint([(409, {}, {})]) as (port, requests):
+            result = self.invoke(args, port, payload)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+            self.assertEqual(requests, [("POST", "/sessions/session-1/codex-diagnostic-report", "Bearer "+TOKEN, {"action":"reserve","observed":123})])
+        with endpoint([ok({"ticket":ticket}), ok({})]) as (port, requests):
+            self.invoke(args, port, payload)
+            self.assertEqual(len(requests), 2)
+            submit = requests[1][3]
+            self.assertEqual(submit["ticket"],ticket)
+            self.assertEqual(submit["sample"]["turn"], "turn")
+            self.assertTrue(submit["sample"]["fields"]["model"])
+            self.assertNotIn("private",str(submit))
+            self.assertNotIn("secret",str(submit))
+        with endpoint([ok({"ticket":ticket}), ok({})]) as (port, requests):
+            self.invoke(args, port, '{"turn_id":"x","turn_id":"y"}')
+            self.assertEqual(requests[1][3], {"action":"lost","ticket":ticket})
 
     def checkpoint(self, **edits):
         return json.dumps(dict({
