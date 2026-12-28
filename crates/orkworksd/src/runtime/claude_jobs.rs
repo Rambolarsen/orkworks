@@ -3,13 +3,7 @@
 use serde::Deserialize;
 use std::collections::HashSet;
 
-#[derive(Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum Candidate {
-    Working,
-    Idle,
-    NeedsYou,
-}
+pub(super) use super::claude_membership::Candidate;
 
 // Select structural fields only. Never retain descriptions, messages,
 // transcripts, commands or scheduled wakeups.

@@ -1,0 +1,49 @@
+---
+type: Architecture Decision
+title: Check Claude foreground readiness after completion
+description: Combine a bounded asynchronous inventory sample with authenticated Claude job and prompt evidence.
+tags: [orkworks, sessions, claude]
+status: stable
+---
+
+# Check Claude foreground readiness after completion
+
+- Status: accepted
+- Deciders: Repository owner
+- Date: 2026-12-28
+- Supersedes [ADR 0157](0157-claude-job-comparison.md)
+
+## Context
+
+In an isolated macOS Claude Code 2.1.352 test, the parent ran Stop hooks
+while a child was still working. Three active observations preceded two
+inactive observations. The native session later showed idle while Peon
+still reported working. These flags cannot distinguish a resumed parent
+from one ready for input. The [inventory timings](../validation/claude-interactive-inventory.md)
+also rule out waiting inside the hook.
+
+## Decision
+
+Retain ADR 0157's authenticated transport, data minimization and reset
+rules. After accepting Stop or SubagentStop on Apple silicon, schedule a
+bounded read outside the request. Reuse the verified sandboxed inventory
+image and exact interactive PID and native UUID match. Drop superseded
+observations and check the child, generation, binding, input, output and
+attention ownership across the read. Keep the clear deadline and identity decisions independent. Preserve one
+listing at a time. A concurrent clear can lose diagnostic evidence while
+the listing slot is busy. It cannot wait for a four-second read.
+
+An unresolved prompt takes priority. Busy foreground or outstanding jobs
+mean Working. Only a fresh idle sample after an empty parent Stop with no
+remaining work can suggest Idle. Missing evidence yields Unknown absent
+stronger evidence. A sample cannot dismiss a request or authorize cleanup.
+
+## Consequences
+
+Follow [the approved rollout](../superpowers/plans/2026-12-20-harness-attention.md)
+for [#4058](https://github.com/Rambolarsen/orkworks/issues/4058). Compare
+categorical results first. Verify blocked stops, interrupts, resumed turns,
+overlap and lost or reordered events before publishing. Switch qualified
+launches and all consumers together under [ADR 0153](0153-harness-attention.md).
+Peon then supplies descriptions only. Until qualification, keep current
+attention ownership. Removing the observer requires no data migration.

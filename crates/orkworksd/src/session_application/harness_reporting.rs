@@ -275,7 +275,7 @@ pub(crate) async fn report_harness_session(
             _ => return HarnessReportOutcome::BadRequest,
         }
         if let Some(event) = claude_jobs {
-            let Some(active) = crate::runtime::prompt_authority::registry().observe_claude_jobs(
+            let Some(observed) = crate::runtime::prompt_authority::registry().observe_claude_jobs(
                 &id,
                 generation.expect("authorized generation exists"),
                 &native_session_id,
@@ -283,6 +283,17 @@ pub(crate) async fn report_harness_session(
             ) else {
                 return HarnessReportOutcome::BadRequest;
             };
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            if let Some(completion) = observed.completion {
+                crate::runtime::claude_inventory::schedule(
+                    &state,
+                    &id,
+                    generation.unwrap(),
+                    &native_session_id,
+                    completion,
+                );
+            }
+            let active = observed.active;
             let idle_conflict = active && live_phase.is_some_and(|(_, _, idle)| idle);
             log_claude_jobs(active, idle_conflict);
             return HarnessReportOutcome::Accepted;
