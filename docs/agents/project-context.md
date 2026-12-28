@@ -133,8 +133,13 @@ availability and its `packageManager` pin (`apps/desktop/package.json` for
 `--desktop`, `docs/package.json` for `--docs`), the installed direct
 dependencies of the selected surfaces (`apps/desktop/` for `--rust`/`--desktop`,
 `docs/` for `--docs`, or both for a full run), whether `fs-ext` loads in host
-Node when `apps/desktop/` is checked, and whether Bash can execute `cargo` and
-Python 3 when Rust verification is selected. Pass `--prerequisites-only` (alone
+Node when `apps/desktop/` is checked, and whether Bash can execute `cargo`,
+`cargo fmt --version` and Python 3 when Rust verification is selected.
+If formatting support is missing, rustup users can run
+`rustup component add rustfmt` and retry `cargo fmt --version` before
+joining the queue. The formatting check itself still runs under the lock.
+
+Pass `--prerequisites-only` (alone
 or combined with `--rust`, `--desktop`, `--docs`, or `--changed [--base <ref>]`)
 to run these probes and the read-only skill check, then exit after diagnostics
 without installing dependencies or running builds or tests. Pass `--rust`,
