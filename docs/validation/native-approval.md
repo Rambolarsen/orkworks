@@ -1,7 +1,7 @@
 ---
 type: Validation Evidence
 title: Codex approval hook decisions
-description: Test whether the pinned Codex PreToolUse engine blocks synthetic spawn requests after denial, timeout, missing handlers or OrkWorks mailbox failure.
+description: Check which Codex requests a spawn denial covers and how timeouts, missing hooks and mailbox failures affect the decision.
 tags: [taskmaster, codex, validation]
 status: stable
 ---
@@ -20,12 +20,12 @@ unavailable. Keep native delegation disabled.
 On macOS arm64, a test in [Codex 0.180.0](https://github.com/openai/codex/tree/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/hooks)
 called the upstream `run_pre_tool_use` method with synthetic requests and
 temporary managed settings. The library discovered the handlers, selected
-matchers and ran local commands through `/bin/sh`. Each row used a fresh
-engine. A denial wrote a reason to stderr and exited 2. The timeout command
+matchers and ran local commands through `/bin/sh`. Each row in the first
+table used a fresh engine. A denial wrote a reason to stderr and exited 2. The timeout command
 ran `exec sleep 10` with a one-second limit.
 
 The [fixture](https://github.com/Rambolarsen/orkworks/blob/main/docs/validation/native-approval.rs)
-supplies two names from the [reporter investigation](native-controls.md).
+supplies synthetic tool names from the [reporter investigation](native-controls.md).
 The bare request includes the `Agent` alias. The flattened request uses
 `collaborationspawn_agent` with no aliases. The test starts after name
 mapping and ends before tool execution. It measures the hook decision.
@@ -47,6 +47,35 @@ child starts remain unverified.
 | Flattened | `spawn_agent` | Deny | block | None | No |
 | Flattened | `Agent` | Deny | block | None | No |
 | Bare | No registration | — | — | None | No |
+
+## Which requests the denial covers
+
+A spawn denial alone left new instructions unblocked. Each column below
+reuses one engine for eight calls. Both engines run the same exit-2 command
+with `onFailure: block`. The first matcher names only
+`collaborationspawn_agent`. The second adds the four instruction names
+below as [exact alternatives separated by a pipe](https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/hooks/src/events/common.rs#L239-L253).
+
+| Synthetic request | Spawn only | Expanded matcher |
+| --- | --- | --- |
+| First flattened spawn | Blocked | Blocked |
+| Identical request, including call ID | Blocked | Blocked |
+| Flattened spawn from a subagent | Blocked | Blocked |
+| `send_input` | No match | Blocked |
+| `collaborationsend_input` | No match | Blocked |
+| `collaborationsend_message` | No match | Blocked |
+| `collaborationfollowup_task` | No match | Blocked |
+| `read_file` control | No match | No match |
+
+Each denial produced one blocked event and a fresh copy of the hook input.
+The replay inputs matched exactly. The nested call used a new thread ID
+and [Codex subagent context](https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/core/src/hook_runtime.rs#L1149-L1170).
+The command received that ID and the synthetic role. Unmatched requests
+produced no event or command input and remained unblocked.
+
+These cases supply names directly. They cannot establish which tools a
+live build exposes together, whether an idle child resumed or whether a
+retry would repeat work after approval.
 
 ## What reached the mailbox
 
@@ -127,5 +156,5 @@ env -i PATH=/usr/bin:/bin HOME="$scratch" TMPDIR="$scratch" \
   target/debug/deps/codex_hooks-???????????????? native_approval_probe --nocapture
 ```
 
-Expect thirteen decision lines and one passing test. Discard the temporary
+Expect 29 decision lines and one passing test. Discard the temporary
 checkout, Cargo cache and build products after the run.
