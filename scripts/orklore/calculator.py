@@ -14,7 +14,7 @@ class Task:
     key: str
     start: int
     end: Optional[int]
-    revision: str
+    revision: Optional[str]  # None means no submission.
     category: str
     harness: str
     model: str
@@ -32,6 +32,8 @@ class Check:
 
 
 def _outcome(task, observations, freeze):
+    if task.revision is None:
+        return None
     first = {}
     for check in observations:
         if (check.revision != task.revision or check.name not in task.suite
@@ -69,7 +71,9 @@ def calculate(start, adoption, now, tasks, checks, *, coverage=True, comparable=
             return None
         if task.start < start or start + WINDOW <= task.start < adoption:
             continue
-        if not task.key or not task.revision or by_key.setdefault(task.key, task) != task:
+        if task.revision is not None and not task.revision:
+            return None
+        if not task.key or by_key.setdefault(task.key, task) != task:
             return None
         profile = (task.category, task.harness, task.model, task.suite)
         if not all(profile) or not all(task.suite) or len(set(task.suite)) != len(task.suite):

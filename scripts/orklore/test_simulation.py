@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import Mock, patch
 
-from simulation import DAY, Study, Timeline, describe, example, invented_pair
+from simulation import DAY, Study, Timeline, describe, example, example_timeline, invented_pair
 
 
 class SimulationTests(unittest.TestCase):
@@ -31,14 +31,14 @@ class SimulationTests(unittest.TestCase):
             return {"stale": True}
 
         with patch("simulation.calculate", side_effect=interrupt) as calculate:
-            self.study.finish(self.grant, 70 * DAY, Timeline(self.grant, invented_pair))
+            self.study.finish(self.grant, 70 * DAY, example_timeline(self.grant))
             calculate.assert_called_once()
         self.assertIsNone(self.study.preview(self.grant, 70 * DAY))
         self.assertIsNone(Study().consent.grant("A"))
 
     def test_preview_is_a_copy_and_freezes_once(self):
         now = 70 * DAY
-        self.study.finish(self.grant, now, Timeline(self.grant, invented_pair))
+        self.study.finish(self.grant, now, example_timeline(self.grant))
         self.study.preview(self.grant, now)["after"].clear()
         self.study.finish(self.grant, now + 1, Mock(side_effect=AssertionError))
         self.assertEqual(self.study.preview(self.grant, now + 1), example())
@@ -47,7 +47,7 @@ class SimulationTests(unittest.TestCase):
         self.assertIsNone(self.study.preview(self.grant, now))
 
     def test_withdrawal_purges_preview(self):
-        self.study.finish(self.grant, 70 * DAY, Timeline(self.grant, invented_pair))
+        self.study.finish(self.grant, 70 * DAY, example_timeline(self.grant))
         self.study.consent.withdraw()
         self.assertIsNone(self.study.preview(self.grant, 70 * DAY))
 
@@ -58,7 +58,7 @@ class SimulationTests(unittest.TestCase):
 
     def test_rejoining_does_not_restore_old_preview_or_allow_stale_work(self):
         now = 70 * DAY
-        self.study.finish(self.grant, now, Timeline(self.grant, invented_pair))
+        self.study.finish(self.grant, now, example_timeline(self.grant))
         self.study.consent.exclude("A")
         replacement = self.study.enroll_example("A")
         self.assertEqual(replacement.start, now)
@@ -82,7 +82,7 @@ class SimulationTests(unittest.TestCase):
         study.adopt(b, 35 * DAY)
         study.consent.exclude("B")
         study.finish(b, 70 * DAY, Mock(side_effect=AssertionError))
-        study.finish(a, 70 * DAY, Timeline(a, invented_pair))
+        study.finish(a, 70 * DAY, example_timeline(a))
         self.assertEqual(study.preview(a, 70 * DAY), example())
         self.assertIsNone(study.preview(b, 70 * DAY))
 
@@ -112,7 +112,7 @@ class SimulationTests(unittest.TestCase):
     def test_withdrawal_during_read_blocks_further_processing(self):
         def interrupt():
             self.study.consent.withdraw()
-            return invented_pair()
+            return invented_pair(self.grant)
 
         with patch("simulation.calculate", side_effect=AssertionError("revoked")):
             self.study.finish(self.grant, 70 * DAY, Timeline(self.grant, interrupt))
@@ -123,6 +123,6 @@ class SimulationTests(unittest.TestCase):
                 study = Study()
                 grant = study.enroll_example("A")
                 study.adopt(grant, 35 * DAY)
-                source = Timeline(grant, invented_pair, **{flag: False})
+                source = Timeline(grant, lambda: invented_pair(grant), **{flag: False})
                 study.finish(grant, 70 * DAY, source)
                 self.assertIsNone(study.preview(grant, 70 * DAY))
