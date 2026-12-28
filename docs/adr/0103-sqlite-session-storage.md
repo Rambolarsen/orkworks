@@ -485,6 +485,6 @@ Replaces item 1 of the amendment above for Windows. Its stores were
 under [#3950](https://github.com/Rambolarsen/orkworks/issues/3950), so a build with
 the `sqlite-activation` feature can switch a workspace on Windows x64 too. The owner
 accepted the measured speeds, with the slow switch, and no support there for a
-workspace of 100,000 sessions. Everything else above applies unchanged: no packaged
-build enables the feature, and each switch of a live workspace needs separate owner
+workspace of 100,000 sessions. Everything else above applies unchanged: no release
+enables the feature, and each switch of a live workspace needs separate owner
 approval.

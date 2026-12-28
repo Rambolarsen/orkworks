@@ -582,26 +582,38 @@ speeds that day. A workspace of 100,000 records is not supported on Windows.
 
 ### 10. Roll out
 
-1. Publish a release containing the format guard, with SQL still off. Tell the
-   owner not to open a switched workspace in v0.2.0 or older.
+There are no signing credentials for macOS or Windows. On 2026-12-28 the owner therefore
+decided that SQLite is in production when their own workspaces run on it in the
+[personal builds](../../adr/0159-unsigned-alpha.md#amendment--2026-12-27-unsigned-builds-for-the-owner),
+on macOS arm64 and on Windows x64. Signed releases are separate work, later.
+
+**The owner's own builds, on each computer:**
+
+1. Install the personal build and switch an empty test project. Run, resume and end
+   sessions in real coding tools.
+2. With separate approval, switch one low-value workspace. Use it normally, take a
+   post-switch backup and restore that into an isolated copy.
+3. With separate approval, switch the main workspace.
+
+v0.2.0 and older do not recognize a switched workspace and must not open it. The
+personal builds never update themselves.
+
+**Signed releases, once there are credentials:**
+
+1. Publish a release containing the format guard, with SQL still off.
 2. Enable the feature for macOS arm64 in a later release. This changes nothing
-   until the owner runs `switch`.
-3. With separate approval, switch one low-value workspace. Use it normally,
-   take a post-switch backup and restore that into an isolated copy.
-4. With separate approval, switch the main workspace.
-5. Update canonical guides and public claims to the behavior actually verified,
+   until the owner of a workspace runs `switch`. A signed Windows release with the feature
+   needs its own decision.
+3. Update canonical guides and public claims to the behavior actually verified,
    then disposition the #1240 child issues.
 
-On Windows a feature build can switch a workspace. The feature in the packaged Windows
-sidecar is the open part of [#3950](https://github.com/Rambolarsen/orkworks/issues/3950). A
-live switch there needs its own approval too. JSON code is removed
-only after no supported platform needs it.
+JSON code is removed only after no supported platform needs it.
 
 ## Order
 
 Steps 1 and 2 come first. After them, 3, 4 and 5 can proceed one PR at a time in
 any order; 6 needs 4 and 5. Steps 7 and 8 depend only on 1 and 2. Step 8a
-depends on none of them. Step 9 needs all of 1–8a. Release 10.1 is independent and useful now.
+depends on none of them. Step 9 needs all of 1–8a. The release with the format guard in step 10 is independent.
 
 ## Risks
 
