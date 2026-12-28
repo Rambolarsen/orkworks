@@ -123,7 +123,37 @@ class VendorReviewTest(unittest.TestCase):
 
     def check(self, day=date(2026, 12, 27)):
         from privacy_vendors import vendor_report
-        return vendor_report({"hosting": self.row}, self.activity, day)
+        with patch("privacy_vendors.REQUIRED_VENDOR_LINKS", {"hosting": ("updates",)}):
+            return vendor_report({"hosting": self.row}, self.activity, day)
+
+    def test_catalog_routes_have_required_links(self):
+        from privacy_vendors import REQUIRED_VENDOR_LINKS
+        catalog = Path(__file__).resolve().parents[1] / "crates/orkworksd/resources/harnesses-v2.json"
+        for tool in load_register(catalog)["builtins"]:
+            if tool.get("retired") or tool["id"] == "generic-shell":
+                continue
+            provider = "copilot-cli" if tool["id"] == "copilot" else tool["id"]
+            with self.subTest(provider=provider):
+                self.assertIn("native-tools", REQUIRED_VENDOR_LINKS[f"native-{provider}"])
+                if tool.get("peon") is not None:
+                    self.assertIn("peon", REQUIRED_VENDOR_LINKS[f"inference-{provider}"])
+
+    def test_each_supported_vendor_link_is_required(self):
+        from privacy_vendors import vendor_report
+        activities = load_register()["activities"]
+        vendors = load_register(Path(__file__).resolve().parents[1] / "privacy/vendor-reviews.json")
+        today = date.today()
+        vendor_report(vendors, activities, today)
+        for scope, row in vendors.items():
+            for activity in row["activities"]:
+                with self.subTest(scope=scope, activity=activity):
+                    changed = copy.deepcopy(vendors)
+                    links = changed[scope]["activities"]
+                    links.remove(activity)
+                    if not links:
+                        del changed[scope]
+                    with self.assertRaisesRegex(ValueError, f"Missing vendor link: {scope} / {activity}"):
+                        vendor_report(changed, activities, today)
 
     def test_processor_chain_and_deadlines(self):
         summary, due = self.check()
@@ -665,17 +695,16 @@ class PrivacyReviewTest(unittest.TestCase):
 
     def write_vendor_fixture(self, root):
         from privacy_dashboard import CHECKS
+        from privacy_vendors import REQUIRED_VENDOR_LINKS
         shutil.copy(Path(__file__).with_name("privacy_dashboard.py"), root / "scripts")
         shutil.copy(Path(__file__).with_name("privacy_vendors.py"), root / "scripts")
         (root / "privacy").mkdir()
         (root / "privacy/release-readiness.json").write_text(json.dumps(dict.fromkeys(CHECKS)))
         vendors = {}
-        for name, activity in self.ids.items():
-            recipient = activity["recipient"]
-            if recipient != "local":
-                vendors[name] = dict(recipient=recipient, activities=[name], role="unresolved",
-                                     status="pending", contract=None, transfer=None, access=None,
-                                     storage=None, subprocessors=None)
+        for scope, links in REQUIRED_VENDOR_LINKS.items():
+            vendors[scope] = dict(recipient=self.ids[links[0]]["recipient"], activities=links,
+                                  role="unresolved", status="pending", contract=None, transfer=None,
+                                  access=None, storage=None, subprocessors=None)
         (root / "privacy/vendor-reviews.json").write_text(json.dumps(vendors))
 
     def test_pr_compares_first_parent_without_leaking_free_text(self):
@@ -780,7 +809,7 @@ class PrivacyReviewTest(unittest.TestCase):
 
             vendor_file = root / "privacy/vendor-reviews.json"
             vendors = json.loads(vendor_file.read_text())
-            vendors["updates"].update(access=["NO"], contract="TEST-999", notice_due="2000-01-01")
+            vendors["github-releases"].update(access=["NO"], contract="TEST-999", notice_due="2000-01-01")
             vendor_file.write_text(json.dumps(vendors))
             git("add", "privacy")
             git("commit", "-qm", "changed vendor")
@@ -798,7 +827,7 @@ class PrivacyReviewTest(unittest.TestCase):
             event.write_text(json.dumps({"pull_request": pr}))
             due = subprocess.run([*command[:-1], "--quarterly"], env=env, capture_output=True, text=True)
             self.assertEqual(due.returncode, 1)
-            self.assertIn("vendor/updates", due.stderr)
+            self.assertIn("vendor/github-releases", due.stderr)
 
             # A dependency alone should surface even when no source or register changed.
             (root / "package.json").write_text('{"dependencies":{"new-sdk":"https://private.invalid"}}')

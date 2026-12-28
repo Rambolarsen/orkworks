@@ -268,8 +268,12 @@ the contracting entity, account, agreement, notice and decision in a
 restricted record. Split a scope when roles, terms or destinations differ.
 
 - Link one `recipient` and its `activities` by ID. More than one route may
-  cover an activity. Check that each route is present. CI can detect an
-  uncovered activity but cannot discover every supplier behind it.
+  cover an activity. Add each supported scope and activity pair to
+  `REQUIRED_VENDOR_LINKS` in `scripts/privacy_vendors.py` alongside its
+  register entry. Removing a route requires updating both. CI checks
+  active built-in coding tools and their Peon integrations against this
+  list. Check other routes manually, including Taskmaster, direct endpoints,
+  custom commands, project services and onward suppliers.
 - Start with `status` set to `pending`, or use `blocked` for a refused or
   suspended scope. Use `unresolved` for an unknown role. Use JSON `null`
   for unknown locations, evidence and subprocessor inventory. An empty
