@@ -311,7 +311,9 @@ GitHub Actions separates validation, releases, documentation and audits into wor
 - `.github/workflows/codex-listener-proof.yml` runs the dormant connected-stream
   proof, SDK decoder, ordinary observation file-compatibility and real
   desktop recovery/authority tests on a macOS arm64 runner for Rust and
-  recovery fixture/input changes on PRs and `main`, plus manual dispatch. It requires supported-platform test discovery
+  recovery fixture/input changes on PRs and `main`, plus manual dispatch.
+  The proof omits debug symbols and keeps debug assertions enabled.
+  It requires supported-platform test discovery
   before execution; this does not qualify an installed Codex binary or enable
   native startup. [GitHub's runner reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
   documents the `macos-15` arm64 label.
@@ -323,6 +325,11 @@ GitHub Actions separates validation, releases, documentation and audits into wor
   100,000 sessions on macOS and 10,000 on Windows, where a larger switch takes hours. It runs on
   pull requests to any branch that change the store, those scripts or the workflow, and by
   manual dispatch. It uses synthetic data only and is not a required check.
+  PRs measure each workload once to catch regressions. Before using the results
+  for rollout, dispatch the workflow on the candidate ref, verify the run SHA
+  and review all three independent macOS SQLite measurements against the
+  [accepted budgets](../superpowers/specs/2026-11-01-sqlite-session-storage-design.md).
+  A single PR sample cannot qualify a rollout.
 - `.github/workflows/main-ci.yml` validates affected desktop and Rust surfaces
   on pushes to `main`, using the same `.github/ci-paths.yml` dependency filters
   as PR CI. Push comparisons cover all commits since the pre-push SHA. Changes

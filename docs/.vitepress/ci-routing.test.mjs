@@ -117,3 +117,19 @@ test('PR text edits validate privacy without replacing native checkpoint results
     assert.equal(shouldRun({ event: { action, changes } }), expected, JSON.stringify({ action, changes }));
   }
 });
+
+test('SQLite PRs measure every workload once and manual qualification repeats macOS SQLite', () => {
+  const workflow = parse(readFileSync(resolve(root, '.github/workflows/session-storage-qualification.yml'), 'utf8'));
+  assert.ok(workflow.on.pull_request.paths.includes('.github/workflows/session-storage-qualification.yml'));
+  assert.ok('workflow_dispatch' in workflow.on);
+  const matrix = workflow.jobs.measure.strategy.matrix;
+  assert.deepEqual(matrix.os, ['macos-15']);
+  assert.deepEqual(matrix.format, ['sqlite']);
+  assert.deepEqual(matrix.records, ['724,10000,100000']);
+  assert.equal(matrix.run, "${{ fromJSON(github.event_name == 'pull_request' && '[1]' || '[1,2,3]') }}");
+  assert.deepEqual(matrix.include, [
+    { format: 'json', records: '724,10000', run: 1, os: 'macos-15' },
+    { format: 'sqlite', records: '724,10000', run: 1, os: 'windows-2022', system: 'Windows' },
+    { format: 'json', records: '724,10000', run: 1, os: 'windows-2022', system: 'Windows' },
+  ]);
+});
