@@ -207,10 +207,18 @@ surfaces_list=()
 surfaces_csv="$(IFS=,; echo "${surfaces_list[*]}")"
 
 current_step=""
+step_started=0
+
+report_elapsed() {
+  printf '[verify] elapsed: %s (%ds)\n' "$current_step" "$((SECONDS - step_started))"
+}
 
 on_exit() {
   local status=$?
   if [ "$status" -ne 0 ] && [ -n "$current_step" ]; then
+    if [ "$dry_run" -eq 0 ]; then
+      report_elapsed >&2
+    fi
     printf '[verify] failed: %s (exit %d)\n' "$current_step" "$status" >&2
   fi
 }
@@ -234,7 +242,9 @@ run_step() {
     return 0
   fi
 
+  step_started=$SECONDS
   "$@"
+  report_elapsed
   current_step=""
 }
 
