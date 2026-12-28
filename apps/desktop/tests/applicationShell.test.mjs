@@ -1369,6 +1369,23 @@ if (process.versions.electron) {
         assert.equal(await evaluate('!!document.querySelector("#session-jump-other .session-jump-recent")'), false);
         assert.equal(await evaluate('document.querySelector("#session-jump-coding .harness-icon title")?.textContent'), 'Codex',
           'the tool tooltip uses its display name');
+        const assertResultCount = async expected => {
+          const result = await evaluate(`(() => {
+            const input = document.querySelector('.session-jump-dialog input');
+            const count = document.querySelector('output.session-jump-count');
+            if (!count) return null;
+            const field = input.getBoundingClientRect(), box = count.getBoundingClientRect();
+            return {
+              text: count.textContent,
+              linked: count.htmlFor.contains(input.id),
+              fits: input.closest('dialog').scrollWidth <= input.closest('dialog').clientWidth,
+              beside: box.left >= field.right && box.top >= field.top && box.bottom <= field.bottom &&
+                box.right <= input.closest('.session-jump-dialog').getBoundingClientRect().right,
+            };
+          })()`);
+          assert.deepEqual(result, { text: expected, linked: true, fits: true, beside: true });
+        };
+        await assertResultCount('2 results');
         const assertJumpRow = async () => {
           const row = await evaluate(`(() => {
             const list = document.getElementById('session-jump-results');
@@ -1438,6 +1455,7 @@ if (process.versions.electron) {
         assert.ok(narrowPlaceholder.width <= narrowPlaceholder.available,
           'the complete search placeholder fits inside the narrow field at 200% zoom');
         assert.equal(narrowPlaceholder.text, 'Title, branch, tool, or status');
+        await assertResultCount('2 results');
         await captureReplay('jump-picker-narrow');
         await evaluate(`fixture.setSessionOverrides({ coding: {
           branch: "feature/refresh-workspace-history-after-identity-change",
@@ -1469,6 +1487,7 @@ if (process.versions.electron) {
           const hit = mark.getBoundingClientRect();
           return hit.left >= line.left && hit.right <= line.right && getComputedStyle(name).textOverflow === 'clip';
         })`), 'clipped names reveal the first matching word');
+        await assertResultCount('1 result');
         await captureReplay('jump-picker-narrow-matches');
         await query("feature/refresh-workspace-history");
         await waitFor('document.querySelector(".session-jump-name mark")?.textContent === "feature/refresh-workspace-history"');
@@ -1536,6 +1555,7 @@ if (process.versions.electron) {
         await evaluate('fixture.setSessionOverrides({other:{branch:"feature/shared-name",worktreeBinding:{root:"/tmp/release-worktree",commonDir:"/tmp/repo/.git"}}})');
         await query("no-such-session");
         await waitFor('document.querySelector(".session-jump-empty")?.textContent.includes("No matching sessions")');
+        await assertResultCount('0 results');
         assert.match(await evaluate('document.querySelector(".session-jump-empty").textContent'), /in this workspace/);
         assert.equal(await evaluate('document.activeElement.hasAttribute("aria-activedescendant")'), false);
         await key('Enter');
@@ -1545,10 +1565,12 @@ if (process.versions.electron) {
         assert.match(await evaluate('document.querySelector(".session-jump-scope").textContent'), /session list is incomplete/);
         await evaluate('fixture.setSessionSourceStatus("unavailable")');
         await waitFor('document.querySelector(".session-jump-empty")?.textContent.includes("Session list is unavailable")');
+        assert.equal(await evaluate('!!document.querySelector(".session-jump-count")'), false);
         await query("release-worktree OTH shared-name codex idle");
         await waitFor('document.querySelectorAll("#session-jump-results [role=option]").length===1');
         assert.match(await evaluate('document.querySelector(".session-jump-scope").textContent'), /Session list is unavailable; showing loaded sessions/);
         assert.deepEqual(await marked('#session-jump-other'), ['oth', 'Idle', 'Codex', 'shared-name', 'release-worktree']);
+        await assertResultCount('1 result');
         await captureReplay('jump-picker-matches');
         await evaluate('fixture.setSessionSourceStatus("loading")');
         await waitFor('document.querySelector(".session-jump-scope").textContent.includes("Session list is loading; showing loaded sessions")');
@@ -1557,6 +1579,7 @@ if (process.versions.electron) {
         assert.match(await evaluate('document.querySelector("#session-jump-other").textContent'), /Worktree: release-worktree/);
         await query("");
         await waitFor('document.querySelectorAll("#session-jump-results [role=option]").length===2');
+        await assertResultCount('2 results');
         await key('ArrowDown');
         await waitFor('document.querySelector("#session-jump-other")?.getAttribute("aria-selected")==="true"');
         assert.equal(await evaluate('fixture.selections || 0'), 0, 'highlighting does not select');
@@ -1602,6 +1625,7 @@ if (process.versions.electron) {
         assert.equal(await evaluate('document.querySelector("#session-jump-other")?.getAttribute("aria-selected")'), 'true', 'recent selection is first');
         await evaluate('fixture.setExtraActionCount(80)');
         await waitFor('document.querySelectorAll("#session-jump-results [role=option]").length===82');
+        await assertResultCount('82 results');
         for (const modifiers of [[], ['shift']]) {
           const tab = () => {
             win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Tab', modifiers });
