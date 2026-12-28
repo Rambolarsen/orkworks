@@ -26,7 +26,7 @@ orkworks/
 
 `electron/main.ts` spawns `orkworksd` as a child process and discovers its port by reading stdout for the line `ORKWORKSD_PORT=<n>`. The app icon is platform-aware: macOS uses `icon.png`/`icon-dark.png` (squircle background baked in) via `app.dock.setIcon()`; Windows uses `icon.ico`/`icon-dark.ico` (transparent background, multi-resolution) via `BrowserWindow.setIcon()`. Both swap on `nativeTheme` change. The port is dynamic — there is no fixed localhost port. The frontend gets the URL via the preload bridge: `window.orkworks.getBackendUrl()`.
 
-In unpackaged Apple silicon development launches, [ADR 0165](../adr/0165-development-claude-diagnostics.md)
+In unpackaged Apple silicon development launches, [ADR 0166](../adr/0166-development-claude-diagnostics.md)
 adds seven fixed Claude comparison records on stdout after port discovery.
 The Electron main process discards raw stderr in every build and only
 prints allowlisted labels from the current ready sidecar.
@@ -825,6 +825,12 @@ WebSockets offer `orkworks.v1` plus `orkworks.token.<token>` as subprotocols.
 Privileged desktop routes additionally check `x-orkworks-open-plan-token`,
 which never reaches the renderer. Coding tools authenticate their reporting
 and recommendation routes with `Authorization: Bearer $ORKWORKS_REPORT_TOKEN`.
+[Codex hook diagnostics](../adr/0165-codex-diagnostics.md) use separate
+desktop control and session reporter routes. The preload bridge carries
+a selected subject and bounded actions. Electron main owns confirmation
+and the client nonce. The sidecar binds the volatile slot to a live writer
+and workspace, rejects reporter reads and drops expired previews.
+
 Coding tools the sidecar launches outside a session (version and image probes,
 usage checks, model discovery, provider and Peon runs) and managed-worktree Git
 commands, including repository hooks, receive no `ORKWORKS_*` variables.

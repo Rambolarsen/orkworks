@@ -60,8 +60,17 @@ Run `bash scripts/verify-repo.sh` from an owned checkout. On macOS and Linux,
 local runs in linked worktrees queue before expensive checks. The shell holds
 an advisory lock in the common Git directory until the run exits. Leave the
 lock file in place. Dry runs, prerequisite checks, CI and direct tool commands
-run independently. On Windows, use the
-PowerShell entry point to select installed tools for the verification process.
+run independently.
+
+When another local run holds the lock, `[verify] Waiting for local verification`
+lists the selected checks, such as `(rust,docs)`. The verifier reports elapsed
+seconds once a minute and again when it acquires the lock. An immediate
+acquisition stays quiet. Let the queued run continue. Starting another verifier
+adds another waiter. Cargo reports `Blocking waiting for file lock on build
+directory` inside a Cargo step when its target directory is busy.
+
+On Windows, use the PowerShell entry point to select installed tools for the
+verification process.
 
 ```powershell
 .\scripts\verify-windows.ps1 -Surface docs -PrerequisitesOnly
@@ -249,11 +258,16 @@ GitHub Actions separates validation, releases, documentation and audits into wor
   Its path-routed Rust job also runs the OpenCode session reporter's Node tests
   using the Node version pinned in `.nvmrc`, plus the POSIX harness reporter's
   Bash diagnostics test. The PR and main Rust jobs have a bounded 15-minute
-  budget for setup, compilation, the full suite and reporter diagnostics;
-  increasing that budget does not skip a validation step.
+  budget for setup, compilation, the full suite and reporter diagnostics.
+  Both omit debug symbols in development and test builds. On PRs the required
+  Rust check waits for the Linux suite and a parallel Git scanner comparison.
+  Both must pass when Rust changes.
   Its local-analysis helper keeps Python 3.9 compatibility coverage on
   Ubuntu 24.04 and Windows; the Linux pin avoids unsupported Python artifacts
   on newer `ubuntu-latest` images.
+  The Windows dependency cache workflow builds the test targets on main when
+  build inputs change and checks daily for a missing cache. Windows inference
+  uses the same cache key and debug settings. PRs can still build from scratch.
   Its focused Windows custom-inference job runs native fixture transport,
   approval-gated activation, and trust tests when Rust files, `rust-toolchain.toml`
   or the PR workflow change. It requires the targeted tests to be discoverable

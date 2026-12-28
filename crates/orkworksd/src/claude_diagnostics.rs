@@ -1,4 +1,4 @@
-//! ADR 0165: the development console receives only these fixed records.
+//! ADR 0166: the development console receives only these fixed records.
 use std::{ffi::OsString, io::Write, sync::mpsc::SyncSender};
 
 pub(crate) enum Event {

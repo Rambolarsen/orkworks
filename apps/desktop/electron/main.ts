@@ -12,7 +12,7 @@ import {
   requestSessionAttentionOverride,
   validateSessionAttentionOverrideRequest,
 } from "./sessionAttentionOverride";
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, Notification, session, shell } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, Notification, powerMonitor, session, shell } from "electron";
 import { disableSpellcheckDownloads } from "./spellcheck";
 import { installSessionNotificationIpc } from "./sessionNotificationIpc";
 import { spawn, execFile } from "node:child_process";
@@ -48,6 +48,7 @@ import { createPeonSelectionTransaction, normalizePeonSelectionInput, type PeonS
 import { buildMenuTemplate } from "./menuTemplate";
 import { getSessionPlanContent, requestSessionPlanReview, selectTerminalPlan, useLatestPlanDocument, resetSavedPlanDocuments, validatePlanRecoveryId, validatePlanDocumentKind, validatePlanSelectionId } from "./planOpener";
 import { configureExternalLinks, openExternalLink } from "./externalLinks";
+import { installCodexDiagnostics } from "./codexDiagnostics";
 import { installPeonCaptureIpc } from "./peonCaptureIpc";
 import { installPagedSessionReadIpc } from "./pagedSessionReadIpc";
 import { choosePeonCaptureSavePath } from "./peonCaptureSaveDialog";
@@ -100,6 +101,7 @@ if (!app.isPackaged && (process.env.ORKWORKS_DEV_PORT ?? "").trim() !== "") {
 
 let mainWindow: BrowserWindow | null = null;
 let workspaceRuntime: WorkspaceRuntime | null = null;
+let invalidateCodexDiagnostics = () => {};
 let invalidatePeonCapture = () => {};
 let captureDocumentUrl = "";
 let updateService: UpdateService | null = null;
@@ -252,6 +254,7 @@ function createWindow(clearSessionNotifications: () => void, sessionApps: string
   mainWindow.webContents.on("did-start-navigation", (_event, url, _isInPlace, isMainFrame) => {
     if (!isMainFrame) return;
     invalidatePeonCapture();
+    invalidateCodexDiagnostics();
     if (!_isInPlace) clearSessionNotifications();
     recoveryDocumentGuard.beginOriginalDocumentNavigation(url);
   });
@@ -277,6 +280,7 @@ function createWindow(clearSessionNotifications: () => void, sessionApps: string
 
   mainWindow.webContents.on("render-process-gone", (_event, details) => {
     invalidatePeonCapture();
+    invalidateCodexDiagnostics();
     clearSessionNotifications();
     console.error("[main] renderer diagnostic", {
       type: "render-process-gone",
@@ -301,6 +305,7 @@ function createWindow(clearSessionNotifications: () => void, sessionApps: string
 
   mainWindow.on("closed", () => {
     invalidatePeonCapture();
+    invalidateCodexDiagnostics();
     clearSessionNotifications();
     mainWindow = null;
   });
@@ -510,6 +515,7 @@ async function startDesktopApp(): Promise<void> {
     initialHistoryDiagnostic,
     onLifecycleChange: (event) => {
       invalidatePeonCapture();
+      invalidateCodexDiagnostics();
       notifyPagedSessionReadLifecycle(event);
       clearSessionNotifications();
       mainWindow?.webContents.send("orkworks:backend-lifecycle", event);
@@ -519,6 +525,17 @@ async function startDesktopApp(): Promise<void> {
     },
   });
   workspaceRuntime = runtime;
+  invalidateCodexDiagnostics = installCodexDiagnostics({
+    notifyCleared: frame => {
+      if (frame && mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()
+        && frame === mainWindow.webContents.mainFrame) frame.send("codex-diagnostics:cleared");
+    },
+    ipc: ipcMain, runtime, getWindow: () => mainWindow, documentUrl: () => captureDocumentUrl,
+    debugEnabled: () => currentSettings?.debug.showSessionIds === true,
+    confirm: async (window, options) => (await dialog.showMessageBox(window, options)).response === 1,
+  });
+  powerMonitor.on("suspend", invalidateCodexDiagnostics);
+  powerMonitor.on("lock-screen", invalidateCodexDiagnostics);
   invalidatePeonCapture = installPeonCaptureIpc({
     ipc: ipcMain,
     runtime,
@@ -700,7 +717,16 @@ async function startDesktopApp(): Promise<void> {
     });
   }
 
+  function pendingPeonRestore() {
+    const restore = peonRestore;
+    if (!restore || restore.signal.aborted) return undefined;
+    return restore.done.then(() => {
+      if (restore.signal.aborted || restore !== peonRestore) throw new StaleBackendGenerationError();
+    });
+  }
+
   const peonTransaction: PeonSelectionTransaction = createPeonSelectionTransaction({
+    pendingRestore: pendingPeonRestore,
     discover: (provider, ollamaBaseUrl) => runtime.runReady(async ({ port, signal }) =>
       (await discoverProviderModels(port, provider, ollamaBaseUrl, signal)).models),
     verify: ({ provider, ollamaBaseUrl, generation, readyPort, signal }) =>
@@ -1012,7 +1038,7 @@ async function startDesktopApp(): Promise<void> {
     withReady: operation => runtime.runReady(operation),
     enqueueSettingsWrite,
     assertPeonSettingsRestored,
-    pendingPeonRestore: () => peonRestore?.signal.aborted ? undefined : peonRestore?.done,
+    pendingPeonRestore,
     duringPeonAuthorityChange,
   });
 
@@ -1108,7 +1134,7 @@ async function startDesktopApp(): Promise<void> {
       };
       settingsOwner.write(nextSettings);
       currentSettings = nextSettings;
-      if (!nextSettings.debug.showSessionIds) invalidatePeonCapture();
+      if (!nextSettings.debug.showSessionIds) { invalidatePeonCapture(); invalidateCodexDiagnostics(); }
       return nextSettings;
     });
     return { ok: true, settings: projectSettings(nextSettings) };
@@ -1695,6 +1721,7 @@ function killSidecar(): void {
 
 const requestQuit = registerWorkspaceQuit(app, async () => {
   invalidatePeonCapture();
+  invalidateCodexDiagnostics();
   return workspaceRuntime?.quit() ?? { ok: true };
 }, killSidecar);
 

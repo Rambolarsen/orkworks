@@ -762,6 +762,12 @@ if (process.versions.electron) {
         await waitFor('document.querySelector(".recommendation-fix")');
         await evaluate('document.querySelector(".recommendation-fix").click()');
         await waitFor('document.activeElement.id==="fix-with-ai-prompt"');
+        await evaluate('fixture.fixPrompt = document.activeElement; fixture.menu({action:"getting-started"})');
+        await waitFor('document.querySelector("dialog:modal")?.innerText.includes("Getting Started")');
+        win.webContents.sendInputEvent({type:'keyDown',keyCode:'Escape'});
+        win.webContents.sendInputEvent({type:'keyUp',keyCode:'Escape'});
+        await waitFor('!fixture.fixPrompt.isConnected || !document.querySelector("dialog:modal")');
+        assert.equal(await evaluate('document.activeElement === fixture.fixPrompt'), true, 'Escape closes only Help and restores the original Fix with AI prompt');
         await evaluate('fixture.menu({ action: "jump-to-session" })');
         await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
         assert.equal(await evaluate('!!document.querySelector(".session-jump-dialog")'), false,
@@ -2226,6 +2232,17 @@ if (process.versions.electron) {
         assert.equal(await evaluate('document.activeElement.getBoundingClientRect().bottom <= innerHeight'), true);
         assert.equal(await evaluate('document.querySelector(".workspace-picker-card").scrollWidth <= document.querySelector(".workspace-picker-card").clientWidth'), true);
         await captureReplay('getting-started-narrow');
+        const openHelp = 'fixture.menu({action:"getting-started"})';
+        const dialog = 'document.querySelector("dialog:modal")';
+        await evaluate(openHelp);
+        await waitFor(dialog);
+        await evaluate(openHelp);
+        assert.equal(await evaluate('document.querySelectorAll("dialog:modal").length'), 1);
+        assert.equal(await evaluate(dialog + '.querySelector("ol").innerText'), await evaluate('document.querySelector(".workspace-picker-card ol").innerText'));
+        assert.equal(await evaluate('document.getElementById(' + dialog + '.getAttribute("aria-labelledby")).closest("dialog") === ' + dialog), true);
+        await captureReplay('getting-started-help');
+        await evaluate(dialog + '.querySelector("button").click()');
+        await waitFor('!document.querySelector("dialog:modal") && document.activeElement === ' + folder);
 
         await evaluate(folder + '.click()');
         await waitFor('!!fixture.cancelWorkspacePicker && ' + folder + '.disabled');
@@ -2242,6 +2259,12 @@ if (process.versions.electron) {
         await fresh();
         await waitFor('document.querySelector(".workspace-history-empty")');
         assert.equal(await evaluate(guide), null, 'empty history after a successful open does not repeat onboarding');
+        await evaluate(openHelp);
+        await waitFor(dialog);
+        await evaluate(dialog + '.querySelector("button").click()');
+        await fresh();
+        await waitFor('document.querySelector(".workspace-history-empty")');
+        assert.equal(await evaluate(guide), null, 'Help does not reset completion');
         assert.deepEqual(await evaluate('fixture.errors'), []);
         return;
       } else if (scenario === 'app-skills-picker') {
@@ -2494,7 +2517,12 @@ if (process.versions.electron) {
 
         await evaluate('fixture.setAttention("other", "working")');
         await waitFor('document.querySelector("[data-session-id=other]")?.dataset.attention === "working"');
+        await evaluate('fixture.menu({action:"getting-started"})');
+        await waitFor('document.querySelector("dialog:modal")');
         await evaluate('fixture.setAttention("other", "needs_you")');
+        await waitFor('document.querySelector("[data-session-id=other]")?.textContent.includes("Needs you")');
+        assert.equal(await evaluate('fixture.desktopAlerts.length'), 1, 'Getting Started defers navigation alerts');
+        await evaluate('document.querySelector("dialog:modal button").click()');
         await waitFor('fixture.desktopAlerts.length === 2');
         await evaluate('fixture.setAttention("other", "working")');
         await waitFor('fixture.closedAlerts.includes(fixture.desktopAlerts[1].id)');
@@ -4796,6 +4824,13 @@ if (process.versions.electron) {
         assert.equal(await evaluate('fixture.posts'),0,'empty workspace never launches automatically');
         assert.equal(await evaluate('!!document.querySelector("[role=dialog]")'),false);
         await evaluate(`(()=>{const prompt=document.querySelector('#nsd-prompt');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(prompt,'My initial task');prompt.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+        await evaluate('document.querySelector("#nsd-prompt").focus();fixture.menu({action:"getting-started"})');
+        await waitFor('document.querySelector("dialog:modal")?.innerText.includes("Getting Started")');
+        win.webContents.sendInputEvent({type:'keyDown',keyCode:'Escape'});
+        win.webContents.sendInputEvent({type:'keyUp',keyCode:'Escape'});
+        await waitFor('!document.querySelector("dialog:modal") && document.activeElement.id === "nsd-prompt"');
+        assert.equal(await evaluate('document.activeElement.value'), 'My initial task');
+        assert.equal(await evaluate('fixture.posts'), 0);
         await evaluate(`(() => {
           for (const method of ['setItem', 'removeItem']) {
             const original = Storage.prototype[method];
@@ -5320,22 +5355,34 @@ if (process.versions.electron) {
             const signal=row.querySelector('.session-row-attention, .session-row-worktree-warning');
             const tool=row.querySelector('.session-row-tool'),more=row.querySelector('.session-row-more');
             const inside=el=>{const r=el.getBoundingClientRect(),b=row.getBoundingClientRect();return r.width>0&&r.left>=b.left&&r.right<=b.right};
-            return {height:row.getBoundingClientRect().height,title:label.clientWidth,age:age.clientWidth,ageText:age.textContent,signal:signal?.textContent,signalVisible:signal?inside(signal):null,tool:inside(tool),more:inside(more)&&more.clientWidth===24};
+            const title=label.getBoundingClientRect(), secondary=row.querySelector('.session-row-secondary').getBoundingClientRect();
+            return {height:row.getBoundingClientRect().height,title:label.clientWidth,age:age.clientWidth,ageText:age.textContent,
+              separate:inside(label)&&title.bottom<=secondary.top&&title.right<=more.getBoundingClientRect().left,
+              signal:signal?.textContent,signalVisible:signal?inside(signal):null,tool:inside(tool),more:inside(more)&&more.clientWidth===24};
           })()`);
           await sidebarWidth(200);
           await assertHeaderRow('.shell-sessions-header');
           assert.ok(await evaluate('document.querySelector("[data-shell-command=jump-to-session] svg")?.checkVisibility()'));
           await captureReplay('sessions-header-narrow');
           const narrow=await rowSpace('other');
-          assert.ok(narrow.title>=48,'narrow attention row reserves useful title space: '+JSON.stringify(narrow));
+          assert.ok(narrow.title>=120 && narrow.separate,'the narrow title uses the space above the status: '+JSON.stringify(narrow));
           assert.ok(narrow.age<=1&&narrow.ageText,'only crowded rows yield their visual age, retaining its text');
           assert.ok(narrow.signalVisible&&narrow.tool&&narrow.more,'attention, tool, and More remain in the row');
           assert.equal(narrow.height,45,'a single attention indicator retains the compact height');
-          assert.ok((await rowSpace('coding')).age>1,'ordinary narrow rows still show their age');
+          const ordinary=await rowSpace('coding');
+          assert.ok(ordinary.separate && ordinary.age>1 && ordinary.tool && ordinary.height===45,'ordinary rows keep age and tool below the title');
+          await evaluate('fixture.setPreferences(old=>({...old,density:"high"}));fixture.setSessionOverrides({other:{favorited:true,attentionReason:"approval"}})');
+          await waitFor('document.querySelector("[data-session-id=other] .session-row-favorite")');
+          const dense=await rowSpace('other');
+          assert.ok(dense.separate && dense.title>=105 && dense.height===40 && dense.signalVisible && dense.more,
+            'the favorite and longer status fit a dense row: '+JSON.stringify(dense));
+          await captureReplay('session-title-dense');
+          await evaluate('fixture.setPreferences(old=>({...old,density:"low"}))');
           await evaluate('fixture.setSessionOverrides({coding:{managedWorktree:{root:"/tmp/test",cleanupStatus:"retained_dirty"}}})');
           await waitFor('document.querySelector("[data-session-id=coding] .session-row-worktree-warning")');
           const recovery=await rowSpace('coding');
-          assert.ok(recovery.signalVisible&&recovery.more&&recovery.age<=1&&recovery.title>0,'recovery warning stays visible alongside the title');
+          assert.ok(recovery.separate && recovery.signalVisible && recovery.more && recovery.age<=1 && recovery.height===45,
+            'a single worktree warning fits below the title: '+JSON.stringify(recovery));
           await evaluate('fixture.setSessionOverrides({other:{capacityCheckPending:true,managedWorktree:{root:"/tmp/test",cleanupStatus:"removal_failed"}}})');
           await waitFor('document.querySelector("[data-session-id=other] .session-row-checking") && document.querySelector("[data-session-id=other] .session-row-worktree-warning")');
           const simultaneousWarnings = async () => evaluate(`(()=>{
@@ -5351,15 +5398,17 @@ if (process.versions.electron) {
           for (const width of [200,320]) {
             await sidebarWidth(width);
             const crowded=await simultaneousWarnings();
-            assert.ok(crowded.title>=48&&crowded.allFit&&!crowded.overlap&&crowded.height>crowded.ordinaryHeight,'simultaneous warnings remain readable without covering title or More at '+width+'px: '+JSON.stringify(crowded));
+            assert.ok(crowded.title>=width-80&&crowded.allFit&&!crowded.overlap&&crowded.height>crowded.ordinaryHeight,'simultaneous warnings remain readable without covering title or More at '+width+'px: '+JSON.stringify(crowded));
             assert.deepEqual(crowded.warningText,['Needs you','Checking capacity','Worktree cleanup failed']);
           }
+          await captureReplay('session-title-warnings');
           await sidebarWidth(200);
           await evaluate('fixture.setSessionOverrides({})');
           await waitFor('!document.querySelector("[data-session-id=other] .session-row-worktree-warning")');
           await sidebarWidth(320);
           const expanded=await rowSpace('other');
-          assert.ok(expanded.age>1&&expanded.signalVisible&&expanded.more,'expanded sidebar restores the complete metadata');
+          assert.ok(expanded.separate && expanded.title>=240 && expanded.age>1 && expanded.signalVisible && expanded.more,
+            'expanded sidebar restores metadata without displacing the title: '+JSON.stringify(expanded));
           await sidebarWidth(240);
           await evaluate('fixture.setSessionState({detectedQuestion:["First?","","Second?"].join(String.fromCharCode(10))})');
           await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
@@ -6327,6 +6376,12 @@ if (process.versions.electron) {
           assert.equal((await overviewCounts()).attention, 1);
           await waitFor('document.querySelector("[data-session-status=working]").checkVisibility() && !document.querySelector("[data-counts-more]")');
           await assertFilterRow();
+          const metadataBelowTitle = () => evaluate(`(()=>{
+            const row=document.querySelector('[data-session-id=other]');
+            return row.querySelector('.session-row-label').getBoundingClientRect().bottom <=
+              row.querySelector('.session-row-secondary').getBoundingClientRect().top;
+          })()`);
+          assert.equal(await metadataBelowTitle(), false, 'the wide Sessions page retains inline metadata');
           await captureReplay('session-overview-compact');
           win.webContents.setZoomFactor(2);
           await waitFor('innerWidth===320 && document.querySelector("[data-counts-more]")');
@@ -6336,6 +6391,7 @@ if (process.versions.electron) {
             return summary.offsetHeight<=26 && summary.scrollWidth<=summary.clientWidth &&
               summary.querySelectorAll('svg').length===2 && summary.title.includes('Recommendations');
           })()`),'separate workspace counts fit one row at 200% zoom');
+          assert.equal(await metadataBelowTitle(), true, 'zooming to 320 CSS pixels gives the title its own line');
           await captureReplay('session-overview-zoom');
           win.webContents.setZoomFactor(1);
           await waitFor('innerWidth===640');

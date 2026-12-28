@@ -4,6 +4,8 @@ Dated implementation plans; consult authoritative specs and issues for current s
 
 ## Documents
 
+- [SQLite schema v4 worktree transfer parity](2026-12-28-sqlite-worktree-transfer-v4.md) — Accepted four-slice schema v4 (`transfer_fences`), dual-version backup/import/GC/upgrade parity, read-only sibling SQLite inspection, and ActivatedSql manual worktree transfer plan for #3879.
+
 - [Check one research read in the Rust sidecar](2026-12-27-research-challenge.md) — Approved private check of the assigned worktree file against the running child and first report for #610.
 
 - [Decide the next step for one research child](2026-12-27-research-orchestrator.md) — Approved private sidecar decisions for #610, with live operation still gated.

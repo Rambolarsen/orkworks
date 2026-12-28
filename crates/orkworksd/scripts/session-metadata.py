@@ -326,7 +326,58 @@ def main():
         print(json.dumps(result, separators=(",", ":")))
 
 
+def hook_diagnostic(kind, delivery, observed):
+    # Independent of normal hook transport. Never follow redirects or proxies,
+    # inherit a metadata path, retry, log input, or fall back to a file.
+    if kind not in ("PreToolUse", "PermissionRequest", "PostToolUse"):
+        return
+    client = Transport()
+    def post(body):
+        conn = http.client.HTTPConnection("127.0.0.1", client.port, timeout=0.25)
+        try:
+            conn.request("POST", "/sessions/" + client.session_id + "/codex-diagnostic-report",
+                         json.dumps(body, separators=(",", ":")).encode(),
+                         {"Authorization": "Bearer " + client.token, "Content-Type": "application/json"})
+            res = conn.getresponse()
+            if res.status == 200:
+                return json.loads(res.read(128), object_pairs_hook=unique_object)
+        finally:
+            conn.close()
+
+    offer = post({"action": "reserve", "observed": int(observed)})
+    if not isinstance(offer, dict) or not re.fullmatch("[0-9a-f-]{36}", str(offer.get("ticket"))):
+        return
+    ticket = offer["ticket"]
+    try:
+        raw = sys.stdin.buffer.read(1048577)
+        if len(raw) > 1048576:
+            raise ValueError()
+        def reject_constant(_):
+            raise ValueError()
+        data = json.loads(raw.decode("utf8"), object_pairs_hook=unique_object,
+                          parse_constant=reject_constant)
+        if not isinstance(data, dict) or data.get("hook_event_name", kind) != kind:
+            raise ValueError()
+        for key in ("turn_id", "tool_use_id"):
+            if key in data and (not isinstance(data[key], str)
+                                or not re.fullmatch(r"[A-Za-z0-9_:.+-]{1,128}", data[key])):
+                raise ValueError()
+        sample = {"kind": kind, "turn": data.get("turn_id"), "tool": data.get("tool_use_id"),
+                  "delivery": {"posted": "Posted", "enqueued": "Enqueued", "failed": "Failed"}.get(delivery, "Skipped"),
+                  "fields": {k: k in data for k in ("model", "permission_mode", "hook_event_name", "tool_response", "tool_name")}}
+    except Exception:
+        post({"action": "lost", "ticket": ticket})
+        return
+    post({"action": "submit", "ticket": ticket, "sample": sample})
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["hook-diagnostic"]:
+        try:
+            hook_diagnostic(*sys.argv[2:])
+        except Exception:
+            pass
+        sys.exit(0)
     try:
         main()
     except RevisionConflict as error:

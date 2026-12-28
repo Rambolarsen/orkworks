@@ -306,6 +306,58 @@ if [ "$prerequisites_only" -eq 1 ]; then
   printf '[verify] prerequisites passed (%s)\n' "$surfaces_csv"
   exit 0
 fi
+
+acquire_verification_lock() {
+  if command -v flock >/dev/null; then
+    flock -n 9 || { echo waiting; flock 9; }
+  elif [ "$run_desktop" -eq 1 ]; then
+    # Desktop preflight checks the host Node ABI for fs-ext. Desktop-only
+    # verification does not require Python.
+    node -e '
+const { flockSync } = require(process.argv[1]);
+try {
+  flockSync(9, "exnb");
+} catch (error) {
+  if (!["EAGAIN", "EWOULDBLOCK"].includes(error.code)) throw error;
+  console.log("waiting");
+  flockSync(9, "ex");
+}
+' "$repo_root/apps/desktop/node_modules/fs-ext"
+  else
+    python3 -c '
+import fcntl
+try:
+    fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    print("waiting", flush=True)
+    fcntl.flock(9, fcntl.LOCK_EX)
+'
+  fi || return
+  echo acquired
+}
+
+# Observe blocking acquisition without polling the lock or leaving a timer
+# running after the lock command exits. An error closes the pipe without success.
+report_lock_wait() {
+  local event
+  IFS= read -r event || return 0
+  [ "$event" = waiting ] || return 0
+  printf '[verify] Waiting for local verification in another worktree (%s)\n' "$surfaces_csv"
+  node -e '
+const started = performance.now();
+function report(message) {
+  const seconds = Math.round((performance.now() - started) / 1000);
+  console.log(`[verify] ${message} (${process.argv[1]}) after ${seconds}s`);
+}
+const timer = setInterval(() => report("Still waiting for local verification lock"), 60_000);
+require("node:readline").createInterface({ input: process.stdin })
+  .on("line", event => {
+    if (event === "acquired") report("Acquired local verification lock");
+  })
+  .on("close", () => clearInterval(timer));
+' "$surfaces_csv"
+}
+
 # Linked worktrees share this inode. The shell holds the open description
 # through the expensive steps, so exit releases the lock without PID cleanup.
 if [[ "$dry_run" == 0 && -z "${CI:-}" && -z "${GITHUB_ACTIONS:-}" && -e "$repo_root/.git" ]]; then
@@ -313,31 +365,8 @@ if [[ "$dry_run" == 0 && -z "${CI:-}" && -z "${GITHUB_ACTIONS:-}" && -e "$repo_r
     Darwin|Linux)
       common=$(git -C "$repo_root" rev-parse --path-format=absolute --git-common-dir)
       exec 9>>"$common/orkworks-verify.lock"
-      if command -v flock >/dev/null; then
-        flock -n 9 || { echo '[verify] Waiting for local verification in another worktree'; flock 9; }
-      elif [ "$run_desktop" -eq 1 ]; then
-        # Desktop preflight checks the host Node ABI for fs-ext. Desktop-only
-        # verification does not require Python.
-        node -e '
-const { flockSync } = require(process.argv[1]);
-try {
-  flockSync(9, "exnb");
-} catch (error) {
-  if (!["EAGAIN", "EWOULDBLOCK"].includes(error.code)) throw error;
-  console.log("[verify] Waiting for local verification in another worktree");
-  flockSync(9, "ex");
-}
-' "$repo_root/apps/desktop/node_modules/fs-ext"
-      else
-        python3 -c '
-import fcntl
-try:
-    fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
-except BlockingIOError:
-    print("[verify] Waiting for local verification in another worktree", flush=True)
-    fcntl.flock(9, fcntl.LOCK_EX)
-'
-      fi
+      # Only the shell and lock command need FD 9. pipefail propagates lock errors.
+      acquire_verification_lock | report_lock_wait 9>&-
       ;;
   esac
 fi

@@ -1,4 +1,4 @@
-// ADR 0165. A decoder belongs to one sidecar generation. Never pass through
+// ADR 0166. A decoder belongs to one sidecar generation. Never pass through
 // stdout, even when a line has a recognized prefix.
 const labels = new Map([
   ["ORKWORKSD_CLAUDE_V1=working", "Working"],

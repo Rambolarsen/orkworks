@@ -113,6 +113,19 @@ for the network proxy settings.
 
 The Codex reporters in current source builds leave routine diagnostics off on
 macOS, Linux and Windows. `PreToolUse` and `PostToolUse` do not change **Needs You**.
+To compare events, enable **Show debug metadata** in Settings and open
+**Session info** for a running Codex session. Use a new session with the updated hooks
+and Python 3 available. Choose **Start diagnostics** and confirm the session.
+Run a tool, then choose **Finish and review**. Matching numbers identify the
+same turn or tool use within this run. Delivery refers to the attention
+report. A skipped report is normal for pre and post events. An absent event
+cannot tell you whether a hook ran.
+
+Recording ends after 15 minutes or 16 events. The preview is limited to
+16 KiB and lasts up to ten minutes. **Cancel** or **Dismiss** clears it.
+Keep the details open. Changing sessions, hiding the app page or losing the
+connection can discard the run. There is no save or export option.
+
 Older installations can still write `~/.orkworks/hook-scripts/report-harness-event-diagnostic.json`.
 That account file may contain turn and tool identifiers from several workspaces.
 Updating the reporter leaves it untouched. Deleting a session does not remove it.

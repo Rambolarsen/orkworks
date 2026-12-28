@@ -175,3 +175,48 @@ test("syncPersistedSelection applies with skipTest; a user-initiated apply does 
     { skipTest: true },
   ]);
 });
+
+test("opening Settings during startup waits for the saved Peon selection to apply", async () => {
+  const calls: string[] = [];
+  let restore: Promise<void> | undefined;
+  const selection = { provider: "opencode", model: "gpt-5" };
+  const state = { ...selection, ollamaBaseUrl: null, appliedAt: "now", connectionRevision: 1 };
+  const transport = {
+    ...transportWithVerify(async ({ generation }) => {
+      calls.push(`verify ${generation}`);
+      return verificationResponse(generation);
+    }),
+    pendingRestore: () => restore,
+    apply: async () => {
+      calls.push("apply");
+      return state;
+    },
+    getApplied: async () => {
+      calls.push("read");
+      return state;
+    },
+  };
+  const transaction = createPeonSelectionTransaction(transport);
+  restore = transaction.syncPersistedSelection(selection).then(() => {});
+  const read = transaction.getApplied();
+  const verify = transaction.verify("opencode");
+  await Promise.all([restore, read, verify]);
+  assert.deepEqual(calls, ["verify 1", "apply", "read", "verify 2"]);
+});
+
+test("Settings can verify a provider after startup verification fails", async () => {
+  let restore: Promise<void> | undefined;
+  const transaction = createPeonSelectionTransaction({
+    ...transportWithVerify(async ({ generation }) => {
+      if (generation === 1) throw new Error("provider offline");
+      return verificationResponse(generation);
+    }),
+    pendingRestore: () => restore,
+  });
+  const startup = transaction.syncPersistedSelection({ provider: "opencode", model: "gpt-5" });
+  // The main process reports the failure and lets Settings recover.
+  restore = assert.rejects(startup, /provider offline/);
+  const result = await transaction.verify("opencode");
+  await restore;
+  assert.equal(result.generation, 2);
+});

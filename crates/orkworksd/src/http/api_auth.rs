@@ -136,7 +136,7 @@ pub(super) fn desktop_token_matches(headers: &HeaderMap) -> bool {
         .is_some_and(|token| header_matches(headers, DESKTOP_TOKEN_HEADER, &token))
 }
 
-fn bearer_token(headers: &HeaderMap) -> Option<&str> {
+pub(super) fn bearer_token(headers: &HeaderMap) -> Option<&str> {
     headers
         .get(header::AUTHORIZATION)?
         .to_str()
@@ -158,7 +158,12 @@ fn session_route<'a>(method: &Method, path: &'a str) -> Option<SessionRoute<'a>>
     match (method, segments.as_slice()) {
         (
             &Method::POST,
-            ["sessions", id, "attention" | "harness-session" | "plan-path" | "rate-limits" | "workflow-observations"],
+            ["sessions", id, "codex-diagnostic-report"
+            | "attention"
+            | "harness-session"
+            | "plan-path"
+            | "rate-limits"
+            | "workflow-observations"],
         ) => Some(SessionRoute::Session(id)),
         (&Method::GET | &Method::PATCH, ["sessions", id, "metadata"]) => {
             Some(SessionRoute::Session(id))

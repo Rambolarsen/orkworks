@@ -36,6 +36,7 @@ export interface PeonApplyRequest {
 }
 
 export interface PeonSelectionTransport {
+  pendingRestore?(): Promise<void> | undefined;
   verify(request: PeonVerificationRequest): Promise<PeonProviderVerificationResponse>;
   discover(provider: ProviderId, ollamaBaseUrl?: string): Promise<string[]>;
   apply(request: PeonApplyRequest): Promise<PeonAppliedState>;
@@ -129,7 +130,15 @@ export function createPeonSelectionTransaction(transport: PeonSelectionTransport
     return true;
   }
 
-  async function verify(
+  // Settings opens with a read and a verification. Wait before allocating a
+  // generation, otherwise Settings supersedes the restore it needs to observe.
+  async function verify(provider: ProviderId, ollamaBaseUrl?: string) {
+    const restore = transport.pendingRestore?.();
+    if (restore) await restore;
+    return verifyProvider(provider, ollamaBaseUrl);
+  }
+
+  async function verifyProvider(
     provider: ProviderId,
     ollamaBaseUrl?: string,
     signal?: AbortSignal,
@@ -198,7 +207,7 @@ export function createPeonSelectionTransaction(transport: PeonSelectionTransport
     signal?: AbortSignal,
     readyPort?: number,
   ): Promise<PeonAppliedState> {
-    await verify(selection.provider, selection.ollamaBaseUrl, signal, readyPort);
+    await verifyProvider(selection.provider, selection.ollamaBaseUrl, signal, readyPort);
     // The persisted selection was smoke-tested when the user saved it; a
     // restore must not depend on the model's nondeterministic inference
     // output (issue #444).
@@ -239,6 +248,8 @@ export function createPeonSelectionTransaction(transport: PeonSelectionTransport
   }
 
   async function getApplied(signal?: AbortSignal): Promise<PeonAppliedState> {
+    const restore = transport.pendingRestore?.();
+    if (restore) await restore;
     return transport.getApplied(signal);
   }
 
