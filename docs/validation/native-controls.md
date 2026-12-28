@@ -11,9 +11,69 @@ status: stable
 Both integrations lack evidence for [native research](../adr/0163-native-delegation.md).
 Propose an ordinary session before review, subject to its own checks.
 If a reviewed native route loses evidence, stop for review. After an uncertain
-dispatch, hold the slot until reconciliation confirms termination.
+dispatch, hold the slot until reconciliation proves no start or confirms termination.
 The [selection rules](../../specs/taskmaster.md#research-execution-strategy)
 also require read isolation and resource limits. These checks leave both open.
+
+## Adapter qualification
+
+On 2026-12-28, both integrations stopped at the first check in
+[ADR 0168](../adr/0168-native-research-adapter.md#qualification-order).
+This review compared source and existing evidence. It launched no harness
+and read no session history.
+
+| Integration | Can Taskmaster prevent every unauthorized start? | Can it recover the exact assignment after losing the start reply? |
+| --- | --- | --- |
+| Codex 0.180.0 | Unverified. A missing registration can let a request through. | A recorded call can identify a child. The child can start before that record appears. |
+| Claude Code 2.1.352 on Apple silicon | The OrkWorks job bundle observes starts without authorizing them. | The report identifies an agent under a parent generation. It lacks the assignment reference. |
+
+### Codex can accept work before publishing a reply
+
+The [hook trials](native-approval.md#what-can-enforce-approval-without-a-hook)
+leave approval unresolved. Separately, the pinned [spawn contract](https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/core/src/agent/api.rs#L62-L71)
+allows an accepted child to survive caller cancellation. Codex
+[admits the initial input](https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/core/src/agent/control/spawn.rs#L1011-L1044)
+before the caller publishes the result.
+
+A [v1 spawn item](https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/core/src/tools/handlers/multi_agents/spawn.rs#L108-L125)
+starts with an empty receiver list. A [later item](https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/core/src/tools/handlers/multi_agents/spawn.rs#L192-L221)
+can pair the call with the new thread. The [v2 handler](https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/core/src/tools/handlers/multi_agents_v2/spawn.rs#L130-L182)
+emits child activity after spawn returns. A caller with the parent thread
+and call ID could correlate a [recorded item](https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/app-server-protocol/src/protocol/v2/item.rs#L482-L514).
+If publication fails after input acceptance, that link can be missing.
+[Listing descendants](https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/app-server-protocol/src/protocol/v2/thread.rs#L1609-L1624)
+establishes ancestry, which can include several assignments.
+
+The [Rust host reservation](https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/core/src/agent/host/types.rs#L45-L59)
+assigns startup serialization and retry deduplication to the embedding
+host. It does not supply those guarantees to the installed CLI integration.
+No reviewed interface proved that a missing record meant zero work.
+
+### Claude reports cannot identify an approved attempt
+
+The [OrkWorks bundle](https://github.com/Rambolarsen/orkworks/blob/7d32af85de5c5fcf2ccac4b33eb6c9c0011106d2/crates/orkworksd/src/harness/integrations/claude.rs#L175-L198)
+installs at most the first eight events. `PreToolUse` is ninth.
+The [job reporter](https://github.com/Rambolarsen/orkworks/blob/7d32af85de5c5fcf2ccac4b33eb6c9c0011106d2/crates/orkworksd/scripts/report-claude-jobs.py#L38-L93)
+sends a child digest, event and optional task summary under the parent
+binding. Two attempts on the same agent can produce the same report.
+The [interactive inventory](claude-interactive-inventory.md#installed-evidence-on-2026-12-20)
+can miss even a running parent when process visibility is limited.
+
+Current [hook documentation](https://code.claude.com/docs/en/hooks#block-the-action-when-a-hook-fails)
+describes blocking a failed registered hook. The [Agent SDK](https://code.claude.com/docs/en/agent-sdk/subagents)
+can correlate streamed messages with a parent tool call. Neither establishes
+mandatory admission or durable assignment lookup in the pinned terminal
+integration. We did not assess other installed policies.
+
+### When to reopen qualification
+
+Require evidence for the same build and configuration that a trusted
+control covers every way to start work and that lookup by the original
+reservation survives a lost reply. Check the interval after input
+acceptance and before publication. An unknown outcome must hold the slot
+without retry. Only an authoritative no-start result or confirmed exit of
+the exact child can release it. These checks precede any separately
+authorized disposable trial.
 
 ## Reproduce the observations
 
