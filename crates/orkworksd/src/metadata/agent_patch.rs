@@ -276,6 +276,12 @@ pub(crate) struct ResolvedPaths {
     plan: Option<PlanReference>,
 }
 
+impl ResolvedPaths {
+    pub(crate) fn worktree_binding(&self) -> Option<&crate::session_location::WorktreeBinding> {
+        self.binding.as_ref()
+    }
+}
+
 impl AgentPatch {
     pub(crate) fn observe_checkpoint(&mut self, root: std::path::PathBuf) {
         let Some(AgentMetadata {
@@ -536,6 +542,20 @@ impl AgentPatch {
             _ => None,
         };
         Ok(ResolvedPaths { binding, plan })
+    }
+
+    pub(crate) fn target_worktree_binding(
+        &self,
+        meta: &SessionMetadata,
+    ) -> Result<Option<crate::session_location::WorktreeBinding>, AgentPatchError> {
+        match self.agent_metadata.as_ref().map(|a| &a.worktree_path) {
+            Some(FieldUpdate::Set(path)) => {
+                crate::session_location::WorktreeBinding::resolve(&meta.cwd, path)
+                    .map(Some)
+                    .map_err(|_| AgentPatchError::BadRequest)
+            }
+            _ => Ok(None),
+        }
     }
 
     /// Checks a patch that will not be saved.

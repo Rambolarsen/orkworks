@@ -43,13 +43,33 @@ impl SessionWrites {
         Ok(worktree.map(|(root, _)| root).ok())
     }
 
-    /// Whether a patch must leave the worktree alone. Unknown counts as yes.
+    /// Whether a patch must leave the worktree alone (active managed worktree
+    /// or transfer fence). Unknown counts as yes.
     fn protects_worktree(&self, record: &RevisionedSession) -> bool {
         let meta = &record.metadata;
-        self.managed_worktree(&meta.id, &meta.created_at)
-            .map_or(true, |managed| {
-                managed.is_some_and(|worktree| worktree.cleanup_status.protects_from_deletion())
+        self.organization_blocking(&meta.id, &meta.created_at)
+            .map_or(true, |view| {
+                view.transfer_blocked
+                    || view
+                        .managed_worktree_custody
+                        .is_some_and(|worktree| worktree.cleanup_status.protects_from_deletion())
             })
+    }
+
+    /// Whether both existing and target worktree roots are permitted for `id`
+    /// under cross-workspace root ownership claims.
+    fn worktree_binding_allowed(
+        &self,
+        id: &str,
+        existing: Option<&crate::session_location::WorktreeBinding>,
+        target: Option<&crate::session_location::WorktreeBinding>,
+    ) -> bool {
+        self.with_workspace(|ws| {
+            let org = &ws.metadata.organization;
+            existing.is_none_or(|binding| org.permits_root(&binding.root, id))
+                && target.is_none_or(|binding| org.permits_root(&binding.root, id))
+        })
+        .unwrap_or(false)
     }
 }
 
@@ -429,6 +449,11 @@ pub(super) fn apply_agent_patch_sql(
     let (saved_record, saved) = mpsc::channel();
     let (owner, finisher) = (writes.clone(), writes.clone());
     let (paths, documented) = mpsc::channel();
+    let checked_roots = Arc::new(std::sync::Mutex::new(
+        None::<(Option<String>, Option<String>)>,
+    ));
+    let intent_roots = checked_roots.clone();
+    let recheck_roots = checked_roots;
     let ticket = writes.submit(id, runtime, move |view| {
         if !admit(view.handle) {
             return Step::Done(Err(AgentPatchError::Unauthorized));
@@ -446,6 +471,23 @@ pub(super) fn apply_agent_patch_sql(
                 let resolved = patch
                     .resolve(record, &metadata_revision, managed, &documents)
                     .map_err(Err)?;
+                if patch.touches_worktree_binding() {
+                    if !owner.worktree_binding_allowed(
+                        &record.metadata.id,
+                        record.metadata.worktree_binding.as_ref(),
+                        resolved.worktree_binding(),
+                    ) {
+                        return Err(Err(AgentPatchError::Conflict));
+                    }
+                    *intent_roots.lock().unwrap() = Some((
+                        record
+                            .metadata
+                            .worktree_binding
+                            .as_ref()
+                            .map(|b| b.root.clone()),
+                        resolved.worktree_binding().map(|b| b.root.clone()),
+                    ));
+                }
                 let _ = paths.send(resolved.clone());
                 Ok(InternalMutation::AgentPatch {
                     patch,
@@ -453,9 +495,22 @@ pub(super) fn apply_agent_patch_sql(
                 })
             }),
             recheck: Box::new(move |view| {
-                admit(view.handle)
-                    .then_some(())
-                    .ok_or(Err(AgentPatchError::Unauthorized))
+                if !admit(view.handle) {
+                    return Err(Err(AgentPatchError::Unauthorized));
+                }
+                if let Some((existing_root, target_root)) = recheck_roots.lock().unwrap().as_ref() {
+                    let id = view.handle.info.id.as_str();
+                    if existing_root
+                        .as_deref()
+                        .is_some_and(|root| !view.organization.permits_root(root, id))
+                        || target_root
+                            .as_deref()
+                            .is_some_and(|root| !view.organization.permits_root(root, id))
+                    {
+                        return Err(Err(AgentPatchError::Conflict));
+                    }
+                }
+                Ok(())
             }),
             publish: Box::new(move |view, stored, _| {
                 if let Some(stored) = stored {
@@ -518,7 +573,18 @@ pub(super) fn validate_agent_patch_sql(
     let managed = || writes.protects_worktree(record);
     envelope
         .patch
-        .validate_record(record, &envelope.metadata_revision, managed, &documents)
+        .validate_record(record, &envelope.metadata_revision, managed, &documents)?;
+    if envelope.patch.touches_worktree_binding() {
+        let target = envelope.patch.target_worktree_binding(&record.metadata)?;
+        if !writes.worktree_binding_allowed(
+            &record.metadata.id,
+            record.metadata.worktree_binding.as_ref(),
+            target.as_ref(),
+        ) {
+            return Err(AgentPatchError::Conflict);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

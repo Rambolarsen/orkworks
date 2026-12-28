@@ -1936,6 +1936,37 @@ pub(super) fn has_competing_managed_worktree_in_tx(
     Ok(false)
 }
 
+/// Checks whether another active (non-closed, non-deleted) session in this
+/// workspace holds a `worktreeBinding.root` matching `canonical_root`.
+/// Serializes against concurrent live `AgentPatch` worktree-binding commits on
+/// the single SQLite writer even before they mirror into `state.sessions`.
+fn has_competing_active_worktree_binding_in_tx(
+    conn: &Connection,
+    exclude_session_id: &str,
+    canonical_root: &Path,
+) -> Result<bool> {
+    let normalized_target_root = normalized_worktree_path(canonical_root);
+    let mut stmt = conn.prepare(
+        "SELECT json_extract(metadata, '$.worktreeBinding.root')
+         FROM sessions
+         WHERE deleted = 0 AND state = 'active' AND id != ?1",
+    )?;
+    let mut rows = stmt.query([exclude_session_id])?;
+    while let Some(row) = rows.next()? {
+        if let Some(root) = row.get::<_, Option<String>>(0)? {
+            let normalized_other = normalized_worktree_path(Path::new(&root));
+            let raw_normalized =
+                std::path::PathBuf::from(crate::session_location::normalize_windows_path(&root));
+            if normalized_other == normalized_target_root
+                || raw_normalized == normalized_target_root
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 impl Database {
     pub(super) fn has_competing_managed_worktree(
         &self,
@@ -2048,6 +2079,10 @@ impl Database {
         }
 
         if has_competing_managed_worktree_in_tx(
+            &tx,
+            &params.predecessor_id,
+            Path::new(&params.canonical_root),
+        )? || has_competing_active_worktree_binding_in_tx(
             &tx,
             &params.predecessor_id,
             Path::new(&params.canonical_root),
