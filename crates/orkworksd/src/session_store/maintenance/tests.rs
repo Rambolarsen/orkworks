@@ -1,3 +1,5 @@
+mod erasure;
+
 use super::*;
 use crate::metadata::MetadataStore;
 use std::cell::RefCell;

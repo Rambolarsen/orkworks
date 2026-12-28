@@ -49,6 +49,47 @@ drill ran. **Any true flag or nonzero count after rollback means recovery
 failed the erasure check.** Record the revision, platform, scenario and
 counts privately when repeating the drill. Keep session content out of tickets.
 
+## Check a complete backup against a missing destination
+
+The [offline maintenance drill](../crates/orkworksd/src/session_store/maintenance/tests/erasure.rs)
+uses temporary JSON workspaces and the real backup validator. Run the regular
+cases from the repository root.
+
+```sh
+cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd maintenance::tests::erasure::
+```
+
+The fixture backs up two ended sessions before Forget or default expiry.
+It keeps the second session, then tests both a present destination and one
+whose cleaned data folder has been moved aside. A test-only witness remembers
+the workspace, exact backup seal and whether this drill subsequently erased
+the target. The synthetic review rejects that older copy and holds copies
+with missing or mismatched evidence before calling restore. A separate
+workspace with the same session ID can still restore its own reviewed backup.
+The command also refuses to replace missing data without the second confirmation.
+
+This witness exists only in the test process. A valid seal cannot prove
+freshness. The fixture assumes trusted observations and no concurrent changes.
+It does not establish platform custody, cross-restart protection or live
+enforcement.
+
+### Direct check before release qualification
+
+Run the following test separately. It deliberately skips the synthetic
+review and supplies both confirmations to the maintenance handler inside
+a disposable fixture. The assertion requires refusal without recreating
+the destination. Ordinary CI skips this known failure while #2173 is open.
+
+```sh
+cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd missing_destination_must_not_revive_a_forgotten_session -- --ignored --nocapture
+```
+
+The macOS source drill restored the forgotten session and replay from the
+older backup when the destination was missing. A refusal caused by a file
+in an existing destination cannot establish that the candidate is current.
+Keep older copies isolated. Before enabling recovery, repeat this check
+with independent evidence and verify a current backup can still restore.
+
 ## Run the proposed recovery rules in memory
 
 ```sh
