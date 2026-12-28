@@ -205,6 +205,7 @@ test('dry-run needs no installed dependencies and performs no expensive work', t
   const result = f.result('--dry-run');
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.equal(f.reached(), false);
+  assert.doesNotMatch(result.stdout + result.stderr, /\[verify\] elapsed:/);
   assert.match(result.stdout, /Docs build/);
 });
 
@@ -541,12 +542,14 @@ echo changed > ../skills/sample/SKILL.md
 
 test('a quiet failing step reports the step name and exit status and stops downstream steps', t => {
   const f = fixture(t);
-  f.write('bin/pnpm', '#!/bin/sh\nif [ "${1:-}" = "--version" ]; then printf "12.18.0\\n"; exit 0; fi\nexit 43\n');
+  f.write('bin/pnpm', '#!/bin/sh\nif [ "${1:-}" = "--version" ]; then printf "12.18.0\\n"; exit 0; fi\nsleep 1\nexit 43\n');
   chmodSync(join(f.root, 'bin/pnpm'), 0o755);
 
   const res = f.result('--docs');
   assert.equal(res.status, 43, res.stdout + res.stderr);
   const stderrLines = res.stderr.trimEnd().split(/\r?\n/);
+  assert.match(res.stdout, /^\[verify\] elapsed: Skill preflight \(\d+s\)$/m);
+  assert.match(stderrLines.at(-2), /^\[verify\] elapsed: Docs build \([1-9]\d*s\)$/);
   assert.equal(stderrLines[stderrLines.length - 1], '[verify] failed: Docs build (exit 43)');
   assert.doesNotMatch(res.stdout, /Repo skill sync/);
   assert.match(res.stdout, /repo skills verified/);
