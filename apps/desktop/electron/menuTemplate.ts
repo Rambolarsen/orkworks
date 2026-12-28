@@ -8,6 +8,7 @@ export interface MenuCommand {
     | "reset-layout"
     | "jump-to-session"
     | "jump-to-next-attention-session"
+    | "getting-started"
     | "open-settings"
     | "check-for-updates";
   panelId?: string;
@@ -154,6 +155,13 @@ export function buildMenuTemplate(options: BuildMenuTemplateOptions): MenuItemCo
     {
       ...(isCapturing ? { label: "Help" } : { role: "help" as const }),
       submenu: [
+        {
+          id: "getting-started",
+          label: "Getting Started",
+          enabled: !isCapturing,
+          click: () => sendIfNotCapturing({ action: "getting-started" }),
+        },
+        { type: "separator" },
         {
           id: "check-for-updates",
           label: "Check for updates",

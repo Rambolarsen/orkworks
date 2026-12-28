@@ -13,6 +13,7 @@ import PeonHealthNotice from "./components/PeonHealthNotice";
 import { createTaskmasterHistory } from "./privacyAuthority";
 import ProviderPermissionNotice from "./components/ProviderPermissionNotice";
 import SettingsModal from "./components/SettingsModal";
+import GettingStarted from "./components/GettingStarted";
 import ModalBackdrop from "./components/ModalBackdrop";
 import type { SettingsSection } from "./components/SettingsModal";
 import ToastRack from "./components/ToastRack";
@@ -200,6 +201,7 @@ function App() {
   const [pendingWorkspacePath, setPendingWorkspacePath] = useState<string | null>(null);
   const [isSwitchingWorkspace, setIsSwitchingWorkspace] = useState(false);
   const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [gettingStartedOpen, setGettingStartedOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const saveDesktopSessionNotifications = useCallback(async (enabled: boolean) => {
     await window.orkworks.saveDesktopSessionNotifications(enabled);
@@ -911,6 +913,11 @@ function App() {
   }, [activeSessionId, backendStatus, sessionAdmissionEnabled, workspaceSessionController]);
 
   useEffect(() => window.orkworks.onMenuCommand(({ action, panelId }) => {
+    if (gettingStartedOpen) return;
+    if (action === "getting-started") {
+      setGettingStartedOpen(true);
+      return;
+    }
     if (action === "check-for-updates") {
       void openSettings("updates");
       void checkForUpdates();
@@ -927,7 +934,7 @@ function App() {
         requestShellCommand(destination as ShellCommand);
       }
     }
-  }), [handleCreateSession, openSettings, checkForUpdates, requestShellCommand]);
+  }), [gettingStartedOpen, handleCreateSession, openSettings, checkForUpdates, requestShellCommand]);
 
   const workspaceControl = <div className="shell-workspace-control">
   {workspace ? (
@@ -1078,7 +1085,7 @@ function App() {
         sessions={{
           items: shownSessions,
           sourceStatus: sessionsSourceStatus,
-          alertNavigationBlocked: settingsOpen || fixRequest !== null || noProvidersPrompt,
+          alertNavigationBlocked: gettingStartedOpen || settingsOpen || fixRequest !== null || noProvidersPrompt,
           activeId: activeSessionId,
           unreadIds: unreadState.unreadIds,
           acknowledgedIds: unreadState.acknowledgedIds,
@@ -1215,6 +1222,20 @@ function App() {
           onSaveActiveHarnesses={handleSaveActiveHarnesses}
           onSaveDesktopSessionNotifications={saveDesktopSessionNotifications}
         />
+      )}
+      {gettingStartedOpen && (
+        <ModalBackdrop className="new-session-backdrop" labelledBy="getting-started-help-title"
+          dismissOnBackdrop onCancel={() => setGettingStartedOpen(false)}>
+          <div className="new-session-dialog">
+            <div className="new-session-body">
+              <GettingStarted titleId="getting-started-help-title" />
+            </div>
+            <footer className="new-session-footer">
+              <button type="button" className="ui-button ui-button--md ui-button--primary"
+                onClick={() => setGettingStartedOpen(false)}>Close</button>
+            </footer>
+          </div>
+        </ModalBackdrop>
       )}
       {noProvidersPrompt && !settingsOpen && (
         <ModalBackdrop className="new-session-backdrop" labelledBy="no-coding-tools-title" describedBy="no-coding-tools-description" onCancel={() => setNoProvidersPrompt(false)}>

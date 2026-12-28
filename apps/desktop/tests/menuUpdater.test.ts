@@ -7,6 +7,27 @@ import { buildMenuTemplate, findMenuItem } from "../electron/menuTemplate.ts";
 
 const app = await readFile(new URL("../src/App.tsx", import.meta.url), "utf8");
 
+test("Help reopens Getting Started locally except during hotkey capture", () => {
+  for (const capturing of [false, true]) {
+    const commands: string[] = [];
+    const template = buildMenuTemplate({
+      appName: "OrkWorks",
+      openExternal: () => assert.fail("the guide stays in the app"),
+      platform: "win32",
+      settings: DEFAULT_SETTINGS,
+      isHotkeyCaptureActive: () => capturing,
+      sendCommand: command => commands.push(command.action),
+    });
+    const help = template.find(item => item.role === "help" || item.label === "Help");
+    assert.ok(Array.isArray(help?.submenu));
+    const item = findMenuItem(help.submenu, "getting-started");
+    assert.equal(item?.label, "Getting Started");
+    assert.equal(item.enabled, !capturing);
+    item.click?.({} as never, {} as never, {} as never);
+    assert.deepEqual(commands, capturing ? [] : ["getting-started"]);
+  }
+});
+
 test("Help menu exposes the shared update check command", () => {
   const commands: Array<{ action: string; panelId?: string }> = [];
   const template = buildMenuTemplate({
