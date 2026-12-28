@@ -135,7 +135,7 @@ impl Jobs {
                 self.parent_stopped = false;
                 if event.hook_event_name == "SubagentStart" {
                     // Reuse after completion is ambiguous without an execution ID.
-                    if !self.membership.start(id) {
+                    if self.membership.start(id).is_none() {
                         self.lost = true;
                         return false;
                     }
@@ -148,7 +148,7 @@ impl Jobs {
                     && event.agent_type.is_none()
                     && event.stop_hook_active == Some(false) =>
             {
-                self.membership.tasks = busy(event.background_tasks);
+                self.membership.parent_stop(busy(event.background_tasks));
                 self.parent_stopped = true;
             }
             _ => self.parent_stopped = false,

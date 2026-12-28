@@ -72,7 +72,14 @@ of a typed reset discards this evidence even on cancellation. Revocation
 and replacement also discard it. HTTP 202 acknowledges comparison only.
 Debug fields `active` and `idle_conflict` describe positive delegated
 evidence and whether it conflicts with displayed Idle. False cannot prove
-readiness. On eligible Apple silicon launches a completion schedules a separate
+readiness. The `evidence` field distinguishes `ParentStop`, `Started` and
+`RepeatedStart`. A child stop with a tracked start reports `MatchedStop` and
+replaces the task snapshot. A stop without a tracked start reports
+`UnmatchedStop` when recorded or `UntrackedStop` when the tracker is full.
+A previously recorded completion reports `RepeatedStop`. These categories
+describe delivery order and omit child digests.
+
+On eligible Apple silicon launches a completion schedules a separate
 sandboxed foreground comparison. It never delays the hook for a listing.
 Keep the latest pending completion per session, with eight pending sessions
 at most. Wait 750 ms for redraws, then allow up to four seconds for the

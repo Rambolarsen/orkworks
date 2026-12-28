@@ -1,3 +1,4 @@
+pub(crate) use super::claude_membership::JobEvidence;
 use super::claude_process::{Owner, Root, Sample};
 use super::observed_status::AttentionWriteToken;
 use std::collections::HashMap;
@@ -124,6 +125,7 @@ pub(crate) enum ClaudeJobs {
 }
 
 pub(crate) struct JobObservation {
+    pub(crate) evidence: JobEvidence,
     pub(crate) active: bool,
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     pub(crate) completion: Option<Completion>,
@@ -347,25 +349,18 @@ impl PromptAuthorityRegistry {
                 tasks: TaskPresence::Empty
             }
         );
-        match event {
-            ClaudeJobs::SubagentStart { agent } => {
-                if !jobs.start(agent) {
-                    return None;
-                }
-            }
-            ClaudeJobs::SubagentStop { agent, tasks } => {
-                if !jobs.finished(&agent) {
-                    jobs.stop(agent, tasks.busy());
-                }
-            }
-            ClaudeJobs::Stop { tasks } => jobs.tasks = tasks.busy(),
-        }
+        let evidence = match event {
+            ClaudeJobs::SubagentStart { agent } => jobs.start(agent)?,
+            ClaudeJobs::SubagentStop { agent, tasks } => jobs.stop(agent, tasks.busy()),
+            ClaudeJobs::Stop { tasks } => jobs.parent_stop(tasks.busy()),
+        };
         let active = jobs.active();
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         {
             entry.completion = stopped.then(|| Arc::new(()));
         }
         Some(JobObservation {
+            evidence,
             active,
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             completion: entry.completion.as_ref().map(|marker| Completion {
@@ -1052,6 +1047,34 @@ pub(crate) fn registry() -> &'static PromptAuthorityRegistry {
 #[cfg(test)]
 mod tests {
     use super::{BindResult, PromptAuthorityRegistry};
+
+    #[test]
+    fn claude_jobs_distinguish_replays_from_a_matched_stop() {
+        use super::{ClaudeJobs::*, JobEvidence::*, TaskPresence::*};
+        let registry = PromptAuthorityRegistry::default();
+        registry.issue_with_native_id("s", "claude-code", "gen", Some("old"));
+        let report = |event| registry.observe_claude_jobs("s", "gen", "old", event);
+        let start = |id: &str| SubagentStart {
+            agent: id.repeat(64),
+        };
+        let stop = |id: &str, tasks| SubagentStop {
+            agent: id.repeat(64),
+            tasks,
+        };
+        let check = |event, expected, active| {
+            let observation = report(event).unwrap();
+            assert_eq!(observation.evidence, expected);
+            assert_eq!(observation.active, active);
+        };
+        check(Stop { tasks: Busy }, ParentStop, true);
+        check(stop("a", Empty), UnmatchedStop, true);
+        assert!(report(start("a")).is_none());
+        check(stop("a", Empty), RepeatedStop, true);
+        check(start("b"), Started, true);
+        check(start("b"), RepeatedStart, true);
+        check(stop("b", Empty), MatchedStop, false);
+        check(stop("b", Busy), RepeatedStop, false);
+    }
 
     #[test]
     fn claude_clear_end_is_single_use_and_subordinate_to_typed_resets() {
