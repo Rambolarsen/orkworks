@@ -60,8 +60,17 @@ Run `bash scripts/verify-repo.sh` from an owned checkout. On macOS and Linux,
 local runs in linked worktrees queue before expensive checks. The shell holds
 an advisory lock in the common Git directory until the run exits. Leave the
 lock file in place. Dry runs, prerequisite checks, CI and direct tool commands
-run independently. On Windows, use the
-PowerShell entry point to select installed tools for the verification process.
+run independently.
+
+When another local run holds the lock, `[verify] Waiting for local verification`
+lists the selected checks, such as `(rust,docs)`. The verifier reports elapsed
+seconds once a minute and again when it acquires the lock. An immediate
+acquisition stays quiet. Let the queued run continue. Starting another verifier
+adds another waiter. Cargo reports `Blocking waiting for file lock on build
+directory` inside a Cargo step when its target directory is busy.
+
+On Windows, use the PowerShell entry point to select installed tools for the
+verification process.
 
 ```powershell
 .\scripts\verify-windows.ps1 -Surface docs -PrerequisitesOnly
