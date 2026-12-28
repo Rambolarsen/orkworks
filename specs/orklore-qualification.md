@@ -221,6 +221,22 @@ and configuration, device restrictions and guest disposal under the
 existing build gates. The Windows target still needs a compatible boot
 medium and VM-specific service binding. No study authority is present.
 
+### Compare the frozen offline bundle
+
+The [independent inventory check](https://github.com/Rambolarsen/orkworks/tree/main/scripts/orklore#verify-the-archived-offline-build)
+for [#4169](https://github.com/Rambolarsen/orkworks/issues/4169) covers
+source revision `5bf694416aa428e84ef7e1510a13afdae6c74abb` and the exact
+ZIP with SHA-256 `f8a96a0ef1f7d9475c431b34c414e2afee77358274e560a52befa44d186cbbc0`.
+It compares the controller and assertion sources, guest inputs and build
+scripts, both controller binaries, kernels, initramfs files and inventories.
+The archived revision is the reviewed PR head before the squash merge.
+
+Both platform records retain a null verified signer. The macOS host details
+come from the recorded inventory. Windows host details remain unknown.
+No host is probed by the checker. The records give reviewers a baseline for
+detecting changed artifacts. They cannot satisfy the pre-prototype review
+or the independent native qualification checks.
+
 ## Storage and recovery design
 
 Use one dedicated, account-private study root on a local APFS or NTFS volume.
