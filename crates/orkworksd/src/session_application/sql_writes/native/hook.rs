@@ -86,7 +86,16 @@ impl SessionWrites {
         if !verify_workflow_report_token(&id, &token) {
             return Ok(SqlHookOutcome::Rejected);
         }
-        let fingerprint = tokio::task::spawn_blocking(approval::expected_fingerprint)
+        #[cfg(not(test))]
+        let resolve_fingerprint = approval::expected_fingerprint;
+        // A test store owns a temporary root. It survives tracker replacement
+        // and reopening, and is independent of the incoming report.
+        #[cfg(test)]
+        let resolve_fingerprint = {
+            let home = self.store.location().0.to_path_buf();
+            move || Some(approval::fixture_fingerprint(&home))
+        };
+        let fingerprint = tokio::task::spawn_blocking(resolve_fingerprint)
             .await
             .map_err(|_| StoreError::Unavailable)?;
         let checking_id = id.clone();

@@ -1,7 +1,7 @@
 use super::*;
-fn observed(root: &str) -> NativeIdentityReport {
+fn observed(writes: &SessionWrites, root: &str) -> NativeIdentityReport {
     let mut request = report(root, None);
-    request.hook_fingerprint = Some(expected_fingerprint().unwrap());
+    request.hook_fingerprint = Some(fixture_fingerprint(writes.store().location().0));
     request
 }
 #[tokio::test]
@@ -17,9 +17,11 @@ async fn sql_trust_records_the_external_observation_without_session_json_or_meta
     }
     let _guard = crate::runtime::peon_runtime::diagnostic_test_guard();
     let (dir, state, store, writes, _commands) = fixture(None).await;
-    let fingerprint = expected_fingerprint().unwrap();
+    let fingerprint = fixture_fingerprint(store.location().0);
     assert_eq!(
-        apply(&writes, &state, observed("root-one")).await.unwrap(),
+        apply(&writes, &state, observed(&writes, "root-one"))
+            .await
+            .unwrap(),
         SqlIdentityOutcome::Accepted(Merge::Accepted)
     );
     let observation = state
@@ -51,7 +53,7 @@ async fn sql_trust_keeps_ignored_identity_observation_semantics() {
     let _guard = crate::runtime::peon_runtime::diagnostic_test_guard();
     let (_dir, state, store, writes, _commands) = fixture(Some("root-one")).await;
     assert_eq!(
-        apply(&writes, &state, observed("other-root"))
+        apply(&writes, &state, observed(&writes, "other-root"))
             .await
             .unwrap(),
         SqlIdentityOutcome::Accepted(Merge::IgnoredIdentityChange)
@@ -90,7 +92,8 @@ async fn sql_trust_clear_during_sql_read_cannot_be_undone_by_the_late_identity()
     let mut held = crate::session_store::test_worker::hold_nth_get(&store, ID, 1);
     let owner = writes.clone();
     let app = state.clone();
-    let pending = tokio::spawn(async move { apply(&owner, &app, observed("root-one")).await });
+    let pending =
+        tokio::spawn(async move { apply(&owner, &app, observed(&owner, "root-one")).await });
     held.entered().await;
     state
         .workspace
@@ -121,7 +124,7 @@ async fn sql_trust_mailbox_retains_file_contention_then_retries_the_original_pac
     let (dir, state, store, writes, _commands) = fixture(None).await;
     let generation = state.sessions.lock().unwrap()[ID].runtime.run_generation();
     let relay = crate::runtime::codex_hook_report_relay::CodexHookReportRelay::new().unwrap();
-    let packet = queue_identity(&relay, "root-one");
+    let packet = queue_identity(&writes, &relay, "root-one");
     let original = std::fs::read(&packet).unwrap();
     let stamp = state
         .workspace
@@ -189,7 +192,7 @@ async fn sql_trust_file_failure_is_typed_after_sql_commit_and_retries_without_js
     std::fs::create_dir(&failed).unwrap();
     let generation = state.sessions.lock().unwrap()[ID].runtime.run_generation();
     let relay = crate::runtime::codex_hook_report_relay::CodexHookReportRelay::new().unwrap();
-    let packet = queue_identity(&relay, "root-one");
+    let packet = queue_identity(&writes, &relay, "root-one");
     let first = relay
         .consume_ready_sql(
             state.clone(),
@@ -258,7 +261,8 @@ async fn sql_trust_original_runtime_and_capability_are_required_after_a_stalled_
         let mut held = crate::session_store::test_worker::hold_nth_get(&store, ID, 1);
         let owner = writes.clone();
         let app = state.clone();
-        let pending = tokio::spawn(async move { apply(&owner, &app, observed("root-one")).await });
+        let pending =
+            tokio::spawn(async move { apply(&owner, &app, observed(&owner, "root-one")).await });
         held.entered().await;
         match change {
             "control" => {
@@ -299,7 +303,8 @@ async fn sql_trust_caller_abort_after_external_claim_keeps_the_definitive_file_r
     let root = observation_root(&state);
     let mut held = crate::metadata::hook_observation::testing::hold_next_write(root.clone());
     let app = state.clone();
-    let pending = tokio::spawn(async move { apply(&writes, &app, observed("root-one")).await });
+    let pending =
+        tokio::spawn(async move { apply(&writes, &app, observed(&writes, "root-one")).await });
     held.entered().await;
     pending.abort();
     let _ = pending.await;
@@ -337,7 +342,7 @@ async fn sql_trust_stalled_file_write_keeps_real_pty_input_available() {
                 ID.into(),
                 TOKEN.into(),
                 generation,
-                observed("root-one"),
+                observed(&writes, "root-one"),
                 Arc::new(AtomicBool::new(false)),
             )
             .await
@@ -451,7 +456,8 @@ async fn sql_trust_abort_before_sql_claim_cannot_record_an_observation() {
     let lane = reservation.lane().unwrap().lock_owned().await;
     let ready = crate::session_application::sql_writes::testing::before_hook_lane(&writes);
     let app = state.clone();
-    let pending = tokio::spawn(async move { apply(&writes, &app, observed("root-one")).await });
+    let pending =
+        tokio::spawn(async move { apply(&writes, &app, observed(&writes, "root-one")).await });
     ready.await.unwrap();
     pending.abort();
     let _ = pending.await;
@@ -469,7 +475,7 @@ async fn sql_trust_abort_before_sql_claim_cannot_record_an_observation() {
 async fn sql_trust_lower_confidence_report_records_execution_without_rebinding() {
     let _guard = crate::runtime::peon_runtime::diagnostic_test_guard();
     let (_dir, state, store, writes, _commands) = fixture(Some("root-one")).await;
-    let mut request = observed("other-root");
+    let mut request = observed(&writes, "other-root");
     request.report.confidence = 0.1;
     assert_eq!(
         apply(&writes, &state, request).await.unwrap(),
@@ -489,7 +495,9 @@ async fn sql_trust_failed_replacement_preserves_the_previous_observation_and_rel
     let _guard = crate::runtime::peon_runtime::diagnostic_test_guard();
     let (_dir, state, store, writes, _commands) = fixture(Some("root-one")).await;
     assert_eq!(
-        apply(&writes, &state, observed("root-one")).await.unwrap(),
+        apply(&writes, &state, observed(&writes, "root-one"))
+            .await
+            .unwrap(),
         SqlIdentityOutcome::Accepted(Merge::Accepted)
     );
     let root = observation_root(&state);
@@ -497,7 +505,7 @@ async fn sql_trust_failed_replacement_preserves_the_previous_observation_and_rel
     let previous = std::fs::read(&path).unwrap();
     let tmp = root.join("codex-hook-observation.json.write-blocked");
     std::fs::create_dir(&tmp).unwrap();
-    let mut request = observed("root-one");
+    let mut request = observed(&writes, "root-one");
     request.hook_fingerprint = Some("b".repeat(64));
     assert!(matches!(
         apply(&writes, &state, request.clone()).await,
@@ -523,7 +531,7 @@ async fn sql_trust_mailbox_retry_cannot_renew_an_observation_cleared_after_first
     let root = observation_root(&state);
     let generation = state.sessions.lock().unwrap()[ID].runtime.run_generation();
     let relay = crate::runtime::codex_hook_report_relay::CodexHookReportRelay::new().unwrap();
-    let packet = queue_identity(&relay, "root-one");
+    let packet = queue_identity(&writes, &relay, "root-one");
     let stamp = state
         .workspace
         .lock()
@@ -572,7 +580,7 @@ async fn sql_trust_mailbox_retry_cannot_renew_an_observation_cleared_after_first
         !root.join("codex-hook-observation.json").exists(),
         "retry must retain the original clear authority"
     );
-    queue_identity(&relay, "root-one");
+    queue_identity(&writes, &relay, "root-one");
     let third = relay
         .consume_ready_sql(
             state.clone(),
@@ -595,7 +603,7 @@ async fn sql_trust_stamp_cannot_target_a_different_workspace_file_owner() {
     let (_dir, state, store, writes, _commands) = fixture(None).await;
     let other = tempfile::tempdir().unwrap();
     let foreign = crate::metadata::MetadataStore::new(other.path());
-    let mut request = observed("root-one");
+    let mut request = observed(&writes, "root-one");
     request.observation_stamp = Some(foreign.hook_observation_stamp());
     assert_eq!(
         apply(&writes, &state, request).await.unwrap(),
@@ -619,7 +627,8 @@ async fn sql_trust_detached_identity_cannot_record_a_live_execution_observation(
     let root = observation_root(&state);
     let mut held = crate::session_store::test_worker::hold_next_internal(&store, ID);
     let app = state.clone();
-    let pending = tokio::spawn(async move { apply(&writes, &app, observed("root-one")).await });
+    let pending =
+        tokio::spawn(async move { apply(&writes, &app, observed(&writes, "root-one")).await });
     held.entered().await;
     crate::runtime::terminal_runtime::set_workflow_report_token(ID, "replacement-token".into());
     drop(held);
@@ -643,7 +652,7 @@ async fn sql_trust_cancelled_mailbox_drain_retains_original_clear_authority_on_r
     let generation = state.sessions.lock().unwrap()[ID].runtime.run_generation();
     let relay =
         Arc::new(crate::runtime::codex_hook_report_relay::CodexHookReportRelay::new().unwrap());
-    let packet = queue_identity(&relay, "root-one");
+    let packet = queue_identity(&writes, &relay, "root-one");
     let original = std::fs::read(&packet).unwrap();
     let mut held = crate::session_store::test_worker::hold_nth_get(&store, ID, 1);
     let owner = relay.clone();
@@ -708,7 +717,8 @@ async fn sql_trust_replaced_file_owner_under_the_same_lease_rejects_old_capture(
     let mut held = crate::session_store::test_worker::hold_nth_get(&store, ID, 1);
     let owner = writes.clone();
     let app = state.clone();
-    let pending = tokio::spawn(async move { apply(&owner, &app, observed("root-one")).await });
+    let pending =
+        tokio::spawn(async move { apply(&owner, &app, observed(&owner, "root-one")).await });
     held.entered().await;
     state.workspace.lock().unwrap().as_mut().unwrap().metadata =
         crate::metadata::MetadataStore::new(&root);
@@ -730,7 +740,7 @@ async fn sql_trust_cancellation_during_mailbox_read_cannot_renew_clear_authority
     let generation = state.sessions.lock().unwrap()[ID].runtime.run_generation();
     let relay =
         Arc::new(crate::runtime::codex_hook_report_relay::CodexHookReportRelay::new().unwrap());
-    let packet = queue_identity(&relay, "root-one");
+    let packet = queue_identity(&writes, &relay, "root-one");
     let mut held = crate::runtime::codex_hook_report_relay::read_testing::hold_next(
         packet.file_name().unwrap().to_owned(),
     );
@@ -817,7 +827,7 @@ async fn sql_trust_receipt_overflow_cannot_renew_observations_after_clear() {
         Arc::new(crate::runtime::codex_hook_report_relay::CodexHookReportRelay::new().unwrap());
     report_isolated_sql_phase("queue-identities");
     let mut packets = (0..64)
-        .map(|_| queue_identity(&relay, "root-one"))
+        .map(|_| queue_identity(&writes, &relay, "root-one"))
         .collect::<Vec<_>>();
     let stamp = state
         .workspace
@@ -854,7 +864,7 @@ async fn sql_trust_receipt_overflow_cannot_renew_observations_after_clear() {
         "overflow fixture must fill every receipt slot"
     );
     report_isolated_sql_phase("overflow-reader-entry");
-    packets.push(queue_identity(&relay, "root-one"));
+    packets.push(queue_identity(&writes, &relay, "root-one"));
     let mut reading = crate::runtime::codex_hook_report_relay::read_testing::hold_next(
         packets.last().unwrap().file_name().unwrap().to_owned(),
     );
@@ -919,7 +929,7 @@ async fn sql_trust_receipt_overflow_cannot_renew_observations_after_clear() {
         "overflow retry must not renew cleared observation authority"
     );
     report_isolated_sql_phase("probe-retained-relay");
-    queue_identity(&relay, "root-one");
+    queue_identity(&writes, &relay, "root-one");
     relay
         .consume_ready_sql(
             state.clone(),
@@ -936,7 +946,7 @@ async fn sql_trust_receipt_overflow_cannot_renew_observations_after_clear() {
     );
     report_isolated_sql_phase("probe-fresh-relay");
     let fresh = crate::runtime::codex_hook_report_relay::CodexHookReportRelay::new().unwrap();
-    queue_identity(&fresh, "root-one");
+    queue_identity(&writes, &fresh, "root-one");
     let result = fresh
         .consume_ready_sql(
             state.clone(),
@@ -971,13 +981,13 @@ async fn sql_trust_relay_retry_captured_during_clear_cannot_reactivate_after_cle
         .hook_observation_owner();
     owner
         .write(&crate::metadata::CodexHookObservation {
-            fingerprint: expected_fingerprint().unwrap(),
+            fingerprint: fixture_fingerprint(store.location().0),
             observed_at: "before-clear".into(),
         })
         .unwrap();
 
     let relay = crate::runtime::codex_hook_report_relay::CodexHookReportRelay::new().unwrap();
-    let queued = queue_identity(&relay, "root-during");
+    let queued = queue_identity(&writes, &relay, "root-during");
 
     let mut clear_pause = crate::metadata::hook_observation::testing::hold_next_clear(root.clone());
     let clearing = owner.clone();
@@ -1029,7 +1039,7 @@ async fn sql_trust_relay_retry_captured_during_clear_cannot_reactivate_after_cle
     );
 
     // A fresh packet queued after clear completes must activate cleanly.
-    let fresh = queue_identity(&relay, "root-during");
+    let fresh = queue_identity(&writes, &relay, "root-during");
     let after = relay
         .consume_ready_sql(
             state.clone(),
@@ -1045,7 +1055,7 @@ async fn sql_trust_relay_retry_captured_during_clear_cannot_reactivate_after_cle
     assert!(!fresh.exists());
     assert_eq!(
         owner.read().as_ref().map(|obs| obs.fingerprint.as_str()),
-        Some(expected_fingerprint().unwrap().as_str())
+        Some(fixture_fingerprint(store.location().0).as_str())
     );
     clear_token();
     store.close().await.unwrap();
