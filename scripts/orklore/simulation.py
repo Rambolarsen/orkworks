@@ -5,8 +5,10 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import Callable, Optional
 
-from calculator import DAY, FREEZE, WINDOW, Check, Task, calculate
+from calculator import DAY, FREEZE, WINDOW, Task, calculate
 from consent import Consent, Grant
+from evidence import Admission, Evidence, Reservation, Result, Submission, adapt
+from stream import Delivery, Stream
 
 
 @dataclass(frozen=True)
@@ -68,10 +70,13 @@ class Study:
             return (self.consent.grant(grant.repo) is grant
                     and self._pairs.get(grant.repo) is pair)
 
-        tasks, checks = fixture.read()
+        evidence = fixture.read()
         if not still_authorized():
             return
-        report = calculate(grant.start, pair.adoption, now, tasks, checks)
+        inputs = adapt(evidence, grant, pair.adoption)
+        if inputs is None or not still_authorized():
+            return
+        report = calculate(grant.start, pair.adoption, now, *inputs)
         if still_authorized() and report is not None:
             pair.report = report
             pair.expires = self.consent.now + DAY
@@ -87,33 +92,49 @@ class Study:
         return deepcopy(pair.report)
 
 
-def invented_pair():
-    """Build the worked example in specs/orklore-local.md without any inputs."""
-    tasks, checks = [], []
+def invented_pair(grant):
+    """Invent producer records and a separate, complete set of deliveries."""
+    admissions, submissions, reservations, results = [], [], [], []
+
+    def run(name, outcome, at):
+        reservations.append(Reservation(grant, at, len(submissions), name))
+        results.append(Result(grant, at + 1, len(reservations), outcome))
+
     for day, counts in [(1, (24, 10, 6, 1, 1)), (36, (30, 6, 4, 2, 2))]:
-        start = day * DAY
-        for outcome, count in zip(("pass", "retry", "partial", "interrupted", "missing"), counts):
+        outcomes = ("pass", "retry", "partial", "interrupted", "missing")
+        for outcome, count in zip(outcomes, counts):
             for _ in range(count):
-                key = str(len(tasks))
-                tasks.append(Task(key, start, start + 4, "rev", "fix", "demo", "v1",
-                                  ("unit", "lint")))
+                key = str(len(admissions))
+                start = grant.start + day * DAY + len(admissions) * 6
+                task = Task(key, start, start + 5, None, "fix", "demo", "v1", ("unit", "lint"))
+                admissions.append(Admission(grant, start, task))
                 if outcome == "missing":
                     continue
+                submissions.append(Submission(grant, start + 1, key, "rev"))
                 unit = "fail" if outcome in ("retry", "partial") else "pass"
-                checks.append(Check(key, "rev", "unit", 1, unit, start + 1))
+                run("unit", unit, start + 2)
                 if outcome != "partial":
-                    lint = "interrupted" if outcome == "interrupted" else "pass"
-                    checks.append(Check(key, "rev", "lint", 1, lint, start + 2))
+                    run("lint", "interrupted" if outcome == "interrupted" else "pass", start + 2)
                 if outcome == "retry":
-                    checks.append(Check(key, "rev", "unit", 2, "pass", start + 3))
-    return tasks, checks
+                    run("unit", "pass", start + 4)
+
+    def delivered(facts):
+        copies = tuple(Delivery(i, fact, fact.at) for i, fact in enumerate(facts, 1))
+        return Stream(tuple(facts), copies)
+
+    return Evidence(delivered(admissions), delivered(submissions), delivered(reservations),
+                    delivered(results), clear_at_adoption=True)
+
+
+def example_timeline(grant):
+    return Timeline(grant, lambda: invented_pair(grant))
 
 
 def example():
     study = Study()
     grant = study.enroll_example("fictional-repository")
     study.adopt(grant, 35 * DAY)
-    study.finish(grant, 70 * DAY, Timeline(grant, invented_pair))
+    study.finish(grant, 70 * DAY, example_timeline(grant))
     return study.preview(grant, 70 * DAY)
 
 
