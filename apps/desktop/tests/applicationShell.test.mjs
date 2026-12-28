@@ -1470,6 +1470,12 @@ if (process.versions.electron) {
           return hit.left >= line.left && hit.right <= line.right && getComputedStyle(name).textOverflow === 'clip';
         })`), 'clipped names reveal the first matching word');
         await captureReplay('jump-picker-narrow-matches');
+        await query("feature/refresh-workspace-history");
+        await waitFor('document.querySelector(".session-jump-name mark")?.textContent === "feature/refresh-workspace-history"');
+        assert.ok(await evaluate(`(() => {
+          const name = document.querySelector('.session-jump-name');
+          return !name.hasAttribute('data-cut-start') && !name.hasAttribute('data-cut-end');
+        })()`), 'a highlight wider than the preview is never faded');
         await query("work");
         await waitFor('document.querySelector(".session-jump-location mark")?.textContent === "work"');
         assert.deepEqual(await marked('#session-jump-coding'), ['work', 'work', 'work'], 'match orkworks and both workspace occurrences without marking the Worktree prefix');

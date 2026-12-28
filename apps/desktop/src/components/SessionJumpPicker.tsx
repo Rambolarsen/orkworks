@@ -70,6 +70,23 @@ function handleOptionKeyDown(
   }
 }
 
+function revealLocationMatch(line: HTMLElement, width: number, overflow: number) {
+  const hit = line.querySelector("mark");
+  if (!hit) {
+    if (line.scrollLeft) line.scrollLeft = 0;
+    return;
+  }
+  const fade = 10; // Keep the edge fades in App.css outside the first match.
+  const start = hit.offsetLeft;
+  const end = start + hit.offsetWidth;
+  const shift = end > width - fade
+    ? Math.min(overflow, start - Math.max(0, (width - hit.offsetWidth) / 2))
+    : 0;
+  line.scrollLeft = shift;
+  line.toggleAttribute("data-cut-start", shift > 0 && start - shift >= fade);
+  line.toggleAttribute("data-cut-end", shift < overflow && end - shift <= width - fade);
+}
+
 function highlightMatches(value: string, terms: readonly string[]) {
   const hits = jumpMatchRanges(value, terms);
   if (!hits.length) return value;
@@ -194,17 +211,7 @@ export default function SessionJumpPicker({
         const width = line.clientWidth;
         const overflow = line.scrollWidth - width;
         if (overflow > 0) clipped = true;
-        const hit = line.querySelector("mark");
-        if (!hit) {
-          if (line.scrollLeft) line.scrollLeft = 0;
-          continue;
-        }
-        const shift = hit.offsetLeft + hit.offsetWidth > width
-          ? Math.min(overflow, hit.offsetLeft - Math.max(0, (width - hit.offsetWidth) / 2))
-          : 0;
-        line.scrollLeft = shift;
-        line.toggleAttribute("data-cut-start", shift > 0);
-        line.toggleAttribute("data-cut-end", shift < overflow);
+        revealLocationMatch(line, width, overflow);
       }
       if (!clipped && document.activeElement === fullNamesRef.current) inputRef.current?.focus();
       setLocationDisplay(clipped ? "preview" : "unavailable");
