@@ -762,6 +762,12 @@ if (process.versions.electron) {
         await waitFor('document.querySelector(".recommendation-fix")');
         await evaluate('document.querySelector(".recommendation-fix").click()');
         await waitFor('document.activeElement.id==="fix-with-ai-prompt"');
+        await evaluate('fixture.fixPrompt = document.activeElement; fixture.menu({action:"getting-started"})');
+        await waitFor('document.querySelector("dialog:modal")?.innerText.includes("Getting Started")');
+        win.webContents.sendInputEvent({type:'keyDown',keyCode:'Escape'});
+        win.webContents.sendInputEvent({type:'keyUp',keyCode:'Escape'});
+        await waitFor('!fixture.fixPrompt.isConnected || !document.querySelector("dialog:modal")');
+        assert.equal(await evaluate('document.activeElement === fixture.fixPrompt'), true, 'Escape closes only Help and restores the original Fix with AI prompt');
         await evaluate('fixture.menu({ action: "jump-to-session" })');
         await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
         assert.equal(await evaluate('!!document.querySelector(".session-jump-dialog")'), false,

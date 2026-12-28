@@ -59,7 +59,7 @@ export default function FixWithAiDialog({
 
   useEffect(() => {
     function onDocKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !document.querySelector("dialog:modal")) {
         e.preventDefault();
         onCancel();
       }
