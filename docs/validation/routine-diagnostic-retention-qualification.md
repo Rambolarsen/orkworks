@@ -13,7 +13,7 @@ This follow-up to the [approved retention direction](../../specs/gdpr-readiness.
 and the [report/diagnostic preview design](../superpowers/specs/2026-12-10-report-diagnostic-retention-preview-design.md)
 inspects source at `9e53181e` (2026-12-10), after the read-only Brain report
 preview merged in [#3214](https://github.com/Rambolarsen/orkworks/pull/3214).
-No product source was changed; no existing user storage was changed or inspected.
+The original inspection made no product changes. Subsequent logging changes and the 2026-12-28 source audit below used synthetic data. No live user storage was inspected or changed.
 
 **Result: unavailable, not an empty inventory.** The inspected production
 writers do not establish a persisted routine diagnostic segment with independently
@@ -26,7 +26,7 @@ make any existing trace eligible.
 
 | Source family | Observed writer and lifetime | Retention disposition |
 | --- | --- | --- |
-| Codex hook reporter's `report-harness-event-diagnostic.json` | `crates/orkworksd/scripts/report-harness-event.sh` and `.ps1` write one per-account trace at a fixed `HOME/.orkworks/hook-scripts` path. Top-level state is replaced on each Codex hook, with up to 16 prior capture events retained in the same record. The trace exists for hook qualification, including capture-only tool events. | Specific persisted candidate inspected below; **not a workspace-owned completed segment**. Preserve the trace and its synchronization/staging artifacts. |
+| Codex hook reporter's `report-harness-event-diagnostic.json` | `crates/orkworksd/scripts/report-harness-event.sh` and `.ps1` write one per-account trace at a fixed `HOME/.orkworks/hook-scripts` path. Top-level state is replaced on each Codex hook, with up to 16 capture events retained in the same record. The trace exists for hook qualification, including capture-only tool events. | Specific persisted candidate inspected below; **not a workspace-owned completed segment**. Preserve the trace and its synchronization/staging artifacts. |
 | Sidecar tracing, Electron renderer/sidecar streams and optional health diagnostic | `crates/orkworksd/src/main.rs` initializes tracing's fmt layer, `apps/desktop/electron/main.ts` pipes readiness stdout, discards child stderr and logs sanitized renderer metadata, `sidecarLifecycle.ts` keeps a bounded 64 KiB readiness tail in process memory, and `apps/desktop/src/App.tsx` logs opt-in counts, timestamps and heap metrics. Only the manual health snapshot includes terminal IDs. | A stream or memory tail does not establish a stored artifact, completion or ownership. OS/launcher captures, support log bundles and user redirects are not an app-owned segment catalog. Do not scan log directories or add a log collector merely to satisfy this policy. |
 | Input-fence timings, startup failure, Peon diagnostics | `input_fence_metrics.rs` uses process-wide counters and last slow-event state; `http/input_fence_diagnostics_handlers.rs` exposes its authenticated snapshot. Startup failure is part of session metadata (`metadata.rs`, `http/startup_diagnostics_handlers.rs`); Peon diagnostics are runtime/session projection (`session_types.rs`). | Counters have no stored segments; session-owned fields follow the session custody contract, not an independent seven-day diagnostic timer. A startup bug-report draft is a user-directed export, not routine retention authority. |
 | Opt-in hook receipts and diagnostic qualification material | The [Antigravity receipt contract](../agents/harness-integration-contracts.md) selects a fresh private trial directory through `ORKWORKS_ANTIGRAVITY_RECEIPT_DIR`; `report-harness-event.sh` creates bounded receipt slots for that trial. Codex session-report/completion relay directories carry transport evidence. | A timestamp or fixed slot in a trial/transport receipt does not make it routine. Keep evidence and in-flight protocol custody intact. Unknown exports, native-provider files and external copies remain outside scope. |
@@ -50,9 +50,10 @@ counts and keeps the detailed file list in the existing storage notice.
 
 Treat captures as sensitive. The [workspace removal contract](../agents/runtime-contracts.md)
 requires the removed metadata directory and record count. Interrupted deletion
-and managed worktree recovery can log a retained worktree path. Retention logs
-can still include session IDs, deletion times and raw errors. Review captures
-before sharing them. These changes add no collector or deletion job.
+and managed worktree recovery can log a retained worktree path. The JSON and
+SQLite retention workers log operations and counts. Where available, failures
+indicate the stage, whether the error is temporary or whether a record was
+already removed. Review captures before sharing them. These changes add no collector or deletion job.
 
 The Rust provider runner omits provider labels and raw process errors from
 automatic warnings. The caller still receives the process outcome. Peon,
@@ -131,6 +132,31 @@ scope. This proves the age and scope mismatch for these source writers on this
 host; it does not establish installed hook behavior, general redaction safety,
 actual retained user records, full ownership or backup recoverability. No native
 Windows, packaged app, or external restore drill was run.
+
+## Expiry and deletion coverage on 2026-12-28
+
+The source review used base `40ebaf85`. The checks below exercise distinct
+owners. Passing session expiry tests does not establish reporter expiry.
+
+| Record | Automatic removal and remaining gap |
+| --- | --- |
+| Account hook diagnostic | New captures displace old rows at the 16-entry limit. Without further captures a row can remain indefinitely. The session deletion paths do not clear this shared account file. The seven-day rule is inactive and the preview reports `unavailable`. |
+| Session startup diagnostics | Stored with the session. Archive alone preserves the record. Deletion follows the session owner and its protection and retry rules. Copies in backups need separate recovery checks. |
+| Runtime traces and redirected output | No app-owned persisted segment identified for automatic expiry. Launcher, OS and support copies have separate owners. |
+| Peon evaluation | The gated [capture fixture](./peon-capture-export-qualification.md) uses in-memory deadlines. A user export remains under the user's control. |
+
+Run `bash crates/orkworksd/scripts/report-harness-event.test.sh` for the
+repeatable POSIX check. On a disposable account, two workspaces append
+distinct synthetic turn IDs. The fixture backdates the file ten days, sends
+`Stop`, and checks that the modification time advances by more than nine days
+while all rows survive unchanged. It checks mode `0600` and excludes the
+synthetic workspace and session values. Both IDs are still available for turn
+correlation. This is a source fixture, with no native PowerShell expiry claim.
+
+In `runtime/retention.rs`, the `expiry_logs_the_operation_without_the_session_identifier`
+test calls the JSON deletion pass exactly 30 days after a synthetic archive.
+The caller receives the removed ID while the logged operation omits it. The
+worker still uses the configured threshold in production.
 
 ## Retention gate and next decision
 

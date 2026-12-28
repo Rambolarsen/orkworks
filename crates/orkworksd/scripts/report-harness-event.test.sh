@@ -77,7 +77,7 @@ chmod +x "$temp_dir/bin/python3"
 run_reporter() {
   local reporter_harness="${2:-codex}"
   env -u ORKWORKS_CODEX_SESSION_REPORT_DIR PATH="$temp_dir/bin:$PATH" HOME="$temp_dir/home" \
-    ORKWORKS_SESSION_ID='orkworks-session-secret' \
+    ORKWORKS_SESSION_ID="${3:-orkworks-session-secret}" \
     ORKWORKS_PORT='4567' \
     ORKWORKS_REPORT_TOKEN='report-token-secret' \
     ORKWORKS_PROMPT_HOOK_GENERATION='generation-secret' \
@@ -139,6 +139,36 @@ assert "tool_use_id" in captures[0]["payloadKeys"], captures
 assert "tool_use_id" in captures[1]["payloadKeys"], captures
 for secret in ("private-command-text", "private-response"):
     assert secret not in json.dumps(record), secret
+PY
+
+# The account file spans workspaces. A fresh mtime does not date its rows.
+for owner in a b; do
+  mkdir "$temp_dir/workspace-$owner"
+  (
+    cd "$temp_dir/workspace-$owner"
+    printf '{"session_id":"private-native-%s","turn_id":"turn-%s","cwd":"workspace-%s"}' "$owner" "$owner" "$owner" |
+      run_reporter PostToolUse codex "private-owner-$owner"
+  )
+done
+python3 - "$diagnostic_file" <<'PY'
+import os, sys, time
+old = time.time() - 10 * 86400
+os.utime(sys.argv[1], (old, old))
+PY
+cp -p "$diagnostic_file" "$temp_dir/before-stop.json"
+printf '%s' '{"session_id":"private-native-b"}' | run_reporter Stop codex private-owner-b
+python3 - "$diagnostic_file" "$temp_dir/before-stop.json" <<'PY'
+import json, pathlib, stat, sys
+current, previous = map(pathlib.Path, sys.argv[1:])
+record = json.loads(current.read_text())
+rows = record["codexPayloadCapture"]
+assert record["event"] == "Stop"
+assert [row["payloadScalars"]["turn_id"] for row in rows[-2:]] == ["turn-a", "turn-b"]
+assert rows == json.loads(previous.read_text())["codexPayloadCapture"]
+assert current.stat().st_mtime - previous.stat().st_mtime > 9 * 86400
+assert stat.S_IMODE(current.stat().st_mode) == 0o600
+for marker in ("private-native-", "private-owner-", "workspace-a", "workspace-b"):
+    assert marker not in current.read_text()
 PY
 
 python3 - <<'PY' | run_reporter PostToolUse

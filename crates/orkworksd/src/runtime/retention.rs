@@ -58,8 +58,10 @@ pub(crate) fn observation_spam_cleanup_once(
         let identity = (ws.path.clone(), ws.workflow_observations.instance_id());
         let protected = match protected_observation_ids(ws) {
             Ok(protected) => protected,
-            Err(error) => {
-                tracing::warn!(%error, "observation spam cleanup: could not list recommendations; skipping pass");
+            Err(_) => {
+                tracing::warn!(
+                    "observation spam cleanup: could not list recommendations; skipping pass"
+                );
                 return Vec::new();
             }
         };
@@ -68,8 +70,8 @@ pub(crate) fn observation_spam_cleanup_once(
             .plan_redundant_trims(now, &protected)
         {
             Ok(plans) => plans,
-            Err(error) => {
-                tracing::warn!(%error, "observation spam cleanup: trim planning failed");
+            Err(_) => {
+                tracing::warn!("observation spam cleanup: trim planning failed");
                 return Vec::new();
             }
         };
@@ -117,11 +119,8 @@ fn apply_plans(
         // over the stale plan.
         let protected = match protected_observation_ids(ws) {
             Ok(protected) => protected,
-            Err(error) => {
-                tracing::warn!(
-                    %error,
-                    "observation spam cleanup: could not revalidate protected set; skipping segment"
-                );
+            Err(_) => {
+                tracing::warn!("observation spam cleanup: could not revalidate protected set; skipping segment");
                 continue;
             }
         };
@@ -132,12 +131,8 @@ fn apply_plans(
             now,
         ) {
             Ok(ids) => removed.extend(ids),
-            Err(error) => {
-                tracing::warn!(
-                    session_id = %plan.session_id,
-                    %error,
-                    "observation spam cleanup: segment rewrite failed; continuing with other sessions"
-                );
+            Err(_) => {
+                tracing::warn!("observation spam cleanup: segment rewrite failed; continuing with other sessions");
             }
         }
     }
@@ -471,8 +466,8 @@ async fn retention_cleanup_once_with_close_wait(
     let Some((closed_worktree_candidates, active_close_candidates, stage1_changed)) = (match stage1
     {
         Ok(result) => result,
-        Err(error) => {
-            tracing::error!(%error, "retention: stage 1 blocking task failed");
+        Err(_) => {
+            tracing::error!("retention: stage 1 blocking task failed");
             None
         }
     }) else {
@@ -524,8 +519,8 @@ async fn retention_cleanup_once_with_close_wait(
                     }
                     return;
                 }
-                Err(error) => {
-                    tracing::error!(%error, "retention: stage 2 blocking task failed");
+                Err(_) => {
+                    tracing::error!("retention: stage 2 blocking task failed");
                     drop(stage2_config);
                     if changed {
                         state.updates.sessions_changed();
@@ -606,8 +601,8 @@ fn scan_stage1_candidates(
             ws.lease.as_deref(),
         ) {
             Ok(namespace) => namespace,
-            Err(error) => {
-                tracing::warn!(%error, "Retention metadata scan deferred");
+            Err(_) => {
+                tracing::warn!("Retention metadata scan deferred");
                 return None;
             }
         };
@@ -625,8 +620,8 @@ fn scan_stage1_candidates(
         };
         let all_sessions = match ws.metadata.read_all_sessions() {
             Ok(sessions) => sessions,
-            Err(error) => {
-                tracing::warn!(%error, "Retention scan deferred");
+            Err(_) => {
+                tracing::warn!("Retention scan deferred");
                 return None;
             }
         };
@@ -726,18 +721,11 @@ fn archive_closed_session(
         ctx.now_iso,
     ) {
         Ok(()) => {
-            tracing::info!(
-                session_id = %fresh_meta.id,
-                "retention: auto-archived closed session"
-            );
+            tracing::info!("retention: auto-archived closed session");
             true
         }
-        Err(error) => {
-            tracing::warn!(
-                session_id = %fresh_meta.id,
-                %error,
-                "retention: failed to auto-archive closed session"
-            );
+        Err(_) => {
+            tracing::warn!("retention: failed to auto-archive closed session");
             false
         }
     }
@@ -759,7 +747,7 @@ fn arm_or_collect_idle_session(
     let Some(details) = active_handle_is_idle_archive_eligible(ws, id, handle, &meta) else {
         return handle.runtime.clear_auto_archive_warning();
     };
-    let watched = watch_idle_session(ctx.clock, id, handle, &meta.last_activity);
+    let watched = watch_idle_session(ctx.clock, handle, &meta.last_activity);
     if let Some(warned_at) = watched.due {
         close_candidates.push(ActiveArchiveCandidate {
             id: id.to_owned(),
@@ -782,7 +770,6 @@ struct Watched {
 /// Arms, clears or expires the idle warning of a session that may be archived.
 fn watch_idle_session(
     clock: IdleClock,
-    id: &str,
     handle: &mut crate::SessionHandle,
     last_activity: &str,
 ) -> Watched {
@@ -814,11 +801,7 @@ fn watch_idle_session(
     } else if now.signed_duration_since(origin) >= warning_threshold {
         let scheduled_at = (origin + archive_threshold).max(now + lead_time);
         handle.runtime.set_auto_archive_warning(now, scheduled_at);
-        tracing::info!(
-            session_id = %id,
-            scheduled_at = %scheduled_at.to_rfc3339(),
-            "retention: armed idle active auto-archive warning"
-        );
+        tracing::info!("retention: armed idle active auto-archive warning");
         changed(true)
     } else {
         changed(false)
@@ -860,16 +843,16 @@ fn delete_expired_archived_sessions(
                 ws.lease.as_deref(),
             ) {
                 Ok(namespace) => namespace,
-                Err(error) => {
-                    tracing::warn!(%error, "Retention deletion scan deferred");
+                Err(_) => {
+                    tracing::warn!("Retention deletion scan deferred");
                     return None;
                 }
             };
         }
         let all_sessions = match ws.metadata.read_all_sessions() {
             Ok(sessions) => sessions,
-            Err(error) => {
-                tracing::warn!(%error, "Retention scan deferred");
+            Err(_) => {
+                tracing::warn!("Retention scan deferred");
                 return None;
             }
         };
@@ -938,18 +921,14 @@ fn delete_expired_archived_session(
         return None;
     }
 
-    tracing::info!(
-        session_id = %fresh_meta.id,
-        "retention: deleting expired archived session"
-    );
+    tracing::info!("retention: deleting expired archived session");
     if let Err(error) = delete_session_evidence(ws, &fresh_meta.id, |session_id| {
         ws.recommendation_store
             .delete_referencing_session(session_id)
             .map_err(|error| error.to_string())
     }) {
         tracing::error!(
-            session_id = %fresh_meta.id,
-            %error,
+            record_removed = error.record_removed,
             "retention: failed to delete expired archived session"
         );
         if !error.record_removed {
@@ -1061,18 +1040,11 @@ async fn execute_closed_worktree_auto_archive(
         cleanup,
     ) {
         Ok(()) => {
-            tracing::info!(
-                session_id = %fresh_meta.id,
-                "retention: auto-archived closed session with managed worktree cleanup"
-            );
+            tracing::info!("retention: auto-archived closed session with managed worktree cleanup");
             true
         }
-        Err(error) => {
-            tracing::warn!(
-                session_id = %fresh_meta.id,
-                %error,
-                "retention: failed to auto-archive closed session"
-            );
+        Err(_) => {
+            tracing::warn!("retention: failed to auto-archive closed session");
             false
         }
     }
@@ -1129,7 +1101,6 @@ async fn execute_active_auto_archive(
         stop.close();
         if stop.signal(state, &candidate.id).is_err() {
             tracing::warn!(
-                session_id = %candidate.id,
                 "retention: failed to signal stop for idle active auto-archive; leaving unarchived"
             );
             return false;
@@ -1146,7 +1117,6 @@ async fn execute_active_auto_archive(
         }
         if tokio::time::Instant::now() >= deadline {
             tracing::warn!(
-                session_id = %candidate.id,
                 "retention: idle active auto-archive close timed out; leaving unarchived"
             );
             return false;
@@ -1314,18 +1284,11 @@ async fn try_finish_active_auto_archive(
             if let Some(handle) = sessions.get_mut(&candidate.id) {
                 handle.runtime.clear_auto_archive_warning();
             }
-            tracing::info!(
-                session_id = %candidate.id,
-                "retention: auto-archived idle active session after bounded close"
-            );
+            tracing::info!("retention: auto-archived idle active session after bounded close");
             Some(true)
         }
-        Err(error) => {
-            tracing::warn!(
-                session_id = %candidate.id,
-                %error,
-                "retention: failed to persist archive state after close"
-            );
+        Err(_) => {
+            tracing::warn!("retention: failed to persist archive state after close");
             Some(false)
         }
     }
@@ -3002,6 +2965,41 @@ mod tests {
             .runtime
             .auto_archive_warning()
             .is_none());
+    }
+
+    #[tokio::test]
+    async fn expiry_logs_the_operation_without_the_session_identifier() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_app_state_with_workspace(dir.path());
+        let id = "private-session-2173";
+        let old = "2026-09-01T00:00:00Z";
+        {
+            let guard = state.workspace.lock().unwrap();
+            let ws = guard.as_ref().unwrap();
+            ws.metadata.write_session(&retention_test_session(id, old));
+            ws.metadata
+                .organization
+                .write_at(id, old, crate::session_archive::SessionState::Archived, old)
+                .unwrap();
+        }
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(Arc::new(log.reopen().unwrap()))
+            .finish();
+        let (deleted, changed) = tracing::subscriber::with_default(subscriber, || {
+            delete_expired_archived_sessions(
+                &state,
+                utc("2026-10-01T00:00:00Z"),
+                chrono::Duration::days(30),
+            )
+            .unwrap()
+        });
+        assert!(changed);
+        assert_eq!(deleted, [id]);
+        let text = std::fs::read_to_string(log.path()).unwrap();
+        assert!(text.contains("retention: deleting expired archived session"));
+        assert!(!text.contains(id));
     }
 
     #[tokio::test]
