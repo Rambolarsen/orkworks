@@ -701,26 +701,69 @@ test('pnpm version probe runs inside each selected package directory for Corepac
   assert.equal(f.pnpmReached(), false);
 });
 
+test('lock failure stops verification without announcing acquisition', {
+  skip: process.platform === 'win32',
+}, t => {
+  const f = fixture(t, { CI: '', GITHUB_ACTIONS: '' });
+  assert.equal(spawnSync('git', ['init', '-q', f.root]).status, 0);
+  f.write('bin/flock', '#!/bin/sh\nif [ "$1" = "-n" ]; then exit 1; fi\nexit 43\n');
+  chmodSync(join(f.root, 'bin/flock'), 0o755);
+  const result = f.result('--rust');
+  assert.equal(result.status, 43, result.stdout + result.stderr);
+  assert.match(result.stdout, /Waiting for local verification in another worktree \(rust\)/);
+  assert.doesNotMatch(result.stdout, /Acquired|Rust formatting/);
+  assert.equal(f.reached(), false);
+});
+
 test('local verification waits for the common Git lock and releases it after failure', {
   skip: process.platform === 'win32',
 }, t => {
-  const f = fixture(t);
+  const f = fixture(t, { CI: '', GITHUB_ACTIONS: '' });
   rmSync(join(f.root, 'bin/python3'));
-  const init = spawnSync('git', ['init', '-q', f.root]);
-  assert.equal(init.status, 0);
-  const probe = spawnSync('python3', ['-c', `
-import fcntl, os, subprocess
+  assert.equal(spawnSync('git', ['init', '-q', f.root]).status, 0);
+  const immediate = f.result('--rust');
+  assert.equal(immediate.status, 77, immediate.stdout + immediate.stderr);
+  assert.doesNotMatch(immediate.stdout, /local verification/);
+  rmSync(join(f.root, 'cargo-reached'));
+
+  // The expensive child must still see the shell holding the common lock.
+  f.write('bin/cargo', `#!/usr/bin/env python3
+import fcntl, os, sys
+if sys.argv[1] == "--version":
+    print("cargo 1.85.0")
+    sys.exit(0)
+with open(".git/orkworks-verify.lock", "a") as lock:
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        open(os.environ["VERIFIER_CARGO_MARKER"], "w").close()
+        sys.exit(77)
+    raise AssertionError("lock released before Cargo")
+`);
+  // Shorten the heartbeat only in this disposable checkout.
+  const script = readFileSync(join(f.root, 'scripts/verify-repo.sh'), 'utf8');
+  f.write('scripts/verify-repo.sh', script.replace('60_000', '1_000'));
+  const probe = spawnSync('python3', ['-c', String.raw`
+import fcntl, os, re, subprocess
 with open(".git/orkworks-verify.lock", "a") as lock:
     fcntl.flock(lock, fcntl.LOCK_EX)
-    p = subprocess.Popen(["bash", "scripts/verify-repo.sh", "--rust"], stdout=subprocess.PIPE, text=True)
+    p = subprocess.Popen(["bash", "scripts/verify-repo.sh", "--rust", "--docs"], stdout=subprocess.PIPE, text=True)
     for line in p.stdout:
         if "Waiting for local verification" in line:
-            assert not os.path.exists("cargo-reached")
+            assert "(rust,docs)" in line, line
             break
     else:
         raise AssertionError("no lock contention reported")
+    progress = p.stdout.readline()
+    elapsed = re.search(r"Still waiting for local verification .*[(]rust,docs[)] after ([0-9]+)s", progress)
+    assert elapsed and int(elapsed[1]) >= 1, progress
+    assert not os.path.exists("cargo-reached")
     fcntl.flock(lock, fcntl.LOCK_UN)
-    assert p.wait(timeout=20) == 77
+    output = p.communicate(timeout=20)[0]
+    acquired = re.search(r"Acquired local verification lock [(]rust,docs[)] after ([0-9]+)s", output)
+    assert acquired and int(acquired[1]) >= int(elapsed[1]), output
+    assert acquired.end() < output.index("Rust formatting"), output
+    assert p.returncode == 77
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 `], { cwd: f.root, timeout: 45000, encoding: 'utf8', env: {
     ...process.env, CI: '', GITHUB_ACTIONS: '',
