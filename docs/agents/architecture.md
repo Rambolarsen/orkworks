@@ -1558,6 +1558,13 @@ child before one read and checks the same file again before accepting the
 first report. Tests supply the identities and authority. Neither component
 has a production caller, issues grants, opens session storage or launches a child.
 
+The private `taskmaster/orchestration/strategy.rs` model implements
+[ADR 0163](../adr/0163-native-delegation.md) for offline planning. It selects
+an ordinary session or a native subagent from supplied research requirements
+and qualification evidence. Rechecking a selection can invalidate it but
+cannot change its route. The ordinary trial remains separate. No production
+caller supplies native qualifications or acts on a selection.
+
 [ADR 0090](../adr/0090-workspace-hierarchy-sqlite-transactions.md) separately
 records the accepted one-workspace SQLite/private-worker DELETE/EXTRA direction
 for further hierarchy design and qualification only. Detailed storage contracts

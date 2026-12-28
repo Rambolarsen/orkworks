@@ -66,6 +66,11 @@ Repository identity across worktrees is accepted by
 [#810 registry substrate](https://github.com/Rambolarsen/orkworks/issues/810)
 and its platform evidence remain gated. It does not activate orchestration.
 
+[ADR 0163](docs/adr/0163-native-delegation.md) defines how Taskmaster can
+select native subagents for same-tool research in an offline model.
+The first research trial still requires an ordinary child session. No coding
+tool has qualified for native Taskmaster assignments.
+
 Background CLI inference owns its process tree for bounded cleanup, using Unix
 process groups and Windows Job objects. See [ADR 0055](docs/adr/0055-json-taskmaster-inference-adapters.md)
 for the transport contract; native Windows desktop validation remains tracked in

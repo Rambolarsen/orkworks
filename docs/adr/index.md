@@ -236,3 +236,4 @@ Decision records and their original rationale and consequences.
 - [Gate orchestrator cross-tool failover on verified handover and explicit grants](0160-gated-orchestrator-cross-tool-failover.md) — Accepted on 2026-12-27 for #3881; offline implementation underway, live dispatch remains gated.
 - [Bound overlapping background work](0161-bound-background-work.md) — Limit observation, package preparation, document discovery and local verification.
 - [Bind the research fixture to one ordinary child](0162-one-file-research-qualification.md) — Accepted one-file qualification for #610. No live read or launch authority.
+- [Choose how to delegate research before plan approval](0163-native-delegation.md) — Accepted offline selection rules for research. No launch authority.
