@@ -5,6 +5,10 @@ This is a design for a future local pilot. No producer, runner, consent store
 or deployment is approved here. Keep all qualification synthetic until the
 [research gates](orklore-research.md#conditions-for-a-pilot) are satisfied.
 
+[Proposed ADR 0167](../docs/adr/0167-orklore-local-authority.md) describes
+who can authorize observation, how to recover after withdrawal and what
+the independent runner must prove before any live study.
+
 ## Pilot decision
 
 Start with one personal, single-contributor repository, one selected checkout,

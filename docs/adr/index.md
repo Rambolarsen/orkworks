@@ -240,3 +240,4 @@ Decision records and their original rationale and consequences.
 - [Check Claude foreground readiness after completion](0164-claude-foreground-readiness.md) — Accepted asynchronous comparison and qualification for #4058.
 - [Bind temporary Codex diagnostics to a live session](0165-codex-diagnostics.md) — Accepted memory-only controls for #2173.
 - [Expose only fixed Claude comparisons in development](0166-development-claude-diagnostics.md) — Accepted local diagnostics for #4091.
+- [Keep OrkLore study permission separate from verification](0167-orklore-local-authority.md) — Proposed consent recovery and independent runner requirements for #4133.
