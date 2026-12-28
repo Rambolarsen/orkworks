@@ -520,9 +520,20 @@ mod tests {
             let ws = workspace.as_mut().unwrap();
             ws.adopted_identity = Some(Arc::new(WorkspaceIdentity::resolve(&ws.path).unwrap()));
         }
-        let reservation = reserve(state, uuid::Uuid::new_v4(), None);
+        let child = uuid::Uuid::new_v4();
+        let reservation = reserve(state, child, None);
+        let id = child.to_string();
+        // A busy lane alone does not prove the ID has been used.
+        let busy = fixture.store.session_lane(&id).unwrap().lock_owned().await;
+        assert!(matches!(
+            admit(state, &reservation).await,
+            Err(SessionError::Internal(_))
+        ));
+        assert!(!state.sessions.lock().unwrap().contains_key(&id));
+        assert!(fixture.store.get(id.clone()).await.unwrap().is_none());
+        drop(busy);
         let first = admit(state, &reservation).await.unwrap();
-        let id = first.info.id;
+        assert_eq!(first.info.id, id);
         let saved = fixture.store.get(id.clone()).await.unwrap().unwrap();
         // A concurrent winner can still own the SQL lane when the losing
         // scan reaches registration. It must not invite a storage retry.
@@ -532,6 +543,18 @@ mod tests {
         assert!(matches!(competing, Err(SessionError::Conflict)));
         assert!(first.original.unwrap().is_current(state));
         state.sessions.lock().unwrap().remove(&id).unwrap();
+        // A reader can hold the saved record with no live handle.
+        let held = super::super::SavedRecord::hold(state, &id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            admit(state, &reservation).await,
+            Err(SessionError::Conflict)
+        ));
+        assert!(!state.sessions.lock().unwrap().contains_key(&id));
+        assert_eq!(fixture.store.get(id.clone()).await.unwrap().unwrap(), saved);
+        drop(held);
         assert!(matches!(
             admit(state, &reservation).await,
             Err(SessionError::Conflict)

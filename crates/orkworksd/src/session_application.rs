@@ -9002,7 +9002,7 @@ where
     let mut pending = None;
     let mut persist_result = Ok(());
     let reserved = reservation.is_some();
-    {
+    let blocked_writes = 'register: {
         let Some(creation_workspace) = acquire_create_workspace_for_admission(
             state,
             workspace_ctx,
@@ -9088,7 +9088,7 @@ where
             return Err(SessionError::Conflict);
         }
         if writes.is_some() && pending.is_none() {
-            return Err(SessionError::Internal(CREATED_RECORD_NOT_SAVED));
+            break 'register writes;
         }
         sessions.insert(
             id.to_string(),
@@ -9128,6 +9128,21 @@ where
                 );
             }
         }
+        None
+    };
+    if let Some(writes) = blocked_writes {
+        // A reader can hold a saved child's lane without a live handle. Check
+        // the same store after releasing both guards, only to classify refusal.
+        if reserved
+            && writes
+                .store()
+                .exists(vec![id.to_owned()])
+                .await
+                .is_ok_and(|found| !found.is_empty())
+        {
+            return Err(SessionError::Conflict);
+        }
+        return Err(SessionError::Internal(CREATED_RECORD_NOT_SAVED));
     }
     if let Some(pending) = pending {
         let worktree = provisioned_worktree.map(|provisioned| provisioned.record.clone());
