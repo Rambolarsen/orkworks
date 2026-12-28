@@ -1,7 +1,7 @@
 ---
 type: Validation Evidence
 title: Native delegation controls
-description: Reproduce the limits of Codex and Claude hook evidence for one read-only research assignment.
+description: Check whether Codex and Claude hooks or SDKs can authorize and recover one read-only research assignment.
 tags: [taskmaster, codex, claude, validation]
 status: stable
 ---
@@ -64,6 +64,40 @@ describes blocking a failed registered hook. The [Agent SDK](https://code.claude
 can correlate streamed messages with a parent tool call. Neither establishes
 mandatory admission or durable assignment lookup in the pinned terminal
 integration. We did not assess other installed policies.
+
+### Can an SDK host close the gaps?
+
+On 2026-12-28 we inspected the published SDKs separately from the installed
+tools. Neither cleared the first check. To repeat the review, unpack the
+linked packages without running them and inspect the declarations below.
+
+**Codex 0.180.0.** The [TypeScript package](https://registry.npmjs.org/@openai/codex-sdk/-/codex-sdk-0.180.0.tgz)
+reports `collab_tool_call` events with receiver IDs in `dist/index.d.ts`.
+The [Python wheel](https://pypi.org/project/openai-codex/0.180.0/#files)
+exposes a server request handler in `openai_codex/client.py`.
+The [app server](https://developers.openai.com/codex/app-server/)
+requests approvals for operations such as commands and file changes.
+We found no required request for each native spawn or follow-up.
+In `openai_codex/generated/v2_all.py`, `parentTurnId` and `rootTurnId`
+trace turns. Forking a thread copies history. Neither operation recovers
+the reserved child if Codex accepted input before recording the receiver.
+
+**Claude Agent SDK for TypeScript 0.3.358.** A host can route matching
+`Agent` calls to `canUseTool` with an [ask rule](https://code.claude.com/docs/en/agent-sdk/permissions).
+A registered [blocking hook](https://code.claude.com/docs/en/agent-sdk/hooks#block-the-action-when-a-callback-fails)
+can deny a call if its callback fails. The [package](https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk/-/claude-agent-sdk-0.3.358.tgz)
+also describes startup checks for `onFailure` in `sdk.d.ts` (lines 5659–5665).
+An `Agent` rule alone misses [resumption through SendMessage](https://code.claude.com/docs/en/sub-agents#resume-subagents).
+The same declarations describe automatic continuation after a background
+notice (lines 7649–7652). We found no guarantee that every continuation
+passes through the host for authorization.
+
+For a known parent, `listSubagents` and `getSubagentMessages` can help
+match a retained `parent_tool_use_id` to a recorded call. The SDK promises
+`toolUseID` uniqueness within one assistant message. A missing transcript
+can yield an empty array and the parent call field can be null
+(`sdk.d.ts` lines 342–345, 1149–1159, 1408–1417 and 8124–8137).
+The host cannot infer from an empty result that no work started.
 
 ### When to reopen qualification
 
