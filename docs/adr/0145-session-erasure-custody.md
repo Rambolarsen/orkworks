@@ -201,6 +201,35 @@ another valid backup, open a preserved copy normally or rewrite a sealed set.
   approved limits, block activation. A later failure requires an operator hold
   and retention review, never an automatic extension or unsafe purge.
 
+## Amendment
+
+### 2026-12-28 — Access after loss of checkpoint evidence
+
+This amendment clarifies the proposal. ADR acceptance, implementation and
+release approval remain separate. The [restore decision](../superpowers/specs/2026-12-19-erasure-checkpoint-freshness.md#restore-decision-before-touching-a-destination)
+applies even when the destination has disappeared.
+
+Keep the default local. The protected OS entry has to survive every
+supported workspace replacement. It cannot distinguish two histories if
+someone rolls back that entry and all host files together. Exclude that
+case from the default guarantee. Isolate suspected whole-host restores.
+An operator who needs that guarantee would need the separately qualified
+[offline witness and independent launcher](../superpowers/specs/2026-12-19-erasure-checkpoint-freshness.md#optional-offline-protection-to-investigate).
+Do not require hardware for ordinary installations or offer the protected
+mode until its dependencies have been demonstrated.
+
+The [synthetic interruption results](../../privacy/erasure-recovery.md#simulate-a-full-host-restore)
+explain the availability cost. Before a reservation, the unchanged original
+can remain usable. After reservation, the same local bytes can conceal a
+committed deletion. A timeout, successful authentication or administrator
+confirmation cannot resolve that ambiguity.
+
+Keep recovery of the original data separate from [starting new work](../superpowers/specs/2026-12-19-erasure-checkpoint-freshness.md#starting-again-without-recovering-old-data).
+Only independently verified empty enrollment could provide that option.
+If isolation cannot be established, leave it unavailable. Retain the hold
+on the original profile. No reset, transfer or new recovery service is
+authorized by this proposal.
+
 ## Consequences
 
 A workspace tombstone alone can roll back with its files. An external counter

@@ -294,6 +294,21 @@ Automatic enforcement remains pending. The current local stores cannot reliably 
 of the entire profile and its checkpoint together. A new installation or an
 empty ledger supplies no evidence about a previous deletion.
 
+## If checkpoint evidence is missing
+
+Keep the affected copy out of use. A missing workspace folder does not
+mean a restore is safe. Do not create an empty replacement, reset keys or
+use a different profile to open the old files. Record the affected scope,
+the reason for the hold and outstanding work privately. Escalate to the
+device custodian for independent verification. Keep any unresolved erasure
+request open.
+
+The [proposed recovery procedure](../docs/superpowers/specs/2026-12-19-erasure-checkpoint-freshness.md#loss-of-access-and-recovery)
+distinguishes a temporary lock from permanent loss of the only authority.
+It describes conditions for starting unrelated work in isolation. These
+are design requirements. The current application has no verified recovery
+or fresh-profile bypass for a lost checkpoint.
+
 ## Before enabling recovery
 
 See the [macOS signing checklist](../docs/agents/release-signing.md#macos-erasure-checkpoint-qualification) and [independent checkpoint proposal](../docs/superpowers/specs/2026-12-19-erasure-checkpoint-freshness.md) for two separate qualification gates. Neither enables production recovery.
