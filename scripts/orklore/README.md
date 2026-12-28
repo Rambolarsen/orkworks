@@ -59,3 +59,30 @@ and two clients sharing one authority. The script above remains in memory.
   [research proposal](../../specs/orklore-research.md#conditions-for-a-pilot)
   requires separate approval and evidence for eligibility, capture authority,
   durable consent, recovery, retention and rights handling.
+
+## Offline host assertion
+
+Build and test the standalone Rust addition case from the repository root.
+These commands use a fresh temporary output directory on macOS. The
+OrkLore fixture workflow also runs the tests on Windows.
+
+```sh
+out=$(mktemp -d)
+rustc --edition 2021 -Dwarnings --test scripts/orklore/test_host_assertion.rs -o "$out/host-tests"
+"$out/host-tests"
+rustc --edition 2021 --crate-type rlib -Dwarnings scripts/orklore/host_assertion.rs -o "$out/libhost_assertion.rlib"
+shasum -a 256 scripts/orklore/host_assertion.rs "$out/libhost_assertion.rlib"
+```
+
+The assertion is a pure function on invented responses. It has no transport,
+clock, guest execution or permission to record results. Its tests require
+neither guest images nor access to the network. The
+[component inventory](../../specs/orklore-qualification.md#offline-component-evidence)
+records the byte format, host build and guest sources.
+
+The file `inputs/SHA256SUMS` lists the eight original Ubuntu artifacts.
+To check a local copy, keep the upstream filenames and the `unpacked/`
+subdirectory. From the directory containing the downloaded artifacts run
+`shasum -a 256 -c /absolute/path/to/scripts/orklore/inputs/SHA256SUMS`.
+Verify the publisher's two original signed lists separately. This combined
+subset does not carry Canonical's signature.

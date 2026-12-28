@@ -103,6 +103,63 @@ host. Any uncertain shutdown blocks further qualification. Record the final
 wire format, exact controller and suite digests and observed behavior in
 each build manifest before treating these proposed limits as tested.
 
+## Offline component evidence
+
+[#4153](https://github.com/Rambolarsen/orkworks/issues/4153) adds evidence
+to the original inventory. Both targets remain blocked. No guest was
+booted, converted, configured or connected to OrkWorks.
+
+### Guest source selection
+
+Use the dated [Ubuntu Server 24.04 LTS release 20261213](https://cloud-images.ubuntu.com/releases/noble/release-20261213/)
+as the base for evaluating arm64 on Apple silicon and amd64 on Windows x64.
+For each architecture the [pinned input list](https://github.com/Rambolarsen/orkworks/blob/main/scripts/orklore/inputs/SHA256SUMS)
+covers the disk image, package manifest, generic kernel and initial RAM disk.
+Both package manifests list Python 3.12.3-1ubuntu0.18 and the generic
+kernel package 6.8.0-155.155. Neither manifest identifies a guest test agent.
+
+All eight streamed files matched the published SHA-256 values. The
+[release checksums](https://cloud-images.ubuntu.com/releases/noble/release-20261213/SHA256SUMS)
+and [boot file checksums](https://cloud-images.ubuntu.com/releases/noble/release-20261213/unpacked/SHA256SUMS)
+passed detached signature verification against the
+[Ubuntu cloud signing key](https://ubuntu.com/docs/public-images/public-images-how-to/verify-image-checksum/)
+`D2EB44626FDDC30B513D5BB71A5D6C4C7DB87C81`. Recheck both original
+signatures and match every pinned filename before preparing a guest.
+
+The pins describe upstream bytes only. Verify target disk and kernel formats,
+remove unnecessary services and provision the fixed guest endpoint offline.
+Record new digests for every converted disk, decompressed kernel, modified
+image and added dependency. Verify the actual boot chain independently,
+including which kernel runs. A matching source hash cannot prove that a VM
+booted those bytes or that host services are inaccessible.
+
+### Standalone assertion build
+
+The [offline assertion](https://github.com/Rambolarsen/orkworks/blob/main/scripts/orklore/host_assertion.rs)
+uses an eight-byte request containing two big-endian signed 32-bit integers,
+2 and 3. The only valid response consists of the byte `0x69` followed by
+one big-endian signed 32-bit integer. The assertion expects 5. Other
+well-formed integers fail. Missing completion, an unexpected tag, extra
+bytes and partial responses stay unknown.
+
+A future trusted controller must supply the entire response and elapsed
+monotonic time from dispatch through clean end of stream. Stop reading and
+reject on the first excess byte. Never pass a truncated prefix as complete.
+Require completion strictly before ten seconds. The standalone library
+checks that supplied duration. It cannot enforce an I/O deadline, identify
+a sender or authenticate completion.
+
+| Repeated local build | SHA-256 |
+| --- | --- |
+| Rust assertion source | `5847421eea73fd8ca4d34accb7c2259dadd2911260c65339fadf4feb44dd7919` |
+| Unsigned Rust library, aarch64-apple-darwin, rustc 1.96.0 (ac68faa20) | `11abc26ee564b4c27e525f1e3de3aa424f157425516970f4fe781a9e8c2feb64` |
+
+Two [local builds](https://github.com/Rambolarsen/orkworks/tree/main/scripts/orklore#offline-host-assertion)
+produced identical library bytes. The library is only the assertion.
+A complete manifest still needs a signed controller with source and binary
+pins, tested privileges, native peer checks, final guest and suite builds
+and shutdown evidence. Windows also needs its own host and VM build record.
+
 ## Storage and recovery design
 
 Use one dedicated, account-private study root on a local APFS or NTFS volume.

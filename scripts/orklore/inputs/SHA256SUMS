@@ -1,0 +1,8 @@
+82a38544389d349ab92a53e25e731f7432eaf7d078a801102df825dca25f98d2  ubuntu-24.04-server-cloudimg-amd64.manifest
+ce8aacfc51dca2628edf87901336f21d0443bb9961d8523e727f33d76c2c77e2  ubuntu-24.04-server-cloudimg-amd64.img
+e34ce5b2ef91eb6c977d53f50ea8af35f5243afd1196ac0db65c7466edd2d0e7  ubuntu-24.04-server-cloudimg-arm64.manifest
+ea34206e23c020547e9545654f3ac9369bfd6e02b5d29e0686b143a14cbe73a7  ubuntu-24.04-server-cloudimg-arm64.img
+73d8d133e8992c398b0295ee4f2398f589a746e4ec6afad5407ae5b8e556865c  unpacked/ubuntu-24.04-server-cloudimg-arm64-vmlinuz-generic
+83c9ad01c3198d234cdf451e416bb10f969c369b04855be1b5bcf9133b0c13cd  unpacked/ubuntu-24.04-server-cloudimg-amd64-vmlinuz-generic
+84fb1ec7cdb3653f96a0dca89f243639df4f55dd2885e9985627023a93a8f4f1  unpacked/ubuntu-24.04-server-cloudimg-arm64-initrd-generic
+96de9cf0abbc861b4e1ef1655f9bc76cf026a89a471a6ccac37485242921150d  unpacked/ubuntu-24.04-server-cloudimg-amd64-initrd-generic
