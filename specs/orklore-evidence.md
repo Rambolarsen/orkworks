@@ -160,6 +160,10 @@ without a submission using a missing revision and retains that task in the
 denominator. The exercise assumes trustworthy fixture inputs. It cannot
 establish the authority or completeness of a live source.
 
+The [local producer proposal](orklore-producer.md) narrows the first
+workflow, separates study permission from execution authority and specifies
+the evidence needed to resume after a restart.
+
 Before live use, approve the population and runner trust boundary, choose
 and qualify a concrete producer for every row, record architecture and
 recovery decisions, and satisfy the [privacy and pilot gates](orklore-research.md#conditions-for-a-pilot).
