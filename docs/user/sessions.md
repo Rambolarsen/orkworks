@@ -617,7 +617,9 @@ an OpenCode free-message limit or Antigravity's **Individual quota reached**
 warning marks only the session that saw the banner. Its reset text appears
 in that session's Details when available. While Antigravity is capped, the
 session list uses the detection time when available. Switching to the session
-and redrawing the warning leaves that time unchanged.
+and redrawing the warning leaves that time unchanged. Once a clean recheck
+clears the cap, blank or wrapped terminal rows cannot bring back the old
+warning from scrollback. A new warning still counts.
 
 When Antigravity reports **Working** through its native terminal integration,
 OrkWorks ignores older individual quota warnings once it sees Antigravity’s
