@@ -547,6 +547,12 @@ function SessionDetailPanel({ sessions, visibleSessionId, captureSelectionId, ha
             {providerContext.model}
             <span className="session-detail-value-sub">{providerContext.modelProvider}</span>
           </DetailField>
+          {active.lifecycle === "alive" && active.lastOutputAt && Number.isFinite(Date.parse(active.lastOutputAt)) && (
+            <DetailField className="detail-fact detail-terminal-output" label="Last terminal output"
+              valueTitle={new Date(active.lastOutputAt).toLocaleString()}>
+              <time dateTime={active.lastOutputAt}>{relativeTime(active.lastOutputAt, now)}</time>
+            </DetailField>
+          )}
           {voice && (
             <DetailField className="detail-fact" label="Voice">
               {voice.label}

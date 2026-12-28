@@ -503,7 +503,11 @@ This describes current source builds; published installers may differ.
 
 Details starts with a session menu: **Changes** and any legacy **Plan** open in the main
 view, while **Activity** shows recent checkpoints inside the panel. The Activity
-entry labels the most recent available activity, output, or recorded observation.
+entry and session list use the last recorded activity for live sessions. A
+terminal redraw alone leaves that time and the row’s sort order unchanged.
+When activity time is missing, the desktop can show terminal output or a
+Peon observation instead. **Session info** shows **Last terminal output**
+separately for live sessions, including redraws.
 Choose **Session menu** to return from Activity. Expand **Design & plan** to find
 branch documents, or **Session info** to see attention and its source, the
 recorded task summary with its own provenance, and the recorded Git location
