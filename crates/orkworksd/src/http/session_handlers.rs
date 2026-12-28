@@ -2866,6 +2866,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn claude_jobs_reporter_compares_real_http_with_disposable_data() {
+        use axum::http::StatusCode;
         use std::process::Stdio;
         use tokio::io::AsyncWriteExt;
         let (_dir, state, id, generation, token) = claude_reset_fixture();
@@ -2900,13 +2901,24 @@ mod tests {
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let reporter =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/report-claude-jobs.py");
-        for (name, agent, tasks, accepted, active) in [
-            ("SubagentStart", Some("private-one"), false, true, true),
-            ("SubagentStart", Some("private-two"), false, true, true),
-            ("SubagentStop", Some("private-one"), false, true, true),
-            ("Stop", Some("private-nested"), false, false, true),
-            ("SubagentStop", Some("private-two"), true, true, true),
-            ("Stop", None, false, true, false),
+        let accepted = Some(StatusCode::ACCEPTED);
+        let rejected = Some(StatusCode::BAD_REQUEST);
+        for (name, agent, tasks, response, active) in [
+            ("SubagentStart", Some("private-one"), false, accepted, true),
+            ("SubagentStart", Some("private-one"), false, accepted, true),
+            ("SubagentStart", Some("private-two"), false, accepted, true),
+            ("SubagentStop", Some("private-one"), false, accepted, true),
+            // An empty parent snapshot cannot settle the second child.
+            ("Stop", None, false, accepted, true),
+            ("Stop", Some("private-nested"), false, None, true),
+            ("SubagentStop", Some("private-two"), true, accepted, true),
+            // Neither a repeated nor an unmatched stop can clear the busy snapshot.
+            ("SubagentStop", Some("private-two"), false, accepted, true),
+            ("SubagentStop", Some("private-out"), false, accepted, true),
+            ("Stop", None, false, accepted, false),
+            // Late deliveries cannot revive finished work or its old busy snapshot.
+            ("SubagentStart", Some("private-out"), false, rejected, false),
+            ("SubagentStop", Some("private-two"), true, accepted, false),
         ] {
             let mut body = serde_json::json!({"session_id":"claude-before-clear","hook_event_name":name,
                 "cwd":"private","last_assistant_message":"private","stop_hook_active":false,"background_tasks":[]});
@@ -2946,11 +2958,8 @@ mod tests {
             assert!(
                 result.status.success() && result.stdout.is_empty() && result.stderr.is_empty()
             );
-            assert_eq!(
-                rx.try_recv().ok(),
-                accepted.then_some(axum::http::StatusCode::ACCEPTED)
-            );
-            assert_eq!(registry.claude_jobs_active(&id), active);
+            assert_eq!(rx.try_recv().ok(), response, "{name} {agent:?}");
+            assert_eq!(registry.claude_jobs_active(&id), active, "{name} {agent:?}");
         }
         server.abort();
         registry.remove(&id);
