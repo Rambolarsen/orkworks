@@ -61,7 +61,7 @@ function saveHarness(directory: string, persist = writeSettings, revoke = async 
     let settingsWriteQueue = Promise.resolve();
     ${snippet("function rendererSettings(", "function providerModelCacheKey(")}
     const projectSettings = settings => rendererSettings(settings);
-    ${snippet("  let peonAuthorityChanges = 0;", "  const runtime = createWorkspaceRuntime(")}
+    ${snippet("  let peonAuthorityChanges = 0;", "  const compareClaude = claudeDiagnosticsEnabled(")}
     ${snippet('  ipcMain.handle("save-peon-selection"', "  // Compatibility IPC")}
   `, { compilerOptions: { module: ModuleKind.CommonJS, target: ScriptTarget.ES2022 } }).outputText;
   new Function(...Object.keys(injected), compiled)(...Object.values(injected));

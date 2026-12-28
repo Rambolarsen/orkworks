@@ -53,6 +53,7 @@ import { installPeonCaptureIpc } from "./peonCaptureIpc";
 import { installPagedSessionReadIpc } from "./pagedSessionReadIpc";
 import { choosePeonCaptureSavePath } from "./peonCaptureSaveDialog";
 import { preparePrivateCaptureExport } from "./privateCaptureExport";
+import { claudeDiagnosticsEnabled } from "./claudeDiagnostics";
 import type { SidecarProcess } from "./sidecarLifecycle";
 import { sidecarSend, sidecarUrl, parseErrorBody, parsePeonError, errorFromBody, setSidecarRendererToken } from "./sidecarClient";
 import { createUpdateService, type UpdateService } from "./updateService";
@@ -454,14 +455,18 @@ async function startDesktopApp(): Promise<void> {
     }
   }
 
+  const compareClaude = claudeDiagnosticsEnabled(
+    app.isPackaged, process.env.VITE_DEV_SERVER_URL, process.platform, process.arch,
+  );
   const runtime = createWorkspaceRuntime({
+    onClaudeStatus: compareClaude ? label => console.debug("[Claude comparison]", label) : undefined,
     generateToken: () => {
       const openPlanToken = randomBytes(32).toString("hex");
       return openPlanToken;
     },
     spawnSidecar: (cwd, openPlanToken): SidecarProcess => {
       const binaryPath = getSidecarPath();
-      const child = spawn(binaryPath, [], {
+      const child = spawn(binaryPath, compareClaude ? ["--dev-claude-status"] : [], {
         cwd,
         // Readiness uses stdout. Raw sidecar stderr can include workspace content.
         stdio: ["ignore", "pipe", "ignore"],

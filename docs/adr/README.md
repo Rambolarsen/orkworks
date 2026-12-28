@@ -243,3 +243,4 @@ See [ADR 0001](./0001-record-architecture-decisions.md) for the rationale.
 - [Choose how to delegate research before plan approval](0163-native-delegation.md) — Accepted offline selection rules for research. No launch authority.
 - [Check Claude foreground readiness after completion](0164-claude-foreground-readiness.md) — Accepted asynchronous comparison and qualification for #4058.
 - [Bind temporary Codex diagnostics to a live session](0165-codex-diagnostics.md) — Accepted memory-only controls for #2173.
+- [Expose only fixed Claude comparisons in development](0166-development-claude-diagnostics.md) — Accepted local diagnostics for #4091.

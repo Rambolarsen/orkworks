@@ -607,6 +607,8 @@ fn displays_idle(attention: Option<&str>) -> bool {
 pub(crate) const CLAUDE_JOBS_TARGET: &str = "orkworksd::claude_jobs";
 
 fn log_claude_jobs(active: bool, idle_conflict: bool, evidence: JobEvidence) {
+    #[cfg(all(debug_assertions, target_os = "macos", target_arch = "aarch64"))]
+    crate::claude_diagnostics::publish(crate::claude_diagnostics::jobs(active, idle_conflict));
     tracing::debug!(target: CLAUDE_JOBS_TARGET, parent: None, active, idle_conflict, ?evidence, "observed Claude delegated work");
 }
 

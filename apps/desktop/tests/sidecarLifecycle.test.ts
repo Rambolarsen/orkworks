@@ -101,7 +101,7 @@ class FakeTimers {
 
 function createHarness(
   spawn?: (cwd: string) => FakeProcess,
-  options: { cleanupTimeoutMs?: number; requestShutdown?: (port: number, signal: AbortSignal) => Promise<void> } = {},
+  options: { onClaudeStatus?: (label: string) => void; cleanupTimeoutMs?: number; requestShutdown?: (port: number, signal: AbortSignal) => Promise<void> } = {},
 ) {
   const processes: FakeProcess[] = [];
   const spawnProcess = spawn ?? (() => {
@@ -116,6 +116,7 @@ function createHarness(
   const ready: number[] = [];
   const lifecycle = createSidecarLifecycle({
     spawn: spawnProcess,
+    onClaudeStatus: options.onClaudeStatus,
     setTimeout: timers.setTimeout,
     clearTimeout: timers.clearTimeout,
     now: timers.now,
@@ -614,4 +615,39 @@ test("positive shutdown receipts still require a clean exit", async () => {
   processes[0].exit(1);
   await assert.rejects(stopped, { code: "cleanup_failed" });
   await assert.rejects(lifecycle.retry(), { code: "cleanup_failed" });
+});
+
+test("Claude comparisons use exact lines only for a ready current sidecar", async () => {
+  const labels: string[] = [];
+  const { lifecycle, processes, ready } = createHarness(undefined, {
+    onClaudeStatus: label => labels.push(label),
+  });
+  const start = lifecycle.start("/workspace");
+  const child = processes[0];
+  const prefix = "ORKWORKSD_CLAUDE_V1=";
+  child.stdout.emit(prefix + "unknown\nORKWORKSD_PORT=4567\n" + prefix + "wor");
+  assert.equal(await start, 4567);
+  child.stdout.emit("king\n" + prefix + "idle\n");
+  for (const invalid of ["idle private", "idle\r", "idle\0", "Idle", "other", "needs_you\u001b[0m"]) {
+    child.stdout.emit(prefix + invalid + "\n");
+  }
+  child.stdout.emit("x".repeat(100000));
+  child.stdout.emit(prefix + "idle\nprivate " + prefix + "idle\n");
+  child.stdout.emit("ORKWORKSD_PORT=5678\n");
+  for (const value of ["needs_you", "unknown", "jobs_active", "jobs_active_idle_conflict", "jobs_inactive"]) {
+    for (const byte of prefix + value + "\n") child.stdout.emit(byte);
+  }
+  assert.deepEqual(ready, [4567]);
+  assert.deepEqual(labels, ["Working", "Idle", "Needs You", "Unknown", "Jobs active",
+    "Jobs active (Idle conflict)", "Jobs inactive"]);
+  const stopping = lifecycle.stopAndWait(500);
+  child.stdout.emit(prefix + "idle\n");
+  child.exit(0);
+  await stopping;
+  const restart = lifecycle.start("/other");
+  child.stdout.emit(prefix + "idle\n");
+  processes[1].stdout.emit("ORKWORKSD_PORT=7890\n");
+  assert.equal(await restart, 7890);
+  assert.equal(labels.length, 7);
+  lifecycle.dispose();
 });
