@@ -497,7 +497,6 @@ const DEFAULT_RETENTION_RETRY_DELAYS_MS: readonly number[] = [250, 1000, 2500, 5
     ...(timers.cleanupTimeoutMs === undefined ? {} : { cleanupTimeoutMs: timers.cleanupTimeoutMs }),
     callbacks: {
       onReady: (port) => {
-        logger.log(`[main] sidecar ready on port ${port}`);
         restoration.restore(port, {
           restoreWorkspace: (signal) => restoreWorkspace(port, signal),
           applyRetentionSettings: (signal) => applyRetentionSettings(port, signal),
