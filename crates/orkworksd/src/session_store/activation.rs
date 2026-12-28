@@ -8,9 +8,12 @@
 //! qualification gates pass.
 
 use super::org_parity::{
-    is_valid_rfc3339_timestamp, SchemaV3ParityStore, ORDINARY_ORG_PARITY_SCHEMA_VERSION,
+    is_valid_rfc3339_timestamp, SchemaV3ParityStore, ORDINARY_ORG_PARITY_SCHEMA_V3,
+    ORDINARY_ORG_PARITY_SCHEMA_VERSION,
 };
-use super::org_parity_protection::precheck_schema_v3_sqlite_file;
+use super::org_parity_protection::{
+    precheck_schema_v3_sqlite_file, precheck_sqlite_file_accepting_v3_or_v4,
+};
 use super::org_parity_staging::{
     collect_sorted_dir_files, compute_staging_import_digest, hash_file_streaming_with_prefix,
     hash_regular_file_entry, is_safe_relative_path, stage_import_from_legacy, InventoryFileEntry,
@@ -86,6 +89,13 @@ pub(crate) enum WorkspaceStorageInspection {
         database_path: PathBuf,
         header_generation: i64,
     },
+    /// Healthy schema-3 Format-2 workspace that requires explicit closed-app upgrade
+    /// to schema 4. Runtime openers still refuse with `StoreError::Unsupported`.
+    Format2SqliteNeedsUpgrade {
+        marker: FormatActivationMarker,
+        database_path: PathBuf,
+        header_generation: i64,
+    },
     BlockedNeedsMaintenance {
         kind: MaintenanceBlockKind,
         reason: String,
@@ -104,6 +114,10 @@ pub(crate) enum PublishBoundary {
 pub(crate) enum MaintenanceRecoveryAssessment {
     NoRecoveryNeededLegacy,
     NoRecoveryNeededFormat2 {
+        marker: FormatActivationMarker,
+        header_generation: i64,
+    },
+    NeedsSchemaUpgrade {
         marker: FormatActivationMarker,
         header_generation: i64,
     },
@@ -184,8 +198,9 @@ pub(super) fn is_canonical_uuid(value: &str) -> bool {
         .is_some_and(|parsed| parsed.to_string() == value)
 }
 
-fn validate_activation_marker(
+fn validate_activation_marker_with_versions(
     marker: &FormatActivationMarker,
+    accept_v3: bool,
 ) -> std::result::Result<(), ActivationError> {
     if marker.format_version != FORMAT_VERSION_SQLITE {
         return Err(ActivationError::InvalidMarker(format!(
@@ -193,7 +208,9 @@ fn validate_activation_marker(
             marker.format_version
         )));
     }
-    if marker.schema_version != ORDINARY_ORG_PARITY_SCHEMA_VERSION {
+    let version_ok = marker.schema_version == ORDINARY_ORG_PARITY_SCHEMA_VERSION
+        || (accept_v3 && marker.schema_version == ORDINARY_ORG_PARITY_SCHEMA_V3);
+    if !version_ok {
         return Err(ActivationError::InvalidMarker(format!(
             "unsupported schemaVersion: {}",
             marker.schema_version
@@ -222,6 +239,12 @@ fn validate_activation_marker(
     Ok(())
 }
 
+fn validate_activation_marker(
+    marker: &FormatActivationMarker,
+) -> std::result::Result<(), ActivationError> {
+    validate_activation_marker_with_versions(marker, false)
+}
+
 pub(crate) fn encode_activation_marker(
     marker: &FormatActivationMarker,
 ) -> std::result::Result<Vec<u8>, ActivationError> {
@@ -239,6 +262,19 @@ pub(crate) fn encode_activation_marker(
 pub(crate) fn decode_activation_marker(
     bytes: &[u8],
 ) -> std::result::Result<FormatActivationMarker, ActivationError> {
+    decode_activation_marker_with_versions(bytes, false)
+}
+
+pub(super) fn decode_activation_marker_accepting_v3_or_v4(
+    bytes: &[u8],
+) -> std::result::Result<FormatActivationMarker, ActivationError> {
+    decode_activation_marker_with_versions(bytes, true)
+}
+
+fn decode_activation_marker_with_versions(
+    bytes: &[u8],
+    accept_v3: bool,
+) -> std::result::Result<FormatActivationMarker, ActivationError> {
     if bytes.is_empty() || bytes.len() > MAX_ACTIVATION_MARKER_BYTES {
         return Err(ActivationError::InvalidMarker(
             "activation marker size out of bounds".into(),
@@ -246,7 +282,7 @@ pub(crate) fn decode_activation_marker(
     }
     let marker: FormatActivationMarker = serde_json::from_slice(bytes)
         .map_err(|err| ActivationError::InvalidMarker(format!("malformed marker JSON: {err}")))?;
-    validate_activation_marker(&marker)?;
+    validate_activation_marker_with_versions(&marker, accept_v3)?;
     Ok(marker)
 }
 
@@ -397,11 +433,19 @@ pub(super) fn validate_retained_import_record(
             record.manifest.manifest_version
         ));
     }
-    if record.manifest.schema_version != ORDINARY_ORG_PARITY_SCHEMA_VERSION {
+    if !matches!(
+        record.manifest.schema_version,
+        ORDINARY_ORG_PARITY_SCHEMA_V3 | ORDINARY_ORG_PARITY_SCHEMA_VERSION
+    ) {
         return Err(format!(
             "unsupported retained import schema version {}",
             record.manifest.schema_version
         ));
+    }
+    if record.manifest.schema_version == ORDINARY_ORG_PARITY_SCHEMA_V3
+        && record.manifest.imported_transfer_fences != 0
+    {
+        return Err("schema 3 retained import manifest cannot record transfer fences".into());
     }
     if record.manifest.workspace != expected_workspace {
         return Err("retained import manifest workspace mismatch".into());
@@ -419,6 +463,7 @@ pub(super) fn validate_retained_import_record(
         .manifest
         .imported_sessions
         .checked_add(record.manifest.imported_organization_rows)
+        .and_then(|n| n.checked_add(record.manifest.imported_transfer_fences))
         .and_then(|n| i64::try_from(n).ok())
         .ok_or_else(|| "retained import record generation count overflow".to_owned())?;
     if record.initial_generation != expected_gen {
@@ -462,7 +507,9 @@ pub(super) fn read_retained_import_record(
     Ok(record)
 }
 
-fn list_session_store_entries(store_dir: &Path) -> std::result::Result<BTreeSet<String>, String> {
+pub(super) fn list_session_store_entries(
+    store_dir: &Path,
+) -> std::result::Result<BTreeSet<String>, String> {
     let meta =
         std::fs::symlink_metadata(store_dir).map_err(|err| format!("stat session-store: {err}"))?;
     if meta.file_type().is_symlink() || !meta.is_dir() {
@@ -773,6 +820,14 @@ fn inspect_activation_files(
     workspace_root: &Path,
     expected_workspace: &str,
 ) -> std::result::Result<(FormatActivationMarker, BTreeSet<String>), WorkspaceStorageInspection> {
+    inspect_activation_files_with_versions(workspace_root, expected_workspace, false)
+}
+
+fn inspect_activation_files_with_versions(
+    workspace_root: &Path,
+    expected_workspace: &str,
+    accept_v3: bool,
+) -> std::result::Result<(FormatActivationMarker, BTreeSet<String>), WorkspaceStorageInspection> {
     if expected_workspace.is_empty() || expected_workspace.chars().any(char::is_control) {
         return Err(WorkspaceStorageInspection::BlockedNeedsMaintenance {
             kind: MaintenanceBlockKind::InvalidActivationMarker,
@@ -857,7 +912,7 @@ fn inspect_activation_files(
                 });
             }
         };
-    let marker = match decode_activation_marker(&marker_bytes) {
+    let marker = match decode_activation_marker_with_versions(&marker_bytes, accept_v3) {
         Ok(m) => m,
         Err(err) => {
             return Err(WorkspaceStorageInspection::BlockedNeedsMaintenance {
@@ -987,10 +1042,11 @@ pub(crate) fn inspect_workspace_storage_format(
     workspace_root: &Path,
     expected_workspace: &str,
 ) -> WorkspaceStorageInspection {
-    let (marker, entries) = match inspect_activation_files(workspace_root, expected_workspace) {
-        Ok(checked) => checked,
-        Err(blocked) => return blocked,
-    };
+    let (marker, entries) =
+        match inspect_activation_files_with_versions(workspace_root, expected_workspace, true) {
+            Ok(checked) => checked,
+            Err(blocked) => return blocked,
+        };
     for name in &entries {
         if name != FINAL_DATABASE_FILE && name != IMPORT_MANIFEST_FILE {
             return WorkspaceStorageInspection::BlockedNeedsMaintenance {
@@ -1009,19 +1065,22 @@ pub(crate) fn inspect_workspace_storage_format(
             reason: format!("session-store/v1.sqlite ownership check failed: {err}"),
         };
     }
-    if let Err(reason) = precheck_schema_v3_sqlite_file(&db_path) {
+    if let Err(reason) = precheck_sqlite_file_accepting_v3_or_v4(&db_path) {
         return WorkspaceStorageInspection::BlockedNeedsMaintenance {
             kind: MaintenanceBlockKind::DatabaseCorruptOrUnsupported,
             reason,
         };
     }
 
-    let store = match SchemaV3ParityStore::open_read_only_immutable(&db_path, expected_workspace) {
+    let store = match SchemaV3ParityStore::open_read_only_immutable_accepting_v3_or_v4(
+        &db_path,
+        expected_workspace,
+    ) {
         Ok(s) => s,
         Err(err) => {
             return WorkspaceStorageInspection::BlockedNeedsMaintenance {
                 kind: MaintenanceBlockKind::DatabaseCorruptOrUnsupported,
-                reason: format!("session-store/v1.sqlite failed schema-3 validation: {err:?}"),
+                reason: format!("session-store/v1.sqlite failed schema validation: {err:?}"),
             };
         }
     };
@@ -1042,6 +1101,14 @@ pub(crate) fn inspect_workspace_storage_format(
         return WorkspaceStorageInspection::BlockedNeedsMaintenance {
             kind: MaintenanceBlockKind::DatabaseMarkerMismatch,
             reason: "format.json does not match session-store/v1.sqlite store_header".into(),
+        };
+    }
+
+    if header.schema_version == ORDINARY_ORG_PARITY_SCHEMA_V3 {
+        return WorkspaceStorageInspection::Format2SqliteNeedsUpgrade {
+            marker,
+            database_path: db_path,
+            header_generation: header.generation,
         };
     }
 
@@ -1308,6 +1375,16 @@ pub(crate) fn assess_maintenance_recovery(
                 header_generation,
             };
         }
+        WorkspaceStorageInspection::Format2SqliteNeedsUpgrade {
+            marker,
+            header_generation,
+            ..
+        } => {
+            return MaintenanceRecoveryAssessment::NeedsSchemaUpgrade {
+                marker,
+                header_generation,
+            };
+        }
         WorkspaceStorageInspection::BlockedNeedsMaintenance {
             kind: MaintenanceBlockKind::RestoreFencePresent,
             reason,
@@ -1502,6 +1579,7 @@ pub(crate) fn discard_owned_staging(
         MaintenanceRecoveryAssessment::DiscardableOwnedStaging { .. }
         | MaintenanceRecoveryAssessment::ImportOnlyRecoverable { .. } => {}
         MaintenanceRecoveryAssessment::NoRecoveryNeededFormat2 { .. }
+        | MaintenanceRecoveryAssessment::NeedsSchemaUpgrade { .. }
         | MaintenanceRecoveryAssessment::RecoverableByOpening { .. } => {
             return Err(ActivationError::NotLegacyClean(
                 "refusing to discard an already-activated format-2 workspace".into(),
@@ -1566,6 +1644,69 @@ pub(crate) fn discard_unpublished_restore_fence(
     ))
 }
 
+/// Explicit, lease-held closed-app upgrade from ordinary schema 3 to schema 4.
+/// Callers must capture and verify a pre-upgrade schema-3 backup first. Never invoked
+/// automatically on runtime startup.
+pub(crate) fn upgrade_workspace_schema_v3_to_v4(
+    lease: &WorkspaceLease,
+    workspace_root: &Path,
+    expected_workspace: &str,
+    upgraded_at: &str,
+) -> std::result::Result<FormatActivationMarker, ActivationError> {
+    if !is_valid_rfc3339_timestamp(upgraded_at) {
+        return Err(ActivationError::InvalidMarker(
+            "invalid upgradedAt timestamp".into(),
+        ));
+    }
+    let identity = verify_lease_and_root(lease, workspace_root)?;
+    let (marker, database_path) =
+        match inspect_workspace_storage_format(workspace_root, expected_workspace) {
+            WorkspaceStorageInspection::Format2SqliteNeedsUpgrade {
+                marker,
+                database_path,
+                ..
+            } => (marker, database_path),
+            other => {
+                return Err(ActivationError::NotLegacyClean(format!(
+                    "workspace is not in schema-3 upgradeable state: {other:?}"
+                )));
+            }
+        };
+
+    revalidate_lease_and_root(lease, &identity, workspace_root, "before schema-4 upgrade")?;
+    let upgraded_header =
+        SchemaV3ParityStore::upgrade_schema_v3_to_v4(&database_path, expected_workspace)?;
+    if upgraded_header.schema_version != ORDINARY_ORG_PARITY_SCHEMA_VERSION
+        || upgraded_header.epoch != marker.epoch
+        || upgraded_header.import_digest.as_deref() != Some(marker.import_digest.as_str())
+    {
+        return Err(ActivationError::Store(StoreError::Corrupt));
+    }
+
+    let upgraded_marker = FormatActivationMarker {
+        format_version: FORMAT_VERSION_SQLITE,
+        schema_version: ORDINARY_ORG_PARITY_SCHEMA_VERSION,
+        workspace: marker.workspace,
+        epoch: marker.epoch,
+        import_digest: marker.import_digest,
+        activated_at: marker.activated_at,
+    };
+    publish_marker_atomic(lease, &identity, workspace_root, &upgraded_marker, |_| {
+        Ok(())
+    })?;
+
+    match inspect_workspace_storage_format(workspace_root, expected_workspace) {
+        WorkspaceStorageInspection::Format2SqliteReady { marker: seen, .. }
+            if seen == upgraded_marker =>
+        {
+            Ok(upgraded_marker)
+        }
+        other => Err(ActivationError::InvalidMarker(format!(
+            "post-upgrade verification failed: {other:?}"
+        ))),
+    }
+}
+
 /// Read-only diagnostic surfacing unexpected post-activation changes to legacy
 /// `sessions/` or `session-state/` JSON files. Never merges legacy changes into SQL.
 pub(crate) fn detect_unexpected_legacy_writes(
@@ -1573,7 +1714,8 @@ pub(crate) fn detect_unexpected_legacy_writes(
     expected_workspace: &str,
 ) -> std::result::Result<LegacyWriteDiagnostic, ActivationError> {
     let marker = match inspect_workspace_storage_format(workspace_root, expected_workspace) {
-        WorkspaceStorageInspection::Format2SqliteReady { marker, .. } => marker,
+        WorkspaceStorageInspection::Format2SqliteReady { marker, .. }
+        | WorkspaceStorageInspection::Format2SqliteNeedsUpgrade { marker, .. } => marker,
         other => {
             return Err(ActivationError::NotLegacyClean(format!(
                 "unexpected-legacy-write check requires Format2SqliteReady workspace: {other:?}"
@@ -2942,6 +3084,7 @@ mod tests {
                 import_digest,
                 imported_sessions: RECORD_COUNT,
                 imported_organization_rows: RECORD_COUNT,
+                imported_transfer_fences: 0,
                 proven_absent_sessions: 0,
                 source_files,
                 external_files,
@@ -3109,5 +3252,148 @@ mod tests {
                 .file_type()
                 .is_symlink());
         }
+    }
+
+    #[test]
+    fn handover_legacy_drift_and_v3_upgrade_preserve_retained_manifest_and_refuse_runtime_v3() {
+        // 1. Handover files imported during activation are tracked cleanly by legacy_drift.rs.
+        let ws = tempfile::tempdir().unwrap();
+        populate_legacy_workspace(ws.path());
+        std::fs::write(ws.path().join("session-state/s1.handover"), b"succ-1").unwrap();
+        let lease = WorkspaceLease::acquire(ws.path()).unwrap();
+        publish_staged_activation(&lease, ws.path(), WORKSPACE, ACTIVATED_AT).unwrap();
+        assert!(detect_unexpected_legacy_writes(ws.path(), WORKSPACE)
+            .unwrap()
+            .is_clean());
+
+        // Mutating a legacy .handover file after activation is detected as drift.
+        std::fs::write(ws.path().join("session-state/s1.handover"), b"succ-2").unwrap();
+        let drift = detect_unexpected_legacy_writes(ws.path(), WORKSPACE).unwrap();
+        assert_eq!(
+            drift.changed_or_added_paths,
+            vec!["session-state/s1.handover".to_owned()]
+        );
+
+        // 2. Healthy schema-3 workspace is recognized as NeedsSchemaUpgrade offline,
+        //    refused by runtime open_activated_workspace without mutating bytes,
+        //    and upgrades cleanly via upgrade_workspace_schema_v3_to_v4 while keeping
+        //    retained v3 import-manifest.json valid.
+        let v3_ws = tempfile::tempdir().unwrap();
+        let store_dir = v3_ws.path().join(SESSION_STORE_DIR);
+        std::fs::create_dir_all(&store_dir).unwrap();
+        let db_path = store_dir.join(FINAL_DATABASE_FILE);
+        super::super::org_parity::create_legacy_schema_v3_fixture(&db_path, WORKSPACE);
+        let import_digest = compute_staging_import_digest(WORKSPACE, &[], &[]);
+        let epoch: String = {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute(
+                "UPDATE store_header SET import_digest = ?1 WHERE singleton = 1",
+                [&import_digest],
+            )
+            .unwrap();
+            conn.query_row(
+                "SELECT epoch FROM store_header WHERE singleton = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        let (cc, db_bytes, db_sha) = fingerprint_sqlite_file(&db_path).unwrap();
+        let retained_v3 = RetainedImportRecord {
+            manifest: StagingImportManifest {
+                manifest_version: STAGING_MANIFEST_VERSION,
+                schema_version: 3,
+                workspace: WORKSPACE.into(),
+                epoch: epoch.clone(),
+                import_digest: import_digest.clone(),
+                imported_sessions: 0,
+                imported_organization_rows: 0,
+                imported_transfer_fences: 0,
+                proven_absent_sessions: 0,
+                source_files: Vec::new(),
+                external_files: Vec::new(),
+                orphan_organization_records: Vec::new(),
+            },
+            initial_generation: 0,
+            initial_sqlite_change_counter: cc,
+            initial_database_bytes: db_bytes,
+            initial_database_sha256: db_sha,
+        };
+        std::fs::write(
+            store_dir.join(IMPORT_MANIFEST_FILE),
+            serde_json::to_vec(&retained_v3).unwrap(),
+        )
+        .unwrap();
+        let marker_v3 = serde_json::json!({
+            "formatVersion": FORMAT_VERSION_SQLITE,
+            "schemaVersion": 3,
+            "workspace": WORKSPACE,
+            "epoch": epoch,
+            "importDigest": import_digest,
+            "activatedAt": ACTIVATED_AT
+        });
+        std::fs::write(
+            v3_ws.path().join(ACTIVATION_MARKER_FILE),
+            serde_json::to_vec(&marker_v3).unwrap(),
+        )
+        .unwrap();
+
+        assert!(matches!(
+            inspect_workspace_storage_format(v3_ws.path(), WORKSPACE),
+            WorkspaceStorageInspection::Format2SqliteNeedsUpgrade { .. }
+        ));
+        assert!(matches!(
+            assess_maintenance_recovery(v3_ws.path(), WORKSPACE),
+            MaintenanceRecoveryAssessment::NeedsSchemaUpgrade { .. }
+        ));
+
+        // Runtime open_activated_workspace strictly refuses schema 3 without mutating bytes.
+        let v3_db_before = std::fs::read(&db_path).unwrap();
+        let v3_marker_before = std::fs::read(v3_ws.path().join(ACTIVATION_MARKER_FILE)).unwrap();
+        let lease_v3 = std::sync::Arc::new(WorkspaceLease::acquire(v3_ws.path()).unwrap());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let open_err = match rt.block_on(super::super::SessionStore::open_activated_workspace(
+            v3_ws.path().to_path_buf(),
+            WORKSPACE.to_owned(),
+            std::sync::Arc::clone(&lease_v3),
+        )) {
+            Err(err) => err,
+            Ok(_) => panic!("schema 3 workspace must be refused by open_activated_workspace"),
+        };
+        assert!(matches!(open_err, StoreError::Unsupported));
+        assert_eq!(std::fs::read(&db_path).unwrap(), v3_db_before);
+        assert_eq!(
+            std::fs::read(v3_ws.path().join(ACTIVATION_MARKER_FILE)).unwrap(),
+            v3_marker_before
+        );
+
+        // Explicit closed-app upgrade transitions to schema 4 and keeps retained v3 manifest valid.
+        let upgraded = upgrade_workspace_schema_v3_to_v4(
+            &lease_v3,
+            v3_ws.path(),
+            WORKSPACE,
+            "2026-03-02T00:00:00Z",
+        )
+        .unwrap();
+        assert_eq!(upgraded.schema_version, ORDINARY_ORG_PARITY_SCHEMA_VERSION);
+        assert_eq!(upgraded.epoch, epoch);
+        assert!(matches!(
+            inspect_workspace_storage_format(v3_ws.path(), WORKSPACE),
+            WorkspaceStorageInspection::Format2SqliteReady { .. }
+        ));
+        validate_retained_import_record(&retained_v3, WORKSPACE).unwrap();
+
+        // Runtime open_activated_workspace now succeeds on the upgraded v4 store.
+        let store = rt
+            .block_on(super::super::SessionStore::open_activated_workspace(
+                v3_ws.path().to_path_buf(),
+                WORKSPACE.to_owned(),
+                lease_v3,
+            ))
+            .unwrap();
+        rt.block_on(store.close()).unwrap();
     }
 }

@@ -891,6 +891,9 @@ impl SessionStore {
             let marker =
                 match inspect_workspace_storage_format(&root_for_check, &workspace_for_check) {
                     WorkspaceStorageInspection::Format2SqliteReady { marker, .. } => marker,
+                    WorkspaceStorageInspection::Format2SqliteNeedsUpgrade { .. } => {
+                        return Err(StoreError::Unsupported);
+                    }
                     WorkspaceStorageInspection::LegacyFormat1Clean => {
                         return Err(StoreError::Unavailable);
                     }

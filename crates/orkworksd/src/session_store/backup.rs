@@ -7,21 +7,22 @@
 //! belongs here.
 
 use super::activation::{
-    decode_activation_marker, inspect_workspace_storage_format, is_canonical_uuid, is_sha256_hex,
-    read_regular_bounded_file, remove_if_present_no_follow, revalidate_lease_and_root,
-    validate_retained_import_record, verify_lease_and_root, write_regular_file_synced,
-    ActivationError, RetainedImportRecord, WorkspaceStorageInspection, ACTIVATION_MARKER_FILE,
-    ACTIVATION_MARKER_TMP_FILE, FINAL_DATABASE_FILE, IMPORT_MANIFEST_FILE,
+    decode_activation_marker_accepting_v3_or_v4, inspect_workspace_storage_format,
+    is_canonical_uuid, is_sha256_hex, read_regular_bounded_file, remove_if_present_no_follow,
+    revalidate_lease_and_root, validate_retained_import_record, verify_lease_and_root,
+    write_regular_file_synced, ActivationError, RetainedImportRecord, WorkspaceStorageInspection,
+    ACTIVATION_MARKER_FILE, ACTIVATION_MARKER_TMP_FILE, FINAL_DATABASE_FILE, IMPORT_MANIFEST_FILE,
     MAX_ACTIVATION_MARKER_BYTES, MAX_RETAINED_MANIFEST_BYTES, RESTORE_FENCE_FILE,
     RESTORE_FENCE_TMP_FILE, SESSION_STORE_DIR,
 };
 use super::org_parity::{
-    is_valid_rfc3339_timestamp, SchemaV3ParityStore, ORDINARY_ORG_PARITY_SCHEMA_VERSION,
+    compute_transfer_fences_digest, is_valid_rfc3339_timestamp, SchemaV3ParityStore,
+    ORDINARY_ORG_PARITY_SCHEMA_V3, ORDINARY_ORG_PARITY_SCHEMA_VERSION,
 };
-use super::org_parity_protection::precheck_schema_v3_sqlite_file;
+use super::org_parity_protection::precheck_sqlite_file_accepting_v3_or_v4;
 use super::org_parity_staging::{
     compute_organization_digest, hash_file_streaming_with_prefix, is_safe_relative_path,
-    BackupError as StagingBackupError, InventoryFileEntry,
+    BackupError as StagingBackupError, InventoryFileEntry, MAX_HANDOVER_BYTES,
 };
 use super::StoreError;
 use crate::durable_file;
@@ -146,6 +147,18 @@ pub(crate) enum BackupFormatSummary {
         deletion_job_count: usize,
         #[serde(rename = "organizationDigest")]
         organization_digest: String,
+        #[serde(
+            rename = "transferFenceCount",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        transfer_fence_count: Option<usize>,
+        #[serde(
+            rename = "transferFencesDigest",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        transfer_fences_digest: Option<String>,
     },
     Unresolved {
         reason: String,
@@ -1073,6 +1086,51 @@ fn validate_legacy_json_records(
                 }
             }
         } else if let Some(file_name) = entry.relative_path.strip_prefix("session-state/") {
+            if !file_name.contains('/') && file_name.ends_with(".handover") {
+                let stem = file_name.trim_end_matches(".handover");
+                let full_path = objects_root.join(&entry.relative_path);
+                let valid = if entry.byte_len > MAX_HANDOVER_BYTES || !is_valid_session_id(stem) {
+                    false
+                } else {
+                    let bytes = read_regular_bounded_file(&full_path, MAX_HANDOVER_BYTES)
+                        .map_err(WorkspaceBackupError::CorruptBundle)?;
+                    std::str::from_utf8(&bytes).is_ok_and(is_valid_session_id)
+                };
+                if !valid {
+                    let reason = if entry.byte_len > MAX_HANDOVER_BYTES {
+                        "oversized"
+                    } else {
+                        "malformed"
+                    };
+                    match purpose {
+                        BackupPurpose::RecoverableWorkspace => {
+                            return Err(WorkspaceBackupError::CorruptBundle(format!(
+                                "{reason} handover marker in recoverable backup: {}",
+                                entry.relative_path
+                            )));
+                        }
+                        BackupPurpose::RetainedEvidence => {
+                            issues.push(BackupIssue {
+                                relative_path: entry.relative_path.clone(),
+                                code: "malformed".into(),
+                                disposition: BackupIssueDisposition::ExcludeOnly,
+                                detail: format!(
+                                    "{reason} legacy handover marker retained as raw evidence"
+                                ),
+                            });
+                        }
+                        BackupPurpose::PreservationOnly => {
+                            issues.push(BackupIssue {
+                                relative_path: entry.relative_path.clone(),
+                                code: "malformed".into(),
+                                disposition: BackupIssueDisposition::RetainedEvidence,
+                                detail: format!("{reason} handover marker preserved"),
+                            });
+                        }
+                    }
+                }
+                continue;
+            }
             if file_name.contains('/') || !file_name.ends_with(".json") {
                 if purpose == BackupPurpose::RecoverableWorkspace {
                     return Err(WorkspaceBackupError::CorruptBundle(format!(
@@ -1648,7 +1706,7 @@ fn inspect_objects_format_and_validate(
             MAX_ACTIVATION_MARKER_BYTES as u64,
         )
         .map_err(WorkspaceBackupError::CorruptBundle)?;
-        let marker = decode_activation_marker(&marker_bytes).map_err(|err| {
+        let marker = decode_activation_marker_accepting_v3_or_v4(&marker_bytes).map_err(|err| {
             let msg = format!("{err:?}");
             if msg.contains("unsupported") {
                 WorkspaceBackupError::UnsupportedVersion(msg)
@@ -1663,7 +1721,7 @@ fn inspect_objects_format_and_validate(
         }
 
         let db_path = objects_root.join(&db_rel);
-        precheck_schema_v3_sqlite_file(&db_path).map_err(|err| {
+        precheck_sqlite_file_accepting_v3_or_v4(&db_path).map_err(|err| {
             if err.contains("unsupported") {
                 WorkspaceBackupError::UnsupportedVersion(err)
             } else {
@@ -1671,10 +1729,15 @@ fn inspect_objects_format_and_validate(
             }
         })?;
 
-        let store = SchemaV3ParityStore::open_read_only_immutable(&db_path, expected_workspace)?;
+        let store = SchemaV3ParityStore::open_read_only_immutable_accepting_v3_or_v4(
+            &db_path,
+            expected_workspace,
+        )?;
         let header = store.header_snapshot()?;
-        if header.schema_version != ORDINARY_ORG_PARITY_SCHEMA_VERSION
-            || header.schema_version != marker.schema_version
+        if !matches!(
+            header.schema_version,
+            ORDINARY_ORG_PARITY_SCHEMA_V3 | ORDINARY_ORG_PARITY_SCHEMA_VERSION
+        ) || header.schema_version != marker.schema_version
         {
             return Err(WorkspaceBackupError::UnsupportedVersion(
                 "SQLite store_header schema_version mismatch".into(),
@@ -1692,6 +1755,13 @@ fn inspect_objects_format_and_validate(
         let (total_sessions, deletion_job_count) = store.total_session_and_deletion_job_counts()?;
         let org_rows = store.export_all_organization_rows()?;
         let organization_digest = compute_organization_digest(&org_rows)?;
+        let (transfer_fence_count, transfer_fences_digest) =
+            if header.schema_version == ORDINARY_ORG_PARITY_SCHEMA_VERSION {
+                let (count, digest) = compute_transfer_fences_digest(store.conn())?;
+                (Some(count), Some(digest))
+            } else {
+                (None, None)
+            };
         drop(store);
 
         if entry_paths.contains(import_manifest_rel.as_str()) {
@@ -1726,6 +1796,8 @@ fn inspect_objects_format_and_validate(
             organization_count: org_rows.len(),
             deletion_job_count,
             organization_digest,
+            transfer_fence_count,
+            transfer_fences_digest,
         })
     })();
 
@@ -2475,6 +2547,7 @@ fn verify_restored_workspace_contents(
         }
     }
     if let BackupFormatSummary::Format2Sqlite {
+        schema_version,
         epoch,
         generation,
         import_digest,
@@ -2482,24 +2555,38 @@ fn verify_restored_workspace_contents(
         organization_count,
         deletion_job_count,
         organization_digest,
-        ..
+        transfer_fence_count,
+        transfer_fences_digest,
     } = &manifest.format
     {
         let db_path = dest_root.join(SESSION_STORE_DIR).join(FINAL_DATABASE_FILE);
-        let store = SchemaV3ParityStore::open_read_only_immutable(&db_path, expected_workspace)?;
+        let store = SchemaV3ParityStore::open_read_only_immutable_accepting_v3_or_v4(
+            &db_path,
+            expected_workspace,
+        )?;
         store.validate_all_canonical_sessions()?;
         let header = store.header_snapshot()?;
         let (actual_sessions, actual_jobs) = store.total_session_and_deletion_job_counts()?;
         let org_rows = store.export_all_organization_rows()?;
         let actual_org_digest = compute_organization_digest(&org_rows)?;
+        let (actual_fence_count, actual_fence_digest) =
+            if header.schema_version == ORDINARY_ORG_PARITY_SCHEMA_VERSION {
+                let (count, digest) = compute_transfer_fences_digest(store.conn())?;
+                (Some(count), Some(digest))
+            } else {
+                (None, None)
+            };
         drop(store);
-        if header.epoch != *epoch
+        if header.schema_version != *schema_version
+            || header.epoch != *epoch
             || header.generation != *generation
             || header.import_digest.as_deref() != Some(import_digest.as_str())
             || actual_sessions != *total_sessions
             || org_rows.len() != *organization_count
             || actual_jobs != *deletion_job_count
             || actual_org_digest != *organization_digest
+            || actual_fence_count != *transfer_fence_count
+            || actual_fence_digest != *transfer_fences_digest
         {
             return Err(WorkspaceBackupError::CorruptBundle(
                 "post-restore SQLite database metadata or organization digest mismatch".into(),
@@ -2550,8 +2637,18 @@ pub(crate) fn restore_workspace_backup_isolated(
             WorkspaceStorageInspection::LegacyFormat1Clean,
         )
         | (
-            BackupFormatSummary::Format2Sqlite { .. },
+            BackupFormatSummary::Format2Sqlite {
+                schema_version: ORDINARY_ORG_PARITY_SCHEMA_VERSION,
+                ..
+            },
             WorkspaceStorageInspection::Format2SqliteReady { .. },
+        )
+        | (
+            BackupFormatSummary::Format2Sqlite {
+                schema_version: ORDINARY_ORG_PARITY_SCHEMA_V3,
+                ..
+            },
+            WorkspaceStorageInspection::Format2SqliteNeedsUpgrade { .. },
         ) => {}
         _ => {
             return Err(WorkspaceBackupError::CorruptBundle(format!(
@@ -2778,8 +2875,18 @@ where
             WorkspaceStorageInspection::LegacyFormat1Clean,
         )
         | (
-            BackupFormatSummary::Format2Sqlite { .. },
+            BackupFormatSummary::Format2Sqlite {
+                schema_version: ORDINARY_ORG_PARITY_SCHEMA_VERSION,
+                ..
+            },
             WorkspaceStorageInspection::Format2SqliteReady { .. },
+        )
+        | (
+            BackupFormatSummary::Format2Sqlite {
+                schema_version: ORDINARY_ORG_PARITY_SCHEMA_V3,
+                ..
+            },
+            WorkspaceStorageInspection::Format2SqliteNeedsUpgrade { .. },
         ) => {}
         _ => {
             return Err(WorkspaceBackupError::CorruptBundle(format!(
@@ -4966,5 +5073,157 @@ mod tests {
             MaintenanceRecoveryAssessment::NoRecoveryNeededLegacy
         );
         assert!(!tmp.exists());
+    }
+
+    #[test]
+    fn format1_recoverable_backup_allows_valid_handover_markers_and_rejects_malformed_ones() {
+        let ws = tempfile::tempdir().unwrap();
+        let backups = tempfile::tempdir().unwrap();
+        let restored_dir = tempfile::tempdir().unwrap();
+        seed_format1_workspace(ws.path(), false);
+        std::fs::write(ws.path().join("session-state/s1.handover"), b"succ-1").unwrap();
+
+        let lease = WorkspaceLease::acquire(ws.path()).unwrap();
+        let captured = capture_workspace_backup(
+            ws.path(),
+            WORKSPACE,
+            &lease,
+            backups.path(),
+            BackupPurpose::RecoverableWorkspace,
+            BACKUP_AT,
+        )
+        .unwrap();
+        assert!(captured
+            .manifest
+            .entries
+            .iter()
+            .any(|e| e.relative_path == "session-state/s1.handover"));
+
+        let iso_dest = restored_dir.path().join("isolated");
+        restore_workspace_backup_isolated(&captured.bundle_dir, WORKSPACE, &iso_dest).unwrap();
+        assert_eq!(
+            std::fs::read(iso_dest.join("session-state/s1.handover")).unwrap(),
+            b"succ-1"
+        );
+
+        // Malformed handover (invalid session ID body) must fail RecoverableWorkspace capture.
+        std::fs::write(ws.path().join("session-state/s1.handover"), b"bad/owner").unwrap();
+        assert!(matches!(
+            capture_workspace_backup(
+                ws.path(),
+                WORKSPACE,
+                &lease,
+                backups.path(),
+                BackupPurpose::RecoverableWorkspace,
+                BACKUP_AT,
+            ),
+            Err(WorkspaceBackupError::CorruptBundle(_))
+        ));
+    }
+
+    #[test]
+    fn format2_backup_supports_dual_version_v3_and_v4_with_transfer_fence_digest() {
+        // 1. Schema 4 workspace with a handover-imported transfer fence.
+        let ws_v4 = tempfile::tempdir().unwrap();
+        let backups_v4 = tempfile::tempdir().unwrap();
+        seed_format1_workspace(ws_v4.path(), false);
+        std::fs::write(ws_v4.path().join("session-state/s1.handover"), b"succ-9").unwrap();
+        let lease_v4 = WorkspaceLease::acquire(ws_v4.path()).unwrap();
+        publish_staged_activation(&lease_v4, ws_v4.path(), WORKSPACE, ACTIVATED_AT).unwrap();
+
+        let captured_v4 = capture_workspace_backup(
+            ws_v4.path(),
+            WORKSPACE,
+            &lease_v4,
+            backups_v4.path(),
+            BackupPurpose::RecoverableWorkspace,
+            BACKUP_AT,
+        )
+        .unwrap();
+        match &captured_v4.manifest.format {
+            BackupFormatSummary::Format2Sqlite {
+                schema_version,
+                transfer_fence_count,
+                transfer_fences_digest,
+                ..
+            } => {
+                assert_eq!(*schema_version, 4);
+                assert_eq!(*transfer_fence_count, Some(1));
+                assert!(transfer_fences_digest
+                    .as_deref()
+                    .is_some_and(|d| d.len() == 64));
+            }
+            other => panic!("expected Format2Sqlite v4, got {other:?}"),
+        }
+
+        // 2. Schema 3 workspace captures, validates inertly, and restores isolated cleanly.
+        let ws_v3 = tempfile::tempdir().unwrap();
+        let backups_v3 = tempfile::tempdir().unwrap();
+        let store_dir = ws_v3.path().join(SESSION_STORE_DIR);
+        std::fs::create_dir_all(&store_dir).unwrap();
+        let db_v3 = store_dir.join(FINAL_DATABASE_FILE);
+        super::super::org_parity::create_legacy_schema_v3_fixture(&db_v3, WORKSPACE);
+        let import_digest = "b".repeat(64);
+        let epoch: String = {
+            let conn = rusqlite::Connection::open(&db_v3).unwrap();
+            conn.execute(
+                "UPDATE store_header SET import_digest = ?1 WHERE singleton = 1",
+                [&import_digest],
+            )
+            .unwrap();
+            conn.query_row(
+                "SELECT epoch FROM store_header WHERE singleton = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        let marker_v3 = serde_json::json!({
+            "formatVersion": 2,
+            "schemaVersion": 3,
+            "workspace": WORKSPACE,
+            "epoch": epoch,
+            "importDigest": import_digest,
+            "activatedAt": ACTIVATED_AT
+        });
+        std::fs::write(
+            ws_v3.path().join(ACTIVATION_MARKER_FILE),
+            serde_json::to_vec(&marker_v3).unwrap(),
+        )
+        .unwrap();
+
+        let lease_v3 = WorkspaceLease::acquire(ws_v3.path()).unwrap();
+        let captured_v3 = capture_workspace_backup(
+            ws_v3.path(),
+            WORKSPACE,
+            &lease_v3,
+            backups_v3.path(),
+            BackupPurpose::RecoverableWorkspace,
+            BACKUP_AT,
+        )
+        .unwrap();
+        match &captured_v3.manifest.format {
+            BackupFormatSummary::Format2Sqlite {
+                schema_version,
+                transfer_fence_count,
+                transfer_fences_digest,
+                ..
+            } => {
+                assert_eq!(*schema_version, 3);
+                assert_eq!(*transfer_fence_count, None);
+                assert_eq!(*transfer_fences_digest, None);
+            }
+            other => panic!("expected Format2Sqlite v3, got {other:?}"),
+        }
+
+        let iso_v3 = tempfile::tempdir().unwrap();
+        let iso_dest = iso_v3.path().join("restored-v3");
+        let restored =
+            restore_workspace_backup_isolated(&captured_v3.bundle_dir, WORKSPACE, &iso_dest)
+                .unwrap();
+        assert!(matches!(
+            restored.inspection,
+            WorkspaceStorageInspection::Format2SqliteNeedsUpgrade { .. }
+        ));
     }
 }

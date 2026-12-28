@@ -6,8 +6,9 @@
 
 use super::org_parity::{
     checked_next_revision, choice_str, decode_organization_row_on_conn,
-    decode_raw_organization_row, is_valid_rfc3339_timestamp, validate_record_for_schema_v3,
-    SchemaV3ParityStore, ORDINARY_ORG_PARITY_SCHEMA_VERSION,
+    decode_raw_organization_row, export_all_transfer_fences_on_conn, is_valid_rfc3339_timestamp,
+    validate_record_for_schema_v3, SchemaV3ParityStore, ORDINARY_ORG_PARITY_SCHEMA_V3,
+    ORDINARY_ORG_PARITY_SCHEMA_VERSION,
 };
 use super::{bump_generation, queries, recorded_state, Result, StoreError, APP_ID};
 use crate::metadata::session_transactions::RevisionedSession;
@@ -121,6 +122,7 @@ pub(crate) enum WorkspaceGcProtectionDecision {
         favorited_count: usize,
         archived_count: usize,
         protected_worktree_count: usize,
+        protected_transfer_fence_count: usize,
     },
     BlockedUnknown {
         reason: String,
@@ -292,6 +294,7 @@ pub(crate) fn classify_stage1a_auto_archive(
          FROM sessions s
          LEFT JOIN organization o ON o.id = s.id
          WHERE s.deleted = 0 AND s.state = 'closed'
+           AND NOT EXISTS (SELECT 1 FROM transfer_fences tf WHERE tf.session_id = s.id)
          ORDER BY s.id ASC",
     )?;
     let mut rows = stmt.query([])?;
@@ -393,6 +396,7 @@ pub(crate) fn classify_stage2_auto_delete(
          FROM sessions s
          LEFT JOIN organization o ON o.id = s.id
          WHERE s.deleted = 0 AND s.state = 'archived'
+           AND NOT EXISTS (SELECT 1 FROM transfer_fences tf WHERE tf.session_id = s.id)
          ORDER BY s.id ASC",
     )?;
     let mut rows = stmt.query([])?;
@@ -454,11 +458,14 @@ pub(crate) fn classify_stage2_auto_delete(
     Ok(report)
 }
 
-pub(super) fn precheck_schema_v3_sqlite_file(store_path: &Path) -> std::result::Result<(), String> {
+pub(super) fn precheck_sqlite_file(
+    store_path: &Path,
+    accept_v3: bool,
+) -> std::result::Result<i64, String> {
     let meta = std::fs::symlink_metadata(store_path)
-        .map_err(|err| format!("schema-3 store unavailable: {err}"))?;
+        .map_err(|err| format!("sqlite store unavailable: {err}"))?;
     if meta.file_type().is_symlink() || !meta.is_file() {
-        return Err("schema-3 store path is not a regular non-symlink file".into());
+        return Err("sqlite store path is not a regular non-symlink file".into());
     }
     for suffix in ["-wal", "-shm", "-journal"] {
         let mut sidecar = store_path.as_os_str().to_os_string();
@@ -466,7 +473,7 @@ pub(super) fn precheck_schema_v3_sqlite_file(store_path: &Path) -> std::result::
         match std::fs::symlink_metadata(PathBuf::from(sidecar)) {
             Ok(_) => {
                 return Err(format!(
-                    "unsettled SQLite {suffix} sidecar present alongside schema-3 store"
+                    "unsettled SQLite {suffix} sidecar present alongside sqlite store"
                 ));
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
@@ -477,26 +484,268 @@ pub(super) fn precheck_schema_v3_sqlite_file(store_path: &Path) -> std::result::
     }
     let mut header = [0u8; 100];
     let mut file = std::fs::File::open(store_path)
-        .map_err(|err| format!("unable to read schema-3 store header: {err}"))?;
+        .map_err(|err| format!("unable to read sqlite store header: {err}"))?;
     file.read_exact(&mut header)
-        .map_err(|err| format!("truncated SQLite header in schema-3 store: {err}"))?;
+        .map_err(|err| format!("truncated SQLite header in sqlite store: {err}"))?;
     if &header[0..16] != b"SQLite format 3\0" {
         return Err("store file is not a valid SQLite 3 database".into());
     }
     let user_version = i32::from_be_bytes([header[60], header[61], header[62], header[63]]);
     let app_id = i32::from_be_bytes([header[68], header[69], header[70], header[71]]);
-    if i64::from(app_id) != APP_ID || i64::from(user_version) != ORDINARY_ORG_PARITY_SCHEMA_VERSION
-    {
+    let version = i64::from(user_version);
+    let version_ok = version == ORDINARY_ORG_PARITY_SCHEMA_VERSION
+        || (accept_v3 && version == ORDINARY_ORG_PARITY_SCHEMA_V3);
+    if i64::from(app_id) != APP_ID || !version_ok {
         return Err(format!(
             "unsupported SQLite application_id/user_version ({app_id}/{user_version})"
         ));
     }
-    // Schema-3 stores enforce DELETE rollback journal mode (1, 1); reject WAL (2, 2) before
-    // opening so read-only GC inspection never triggers SQLite -shm sidecar creation.
+    // Ordinary SQLite stores enforce DELETE rollback journal mode (1, 1); reject WAL (2, 2)
+    // before opening so read-only inspection never triggers SQLite -shm sidecar creation.
     if header[18] != 1 || header[19] != 1 {
-        return Err("schema-3 store must use rollback DELETE journal mode (1, 1)".into());
+        return Err("sqlite store must use rollback DELETE journal mode (1, 1)".into());
     }
-    Ok(())
+    Ok(version)
+}
+
+pub(super) fn precheck_schema_v3_sqlite_file(store_path: &Path) -> std::result::Result<(), String> {
+    precheck_sqlite_file(store_path, false).map(|_| ())
+}
+
+pub(super) fn precheck_sqlite_file_accepting_v3_or_v4(
+    store_path: &Path,
+) -> std::result::Result<i64, String> {
+    precheck_sqlite_file(store_path, true)
+}
+
+/// Strictly read-only sibling SQLite workspace check used during worktree transfer lease
+/// verification. Accepts schema 3 or schema 4 without mutating bytes or creating sidecars.
+/// Fails closed with `io::ErrorKind::WouldBlock` on any restore fence, temp marker, missing
+/// marker, unsettled sidecar/staging file, workspace-hash mismatch, corrupt/unsupported DB,
+/// pending `deletion_jobs`, or tombstoned session row.
+pub(crate) fn inspect_sqlite_workspace_worktree_conflict(
+    workspace_meta_dir: &Path,
+    expected_workspace: Option<&str>,
+    canonical_root: &Path,
+) -> std::io::Result<bool> {
+    use super::activation::{
+        decode_activation_marker_accepting_v3_or_v4, list_session_store_entries,
+        read_regular_bounded_file, ACTIVATION_MARKER_FILE, ACTIVATION_MARKER_TMP_FILE,
+        FINAL_DATABASE_FILE, IMPORT_MANIFEST_FILE, MAX_ACTIVATION_MARKER_BYTES, RESTORE_FENCE_FILE,
+        RESTORE_FENCE_TMP_FILE, SESSION_STORE_DIR,
+    };
+    use crate::workspace_runtime::{
+        ensure_single_link_regular_file, read_origin_file, workspace_hash,
+    };
+
+    let busy = |reason: String| std::io::Error::new(std::io::ErrorKind::WouldBlock, reason);
+
+    let dir_meta = std::fs::symlink_metadata(workspace_meta_dir)
+        .map_err(|err| busy(format!("sibling workspace dir unreadable: {err}")))?;
+    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+        return Err(busy(
+            "sibling workspace dir is not a regular directory".into(),
+        ));
+    }
+    let dir_name = workspace_meta_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| busy("sibling workspace directory name is not valid UTF-8".into()))?;
+
+    // Fail closed on any restore fence or temp activation marker.
+    for unsettled in [
+        RESTORE_FENCE_FILE,
+        RESTORE_FENCE_TMP_FILE,
+        ACTIVATION_MARKER_TMP_FILE,
+    ] {
+        match std::fs::symlink_metadata(workspace_meta_dir.join(unsettled)) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(_) => {
+                return Err(busy(format!(
+                    "unsettled {unsettled} present in sibling SQLite workspace"
+                )));
+            }
+            Err(err) => {
+                return Err(busy(format!(
+                    "unable to inspect {unsettled} in sibling SQLite workspace: {err}"
+                )));
+            }
+        }
+    }
+
+    let marker_path = workspace_meta_dir.join(ACTIVATION_MARKER_FILE);
+    let marker_bytes = read_regular_bounded_file(&marker_path, MAX_ACTIVATION_MARKER_BYTES as u64)
+        .map_err(|reason| {
+            busy(format!(
+                "sibling SQLite format.json missing or unreadable: {reason}"
+            ))
+        })?;
+    let marker = decode_activation_marker_accepting_v3_or_v4(&marker_bytes)
+        .map_err(|err| busy(format!("sibling SQLite format.json invalid: {err:?}")))?;
+
+    let resolved_workspace = match expected_workspace {
+        Some(ws) => {
+            if workspace_hash(Path::new(ws)) != dir_name {
+                return Err(busy(
+                    "sibling expected workspace does not match directory hash".into(),
+                ));
+            }
+            ws.to_owned()
+        }
+        None => {
+            let origin_path = workspace_meta_dir.join("origin.json");
+            match std::fs::symlink_metadata(&origin_path) {
+                Ok(_) => {
+                    let Some(origin) = read_origin_file(workspace_meta_dir) else {
+                        return Err(busy("sibling origin.json is unreadable or invalid".into()));
+                    };
+                    if workspace_hash(&origin.canonical_path) != dir_name {
+                        return Err(busy(
+                            "sibling origin.json workspace hash does not match directory".into(),
+                        ));
+                    }
+                    origin
+                        .canonical_path
+                        .to_str()
+                        .ok_or_else(|| busy("sibling origin.json path is not valid UTF-8".into()))?
+                        .to_owned()
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    if workspace_hash(Path::new(&marker.workspace)) != dir_name {
+                        return Err(busy(
+                            "sibling format.json workspace hash does not match directory".into(),
+                        ));
+                    }
+                    marker.workspace.clone()
+                }
+                Err(err) => {
+                    return Err(busy(format!(
+                        "unable to inspect sibling origin.json: {err}"
+                    )));
+                }
+            }
+        }
+    };
+
+    if marker.workspace != resolved_workspace {
+        return Err(busy(
+            "sibling format.json workspace does not match resolved workspace".into(),
+        ));
+    }
+
+    let store_dir = workspace_meta_dir.join(SESSION_STORE_DIR);
+    let entries = list_session_store_entries(&store_dir)
+        .map_err(|reason| busy(format!("sibling session-store invalid: {reason}")))?;
+    if !entries.contains(FINAL_DATABASE_FILE) {
+        return Err(busy(
+            "sibling session-store/v1.sqlite missing under format.json".into(),
+        ));
+    }
+    for name in &entries {
+        if name != FINAL_DATABASE_FILE && name != IMPORT_MANIFEST_FILE {
+            return Err(busy(format!(
+                "unsettled artifact in sibling session-store: {name}"
+            )));
+        }
+    }
+
+    let db_path = store_dir.join(FINAL_DATABASE_FILE);
+    ensure_single_link_regular_file(&db_path)
+        .map_err(|err| busy(format!("sibling v1.sqlite ownership check failed: {err}")))?;
+    precheck_sqlite_file_accepting_v3_or_v4(&db_path)
+        .map_err(|reason| busy(format!("sibling v1.sqlite precheck failed: {reason}")))?;
+
+    let store = SchemaV3ParityStore::open_read_only_immutable_accepting_v3_or_v4(
+        &db_path,
+        &resolved_workspace,
+    )
+    .map_err(|err| busy(format!("sibling v1.sqlite failed read-only open: {err:?}")))?;
+    let header = store
+        .header_snapshot()
+        .map_err(|err| busy(format!("sibling store_header unreadable: {err:?}")))?;
+    if header.schema_version != marker.schema_version
+        || header.workspace != marker.workspace
+        || header.epoch != marker.epoch
+        || header.import_digest.as_deref() != Some(marker.import_digest.as_str())
+    {
+        return Err(busy(
+            "sibling format.json does not match session-store/v1.sqlite store_header".into(),
+        ));
+    }
+
+    let conflict = (|| -> Result<bool> {
+        let _budget = queries::ReadBudget::new(store.conn());
+        let tx = store.conn().unchecked_transaction()?;
+
+        let pending_jobs: i64 =
+            tx.query_row("SELECT COUNT(*) FROM deletion_jobs", [], |r| r.get(0))?;
+        if pending_jobs > 0 {
+            return Err(StoreError::Conflict);
+        }
+        let tombstoned: i64 =
+            tx.query_row("SELECT COUNT(*) FROM sessions WHERE deleted = 1", [], |r| {
+                r.get(0)
+            })?;
+        if tombstoned > 0 {
+            return Err(StoreError::Conflict);
+        }
+
+        let mut stmt = tx.prepare(
+            "SELECT o.id, s.created_at,
+                    o.created_at, o.choice, o.revision, o.changed_at,
+                    o.favorited, o.archived_at, o.restored_at, o.managed_worktree
+             FROM organization o
+             LEFT JOIN sessions s ON s.id = o.id
+             WHERE o.managed_worktree IS NOT NULL",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            let Some(session_created_at) = row.get::<_, Option<String>>(1)? else {
+                return Err(StoreError::Corrupt);
+            };
+            let record = decode_raw_organization_row(
+                &id,
+                &session_created_at,
+                (
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                    row.get(8)?,
+                    row.get(9)?,
+                ),
+            )?;
+            if let Some(wt) = record.managed_worktree {
+                if wt.cleanup_status.protects_from_deletion() {
+                    let other_root = Path::new(&wt.root);
+                    if other_root == canonical_root
+                        || crate::session_location::canonical_git_path(other_root)
+                            .ok()
+                            .as_deref()
+                            == Some(canonical_root)
+                    {
+                        drop(rows);
+                        drop(stmt);
+                        tx.commit()?;
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        drop(rows);
+        drop(stmt);
+        tx.commit()?;
+        Ok(false)
+    })();
+
+    conflict.map_err(|err| {
+        busy(format!(
+            "sibling SQLite worktree inspection failed: {err:?}"
+        ))
+    })
 }
 
 pub(crate) fn evaluate_workspace_gc_protection(
@@ -617,17 +866,25 @@ pub(crate) fn evaluate_workspace_gc_protection(
         drop(stmt);
         tx.commit()?;
 
+        let protected_transfer_fence_count =
+            export_all_transfer_fences_on_conn(store.conn())?.len();
+
         if unknown_state_count > 0 {
             Ok(WorkspaceGcProtectionDecision::BlockedUnknown {
                 reason: format!(
                     "{unknown_state_count} session(s) have unknown recorded lifecycle state"
                 ),
             })
-        } else if favorited_count > 0 || archived_count > 0 || protected_worktree_count > 0 {
+        } else if favorited_count > 0
+            || archived_count > 0
+            || protected_worktree_count > 0
+            || protected_transfer_fence_count > 0
+        {
             Ok(WorkspaceGcProtectionDecision::Protected {
                 favorited_count,
                 archived_count,
                 protected_worktree_count,
+                protected_transfer_fence_count,
             })
         } else {
             Ok(WorkspaceGcProtectionDecision::SafeToCollect {
@@ -2127,6 +2384,331 @@ mod tests {
                 .read_organization_row("reuse-me", reused_created)
                 .unwrap(),
             OrganizationLookup::ProvenAbsent
+        );
+    }
+
+    #[test]
+    fn transfer_fences_protect_workspace_gc_and_exclude_sessions_from_stage1a_and_stage2() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("fenced.sqlite");
+        let mut store = SchemaV3ParityStore::create(&db_path, WORKSPACE).unwrap();
+
+        // Closed expired session + archived expired session.
+        store
+            .insert_session(session_doc("closed-fenced", CREATED, "ended", OLD_ACTIVITY))
+            .unwrap();
+        store
+            .insert_session(session_doc("arch-fenced", CREATED, "ended", OLD_ACTIVITY))
+            .unwrap();
+        store
+            .apply_organization_mutation(crate::session_store::org_parity::OrganizationMutation {
+                id: "arch-fenced".into(),
+                created_at: CREATED.into(),
+                expected_revision: 0,
+                now: OLD_ARCHIVED.into(),
+                intent: crate::session_store::org_parity::OrganizationMutationIntent::Archive {
+                    cleanup: None,
+                },
+            })
+            .unwrap();
+
+        store
+            .import_legacy_transfer_fence("closed-fenced", "succ-1")
+            .unwrap();
+        store
+            .import_legacy_transfer_fence("arch-fenced", "succ-2")
+            .unwrap();
+
+        let policy = SchemaV3RetentionPolicy {
+            applied: true,
+            auto_archive_after_days: 7,
+            delete_archived_after_days: 7,
+        };
+        let now = DateTime::parse_from_rfc3339(NOW_ISO)
+            .unwrap()
+            .with_timezone(&Utc);
+        let live = BTreeSet::new();
+
+        let stage1a = classify_stage1a_auto_archive(&store, policy, now, &live).unwrap();
+        assert!(stage1a.direct_candidates.is_empty());
+        assert!(stage1a.deferred_worktree_candidates.is_empty());
+
+        let stage2 = classify_stage2_auto_delete(&store, policy, now, &live).unwrap();
+        assert!(stage2.candidates.is_empty());
+        drop(store);
+
+        // Workspace GC protection reports protected_transfer_fence_count.
+        assert_eq!(
+            evaluate_workspace_gc_protection(&db_path, WORKSPACE),
+            WorkspaceGcProtectionDecision::Protected {
+                favorited_count: 0,
+                archived_count: 1,
+                protected_worktree_count: 0,
+                protected_transfer_fence_count: 2,
+            }
+        );
+
+        // Even with zero favorites, zero archived, and zero worktrees, a single fence protects GC.
+        let db_only_fence = dir.path().join("only-fence.sqlite");
+        let mut store2 = SchemaV3ParityStore::create(&db_only_fence, WORKSPACE).unwrap();
+        store2
+            .insert_session(session_doc("only-fenced", CREATED, "ended", OLD_ACTIVITY))
+            .unwrap();
+        store2
+            .import_legacy_transfer_fence("only-fenced", "only-fenced")
+            .unwrap();
+        drop(store2);
+        assert_eq!(
+            evaluate_workspace_gc_protection(&db_only_fence, WORKSPACE),
+            WorkspaceGcProtectionDecision::Protected {
+                favorited_count: 0,
+                archived_count: 0,
+                protected_worktree_count: 0,
+                protected_transfer_fence_count: 1,
+            }
+        );
+    }
+
+    #[test]
+    fn inspect_sqlite_workspace_worktree_conflict_checks_origin_fallback_v3_v4_and_fails_closed() {
+        use crate::session_archive::ManagedWorktreeRecord;
+        use crate::session_store::activation::{
+            ACTIVATION_MARKER_FILE, ACTIVATION_MARKER_TMP_FILE, FINAL_DATABASE_FILE,
+            RESTORE_FENCE_FILE, SESSION_STORE_DIR,
+        };
+        use crate::workspace_runtime::{workspace_hash, write_origin_file_if_absent};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let target_wt = tmp.path().join("worktrees/shared-wt");
+        std::fs::create_dir_all(&target_wt).unwrap();
+        let target_wt_canon = std::fs::canonicalize(&target_wt).unwrap();
+        let other_wt = tmp.path().join("worktrees/other-wt");
+        std::fs::create_dir_all(&other_wt).unwrap();
+        let other_wt_canon = std::fs::canonicalize(&other_wt).unwrap();
+
+        let ws_dir = tmp.path().join("repo-sibling");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        let ws_canon = std::fs::canonicalize(&ws_dir).unwrap();
+        let ws_str = ws_canon.to_str().unwrap();
+        let hash = workspace_hash(&ws_canon);
+
+        let make_sibling = |name: &str, schema_v3: bool, with_origin: bool| -> PathBuf {
+            let meta_dir = tmp.path().join(name).join(&hash);
+            let store_dir = meta_dir.join(SESSION_STORE_DIR);
+            std::fs::create_dir_all(&store_dir).unwrap();
+            let db_path = store_dir.join(FINAL_DATABASE_FILE);
+            let import_digest = "c".repeat(64);
+            let (epoch, schema_version) = if schema_v3 {
+                super::super::org_parity::create_legacy_schema_v3_fixture(&db_path, ws_str);
+                let conn = Connection::open(&db_path).unwrap();
+                conn.execute(
+                    "UPDATE store_header SET import_digest = ?1 WHERE singleton = 1",
+                    [&import_digest],
+                )
+                .unwrap();
+                let epoch: String = conn
+                    .query_row(
+                        "SELECT epoch FROM store_header WHERE singleton = 1",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                (epoch, 3_i64)
+            } else {
+                let mut store = SchemaV3ParityStore::create(&db_path, ws_str).unwrap();
+                store.set_import_digest(&import_digest).unwrap();
+                (store.header_snapshot().unwrap().epoch, 4_i64)
+            };
+            let marker = serde_json::json!({
+                "formatVersion": 2,
+                "schemaVersion": schema_version,
+                "workspace": ws_str,
+                "epoch": epoch,
+                "importDigest": import_digest,
+                "activatedAt": NOW_ISO
+            });
+            std::fs::write(
+                meta_dir.join(ACTIVATION_MARKER_FILE),
+                serde_json::to_vec(&marker).unwrap(),
+            )
+            .unwrap();
+            if with_origin {
+                write_origin_file_if_absent(&meta_dir, &ws_canon);
+            }
+            meta_dir
+        };
+
+        // 1. Clean sibling v4 with origin.json -> false; clean sibling v3 without origin.json -> false.
+        let clean_v4 = make_sibling("clean-v4", false, true);
+        assert!(!inspect_sqlite_workspace_worktree_conflict(
+            &clean_v4,
+            Some(ws_str),
+            &target_wt_canon
+        )
+        .unwrap());
+        let clean_v3_no_origin = make_sibling("clean-v3-no-origin", true, false);
+        assert!(!inspect_sqlite_workspace_worktree_conflict(
+            &clean_v3_no_origin,
+            None,
+            &target_wt_canon
+        )
+        .unwrap());
+        // Read-only check must not create sidecars.
+        assert!(!clean_v3_no_origin
+            .join(SESSION_STORE_DIR)
+            .join("v1.sqlite-shm")
+            .exists());
+
+        // 2. Sibling with active managed_worktree matching target_wt -> true; non-matching -> false; Removed -> false.
+        let active_v4 = make_sibling("active-v4", false, false);
+        {
+            let mut store = SchemaV3ParityStore::open(
+                &active_v4.join(SESSION_STORE_DIR).join(FINAL_DATABASE_FILE),
+                ws_str,
+            )
+            .unwrap();
+            let mut doc = session_doc("s-wt", CREATED, "ended", NOW_ISO);
+            doc["workspace"] = serde_json::json!(ws_str);
+            store.insert_session(doc).unwrap();
+            store
+                .apply_organization_mutation(
+                    crate::session_store::org_parity::OrganizationMutation {
+                        id: "s-wt".into(),
+                        created_at: CREATED.into(),
+                        expected_revision: 0,
+                        now: NOW_ISO.into(),
+                        intent: crate::session_store::org_parity::OrganizationMutationIntent::AttachManagedWorktree {
+                            worktree: ManagedWorktreeRecord {
+                                root: target_wt_canon.to_str().unwrap().into(),
+                                common_dir: "/repo/.git".into(),
+                                branch: "feat/a".into(),
+                                base_ref: "main".into(),
+                                cleanup_status: ManagedWorktreeCleanupStatus::Active,
+                                cleanup_note: None,
+                                hook_note: None,
+                                managed_hook_files: Vec::new(),
+                            },
+                        },
+                    },
+                )
+                .unwrap();
+        }
+        assert!(
+            inspect_sqlite_workspace_worktree_conflict(&active_v4, None, &target_wt_canon).unwrap()
+        );
+        assert!(
+            !inspect_sqlite_workspace_worktree_conflict(&active_v4, None, &other_wt_canon).unwrap()
+        );
+
+        // Mark Removed -> no longer conflicts.
+        {
+            let mut store = SchemaV3ParityStore::open(
+                &active_v4.join(SESSION_STORE_DIR).join(FINAL_DATABASE_FILE),
+                ws_str,
+            )
+            .unwrap();
+            store
+                .apply_organization_mutation(
+                    crate::session_store::org_parity::OrganizationMutation {
+                        id: "s-wt".into(),
+                        created_at: CREATED.into(),
+                        expected_revision: 1,
+                        now: NOW_ISO.into(),
+                        intent: crate::session_store::org_parity::OrganizationMutationIntent::UpdateManagedWorktreeCleanup {
+                            cleanup_status: ManagedWorktreeCleanupStatus::Removed,
+                            cleanup_note: None,
+                        },
+                    },
+                )
+                .unwrap();
+        }
+        assert!(
+            !inspect_sqlite_workspace_worktree_conflict(&active_v4, None, &target_wt_canon)
+                .unwrap()
+        );
+
+        // 3. Fail-closed conditions: restore-fence.json, format.json.tmp, missing format.json,
+        //    WAL sidecar, corrupt DB, pending deletion_jobs, tombstoned session.
+        let fenced = make_sibling("fail-fence", false, true);
+        std::fs::write(fenced.join(RESTORE_FENCE_FILE), b"{}").unwrap();
+        assert_eq!(
+            inspect_sqlite_workspace_worktree_conflict(&fenced, None, &target_wt_canon)
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+
+        let marker_tmp = make_sibling("fail-marker-tmp", false, true);
+        std::fs::write(marker_tmp.join(ACTIVATION_MARKER_TMP_FILE), b"{}").unwrap();
+        assert_eq!(
+            inspect_sqlite_workspace_worktree_conflict(&marker_tmp, None, &target_wt_canon)
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+
+        let missing_marker = make_sibling("fail-no-marker", false, true);
+        std::fs::remove_file(missing_marker.join(ACTIVATION_MARKER_FILE)).unwrap();
+        assert_eq!(
+            inspect_sqlite_workspace_worktree_conflict(&missing_marker, None, &target_wt_canon)
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+
+        let with_wal = make_sibling("fail-wal", false, true);
+        std::fs::write(with_wal.join(SESSION_STORE_DIR).join("v1.sqlite-wal"), b"x").unwrap();
+        assert_eq!(
+            inspect_sqlite_workspace_worktree_conflict(&with_wal, None, &target_wt_canon)
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+
+        let corrupt_db = make_sibling("fail-corrupt", false, true);
+        std::fs::write(
+            corrupt_db.join(SESSION_STORE_DIR).join(FINAL_DATABASE_FILE),
+            b"not-a-sqlite-db",
+        )
+        .unwrap();
+        assert_eq!(
+            inspect_sqlite_workspace_worktree_conflict(&corrupt_db, None, &target_wt_canon)
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+
+        let pending_del = make_sibling("fail-pending-del", false, true);
+        {
+            let mut store = SchemaV3ParityStore::open(
+                &pending_del
+                    .join(SESSION_STORE_DIR)
+                    .join(FINAL_DATABASE_FILE),
+                ws_str,
+            )
+            .unwrap();
+            let mut doc = session_doc("s-del", CREATED, "ended", NOW_ISO);
+            doc["workspace"] = serde_json::json!(ws_str);
+            store.insert_session(doc).unwrap();
+            begin_manual_delete(
+                &mut store,
+                ManualDeleteRequest {
+                    id: "s-del".into(),
+                    created_at: CREATED.into(),
+                    expected_metadata_revision: "1".into(),
+                    expected_organization_revision: 0,
+                    runtime_active: false,
+                    now: NOW_ISO.into(),
+                    worktree_outcome: None,
+                },
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            inspect_sqlite_workspace_worktree_conflict(&pending_del, None, &target_wt_canon)
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::WouldBlock
         );
     }
 }

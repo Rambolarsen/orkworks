@@ -5,7 +5,8 @@
 //! activation, format-2 marker publication, or automatic retention wiring belong here.
 
 use super::org_parity::{
-    OrganizationLookup, SchemaV3ParityStore, ORDINARY_ORG_PARITY_SCHEMA_VERSION,
+    compute_transfer_fences_digest, OrganizationLookup, SchemaV3ParityStore,
+    ORDINARY_ORG_PARITY_SCHEMA_V3, ORDINARY_ORG_PARITY_SCHEMA_VERSION,
 };
 use super::{StoreError, MAX_RECORD};
 use crate::session_archive::{
@@ -20,6 +21,7 @@ use std::path::{Component, Path, PathBuf};
 
 pub(crate) const STAGING_MANIFEST_VERSION: u32 = 1;
 pub(crate) const BACKUP_MANIFEST_VERSION: u32 = 1;
+pub(super) const MAX_HANDOVER_BYTES: u64 = 256;
 
 pub(crate) const BACKUP_EXCLUDED_CATEGORIES: [&str; 8] = [
     "locks",
@@ -68,6 +70,8 @@ pub(crate) struct StagingImportManifest {
     pub(crate) import_digest: String,
     pub(crate) imported_sessions: usize,
     pub(crate) imported_organization_rows: usize,
+    #[serde(default)]
+    pub(crate) imported_transfer_fences: usize,
     pub(crate) proven_absent_sessions: usize,
     pub(crate) source_files: Vec<InventoryFileEntry>,
     pub(crate) external_files: Vec<InventoryFileEntry>,
@@ -121,6 +125,10 @@ pub(crate) struct SchemaV3BackupManifest {
     pub(crate) session_count: usize,
     pub(crate) organization_count: usize,
     pub(crate) organization_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) transfer_fence_count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) transfer_fences_digest: Option<String>,
     pub(crate) external_files: Vec<InventoryFileEntry>,
     pub(crate) missing_optional_payloads: Vec<String>,
     pub(crate) excluded_categories: Vec<String>,
@@ -259,7 +267,7 @@ fn is_excluded_external_name(name: &str) -> bool {
         || lower.contains("action_grant")
 }
 
-fn inspect_sqlite_backup_header(db_bytes: &[u8]) -> std::result::Result<(), BackupError> {
+fn inspect_sqlite_backup_header(db_bytes: &[u8]) -> std::result::Result<i64, BackupError> {
     if db_bytes.len() < 100 || &db_bytes[0..16] != b"SQLite format 3\0" {
         return Err(BackupError::CorruptBackup(
             "backup database is not a valid SQLite 3 file".into(),
@@ -267,11 +275,15 @@ fn inspect_sqlite_backup_header(db_bytes: &[u8]) -> std::result::Result<(), Back
     }
     let user_version = i32::from_be_bytes([db_bytes[60], db_bytes[61], db_bytes[62], db_bytes[63]]);
     let app_id = i32::from_be_bytes([db_bytes[68], db_bytes[69], db_bytes[70], db_bytes[71]]);
+    let version = i64::from(user_version);
     if i64::from(app_id) != super::APP_ID
-        || i64::from(user_version) != ORDINARY_ORG_PARITY_SCHEMA_VERSION
+        || !matches!(
+            version,
+            ORDINARY_ORG_PARITY_SCHEMA_V3 | ORDINARY_ORG_PARITY_SCHEMA_VERSION
+        )
     {
         return Err(BackupError::UnsupportedSchema(format!(
-            "backup database application_id/user_version ({app_id}/{user_version}) is not schema 3"
+            "backup database application_id/user_version ({app_id}/{user_version}) is not schema 3 or 4"
         )));
     }
     // Self-contained VACUUM INTO snapshots use rollback journal format (1, 1); reject WAL (2, 2)
@@ -281,7 +293,7 @@ fn inspect_sqlite_backup_header(db_bytes: &[u8]) -> std::result::Result<(), Back
             "backup database must be a self-contained non-WAL snapshot".into(),
         ));
     }
-    Ok(())
+    Ok(version)
 }
 
 fn ensure_regular_non_symlink(path: &Path) -> std::io::Result<std::fs::Metadata> {
@@ -543,6 +555,14 @@ fn json_file_stem<'a>(relative_path: &'a str, expected_prefix: &str) -> Option<&
     rest.strip_suffix(".json")
 }
 
+fn handover_file_stem<'a>(relative_path: &'a str, expected_prefix: &str) -> Option<&'a str> {
+    let rest = relative_path.strip_prefix(expected_prefix)?;
+    if rest.contains('/') {
+        return None;
+    }
+    rest.strip_suffix(".handover")
+}
+
 fn stage_import_from_legacy_with_hook<F>(
     legacy_root: &Path,
     staging_db_path: &Path,
@@ -660,14 +680,71 @@ where
     }
 
     let mut associated_ids: BTreeSet<String> = BTreeSet::new();
+    let mut imported_fence_ids: BTreeSet<String> = BTreeSet::new();
     let mut orphan_organization_records: Vec<OrphanOrganizationEntry> = Vec::new();
 
-    // Stream organization records one bounded 4 KiB file at a time directly into staging.
+    // Stream organization records (4 KiB) and legacy `.handover` fences (256 B) one bounded file
+    // at a time directly into staging.
     for (relative_path, _) in &org_paths {
+        if let Some(stem) = handover_file_stem(relative_path, "session-state/") {
+            if !is_valid_session_id(stem) {
+                issues.push(StagingImportIssue {
+                    relative_path: relative_path.clone(),
+                    reason: "invalid handover filename identity".into(),
+                });
+                continue;
+            }
+            let (entry, bytes) =
+                match read_bounded_file(legacy_root, relative_path, MAX_HANDOVER_BYTES)? {
+                    BoundedFileRead::WithinLimit(entry, bytes) => (entry, bytes),
+                    BoundedFileRead::TooLarge { .. } => {
+                        issues.push(StagingImportIssue {
+                            relative_path: relative_path.clone(),
+                            reason: "handover marker exceeds 256-byte limit".into(),
+                        });
+                        continue;
+                    }
+                };
+            source_files.push(entry);
+
+            let Ok(owner_id) = std::str::from_utf8(&bytes) else {
+                issues.push(StagingImportIssue {
+                    relative_path: relative_path.clone(),
+                    reason: "handover marker is not valid UTF-8".into(),
+                });
+                continue;
+            };
+            if !is_valid_session_id(owner_id) {
+                issues.push(StagingImportIssue {
+                    relative_path: relative_path.clone(),
+                    reason: "handover marker body is not a valid session identity".into(),
+                });
+                continue;
+            }
+            if !sessions_by_id.contains_key(stem) {
+                issues.push(StagingImportIssue {
+                    relative_path: relative_path.clone(),
+                    reason: "orphan handover marker without matching session".into(),
+                });
+                continue;
+            }
+            if let Err(err) = store.import_legacy_transfer_fence(stem, owner_id) {
+                if is_storage_failure(&err) {
+                    return Err(err.into());
+                }
+                issues.push(StagingImportIssue {
+                    relative_path: relative_path.clone(),
+                    reason: format!("handover marker failed schema-4 validation: {err:?}"),
+                });
+                continue;
+            }
+            imported_fence_ids.insert(stem.to_owned());
+            continue;
+        }
         let Some(stem) = json_file_stem(relative_path, "session-state/") else {
             issues.push(StagingImportIssue {
                 relative_path: relative_path.clone(),
-                reason: "unexpected non-json or nested file in session-state/".into(),
+                reason: "unexpected non-json/non-handover or nested file in session-state/".into(),
             });
             continue;
         };
@@ -782,6 +859,11 @@ where
         drop(store);
         return Err(StagingImportError::Store(StoreError::Corrupt));
     }
+    let exported_fences = store.export_all_transfer_fences()?;
+    if exported_fences.len() != imported_fence_ids.len() {
+        drop(store);
+        return Err(StagingImportError::Store(StoreError::Corrupt));
+    }
     let mut proven_absent_sessions = 0usize;
     for (id, created_at) in &stored_identities {
         match store.read_organization_row(id, created_at)? {
@@ -829,6 +911,7 @@ where
         import_digest,
         imported_sessions: sessions_by_id.len(),
         imported_organization_rows: associated_ids.len(),
+        imported_transfer_fences: imported_fence_ids.len(),
         proven_absent_sessions,
         source_files,
         external_files,
@@ -879,6 +962,13 @@ pub(crate) fn capture_schema_v3_backup(
     let sessions = store.session_identities()?;
     let org_rows = store.export_all_organization_rows()?;
     let organization_digest = compute_organization_digest(&org_rows)?;
+    let (transfer_fence_count, transfer_fences_digest) =
+        if header.schema_version == ORDINARY_ORG_PARITY_SCHEMA_VERSION {
+            let (count, digest) = compute_transfer_fences_digest(store.conn())?;
+            (Some(count), Some(digest))
+        } else {
+            (None, None)
+        };
 
     std::fs::create_dir_all(backup_dir)?;
     let mut guard = RemovePathOnDrop::dir(backup_dir.to_path_buf());
@@ -922,7 +1012,7 @@ pub(crate) fn capture_schema_v3_backup(
 
     let manifest = SchemaV3BackupManifest {
         manifest_version: BACKUP_MANIFEST_VERSION,
-        schema_version: ORDINARY_ORG_PARITY_SCHEMA_VERSION,
+        schema_version: header.schema_version,
         workspace: header.workspace.clone(),
         epoch: header.epoch,
         generation: header.generation,
@@ -933,6 +1023,8 @@ pub(crate) fn capture_schema_v3_backup(
         session_count: sessions.len(),
         organization_count: org_rows.len(),
         organization_digest,
+        transfer_fence_count,
+        transfer_fences_digest,
         external_files,
         missing_optional_payloads,
         excluded_categories: BACKUP_EXCLUDED_CATEGORIES
@@ -971,11 +1063,33 @@ pub(crate) fn validate_schema_v3_backup(
             "unsupported backup manifest version".into(),
         ));
     }
-    if manifest.schema_version != ORDINARY_ORG_PARITY_SCHEMA_VERSION {
+    if !matches!(
+        manifest.schema_version,
+        ORDINARY_ORG_PARITY_SCHEMA_V3 | ORDINARY_ORG_PARITY_SCHEMA_VERSION
+    ) {
         return Err(BackupError::UnsupportedSchema(format!(
-            "manifest schema version {} is not supported schema 3",
+            "manifest schema version {} is not supported schema 3 or 4",
             manifest.schema_version
         )));
+    }
+    match manifest.schema_version {
+        ORDINARY_ORG_PARITY_SCHEMA_V3 => {
+            if manifest.transfer_fence_count.is_some() || manifest.transfer_fences_digest.is_some()
+            {
+                return Err(BackupError::InvalidManifest(
+                    "schema 3 backup manifest must not carry transfer fence fields".into(),
+                ));
+            }
+        }
+        ORDINARY_ORG_PARITY_SCHEMA_VERSION => {
+            if manifest.transfer_fence_count.is_none() || manifest.transfer_fences_digest.is_none()
+            {
+                return Err(BackupError::InvalidManifest(
+                    "schema 4 backup manifest must carry transfer fence count and digest".into(),
+                ));
+            }
+        }
+        _ => unreachable!(),
     }
     if manifest.workspace != expected_workspace {
         return Err(BackupError::Conflict(
@@ -1047,14 +1161,22 @@ pub(crate) fn validate_schema_v3_backup(
             "backup database size or sha256 mismatch".into(),
         ));
     }
-    inspect_sqlite_backup_header(&header_prefix)?;
+    let db_version = inspect_sqlite_backup_header(&header_prefix)?;
+    if db_version != manifest.schema_version {
+        return Err(BackupError::UnsupportedSchema(format!(
+            "backup database schema version {db_version} does not match manifest schema version {}",
+            manifest.schema_version
+        )));
+    }
 
-    // Open strictly read-only through SchemaV3ParityStore::open_read_only so old schema 1,
-    // reserved schema 2, unknown versions, bad quick_check, and missing parity columns/indexes
-    // are refused without mutating backup bytes or creating WAL sidecars.
-    let store = SchemaV3ParityStore::open_read_only(&db_path, expected_workspace)?;
+    // Open strictly read-only accepting schema 3 or 4 so old schema 1, reserved schema 2,
+    // unknown versions, bad quick_check, and missing parity columns/indexes/FKs are refused
+    // without mutating backup bytes or creating WAL sidecars.
+    let store =
+        SchemaV3ParityStore::open_read_only_accepting_v3_or_v4(&db_path, expected_workspace)?;
     let header = store.header_snapshot()?;
-    if header.epoch != manifest.epoch
+    if header.schema_version != manifest.schema_version
+        || header.epoch != manifest.epoch
         || header.generation != manifest.generation
         || header.import_digest != manifest.import_digest
     {
@@ -1079,6 +1201,17 @@ pub(crate) fn validate_schema_v3_backup(
         return Err(BackupError::CorruptBackup(
             "backup organization digest does not match manifest".into(),
         ));
+    }
+    if header.schema_version == ORDINARY_ORG_PARITY_SCHEMA_VERSION {
+        let (actual_fence_count, actual_fence_digest) =
+            compute_transfer_fences_digest(store.conn())?;
+        if Some(actual_fence_count) != manifest.transfer_fence_count
+            || Some(actual_fence_digest.as_str()) != manifest.transfer_fences_digest.as_deref()
+        {
+            return Err(BackupError::CorruptBackup(
+                "backup transfer_fences count or digest does not match manifest".into(),
+            ));
+        }
     }
     drop(store);
 
@@ -1211,12 +1344,20 @@ pub(crate) fn restore_schema_v3_backup(
         }
     }
 
-    // Reopen restored DB and confirm full schema-3 parity + organization digest.
-    let reopened = SchemaV3ParityStore::open(&restored_db_path, expected_workspace)?;
+    // Reopen restored DB and confirm full schema parity + organization/transfer-fence digests.
+    let reopened = if validated.manifest.schema_version == ORDINARY_ORG_PARITY_SCHEMA_VERSION {
+        SchemaV3ParityStore::open(&restored_db_path, expected_workspace)?
+    } else {
+        SchemaV3ParityStore::open_read_only_accepting_v3_or_v4(
+            &restored_db_path,
+            expected_workspace,
+        )?
+    };
     let header = reopened.header_snapshot()?;
     let org_rows = reopened.export_all_organization_rows()?;
     let org_digest = compute_organization_digest(&org_rows)?;
-    if header.epoch != validated.manifest.epoch
+    if header.schema_version != validated.manifest.schema_version
+        || header.epoch != validated.manifest.epoch
         || header.generation != validated.manifest.generation
         || header.import_digest != validated.manifest.import_digest
         || org_digest != validated.manifest.organization_digest
@@ -1224,6 +1365,16 @@ pub(crate) fn restore_schema_v3_backup(
         return Err(BackupError::CorruptBackup(
             "restored database header or organization digest mismatch".into(),
         ));
+    }
+    if header.schema_version == ORDINARY_ORG_PARITY_SCHEMA_VERSION {
+        let (fence_count, fence_digest) = compute_transfer_fences_digest(reopened.conn())?;
+        if Some(fence_count) != validated.manifest.transfer_fence_count
+            || Some(fence_digest.as_str()) != validated.manifest.transfer_fences_digest.as_deref()
+        {
+            return Err(BackupError::CorruptBackup(
+                "restored database transfer_fences digest mismatch".into(),
+            ));
+        }
     }
     drop(reopened);
 
@@ -2110,6 +2261,167 @@ mod tests {
                 Err(BackupError::CorruptBackup(_))
             ));
         }
+    }
+
+    #[test]
+    fn staging_import_imports_valid_handover_fences_and_rejects_orphan_or_malformed_markers() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy_root = dir.path().join("legacy-valid");
+        seed_valid_legacy_root(&legacy_root);
+        // Predecessor fence pointing to a successor that doesn't exist in sessions/ (valid)
+        std::fs::write(
+            legacy_root.join("session-state/v1-closed.handover"),
+            b"deleted-succ-99",
+        )
+        .unwrap();
+        // Successor self-fence (valid)
+        std::fs::write(legacy_root.join("session-state/v2-wt.handover"), b"v2-wt").unwrap();
+
+        let staging_db = dir.path().join("staged.sqlite");
+        let manifest = stage_import_from_legacy(&legacy_root, &staging_db, WORKSPACE).unwrap();
+        assert_eq!(manifest.schema_version, ORDINARY_ORG_PARITY_SCHEMA_VERSION);
+        assert_eq!(manifest.imported_transfer_fences, 2);
+        assert!(manifest
+            .source_files
+            .iter()
+            .any(|e| e.relative_path == "session-state/v1-closed.handover"));
+        assert!(manifest
+            .source_files
+            .iter()
+            .any(|e| e.relative_path == "session-state/v2-wt.handover"));
+
+        let store = SchemaV3ParityStore::open(&staging_db, WORKSPACE).unwrap();
+        let header = store.header_snapshot().unwrap();
+        assert_eq!(
+            header.generation,
+            (manifest.imported_sessions
+                + manifest.imported_organization_rows
+                + manifest.imported_transfer_fences) as i64
+        );
+        let fences = store.export_all_transfer_fences().unwrap();
+        assert_eq!(fences.len(), 2);
+        assert_eq!(fences[0].session_id, "v1-closed");
+        assert_eq!(fences[0].owner_session_id, "deleted-succ-99");
+        assert_eq!(
+            fences[0].role,
+            super::super::org_parity::TransferFenceRole::Predecessor
+        );
+        assert_eq!(fences[0].canonical_root, None);
+        assert_eq!(fences[0].fenced_at, None);
+        assert_eq!(fences[1].session_id, "v2-wt");
+        assert_eq!(fences[1].owner_session_id, "v2-wt");
+        assert_eq!(
+            fences[1].role,
+            super::super::org_parity::TransferFenceRole::Successor
+        );
+        drop(store);
+
+        // Reject orphan, invalid UTF-8, oversized (>256B), and invalid-ID .handover markers
+        let oversized = vec![b'a'; 257];
+        let bad_cases: [(&str, &[u8]); 4] = [
+            ("session-state/orphan-session.handover", b"succ-1"),
+            ("session-state/v1-closed.handover", &[0xff, 0xfe]),
+            ("session-state/v1-closed.handover", oversized.as_slice()),
+            ("session-state/v1-closed.handover", b"bad/owner id"),
+        ];
+        for (idx, (rel, body)) in bad_cases.into_iter().enumerate() {
+            let root = dir.path().join(format!("legacy-bad-{idx}"));
+            seed_valid_legacy_root(&root);
+            std::fs::write(root.join(rel), body).unwrap();
+            let db = dir.path().join(format!("bad-{idx}.sqlite"));
+            assert!(
+                matches!(
+                    stage_import_from_legacy(&root, &db, WORKSPACE),
+                    Err(StagingImportError::Rejected { .. })
+                ),
+                "expected Rejected for bad handover case {idx} ({rel})"
+            );
+            assert!(!db.exists(), "partial staging DB must be removed");
+        }
+    }
+
+    #[test]
+    fn staging_backup_validates_and_restores_both_v3_and_v4_with_transfer_fences_digest() {
+        let dir = tempfile::tempdir().unwrap();
+        // 1. Schema 4 backup includes transfer_fence_count and transfer_fences_digest.
+        let legacy_root = dir.path().join("legacy-v4");
+        seed_valid_legacy_root(&legacy_root);
+        std::fs::write(
+            legacy_root.join("session-state/v1-closed.handover"),
+            b"succ-x",
+        )
+        .unwrap();
+        let v4_db = dir.path().join("v4.sqlite");
+        stage_import_from_legacy(&legacy_root, &v4_db, WORKSPACE).unwrap();
+        let v4_store = SchemaV3ParityStore::open(&v4_db, WORKSPACE).unwrap();
+        let v4_backup_dir = dir.path().join("backup-v4");
+        let v4_manifest =
+            capture_schema_v3_backup(&v4_store, Some(&legacy_root), &v4_backup_dir).unwrap();
+        assert_eq!(v4_manifest.schema_version, 4);
+        assert_eq!(v4_manifest.transfer_fence_count, Some(1));
+        assert!(v4_manifest
+            .transfer_fences_digest
+            .as_deref()
+            .is_some_and(|d| d.len() == 64));
+
+        // Tampering with transfer_fences fails validation even if DB sha256 is recomputed.
+        let tampered_dir = dir.path().join("backup-v4-tampered");
+        copy_dir_all(&v4_backup_dir, &tampered_dir);
+        let tampered_db = tampered_dir.join("session-store.sqlite");
+        {
+            let conn = Connection::open(&tampered_db).unwrap();
+            conn.execute(
+                "UPDATE transfer_fences SET owner_session_id='succ-y' WHERE session_id='v1-closed'",
+                [],
+            )
+            .unwrap();
+        }
+        let mut m = v4_manifest.clone();
+        m.database_bytes = std::fs::metadata(&tampered_db).unwrap().len();
+        m.database_sha256 = sha256_file(&tampered_db);
+        std::fs::write(
+            tampered_dir.join("backup-manifest.json"),
+            serde_json::to_vec(&m).unwrap(),
+        )
+        .unwrap();
+        assert!(matches!(
+            validate_schema_v3_backup(&tampered_dir, WORKSPACE),
+            Err(BackupError::CorruptBackup(_))
+        ));
+
+        let restored_v4 = dir.path().join("restored-v4");
+        let restored = restore_schema_v3_backup(&v4_backup_dir, WORKSPACE, &restored_v4).unwrap();
+        assert_eq!(restored.manifest.transfer_fence_count, Some(1));
+
+        // 2. Schema 3 backup captures schema_version=3 with None transfer_fence fields and restores.
+        let v3_db = dir.path().join("v3.sqlite");
+        super::super::org_parity::create_legacy_schema_v3_fixture(&v3_db, WORKSPACE);
+        let v3_store =
+            SchemaV3ParityStore::open_read_only_accepting_v3_or_v4(&v3_db, WORKSPACE).unwrap();
+        let v3_backup_dir = dir.path().join("backup-v3");
+        let v3_manifest = capture_schema_v3_backup(&v3_store, None, &v3_backup_dir).unwrap();
+        assert_eq!(v3_manifest.schema_version, 3);
+        assert_eq!(v3_manifest.transfer_fence_count, None);
+        assert_eq!(v3_manifest.transfer_fences_digest, None);
+
+        // Mismatch: schema_version=3 manifest claiming Some(transfer_fence_count) is rejected.
+        let bad_v3_dir = dir.path().join("backup-v3-bad");
+        copy_dir_all(&v3_backup_dir, &bad_v3_dir);
+        let mut bad_m = v3_manifest.clone();
+        bad_m.transfer_fence_count = Some(0);
+        std::fs::write(
+            bad_v3_dir.join("backup-manifest.json"),
+            serde_json::to_vec(&bad_m).unwrap(),
+        )
+        .unwrap();
+        assert!(matches!(
+            validate_schema_v3_backup(&bad_v3_dir, WORKSPACE),
+            Err(BackupError::InvalidManifest(_))
+        ));
+
+        let restored_v3 = dir.path().join("restored-v3");
+        let r3 = restore_schema_v3_backup(&v3_backup_dir, WORKSPACE, &restored_v3).unwrap();
+        assert_eq!(r3.manifest.schema_version, 3);
     }
 
     fn copy_dir_all(src: &Path, dst: &Path) {
