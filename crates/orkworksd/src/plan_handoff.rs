@@ -541,7 +541,7 @@ pub(crate) fn normalize_reported_plan_path(
 mod tests {
     use super::{
         normalize_reported_plan_path, normalize_windows_drive_alias, printed_plan_path,
-        resolve_openable_plan, resolve_openable_plan_reference, resolve_printed_plan_path,
+        resolve_openable_plan, resolve_openable_plan_reference,
         resolve_printed_plan_path_with_home,
     };
     use crate::metadata::{PlanReference, PlanSource};
@@ -550,8 +550,17 @@ mod tests {
 
     fn availability_worktrees() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
         let base = tempfile::tempdir().unwrap();
-        let main = base.path().join("main");
-        let linked = base.path().join("linked");
+        let (main, linked) = linked_worktrees(base.path());
+        (
+            base,
+            main.canonicalize().unwrap(),
+            linked.canonicalize().unwrap(),
+        )
+    }
+
+    fn linked_worktrees(base: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+        let main = base.join("main");
+        let linked = base.join("linked");
         fs::create_dir(&main).unwrap();
         run_git(&main, &["init", "-q"]);
         run_git(&main, &["commit", "-q", "--allow-empty", "-m", "init"]);
@@ -566,11 +575,7 @@ mod tests {
                 linked.to_str().unwrap(),
             ],
         );
-        (
-            base,
-            main.canonicalize().unwrap(),
-            linked.canonicalize().unwrap(),
-        )
+        (main, linked)
     }
 
     fn availability_reference(root: &Path, relative: &str) -> PlanReference {
@@ -904,30 +909,52 @@ mod tests {
         );
     }
 
-    #[test]
-    fn resolves_relative_terminal_link_against_launch_worktree() {
-        let workspace = tempfile::tempdir().unwrap();
-        git2::Repository::init(workspace.path()).unwrap();
-        let plan_dir = workspace.path().join("specs");
+    async fn isolated_plan_home(test: &str) -> Option<std::path::PathBuf> {
+        crate::test_support::isolated_git_fixture::home(
+            &format!("plan_handoff::tests::{test}"),
+            "orkworks-plan-",
+            "plan_handoff.rs",
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn resolves_relative_terminal_link_against_launch_worktree() {
+        let Some(home) =
+            isolated_plan_home("resolves_relative_terminal_link_against_launch_worktree").await
+        else {
+            return;
+        };
+        let workspace = home.join("workspace");
+        git2::Repository::init(&workspace).unwrap();
+        let plan_dir = workspace.join("specs");
         fs::create_dir_all(&plan_dir).unwrap();
         fs::write(plan_dir.join("plan.md"), "# plan").unwrap();
-        let (root, relative) =
-            resolve_printed_plan_path(workspace.path(), "specs/plan.md").unwrap();
-        assert_eq!(root, workspace.path().canonicalize().unwrap());
-        assert_eq!(Path::new(relative.as_str()), Path::new("specs/plan.md"));
+        for printed in ["specs/plan.md", "~/workspace/specs/plan.md"] {
+            let (root, relative) =
+                resolve_printed_plan_path_with_home(&workspace, printed, Some(&home)).unwrap();
+            assert_eq!(root, workspace.canonicalize().unwrap());
+            assert_eq!(Path::new(relative.as_str()), Path::new("specs/plan.md"));
+        }
     }
 
     #[cfg(windows)]
-    #[test]
-    fn resolves_a_single_slash_prefixed_windows_drive_plan_path() {
-        let workspace = tempfile::tempdir().unwrap();
+    #[tokio::test]
+    async fn resolves_a_single_slash_prefixed_windows_drive_plan_path() {
+        let Some(home) =
+            isolated_plan_home("resolves_a_single_slash_prefixed_windows_drive_plan_path").await
+        else {
+            return;
+        };
+        let workspace = tempfile::tempdir_in(&home).unwrap();
         let plan = workspace.path().join("specs/plan.md");
         std::fs::create_dir_all(plan.parent().unwrap()).unwrap();
         std::fs::write(&plan, "# plan").unwrap();
         git2::Repository::init(workspace.path()).unwrap();
         let printed = format!("/{}", plan.to_string_lossy().replace('\\', "/"));
 
-        let (root, relative) = resolve_printed_plan_path(workspace.path(), &printed).unwrap();
+        let (root, relative) =
+            resolve_printed_plan_path_with_home(workspace.path(), &printed, Some(&home)).unwrap();
 
         assert_eq!(root, workspace.path().canonicalize().unwrap());
         assert_eq!(Path::new(relative.as_str()), Path::new("specs/plan.md"));
@@ -953,33 +980,18 @@ mod tests {
         assert!(status.success(), "git {args:?} failed in {dir:?}");
     }
 
-    // Every other test above builds its repo with a bare `git2::Repository::init`,
-    // which never exercises the linked-worktree branch of `git_common_dir` (a
-    // real linked worktree's `.git` is a *file* pointing at
-    // `<main>/.git/worktrees/<name>`, not a `.git` directory). This test uses a
-    // real `git worktree add` so an absolute path resolved against a launch
-    // root in the *main* checkout, pointing at a file that only exists in a
-    // sibling linked worktree, is actually covered.
-    #[test]
-    fn resolves_an_absolute_terminal_link_in_a_real_sibling_linked_worktree() {
-        let base = tempfile::tempdir().unwrap();
-        let main_dir = base.path().join("main");
-        let linked_dir = base.path().join("linked");
-        fs::create_dir_all(&main_dir).unwrap();
-
-        run_git(&main_dir, &["init", "-q"]);
-        run_git(&main_dir, &["commit", "-q", "--allow-empty", "-m", "init"]);
-        run_git(&main_dir, &["branch", "feature"]);
-        run_git(
-            &main_dir,
-            &[
-                "worktree",
-                "add",
-                "-q",
-                linked_dir.to_str().unwrap(),
-                "feature",
-            ],
-        );
+    // A real linked checkout has a .git file pointing into the main
+    // repository. Exercise that branch of git_common_dir with an absolute path.
+    #[tokio::test]
+    async fn resolves_an_absolute_terminal_link_in_a_real_sibling_linked_worktree() {
+        let Some(home) = isolated_plan_home(
+            "resolves_an_absolute_terminal_link_in_a_real_sibling_linked_worktree",
+        )
+        .await
+        else {
+            return;
+        };
+        let (main_dir, linked_dir) = linked_worktrees(&home);
 
         let plan_dir = linked_dir.join("docs/superpowers/specs");
         fs::create_dir_all(&plan_dir).unwrap();
@@ -989,8 +1001,12 @@ mod tests {
         run_git(&linked_dir, &["commit", "-q", "-m", "add spec"]);
 
         let printed_path = plan.canonicalize().unwrap();
-        let (root, relative) =
-            resolve_printed_plan_path(&main_dir, printed_path.to_str().unwrap()).unwrap();
+        let (root, relative) = resolve_printed_plan_path_with_home(
+            &main_dir,
+            printed_path.to_str().unwrap(),
+            Some(&home),
+        )
+        .unwrap();
         assert_eq!(root, linked_dir.canonicalize().unwrap());
         assert_eq!(
             Path::new(relative.as_str()),
@@ -998,26 +1014,15 @@ mod tests {
         );
     }
 
-    #[test]
-    fn resolves_a_relative_terminal_link_via_a_linked_worktree_fallback() {
-        let base = tempfile::tempdir().unwrap();
-        let main_dir = base.path().join("main");
-        let linked_dir = base.path().join("linked");
-        fs::create_dir_all(&main_dir).unwrap();
-
-        run_git(&main_dir, &["init", "-q"]);
-        run_git(&main_dir, &["commit", "-q", "--allow-empty", "-m", "init"]);
-        run_git(&main_dir, &["branch", "feature"]);
-        run_git(
-            &main_dir,
-            &[
-                "worktree",
-                "add",
-                "-q",
-                linked_dir.to_str().unwrap(),
-                "feature",
-            ],
-        );
+    #[tokio::test]
+    async fn resolves_a_relative_terminal_link_via_a_linked_worktree_fallback() {
+        let Some(home) =
+            isolated_plan_home("resolves_a_relative_terminal_link_via_a_linked_worktree_fallback")
+                .await
+        else {
+            return;
+        };
+        let (main_dir, linked_dir) = linked_worktrees(&home);
 
         // The plan exists only in the linked worktree: the session launched in
         // the main checkout, the agent worked in the worktree, and printed a
@@ -1027,8 +1032,12 @@ mod tests {
         fs::create_dir_all(&plan_dir).unwrap();
         fs::write(plan_dir.join("example.md"), "# spec").unwrap();
 
-        let (root, relative) =
-            resolve_printed_plan_path(&main_dir, "docs/superpowers/specs/example.md").unwrap();
+        let (root, relative) = resolve_printed_plan_path_with_home(
+            &main_dir,
+            "docs/superpowers/specs/example.md",
+            Some(&home),
+        )
+        .unwrap();
         assert_eq!(root, linked_dir.canonicalize().unwrap());
         assert_eq!(
             Path::new(relative.as_str()),
@@ -1036,26 +1045,16 @@ mod tests {
         );
     }
 
-    #[test]
-    fn resolves_a_relative_terminal_link_from_a_worktree_launch_root_via_the_main_checkout() {
-        let base = tempfile::tempdir().unwrap();
-        let main_dir = base.path().join("main");
-        let linked_dir = base.path().join("linked");
-        fs::create_dir_all(&main_dir).unwrap();
-
-        run_git(&main_dir, &["init", "-q"]);
-        run_git(&main_dir, &["commit", "-q", "--allow-empty", "-m", "init"]);
-        run_git(&main_dir, &["branch", "feature"]);
-        run_git(
-            &main_dir,
-            &[
-                "worktree",
-                "add",
-                "-q",
-                linked_dir.to_str().unwrap(),
-                "feature",
-            ],
-        );
+    #[tokio::test]
+    async fn resolves_a_relative_terminal_link_from_a_worktree_launch_root_via_the_main_checkout() {
+        let Some(home) = isolated_plan_home(
+            "resolves_a_relative_terminal_link_from_a_worktree_launch_root_via_the_main_checkout",
+        )
+        .await
+        else {
+            return;
+        };
+        let (main_dir, linked_dir) = linked_worktrees(&home);
 
         // The session launched in the linked worktree and the plan exists
         // only in the main checkout. `repo.workdir()` from a worktree launch
@@ -1065,8 +1064,12 @@ mod tests {
         fs::create_dir_all(&plan_dir).unwrap();
         fs::write(plan_dir.join("example.md"), "# spec").unwrap();
 
-        let (root, relative) =
-            resolve_printed_plan_path(&linked_dir, "docs/superpowers/specs/example.md").unwrap();
+        let (root, relative) = resolve_printed_plan_path_with_home(
+            &linked_dir,
+            "docs/superpowers/specs/example.md",
+            Some(&home),
+        )
+        .unwrap();
         assert_eq!(root, main_dir.canonicalize().unwrap());
         assert_eq!(
             Path::new(relative.as_str()),
@@ -1074,26 +1077,15 @@ mod tests {
         );
     }
 
-    #[test]
-    fn keeps_launch_root_resolution_stronger_than_the_worktree_fallback() {
-        let base = tempfile::tempdir().unwrap();
-        let main_dir = base.path().join("main");
-        let linked_dir = base.path().join("linked");
-        fs::create_dir_all(&main_dir).unwrap();
-
-        run_git(&main_dir, &["init", "-q"]);
-        run_git(&main_dir, &["commit", "-q", "--allow-empty", "-m", "init"]);
-        run_git(&main_dir, &["branch", "feature"]);
-        run_git(
-            &main_dir,
-            &[
-                "worktree",
-                "add",
-                "-q",
-                linked_dir.to_str().unwrap(),
-                "feature",
-            ],
-        );
+    #[tokio::test]
+    async fn keeps_launch_root_resolution_stronger_than_the_worktree_fallback() {
+        let Some(home) =
+            isolated_plan_home("keeps_launch_root_resolution_stronger_than_the_worktree_fallback")
+                .await
+        else {
+            return;
+        };
+        let (main_dir, linked_dir) = linked_worktrees(&home);
 
         // Same relative path exists in both checkouts: the launch-root copy
         // must keep winning, matching the pre-fallback behavior.
@@ -1104,16 +1096,24 @@ mod tests {
         fs::create_dir_all(&linked_plan_dir).unwrap();
         fs::write(linked_plan_dir.join("shared.md"), "# worktree").unwrap();
 
-        let (root, relative) = resolve_printed_plan_path(&main_dir, "specs/shared.md").unwrap();
+        let (root, relative) =
+            resolve_printed_plan_path_with_home(&main_dir, "specs/shared.md", Some(&home)).unwrap();
         assert_eq!(root, main_dir.canonicalize().unwrap());
         assert_eq!(Path::new(relative.as_str()), Path::new("specs/shared.md"));
     }
 
-    #[test]
-    fn still_rejects_a_relative_plan_path_that_only_exists_outside_the_worktree_family() {
-        let base = tempfile::tempdir().unwrap();
-        let main_dir = base.path().join("main");
-        let foreign_dir = base.path().join("foreign-repo");
+    #[tokio::test]
+    async fn still_rejects_a_relative_plan_path_that_only_exists_outside_the_worktree_family() {
+        let Some(home) = isolated_plan_home(
+            "still_rejects_a_relative_plan_path_that_only_exists_outside_the_worktree_family",
+        )
+        .await
+        else {
+            return;
+        };
+        let main_dir = home.join("main");
+        let foreign_dir = home.join("foreign-repo");
+        git2::Repository::init(&foreign_dir).unwrap();
         fs::create_dir_all(&main_dir).unwrap();
 
         run_git(&main_dir, &["init", "-q"]);
@@ -1123,7 +1123,12 @@ mod tests {
         fs::create_dir_all(&plan_dir).unwrap();
         fs::write(plan_dir.join("example.md"), "# spec").unwrap();
 
-        assert!(resolve_printed_plan_path(&main_dir, "docs/superpowers/specs/example.md").is_err());
+        for printed in [
+            "docs/superpowers/specs/example.md",
+            "~/foreign-repo/docs/superpowers/specs/example.md",
+        ] {
+            assert!(resolve_printed_plan_path_with_home(&main_dir, printed, Some(&home)).is_err());
+        }
     }
 
     #[test]
