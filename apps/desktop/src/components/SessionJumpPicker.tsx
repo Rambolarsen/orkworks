@@ -173,6 +173,7 @@ export default function SessionJumpPicker({
   const terms = jumpSearchTerms(query);
   const candidates = jumpCandidates(sessions, query, recentIds, harnesses);
   const sourceHint = jumpSourceHint(sourceStatus, candidates.length);
+  const showCount = candidates.length > 0 || (sourceStatus !== "loading" && sourceStatus !== "unavailable");
   const recent = new Set(recentIds);
   const highlighted = candidates.find(session => session.id === highlightedId) ?? candidates[0] ?? null;
 
@@ -285,21 +286,29 @@ export default function SessionJumpPicker({
           </div>
           <span>All workspace states (active, closed, archived).{sourceHint ? ` ${sourceHint}` : ""}</span>
         </div>
-        <input
-          ref={inputRef}
-          type="search"
-          role="combobox"
-          aria-expanded="true"
-          aria-autocomplete="list"
-          aria-label="Search sessions"
-          aria-controls="session-jump-results"
-          aria-describedby="session-jump-scope"
-          aria-activedescendant={highlighted ? `session-jump-${highlighted.id}` : undefined}
-          placeholder="Title, branch, tool, or status"
-          value={query}
-          onChange={event => { setQuery(event.target.value); setHighlightedId(null); }}
-          onKeyDown={handleInputKeyDown}
-        />
+        <div className="session-jump-search">
+          <input
+            id="session-jump-input"
+            ref={inputRef}
+            type="search"
+            role="combobox"
+            aria-expanded="true"
+            aria-autocomplete="list"
+            aria-label="Search sessions"
+            aria-controls="session-jump-results"
+            aria-describedby="session-jump-scope"
+            aria-activedescendant={highlighted ? `session-jump-${highlighted.id}` : undefined}
+            placeholder="Title, branch, tool, or status"
+            value={query}
+            onChange={event => { setQuery(event.target.value); setHighlightedId(null); }}
+            onKeyDown={handleInputKeyDown}
+          />
+          {showCount && (
+            <output className="session-jump-count" htmlFor="session-jump-input" aria-live="polite" aria-atomic="true">
+              {candidates.length}<span>{candidates.length === 1 ? " result" : " results"}</span>
+            </output>
+          )}
+        </div>
         <ul ref={resultsRef} id="session-jump-results" role="listbox" aria-label="Sessions" data-full-names={fullNames}>
           {candidates.map(session => (
             <li

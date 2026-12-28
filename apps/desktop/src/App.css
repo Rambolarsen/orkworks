@@ -5220,11 +5220,32 @@ button.settings-config-item {
   transition: var(--transition-control);
 }
 .session-jump-heading button:hover { color: var(--text-primary); background: var(--surface-3); }
+.session-jump-search {
+  container: jump-search / inline-size;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: none;
+}
+.session-jump-count {
+  flex: none;
+  min-width: 9ch;
+  text-align: end;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 .session-jump-dialog input {
-  width: 100%; padding: 9px 12px; border: 1px solid var(--border-default); border-radius: var(--radius-md);
+  flex: 1; min-width: 0; padding: 9px 12px; border: 1px solid var(--border-default); border-radius: var(--radius-md);
   background: var(--surface-2); color: var(--text-primary); transition: var(--transition-control);
 }
 .session-jump-dialog input:focus { border-color: var(--accent-focus); }
+@container jump-search (max-width: 300px) {
+  .session-jump-dialog input { padding-inline: var(--space-2); }
+  .session-jump-count { min-width: 2ch; }
+  .session-jump-count span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
 .session-jump-dialog ul { min-height: 0; overflow: auto; margin: 10px 0 0; padding: 0; list-style: none; }
 .session-jump-dialog li {
   display: grid;
