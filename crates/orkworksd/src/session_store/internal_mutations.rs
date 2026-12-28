@@ -61,13 +61,16 @@ impl Database {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if matches!(
+        let blocked_when_fenced = matches!(
             intent,
             InternalMutation::Lifecycle(
                 crate::metadata::lifecycle_mutations::LifecycleMutation::Resume { .. }
             )
-        ) && org_parity::session_has_transfer_fence(&tx, id)?
-        {
+        ) || matches!(
+            intent,
+            InternalMutation::AgentPatch { patch, .. } if patch.touches_worktree_binding()
+        );
+        if blocked_when_fenced && org_parity::session_has_transfer_fence(&tx, id)? {
             return Err(StoreError::Conflict);
         }
         let original = read_document(&tx, id, false)?.ok_or(StoreError::Missing)?;
@@ -752,6 +755,137 @@ mod tests {
             .unwrap();
         assert_eq!(d["modelProviderId"], "provider");
         assert_eq!(d["attentionUpdatedAt"], "2000-01-01T00:00:00Z");
+        store.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn fenced_session_rejects_worktree_binding_agent_patch_while_allowing_non_worktree_patch()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let repo_dir = dir.path().join("repo");
+        let wt_dir = dir.path().join("wt");
+        std::fs::create_dir(&repo_dir).unwrap();
+        let repo = git2::Repository::init(&repo_dir).unwrap();
+        let mut sig_cfg = repo.config().unwrap();
+        sig_cfg.set_str("user.name", "Test").unwrap();
+        sig_cfg.set_str("user.email", "test@example.com").unwrap();
+        let tree_id = repo.index().unwrap().write_tree().unwrap();
+        let tree = repo.find_tree(tree_id).unwrap();
+        let sig = repo.signature().unwrap();
+        repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
+            .unwrap();
+        repo.worktree("feat", &wt_dir, None).unwrap();
+        let repo_str = repo_dir.to_string_lossy().into_owned();
+        let wt_str = wt_dir.to_string_lossy().into_owned();
+
+        let store_dir = dir.path().join("store");
+        let store = SessionStore::initialize(store_dir.clone(), repo_str.clone())
+            .await
+            .unwrap();
+        let mut d = base("fenced-patch");
+        d["workspace"] = json!(repo_str);
+        d["cwd"] = json!(repo_str);
+        store.create(d).await.unwrap();
+
+        let record: crate::metadata::session_transactions::RevisionedSession =
+            serde_json::from_value(store.get("fenced-patch".into()).await.unwrap().unwrap())
+                .unwrap();
+        let branch_store = crate::branch_documents_store::Store::new(&dir.path().join("docs"));
+
+        let set_env: crate::metadata::agent_patch::AgentPatchEnvelope = serde_json::from_value(
+            json!({"metadataRevision": record.revision, "patch": {"agentMetadata": {"worktreePath": wt_str}}}),
+        )
+        .unwrap();
+        let set_paths = set_env
+            .patch
+            .resolve(&record, &set_env.metadata_revision, || false, &branch_store)
+            .unwrap();
+
+        let clear_env: crate::metadata::agent_patch::AgentPatchEnvelope = serde_json::from_value(
+            json!({"metadataRevision": record.revision, "patch": {"agentMetadata": {"worktreePath": null}}}),
+        )
+        .unwrap();
+        let clear_paths = clear_env
+            .patch
+            .resolve(
+                &record,
+                &clear_env.metadata_revision,
+                || false,
+                &branch_store,
+            )
+            .unwrap();
+
+        let summary_env: crate::metadata::agent_patch::AgentPatchEnvelope = serde_json::from_value(
+            json!({"metadataRevision": record.revision, "patch": {"agentMetadata": {"summary": "Allowed non-worktree summary"}}}),
+        )
+        .unwrap();
+        let summary_paths = summary_env
+            .patch
+            .resolve(
+                &record,
+                &summary_env.metadata_revision,
+                || false,
+                &branch_store,
+            )
+            .unwrap();
+
+        // Insert transfer fence directly into the schema-4 DB.
+        let db_path = store_dir.join("session-store").join("v1.sqlite");
+        rusqlite::Connection::open(&db_path)
+            .unwrap()
+            .execute(
+                "INSERT INTO transfer_fences (session_id, owner_session_id, role, canonical_root, fenced_at)
+                 VALUES ('fenced-patch', 'fenced-patch', 'successor', ?1, '2026-01-02T00:00:00Z')",
+                [&wt_str],
+            )
+            .unwrap();
+
+        // Both Set and Clear on worktreePath must be rejected with Conflict inside the SQL transaction.
+        assert!(matches!(
+            store
+                .mutate_internal(
+                    "fenced-patch".into(),
+                    "2026-01-01T00:00:00Z".into(),
+                    Some(record.revision.clone()),
+                    InternalMutation::AgentPatch {
+                        patch: Box::new(set_env.patch),
+                        paths: set_paths,
+                    },
+                )
+                .await,
+            Err(StoreError::Conflict)
+        ));
+        assert!(matches!(
+            store
+                .mutate_internal(
+                    "fenced-patch".into(),
+                    "2026-01-01T00:00:00Z".into(),
+                    Some(record.revision.clone()),
+                    InternalMutation::AgentPatch {
+                        patch: Box::new(clear_env.patch),
+                        paths: clear_paths,
+                    },
+                )
+                .await,
+            Err(StoreError::Conflict)
+        ));
+
+        // Non-worktree AgentPatch remains allowed on a live fenced session.
+        let updated = store
+            .mutate_internal(
+                "fenced-patch".into(),
+                "2026-01-01T00:00:00Z".into(),
+                Some(record.revision),
+                InternalMutation::AgentPatch {
+                    patch: Box::new(summary_env.patch),
+                    paths: summary_paths,
+                },
+            )
+            .await
+            .unwrap()
+            .document
+            .unwrap();
+        assert_eq!(updated["summary"], "Allowed non-worktree summary");
         store.close().await.unwrap();
     }
 }

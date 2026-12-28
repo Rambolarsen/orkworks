@@ -1210,3 +1210,145 @@ pub(super) fn input_runtime(
         .unwrap();
     (input_id, input_commands)
 }
+
+#[tokio::test]
+async fn sql_writes_worktree_transfer_lifecycle_and_hook_reconciliation() {
+    let (_dir, state, store, writes, _killed, commands) = fixture().await;
+    finalize(&state, &writes).await;
+    drop(commands);
+
+    let workspace_path = state
+        .workspace
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .path
+        .to_string_lossy()
+        .into_owned();
+    let wt = crate::session_archive::ManagedWorktreeRecord {
+        root: "/wt/sql-writes-transfer".into(),
+        common_dir: "/repo/.git".into(),
+        branch: "feat/sql-writes".into(),
+        base_ref: "main".into(),
+        cleanup_status: crate::session_archive::ManagedWorktreeCleanupStatus::Active,
+        cleanup_note: None,
+        hook_note: None,
+        managed_hook_files: vec![],
+    };
+    store
+        .apply_organization_mutation(crate::session_store::OrganizationMutation {
+            id: ID.into(),
+            created_at: CREATED.into(),
+            expected_revision: 0,
+            now: "2026-01-03T00:00:00Z".into(),
+            intent: crate::session_store::OrganizationMutationIntent::AttachManagedWorktree {
+                worktree: wt.clone(),
+            },
+        })
+        .await
+        .unwrap();
+
+    assert!(writes
+        .has_competing_managed_worktree("other", std::path::Path::new("/wt/sql-writes-transfer"))
+        .await
+        .unwrap());
+    assert!(!writes
+        .has_competing_managed_worktree(ID, std::path::Path::new("/wt/sql-writes-transfer"))
+        .await
+        .unwrap());
+
+    let mut successor = crate::test_support::test_session_metadata(
+        "transfer-successor",
+        "Successor",
+        workspace_path,
+        "running",
+        "2026-01-04T00:00:00Z",
+        "2026-01-04T00:00:00Z",
+    );
+    successor.cwd = "/wt/sql-writes-transfer".into();
+    successor.lifecycle = "creating".into();
+    successor.lifecycle_phase = "creating".into();
+
+    let from_lane = writes.turn(ID).await.unwrap();
+    let to_lane = writes.turn("transfer-successor").await.unwrap();
+    let (reservation, lease) = {
+        let workspace = state.workspace.lock().unwrap();
+        let ws = workspace.as_ref().unwrap();
+        (
+            ws.metadata.organization.reserve(ID).unwrap(),
+            ws.lease.clone(),
+        )
+    };
+    let resources = RuntimeWriteResources::new(from_lane, lease)
+        .with_secondary_lane(to_lane)
+        .with_organization(reservation);
+
+    writes
+        .admit_worktree_transfer(
+            crate::session_store::SqlWorktreeTransferAdmission {
+                predecessor_id: ID.into(),
+                predecessor_created_at: CREATED.into(),
+                expected_predecessor_organization_revision: 1,
+                expected_predecessor_managed_worktree: Some(wt.clone()),
+                canonical_root: "/wt/sql-writes-transfer".into(),
+                successor_document: serde_json::to_value(&successor).unwrap(),
+                successor_managed_worktree: Some(wt.clone()),
+                fenced_at: "2026-01-04T00:00:00Z".into(),
+            },
+            resources,
+            |request| request.grant(),
+        )
+        .await
+        .unwrap();
+
+    // Predecessor and successor are both transfer_blocked; CapturedOrganization::is_busy reflects it.
+    let captured_pred = writes.capture_organization(ID.into()).await.unwrap();
+    assert!(captured_pred.is_busy());
+    assert!(
+        writes
+            .organization("transfer-successor", "2026-01-04T00:00:00Z", true)
+            .await
+            .unwrap()
+            .transfer_blocked
+    );
+
+    // Hook reconciliation succeeds while successor is fenced.
+    let mut reconciled = wt.clone();
+    reconciled.hook_note = Some("reconciled via sql_writes".into());
+    writes
+        .update_managed_worktree_hooks(
+            "transfer-successor",
+            "2026-01-04T00:00:00Z",
+            reconciled.clone(),
+        )
+        .await
+        .unwrap();
+    let after_hooks = writes
+        .organization("transfer-successor", "2026-01-04T00:00:00Z", true)
+        .await
+        .unwrap();
+    assert_eq!(after_hooks.managed_worktree_custody, Some(reconciled));
+    assert!(after_hooks.transfer_blocked);
+
+    // finish_worktree_transfer clears only the successor fence.
+    writes
+        .finish_worktree_transfer("transfer-successor")
+        .await
+        .unwrap();
+    assert!(
+        !writes
+            .organization("transfer-successor", "2026-01-04T00:00:00Z", true)
+            .await
+            .unwrap()
+            .transfer_blocked
+    );
+    assert!(
+        writes
+            .organization(ID, CREATED, false)
+            .await
+            .unwrap()
+            .transfer_blocked
+    );
+    store.close().await.unwrap();
+}

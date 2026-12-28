@@ -36,7 +36,8 @@ mod org_parity_protection;
 #[allow(unused_imports)] // TransferFence types and sibling reader are consumed by Slice 2+.
 pub(crate) use org_parity::{
     EffectiveOrganizationLookup, EffectiveOrganizationView, OrganizationMutation,
-    OrganizationMutationIntent, TransferFenceRecord, TransferFenceRole,
+    OrganizationMutationIntent, SqlWorktreeTransferAdmission, TransferFenceRecord,
+    TransferFenceRole,
 };
 #[allow(unused_imports)] // Sibling SQLite inspection is wired into transfer_leases in Slice 2.
 pub(crate) use org_parity_protection::{
@@ -58,7 +59,9 @@ pub(crate) use detail::{
     DetailAvailability, DetailAvailabilityInput, DetailAvailabilityResolver,
     LocalDetailAvailabilityResolver, RecordedFacts, ResourceAvailability,
 };
-pub(crate) use legacy_admission::{require_no_cutover_evidence, select_session_storage};
+pub(crate) use legacy_admission::{
+    has_cutover_evidence, require_no_cutover_evidence, select_session_storage,
+};
 mod notices;
 mod worker;
 pub(crate) use notices::OpeningNotices;
@@ -76,7 +79,8 @@ pub(crate) use worker::testing as test_worker;
 pub(crate) use worker::{
     ExecutionGrant, ExecutionRequest, InternalCompletion, InternalMutationTicket,
     LiveResponseBytes, OrganizationChange, OrganizationCompletion, PreparedInternalMutation,
-    PreparedOrganization, RuntimeWriteResources, SessionStore,
+    PreparedOrganization, PreparedWorktreeTransfer, RuntimeWriteResources, SessionStore,
+    WorktreeTransferTicket,
 };
 
 #[derive(Debug)]

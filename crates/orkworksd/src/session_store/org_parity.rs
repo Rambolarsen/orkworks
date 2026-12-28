@@ -236,6 +236,21 @@ pub(crate) enum OrganizationMutationIntent {
         cleanup_status: ManagedWorktreeCleanupStatus,
         cleanup_note: Option<String>,
     },
+    UpdateManagedWorktreeHooks {
+        worktree: ManagedWorktreeRecord,
+    },
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub(crate) struct SqlWorktreeTransferAdmission {
+    pub(crate) predecessor_id: String,
+    pub(crate) predecessor_created_at: String,
+    pub(crate) expected_predecessor_organization_revision: u64,
+    pub(crate) expected_predecessor_managed_worktree: Option<ManagedWorktreeRecord>,
+    pub(crate) canonical_root: String,
+    pub(crate) successor_document: serde_json::Value,
+    pub(crate) successor_managed_worktree: Option<ManagedWorktreeRecord>,
+    pub(crate) fenced_at: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
@@ -1838,14 +1853,266 @@ pub(super) fn apply_organization_mutation_on_conn(
 }
 
 pub(super) fn session_has_transfer_fence(conn: &Connection, session_id: &str) -> Result<bool> {
-    Ok(conn
+    Ok(session_transfer_fence_role(conn, session_id)?.is_some())
+}
+
+pub(super) fn session_transfer_fence_role(
+    conn: &Connection,
+    session_id: &str,
+) -> Result<Option<TransferFenceRole>> {
+    let role: Option<String> = conn
         .query_row(
-            "SELECT 1 FROM transfer_fences WHERE session_id=?1",
+            "SELECT role FROM transfer_fences WHERE session_id=?1",
             [session_id],
-            |r| r.get::<_, i64>(0),
+            |r| r.get(0),
         )
-        .optional()?
-        .is_some())
+        .optional()?;
+    match role {
+        None => Ok(None),
+        Some(raw) => Ok(Some(
+            TransferFenceRole::from_str(&raw).ok_or(StoreError::Corrupt)?,
+        )),
+    }
+}
+
+fn normalized_worktree_path(path: &Path) -> std::path::PathBuf {
+    crate::session_location::canonical_git_path(path).unwrap_or_else(|_| {
+        path.to_str()
+            .map(|raw| {
+                std::path::PathBuf::from(crate::session_location::normalize_windows_path(raw))
+            })
+            .unwrap_or_else(|| path.to_path_buf())
+    })
+}
+
+pub(super) fn has_competing_managed_worktree_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    exclude_session_id: &str,
+    canonical_root: &Path,
+) -> Result<bool> {
+    let normalized_target_root = normalized_worktree_path(canonical_root);
+    let mut stmt = tx.prepare(
+        "SELECT o.id, s.created_at,
+                o.created_at, o.choice, o.revision, o.changed_at,
+                o.favorited, o.archived_at, o.restored_at, o.managed_worktree
+         FROM organization o
+         LEFT JOIN sessions s ON s.id = o.id
+         WHERE o.id != ?1 AND o.managed_worktree IS NOT NULL",
+    )?;
+    let mut rows = stmt.query([exclude_session_id])?;
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        let Some(session_created_at) = row.get::<_, Option<String>>(1)? else {
+            return Err(StoreError::Corrupt);
+        };
+        let record = decode_raw_organization_row(
+            &id,
+            &session_created_at,
+            (
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+                row.get(6)?,
+                row.get(7)?,
+                row.get(8)?,
+                row.get(9)?,
+            ),
+        )?;
+        if let Some(wt) = record.managed_worktree {
+            if wt.cleanup_status.protects_from_deletion() {
+                let normalized_other = normalized_worktree_path(Path::new(&wt.root));
+                let raw_normalized = std::path::PathBuf::from(
+                    crate::session_location::normalize_windows_path(&wt.root),
+                );
+                if normalized_other == normalized_target_root
+                    || raw_normalized == normalized_target_root
+                {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
+impl Database {
+    pub(super) fn has_competing_managed_worktree(
+        &self,
+        exclude_session_id: &str,
+        canonical_root: &Path,
+    ) -> Result<bool> {
+        if !exclude_session_id.is_empty() && !is_valid_session_id(exclude_session_id) {
+            return Err(StoreError::Invalid("invalid session id".into()));
+        }
+        let _budget = super::queries::ReadBudget::new(&self.conn);
+        let tx = self.conn.unchecked_transaction()?;
+        let found = has_competing_managed_worktree_in_tx(&tx, exclude_session_id, canonical_root)?;
+        tx.commit()?;
+        Ok(found)
+    }
+
+    pub(super) fn admit_worktree_transfer(
+        &mut self,
+        mut params: SqlWorktreeTransferAdmission,
+    ) -> Result<()> {
+        if !is_valid_session_id(&params.predecessor_id)
+            || params.predecessor_created_at.is_empty()
+            || params.canonical_root.is_empty()
+            || params.canonical_root.len() > 4096
+            || !is_valid_rfc3339_timestamp(&params.fenced_at)
+            || params.expected_predecessor_managed_worktree.is_some()
+                != params.successor_managed_worktree.is_some()
+        {
+            return Err(StoreError::Invalid(
+                "invalid worktree transfer admission request".into(),
+            ));
+        }
+
+        let normalized_target_root = normalized_worktree_path(Path::new(&params.canonical_root));
+        if let Some(expected_wt) = &params.expected_predecessor_managed_worktree {
+            if expected_wt.cleanup_status != ManagedWorktreeCleanupStatus::Active
+                || normalized_worktree_path(Path::new(&expected_wt.root)) != normalized_target_root
+            {
+                return Err(StoreError::Conflict);
+            }
+        }
+        if let Some(succ_wt) = &params.successor_managed_worktree {
+            if succ_wt.cleanup_status != ManagedWorktreeCleanupStatus::Active
+                || normalized_worktree_path(Path::new(&succ_wt.root)) != normalized_target_root
+            {
+                return Err(StoreError::Conflict);
+            }
+        }
+
+        params
+            .successor_document
+            .as_object_mut()
+            .ok_or_else(|| StoreError::Invalid("metadata must be an object".into()))?
+            .insert("metadataRevision".into(), serde_json::json!("1"));
+        let (document, record) = canonical(params.successor_document)?;
+        let to_id = record.metadata.id.clone();
+        if !is_valid_session_id(&to_id) || to_id == params.predecessor_id {
+            return Err(StoreError::Conflict);
+        }
+
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Some(pred_doc) = super::read_document(&tx, &params.predecessor_id, false)? else {
+            return Err(StoreError::Conflict);
+        };
+        let pred_record: RevisionedSession = serde_json::from_value(pred_doc)?;
+        if pred_record.metadata.created_at != params.predecessor_created_at
+            || pred_record.metadata.workspace != record.metadata.workspace
+            || recorded_state(&pred_record.metadata) != "closed"
+        {
+            return Err(StoreError::Conflict);
+        }
+        if session_has_transfer_fence(&tx, &params.predecessor_id)? {
+            return Err(StoreError::Conflict);
+        }
+        let pending_deletion = tx
+            .query_row(
+                "SELECT 1 FROM deletion_jobs WHERE id=?1",
+                [&params.predecessor_id],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+            .is_some();
+        if pending_deletion {
+            return Err(StoreError::Conflict);
+        }
+
+        let existing_org = decode_organization_row_on_conn(
+            &tx,
+            &params.predecessor_id,
+            &params.predecessor_created_at,
+        )?;
+        let current_org_rev = existing_org.as_ref().map_or(0, |r| r.revision);
+        if current_org_rev != params.expected_predecessor_organization_revision
+            || existing_org
+                .as_ref()
+                .map_or(SessionState::Closed, |r| r.state)
+                != SessionState::Closed
+        {
+            return Err(StoreError::Conflict);
+        }
+        let actual_managed = existing_org
+            .as_ref()
+            .and_then(|r| r.managed_worktree.as_ref());
+        if actual_managed != params.expected_predecessor_managed_worktree.as_ref() {
+            return Err(StoreError::Conflict);
+        }
+
+        if has_competing_managed_worktree_in_tx(
+            &tx,
+            &params.predecessor_id,
+            Path::new(&params.canonical_root),
+        )? {
+            return Err(StoreError::Conflict);
+        }
+
+        if super::session_id_occupied(&tx, &to_id)? || session_has_transfer_fence(&tx, &to_id)? {
+            return Err(StoreError::Conflict);
+        }
+
+        persist(&tx, &document, &record)?;
+        if let Some(worktree) = params.successor_managed_worktree {
+            apply_organization_mutation_in(
+                &tx,
+                OrganizationMutation {
+                    id: to_id.clone(),
+                    created_at: record.metadata.created_at.clone(),
+                    expected_revision: 0,
+                    now: params.fenced_at.clone(),
+                    intent: OrganizationMutationIntent::AttachManagedWorktree { worktree },
+                },
+            )?;
+        }
+
+        tx.execute(
+            "INSERT INTO transfer_fences (session_id, owner_session_id, role, canonical_root, fenced_at)
+             VALUES (?1, ?2, 'predecessor', ?3, ?4)",
+            rusqlite::params![
+                params.predecessor_id,
+                to_id,
+                params.canonical_root,
+                params.fenced_at,
+            ],
+        )?;
+        tx.execute(
+            "INSERT INTO transfer_fences (session_id, owner_session_id, role, canonical_root, fenced_at)
+             VALUES (?1, ?1, 'successor', ?2, ?3)",
+            rusqlite::params![to_id, params.canonical_root, params.fenced_at],
+        )?;
+
+        bump_generation(&tx)?;
+        tx.commit()?;
+        self.record_committed_write();
+        self.accepted_attention(&record.metadata);
+        Ok(())
+    }
+
+    pub(super) fn finish_worktree_transfer(&mut self, successor_id: &str) -> Result<()> {
+        if !is_valid_session_id(successor_id) {
+            return Err(StoreError::Invalid("invalid session id".into()));
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let deleted = tx.execute(
+            "DELETE FROM transfer_fences WHERE session_id=?1 AND owner_session_id=?1 AND role='successor'",
+            [successor_id],
+        )?;
+        if deleted != 1 {
+            return Err(StoreError::Conflict);
+        }
+        bump_generation(&tx)?;
+        tx.commit()?;
+        self.record_committed_write();
+        Ok(())
+    }
 }
 
 /// The caller owns the transaction and the history generation.
@@ -1853,8 +2120,14 @@ pub(super) fn apply_organization_mutation_in(
     tx: &rusqlite::Transaction<'_>,
     mutation: OrganizationMutation,
 ) -> Result<OrganizationRecord> {
-    if session_has_transfer_fence(tx, &mutation.id)? {
-        return Err(StoreError::Conflict);
+    match session_transfer_fence_role(tx, &mutation.id)? {
+        None => {}
+        Some(TransferFenceRole::Successor)
+            if matches!(
+                mutation.intent,
+                OrganizationMutationIntent::UpdateManagedWorktreeHooks { .. }
+            ) => {}
+        Some(_) => return Err(StoreError::Conflict),
     }
     let metadata_json: Option<String> = tx
         .query_row(
@@ -1988,6 +2261,35 @@ pub(super) fn apply_organization_mutation_in(
                 archived_at: prev.archived_at.clone(),
                 restored_at: prev.restored_at.clone(),
                 managed_worktree: Some(wt),
+                revision: next_revision,
+                changed_at: mutation.now,
+            }
+        }
+        OrganizationMutationIntent::UpdateManagedWorktreeHooks { worktree } => {
+            let Some(prev) = existing.as_ref() else {
+                return Err(StoreError::Missing);
+            };
+            let Some(prev_wt) = prev.managed_worktree.as_ref() else {
+                return Err(StoreError::Missing);
+            };
+            if worktree.root != prev_wt.root
+                || worktree.common_dir != prev_wt.common_dir
+                || worktree.branch != prev_wt.branch
+                || worktree.base_ref != prev_wt.base_ref
+                || worktree.cleanup_status != prev_wt.cleanup_status
+                || worktree.cleanup_note != prev_wt.cleanup_note
+            {
+                return Err(StoreError::Conflict);
+            }
+            OrganizationRecord {
+                version: 2,
+                session_id: mutation.id.clone(),
+                created_at: mutation.created_at.clone(),
+                state: prev.state,
+                favorited: prev.favorited,
+                archived_at: prev.archived_at.clone(),
+                restored_at: prev.restored_at.clone(),
+                managed_worktree: Some(worktree),
                 revision: next_revision,
                 changed_at: mutation.now,
             }
@@ -3825,5 +4127,259 @@ mod tests {
             SchemaV3ParityStore::open(&cascade_fk, WORKSPACE),
             Err(StoreError::Unsupported)
         ));
+    }
+
+    #[test]
+    fn admit_worktree_transfer_commits_managed_and_bound_atomically_and_enforces_fences() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("v1.sqlite");
+        let mut db = Database::create(&db_path, WORKSPACE).unwrap();
+
+        let wt = ManagedWorktreeRecord {
+            root: "/wt/managed".into(),
+            common_dir: "/repo/.git".into(),
+            branch: "feat/managed".into(),
+            base_ref: "main".into(),
+            cleanup_status: ManagedWorktreeCleanupStatus::Active,
+            cleanup_note: None,
+            hook_note: None,
+            managed_hook_files: vec![],
+        };
+
+        // 1. Managed transfer: predecessor with active managed worktree.
+        db.insert_with_worktree(
+            super::super::tests::closed_document("pred-m"),
+            Some(wt.clone()),
+        )
+        .unwrap();
+        assert!(db
+            .has_competing_managed_worktree("other", Path::new("/wt/managed"))
+            .unwrap());
+        assert!(!db
+            .has_competing_managed_worktree("pred-m", Path::new("/wt/managed"))
+            .unwrap());
+
+        let gen_before: i64 = db
+            .conn
+            .query_row(
+                "SELECT generation FROM store_header WHERE singleton=1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+
+        let mut succ_m_doc = super::super::tests::document("succ-m");
+        succ_m_doc["harnessId"] = serde_json::json!("claude-code");
+        succ_m_doc["cwd"] = serde_json::json!("/wt/managed");
+        db.admit_worktree_transfer(SqlWorktreeTransferAdmission {
+            predecessor_id: "pred-m".into(),
+            predecessor_created_at: CREATED.into(),
+            expected_predecessor_organization_revision: 1,
+            expected_predecessor_managed_worktree: Some(wt.clone()),
+            canonical_root: "/wt/managed".into(),
+            successor_document: succ_m_doc,
+            successor_managed_worktree: Some(wt.clone()),
+            fenced_at: CHANGED.into(),
+        })
+        .unwrap();
+
+        let gen_after: i64 = db
+            .conn
+            .query_row(
+                "SELECT generation FROM store_header WHERE singleton=1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(gen_after > gen_before);
+        assert!(db.get("succ-m").unwrap().is_some());
+
+        // Both predecessor and successor are fenced; successor has organization row attached.
+        let pred_view = match db.effective_organization("pred-m", CREATED, false).unwrap() {
+            EffectiveOrganizationLookup::Known(v) => v,
+            EffectiveOrganizationLookup::SessionMissing => panic!("pred-m missing"),
+        };
+        assert!(pred_view.transfer_blocked);
+        let succ_view = match db.effective_organization("succ-m", CREATED, true).unwrap() {
+            EffectiveOrganizationLookup::Known(v) => v,
+            EffectiveOrganizationLookup::SessionMissing => panic!("succ-m missing"),
+        };
+        assert!(succ_view.transfer_blocked);
+        assert!(!succ_view.proven_absent);
+        assert_eq!(succ_view.managed_worktree_custody.as_ref(), Some(&wt));
+
+        // UpdateManagedWorktreeHooks is allowed ONLY on a fenced successor when core identity matches.
+        let mut reconciled = wt.clone();
+        reconciled.hook_note = Some("Claude hooks reconciled".into());
+        reconciled
+            .managed_hook_files
+            .push(crate::session_archive::ManagedHookFileRecord {
+                relative_path: ".claude/settings.local.json".into(),
+                sha256: "b".repeat(64),
+            });
+        let updated_org = db
+            .apply_organization_mutation(OrganizationMutation {
+                id: "succ-m".into(),
+                created_at: CREATED.into(),
+                expected_revision: 1,
+                now: CHANGED.into(),
+                intent: OrganizationMutationIntent::UpdateManagedWorktreeHooks {
+                    worktree: reconciled.clone(),
+                },
+            })
+            .unwrap();
+        assert_eq!(updated_org.revision, 2);
+        assert_eq!(updated_org.managed_worktree.as_ref(), Some(&reconciled));
+
+        // Attempting to change root/cleanup_status via UpdateManagedWorktreeHooks fails Conflict.
+        let mut tampered = reconciled.clone();
+        tampered.root = "/wt/other".into();
+        assert!(matches!(
+            db.apply_organization_mutation(OrganizationMutation {
+                id: "succ-m".into(),
+                created_at: CREATED.into(),
+                expected_revision: 2,
+                now: CHANGED.into(),
+                intent: OrganizationMutationIntent::UpdateManagedWorktreeHooks {
+                    worktree: tampered,
+                },
+            }),
+            Err(StoreError::Conflict)
+        ));
+
+        // UpdateManagedWorktreeHooks on fenced predecessor is rejected.
+        assert!(matches!(
+            db.apply_organization_mutation(OrganizationMutation {
+                id: "pred-m".into(),
+                created_at: CREATED.into(),
+                expected_revision: 1,
+                now: CHANGED.into(),
+                intent: OrganizationMutationIntent::UpdateManagedWorktreeHooks {
+                    worktree: reconciled.clone(),
+                },
+            }),
+            Err(StoreError::Conflict)
+        ));
+
+        // Other org mutations on fenced successor remain rejected.
+        assert!(matches!(
+            db.apply_organization_mutation(OrganizationMutation {
+                id: "succ-m".into(),
+                created_at: CREATED.into(),
+                expected_revision: 2,
+                now: CHANGED.into(),
+                intent: OrganizationMutationIntent::SetFavorited { favorited: true },
+            }),
+            Err(StoreError::Conflict)
+        ));
+
+        // finish_worktree_transfer refuses predecessor ID and removes only successor fence.
+        assert!(matches!(
+            db.finish_worktree_transfer("pred-m"),
+            Err(StoreError::Conflict)
+        ));
+        db.finish_worktree_transfer("succ-m").unwrap();
+        assert!(matches!(
+            db.finish_worktree_transfer("succ-m"),
+            Err(StoreError::Conflict)
+        ));
+
+        let pred_after = match db.effective_organization("pred-m", CREATED, false).unwrap() {
+            EffectiveOrganizationLookup::Known(v) => v,
+            EffectiveOrganizationLookup::SessionMissing => panic!("pred-m missing"),
+        };
+        assert!(pred_after.transfer_blocked);
+        let succ_after = match db.effective_organization("succ-m", CREATED, true).unwrap() {
+            EffectiveOrganizationLookup::Known(v) => v,
+            EffectiveOrganizationLookup::SessionMissing => panic!("succ-m missing"),
+        };
+        assert!(!succ_after.transfer_blocked);
+
+        // 2. Bound transfer (owner.managed == None): leaves successor organization ProvenAbsent.
+        db.insert(super::super::tests::closed_document("pred-b"))
+            .unwrap();
+        let mut succ_b_doc = super::super::tests::document("succ-b");
+        succ_b_doc["harnessId"] = serde_json::json!("claude-code");
+        succ_b_doc["cwd"] = serde_json::json!("/wt/bound");
+        db.admit_worktree_transfer(SqlWorktreeTransferAdmission {
+            predecessor_id: "pred-b".into(),
+            predecessor_created_at: CREATED.into(),
+            expected_predecessor_organization_revision: 0,
+            expected_predecessor_managed_worktree: None,
+            canonical_root: "/wt/bound".into(),
+            successor_document: succ_b_doc,
+            successor_managed_worktree: None,
+            fenced_at: CHANGED.into(),
+        })
+        .unwrap();
+
+        let succ_b_view = match db.effective_organization("succ-b", CREATED, true).unwrap() {
+            EffectiveOrganizationLookup::Known(v) => v,
+            EffectiveOrganizationLookup::SessionMissing => panic!("succ-b missing"),
+        };
+        assert!(succ_b_view.proven_absent);
+        assert!(succ_b_view.transfer_blocked);
+        assert!(succ_b_view.managed_worktree_custody.is_none());
+
+        // 3. Rejections leave DB completely untouched (already-fenced, archived, competing manager, occupied ID).
+        assert!(matches!(
+            db.admit_worktree_transfer(SqlWorktreeTransferAdmission {
+                predecessor_id: "pred-b".into(),
+                predecessor_created_at: CREATED.into(),
+                expected_predecessor_organization_revision: 0,
+                expected_predecessor_managed_worktree: None,
+                canonical_root: "/wt/bound".into(),
+                successor_document: super::super::tests::document("succ-b2"),
+                successor_managed_worktree: None,
+                fenced_at: CHANGED.into(),
+            }),
+            Err(StoreError::Conflict)
+        ));
+        assert!(db.get("succ-b2").unwrap().is_none());
+
+        // Archived predecessor cannot transfer.
+        db.insert(super::super::tests::closed_document("pred-arch"))
+            .unwrap();
+        db.apply_organization_mutation(OrganizationMutation {
+            id: "pred-arch".into(),
+            created_at: CREATED.into(),
+            expected_revision: 0,
+            now: CHANGED.into(),
+            intent: OrganizationMutationIntent::Archive { cleanup: None },
+        })
+        .unwrap();
+        assert!(matches!(
+            db.admit_worktree_transfer(SqlWorktreeTransferAdmission {
+                predecessor_id: "pred-arch".into(),
+                predecessor_created_at: CREATED.into(),
+                expected_predecessor_organization_revision: 1,
+                expected_predecessor_managed_worktree: None,
+                canonical_root: "/wt/arch".into(),
+                successor_document: super::super::tests::document("succ-arch"),
+                successor_managed_worktree: None,
+                fenced_at: CHANGED.into(),
+            }),
+            Err(StoreError::Conflict)
+        ));
+        assert!(db.get("succ-arch").unwrap().is_none());
+
+        // Competing active managed worktree in another session blocks bound transfer on same root.
+        db.insert(super::super::tests::closed_document("pred-comp"))
+            .unwrap();
+        assert!(matches!(
+            db.admit_worktree_transfer(SqlWorktreeTransferAdmission {
+                predecessor_id: "pred-comp".into(),
+                predecessor_created_at: CREATED.into(),
+                expected_predecessor_organization_revision: 0,
+                expected_predecessor_managed_worktree: None,
+                canonical_root: "/wt/managed".into(),
+                successor_document: super::super::tests::document("succ-comp"),
+                successor_managed_worktree: None,
+                fenced_at: CHANGED.into(),
+            }),
+            Err(StoreError::Conflict)
+        ));
+        assert!(db.get("succ-comp").unwrap().is_none());
+        assert!(!session_has_transfer_fence(&db.conn, "pred-comp").unwrap());
     }
 }
