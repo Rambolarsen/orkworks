@@ -341,27 +341,32 @@ type PostClaimTransferHook = Box<
 >;
 
 #[cfg(test)]
-static POST_CLAIM_TRANSFER_HOOK: std::sync::Mutex<Option<PostClaimTransferHook>> =
-    std::sync::Mutex::new(None);
+static POST_CLAIM_TRANSFER_HOOKS: std::sync::Mutex<Vec<(String, PostClaimTransferHook)>> =
+    std::sync::Mutex::new(Vec::new());
 
 #[cfg(test)]
 pub(super) async fn run_post_claim_hook(to_id: &str, root: &str) {
-    let hook = POST_CLAIM_TRANSFER_HOOK.lock().unwrap().take();
+    let hook = {
+        let mut hooks = POST_CLAIM_TRANSFER_HOOKS.lock().unwrap();
+        hooks
+            .iter()
+            .position(|(key, _)| key == root)
+            .map(|idx| hooks.remove(idx).1)
+    };
     if let Some(hook) = hook {
         hook(to_id.to_owned(), root.to_owned()).await;
     }
 }
 
 #[cfg(all(test, unix))]
-pub(crate) fn install_post_claim_hook<F, Fut>(hook: F)
+pub(crate) fn install_post_claim_hook<F, Fut>(root: String, hook: F)
 where
     F: FnOnce(String, String) -> Fut + Send + 'static,
     Fut: std::future::Future<Output = ()> + Send + 'static,
 {
-    let mut slot = POST_CLAIM_TRANSFER_HOOK.lock().unwrap();
-    assert!(slot
-        .replace(Box::new(move |id, root| Box::pin(hook(id, root))))
-        .is_none());
+    let mut hooks = POST_CLAIM_TRANSFER_HOOKS.lock().unwrap();
+    assert!(hooks.iter().all(|(key, _)| key != &root));
+    hooks.push((root, Box::new(move |id, root| Box::pin(hook(id, root)))));
 }
 
 #[cfg(all(test, unix))]

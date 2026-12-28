@@ -1022,7 +1022,7 @@ async fn activated_sql_transfer_post_claim_failure_and_cancellation_release_root
         let hook_state = f.state.clone();
         let hook_root = root_str.clone();
         let hook_claimed_id = claimed_id.clone();
-        install_post_claim_hook(move |to_id, root| async move {
+        install_post_claim_hook(root_str.clone(), move |to_id, root| async move {
             assert_eq!(root, hook_root);
             {
                 let workspace = hook_state.workspace.lock().unwrap();
@@ -1093,7 +1093,7 @@ async fn activated_sql_transfer_post_claim_failure_and_cancellation_release_root
         let (proceed_tx, proceed_rx) = tokio::sync::oneshot::channel::<()>();
         let hook_state = f.state.clone();
         let hook_root = root_str.clone();
-        install_post_claim_hook(move |to_id, root| async move {
+        install_post_claim_hook(root_str.clone(), move |to_id, root| async move {
             assert_eq!(root, hook_root);
             {
                 let workspace = hook_state.workspace.lock().unwrap();
