@@ -29,6 +29,7 @@ interface NewSessionDialogProps {
   onConfirm: (opts: CreateSessionOptions, attemptId?: number) => Promise<void>;
   onCancel: () => void;
   harnessListStatus?: "loading" | "ready" | "failed";
+  onRetryHarnessList?: () => Promise<unknown>;
   onOpenCodingTools?: () => void;
   onOpenUsage?: (trigger: HTMLButtonElement) => void;
 }
@@ -587,14 +588,15 @@ function codingToolSetup(
     .map(tool => statuses[tool.id]);
   if (results.some(result => !result || (result.ok && result.status.toolDetected))) return null;
   if (listStatus === "failed") {
-    return { message: "Could not load coding tools.", showInstallLink: false };
+    return { message: "Could not load coding tools.", showInstallLink: false, canRetry: true };
   }
   if (results.some(result => !result?.ok)) {
-    return { message: "Could not check all enabled coding tools.", showInstallLink: false };
+    return { message: "Could not check all enabled coding tools.", showInstallLink: false, canRetry: true };
   }
   return {
     message: results.length ? "No enabled coding tool was detected." : "No coding tools are enabled in this workspace.",
     showInstallLink: true,
+    canRetry: results.length > 0,
   };
 }
 
@@ -851,6 +853,7 @@ export default function NewSessionDialog({
   onConfirm,
   onCancel,
   harnessListStatus = "ready",
+  onRetryHarnessList,
   onOpenCodingTools,
   onOpenUsage,
 }: Readonly<NewSessionDialogProps>) {
@@ -860,6 +863,8 @@ export default function NewSessionDialog({
   );
   const [detectionStatuses, setDetectionStatuses] = useState<Record<string, IntegrationStatusResult | undefined>>({});
   const [detectionComplete, setDetectionComplete] = useState(false);
+  const [detectionAttempt, setDetectionAttempt] = useState(0);
+  const [retryingList, setRetryingList] = useState(false);
   const detectedHarnessIds = useMemo(() => new Set([
     "generic-shell",
     ...Object.entries(detectionStatuses)
@@ -1059,6 +1064,7 @@ export default function NewSessionDialog({
 
   useEffect(() => {
     let cancelled = false;
+    if (retryingList) return;
     setDetectionComplete(false);
     setDetectionStatuses({});
     void Promise.all(
@@ -1072,7 +1078,7 @@ export default function NewSessionDialog({
       if (!cancelled) setDetectionComplete(true);
     });
     return () => { cancelled = true; };
-  }, [harnessesKey]);
+  }, [harnessesKey, detectionAttempt, retryingList]);
 
   useEffect(() => {
     promptRef.current?.focus();
@@ -1305,6 +1311,20 @@ export default function NewSessionDialog({
     readBranches.current();
   }
 
+  async function retryDetection() {
+    promptRef.current?.focus();
+    setDetectionComplete(false);
+    if (harnessListStatus === "failed" && onRetryHarnessList) {
+      // Wait for the refreshed list before checking tools, even if its contents are unchanged.
+      setRetryingList(true);
+      await onRetryHarnessList().catch(() => {
+        // App reports failed list requests through harnessListStatus.
+      });
+      setRetryingList(false);
+    }
+    setDetectionAttempt(attempt => attempt + 1);
+  }
+
   const setup = harnessListStatus !== "loading" && detectionComplete && !continuationSeed && !recommendationSeed
     ? codingToolSetup(harnessListStatus, harnesses, detectionStatuses)
     : null;
@@ -1349,10 +1369,16 @@ export default function NewSessionDialog({
             })}
           </p>
           {renderWorkspaceContextRow(workspacePath, workspaceDisplayPath, startInWorktree, harnesses, confirmBusy, onOpenUsage)}
+          {(retryingList || (detectionAttempt > 0 && !detectionComplete)) && (
+            <output className="new-session-lookup-status">Checking coding tools…</output>
+          )}
           {setup && (
             <div className="new-session-tool-setup">
               <span role="status">{setup.message}</span>
               {setup.showInstallLink && <CodingToolSetupLink />}
+              {setup.canRetry && (harnessListStatus !== "failed" || onRetryHarnessList) && (
+                <Button size="sm" disabled={confirmBusy} onClick={retryDetection}>Retry detection</Button>
+              )}
               {onOpenCodingTools && (
                 <Button size="sm" disabled={confirmBusy} onClick={onOpenCodingTools}>Open Coding tools</Button>
               )}
