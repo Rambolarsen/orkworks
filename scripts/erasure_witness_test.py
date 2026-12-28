@@ -46,7 +46,7 @@ class Recovery(unittest.TestCase):
         for name, data in files.items():
             (self.root / name).write_bytes(data)
 
-    def held(self):
+    def held(self, candidate=None):
         before = self.files(), self.host.head, self.host.effects, self.device.record
         for _ in range(2):
             with self.assertRaises(Hold):
@@ -56,6 +56,9 @@ class Recovery(unittest.TestCase):
                            lambda: self.app.backup("b")):
                 with self.assertRaises(Hold):
                     action()
+            if candidate is not None:
+                with self.assertRaises(Hold):
+                    self.app.admit("a", candidate)
             self.assertEqual(before, (self.files(), self.host.head,
                                       self.host.effects, self.device.record))
 
@@ -64,12 +67,19 @@ class Recovery(unittest.TestCase):
         with self.assertRaises(Interrupted):
             self.app.forget()
 
-    def complete(self):
+    def complete(self, expected_effects=1):
         for _ in range(2):
             self.restart()
             self.assertEqual(self.app.identities("a"), {"keeper"})
             self.app.admit("b", self.other)
-            self.assertEqual(self.host.effects, 1)
+            self.assertEqual(self.host.effects, expected_effects)
+
+    def test_rollback_matrix_covers_both_complete_traces(self):
+        for operation, effects in (("forget", 1), ("retire", 2)):
+            self.host.events.clear()
+            getattr(self.app, operation)()
+            self.assertEqual(self.host.events, rollback_cuts(operation))
+            self.complete(expected_effects=effects)
 
     def test_paired_rollback_control_and_protection(self):
         old = self.snapshot()
@@ -248,6 +258,81 @@ for phase in ("intent", "ack"):
 
 Recovery.test_before_effect = interruption("effect.publish.before", "held")
 Recovery.test_after_effect = interruption("effect.publish.after", "done")
+
+def rollback_cuts(operation):
+    """Expected trace, independent of the events emitted by the simulator."""
+    def pair(name):
+        return [name + ".before", name + ".after"]
+
+    def write(name):
+        return [cut for step in ("write", "flush", "publish", "directory")
+                for cut in pair(name + "." + step)]
+
+    def publication(phase):
+        return (write(phase) + [phase + ".anchor.before"]
+                + [cut for step in ("reserve", "reservation", "local", "finalize", "readback")
+                   for cut in pair(phase + "." + step)]
+                + [phase + ".anchor.after"])
+
+    cuts = write("inventory")
+    if operation == "retire":
+        cuts += write("preserve") + write("replacement")
+    cuts += publication("intent")
+    effect = write("effect")
+    effect.insert(effect.index("effect.publish.after"), "effect.dispatch.after")
+    cuts += effect + publication("ack") + ["cleanup.before"]
+    for name in ("job", "preserved", "stage", "replacement"):
+        cuts += pair("cleanup." + name)
+    return cuts + ["cleanup.after"]
+
+
+def paired_rollback(operation, cuts, index):
+    def run(self):
+        if operation == "retire":
+            self.app.forget()
+            self.complete()
+        self.host.events.clear()
+        before = self.snapshot()
+        backup = self.app.backup("a")
+        witness = self.device.record
+        self.host.stop = cuts[index]
+        with self.assertRaises(Interrupted):
+            getattr(self.app, operation)()
+        self.assertEqual(self.host.events, cuts[:index + 1])
+
+        # Roll back files AND the host checkpoint. Only the simulated
+        # independent witness and installation policy survive this restore.
+        prior_effects = before[0].effects
+        self.restore(before)
+        local = Experiment(self.root, self.host)
+        local.admit("a", backup)
+        if operation == "forget":
+            self.assertIn("target", local.identities("a"))
+            self.assertIn("recommendation", local.read("a"))
+
+        if index < cuts.index("intent.reserve.after"):
+            # No independent reservation happened. Losing preflight work
+            # must not make the original, current host inaccessible.
+            self.assertEqual(self.device.record, witness)
+            for _ in range(2):
+                self.restart()
+                self.app.admit("a", backup)
+                self.app.admit("b", self.other)
+                self.assertEqual(self.host.effects, prior_effects)
+        else:
+            self.assertNotEqual(self.device.record, witness)
+            self.held(backup)
+    return run
+
+
+for operation in ("forget", "retire"):
+    cuts = rollback_cuts(operation)
+    for index, cut in enumerate(cuts):
+        name = "test_rollback_" + operation + "_" + cut.replace(".", "_")
+        if hasattr(Recovery, name):
+            raise ValueError("duplicate rollback case: " + name)
+        setattr(Recovery, name, paired_rollback(operation, cuts, index))
+
 
 if __name__ == "__main__":
     unittest.main()
