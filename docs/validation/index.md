@@ -8,6 +8,8 @@ Capability research, validation results, and evidence fixtures.
 
 ## Documents
 
+- [Codex approval hook decisions](native-approval.md) — Check whether explicit denial, timeouts and missing handlers block a synthetic spawn request.
+
 - [Native delegation controls](native-controls.md) — Compare Codex tool events and Claude child observations against the research approval and settlement rules.
 
 - [Claude interactive inventory comparison](claude-interactive-inventory.md) — Test-only comparison with Peon and the resume identity gate.
