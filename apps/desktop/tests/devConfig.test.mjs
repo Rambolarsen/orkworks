@@ -12,6 +12,12 @@ test("desktop entrypoints rebuild native history locking for Electron's ABI", as
   }
 });
 
+test("dev:sqlite differs from dev only in the sidecar's SQLite storage", async () => {
+  const { scripts } = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+  assert.match(scripts["dev:sqlite"], /^pnpm build:rust --features sqlite-activation && /);
+  assert.equal(scripts["dev:sqlite"].replace(" --features sqlite-activation", ""), scripts.dev);
+});
+
 test("dev server uses the desktop Vite config and root", () => {
   const root = path.join("/tmp", "orkworks", "apps", "desktop");
   const previous = process.env.ORKWORKS_DEV_PORT;
