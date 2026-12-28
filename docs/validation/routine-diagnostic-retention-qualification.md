@@ -177,8 +177,9 @@ rolling trace or live projection) and review the following together:
    enabling any actual expiry.
 
 No inspected family satisfies this first gate. Keep routine diagnostics
-**unavailable** in the existing preview. If an actual operational need later
-justifies changing a concrete producer's lifecycle, request scoped design
-approval then; do not invent a new collector or transform existing traces only
-to consume the accepted seven-day setting. The separate current-report Windows
-qualification and explicit expiry/recovery design remain actionable follow-ups.
+**unavailable** in the existing preview. The
+[hook diagnostic expiry proposal](../superpowers/specs/2026-12-28-hook-diagnostic-expiry-design.md)
+describes how to limit future qualification runs and protect evidence if
+persistence is justified. It grants no authority to change the current writer
+or remove the shared file. Independent Brain reports have a
+[separate recovery design](../superpowers/specs/2026-12-11-brain-report-expiry-recovery-design.md).

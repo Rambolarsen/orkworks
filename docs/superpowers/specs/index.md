@@ -8,6 +8,8 @@ Dated design records; these do not establish current product behavior.
 
 ## Documents
 
+- [Safe expiry for hook diagnostics](2026-12-28-hook-diagnostic-expiry-design.md) — Proposed capture limits, evidence protection and restore rules for future diagnostic runs under #2173. The shared account file remains excluded.
+
 - [Verify the file read in a Codex research round trip](2026-12-27-research-challenge-design.md) — Accepted assignment, evidence and recovery checks for one fresh file under #610.
 
 - [Gated orchestrator cross-tool failover on verified handover and explicit grants](2026-12-27-orchestrator-cross-tool-failover-design.md) — Proposed direct-cap pause, digest-bound FailoverGrantV1, verified destination receipt, durable deduplication, and 12 model-free fault oracles for #3881; live dispatch stays disabled.
