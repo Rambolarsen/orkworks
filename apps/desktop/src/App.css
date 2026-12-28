@@ -5266,9 +5266,18 @@ button.settings-config-item {
 [data-jump-tool="aider"] { color: var(--state-warn); }
 .session-jump-empty { display: block; color: var(--text-secondary); font-size: var(--text-sm); }
 .session-jump-title, .session-jump-meta, .session-jump-shortcut { overflow-wrap: anywhere; }
+.session-jump-dialog mark { color: var(--text-on-accent); background: var(--accent-bg); border-radius: 2px; }
 .session-jump-location { align-self: stretch; }
 .session-jump-location > span { display: block; }
-[data-full-names="false"] .session-jump-location > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+[data-full-names="false"] .session-jump-location > span { display: flex; gap: 0.3em; white-space: nowrap; }
+[data-full-names="false"] .session-jump-name { position: relative; overflow: hidden; text-overflow: ellipsis; }
+/* Chromium can suppress glyphs past the original ellipsis even after scrolling. */
+[data-full-names="false"] .session-jump-name:has(mark) {
+  text-overflow: clip;
+  mask-image: linear-gradient(to right, var(--name-start, black), black 10px, black calc(100% - 10px), var(--name-end, black));
+}
+.session-jump-name[data-cut-start] { --name-start: transparent; }
+.session-jump-name[data-cut-end] { --name-end: transparent; }
 @media (max-height: 420px) {
   .session-jump-backdrop { padding: 8px; }
   .session-jump-dialog { max-height: calc(100vh - 16px); padding: 12px; }

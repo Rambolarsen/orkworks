@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import {
   filterSessionsForList,
   jumpCandidates,
+  jumpSearchTerms,
+  jumpMatchRanges,
   sessionJumpStatusMetadata,
   orderedAllLoadedSessions,
   rememberJumpSelection,
@@ -41,6 +43,15 @@ test("all query terms must match the same session across any searchable fields",
   assert.deepEqual(ids("alpha second-tree"), []);
   assert.deepEqual(ids("alpha missing"), []);
   assert.deepEqual(ids(" \t "), ["b", "a"]);
+});
+
+test("Jump highlights literal query words, preserving case and merging overlapping matches", () => {
+  const matches = (value: string, query: string) => jumpMatchRanges(value, jumpSearchTerms(query))
+    .map(({ start, end }) => value.slice(start, end));
+  assert.deepEqual(matches("Fix [a]+.ts and FIX [a]+", "  FiX\t[a]+  fix "), ["Fix", "[a]+", "FIX", "[a]+"]);
+  assert.deepEqual(matches("banana", "ana nan"), ["anana"]);
+  assert.deepEqual(matches("release", "  "), []);
+  assert.deepEqual(matches("İstanbul · File", "file"), ["File"]);
 });
 
 test("worktree name search accepts Windows paths", () => {

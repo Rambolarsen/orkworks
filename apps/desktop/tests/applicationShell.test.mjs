@@ -1447,13 +1447,34 @@ if (process.versions.electron) {
         const firstResultFits = 'document.getElementById("session-jump-coding").offsetHeight <= document.getElementById("session-jump-results").clientHeight';
         assert.ok(await evaluate(firstResultFits), 'the default location preview leaves room for a complete result');
         const locationLines = await evaluate(`[...document.querySelectorAll("#session-jump-coding .session-jump-location > span")]
-          .map(line => ({ text: line.textContent, clipped: line.scrollWidth > line.clientWidth }))`);
+          .map(line => {
+            const name = line.querySelector('.session-jump-name');
+            return { text: line.textContent, clipped: name.scrollWidth > name.clientWidth };
+          })`);
         assert.deepEqual(locationLines, [
           { text: 'Branch: feature/refresh-workspace-history-after-identity-change', clipped: true },
           { text: 'Worktree: orkworks-refresh-workspace-history-after-identity-change', clipped: true },
         ]);
         await assertJumpRow();
         await captureReplay('jump-picker-narrow-location-preview');
+        const query = async value => evaluate(`(() => { const input = document.activeElement;
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, ${JSON.stringify(value)});
+          input.dispatchEvent(new Event("input", {bubbles:true})); })()`);
+        const marked = selector => evaluate(`[...document.querySelectorAll(${JSON.stringify(selector + ' mark')})].map(el => el.textContent)`);
+        await query("identity");
+        await waitFor('document.querySelector("#session-jump-coding .session-jump-location mark")');
+        assert.ok(await evaluate(`[...document.querySelectorAll('.session-jump-location mark')].every(mark => {
+          const name = mark.closest('.session-jump-name');
+          const line = name.getBoundingClientRect();
+          const hit = mark.getBoundingClientRect();
+          return hit.left >= line.left && hit.right <= line.right && getComputedStyle(name).textOverflow === 'clip';
+        })`), 'clipped names reveal the first matching word');
+        await captureReplay('jump-picker-narrow-matches');
+        await query("work");
+        await waitFor('document.querySelector(".session-jump-location mark")?.textContent === "work"');
+        assert.deepEqual(await marked('#session-jump-coding'), ['work', 'work', 'work'], 'match orkworks and both workspace occurrences without marking the Worktree prefix');
+        await query("");
+        await waitFor('!document.querySelector("#session-jump-results mark")');
         const fullNamesButton = 'document.querySelector("button[aria-controls=session-jump-results]")';
         const fullNamesPressed = fullNamesButton + '?.getAttribute("aria-pressed")';
         assert.equal(await evaluate(fullNamesPressed), 'false');
@@ -1507,9 +1528,6 @@ if (process.versions.electron) {
         assert.equal(await evaluate('document.activeElement?.getAttribute("aria-label")'), 'Search sessions');
         assert.equal(await evaluate('fixture.selections || 0'), 0);
         await evaluate('fixture.setSessionOverrides({other:{branch:"feature/shared-name",worktreeBinding:{root:"/tmp/release-worktree",commonDir:"/tmp/repo/.git"}}})');
-        const query = async value => evaluate(`(() => { const input = document.activeElement;
-          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, ${JSON.stringify(value)});
-          input.dispatchEvent(new Event("input", {bubbles:true})); })()`);
         await query("no-such-session");
         await waitFor('document.querySelector(".session-jump-empty")?.textContent.includes("No matching sessions")');
         assert.match(await evaluate('document.querySelector(".session-jump-empty").textContent'), /in this workspace/);
@@ -1521,9 +1539,11 @@ if (process.versions.electron) {
         assert.match(await evaluate('document.querySelector(".session-jump-scope").textContent'), /session list is incomplete/);
         await evaluate('fixture.setSessionSourceStatus("unavailable")');
         await waitFor('document.querySelector(".session-jump-empty")?.textContent.includes("Session list is unavailable")');
-        await query("release-worktree other shared-name");
+        await query("release-worktree OTH shared-name codex idle");
         await waitFor('document.querySelectorAll("#session-jump-results [role=option]").length===1');
         assert.match(await evaluate('document.querySelector(".session-jump-scope").textContent'), /Session list is unavailable; showing loaded sessions/);
+        assert.deepEqual(await marked('#session-jump-other'), ['oth', 'Idle', 'Codex', 'shared-name', 'release-worktree']);
+        await captureReplay('jump-picker-matches');
         await evaluate('fixture.setSessionSourceStatus("loading")');
         await waitFor('document.querySelector(".session-jump-scope").textContent.includes("Session list is loading; showing loaded sessions")');
         await evaluate('fixture.setSessionSourceStatus("ready")');
@@ -1566,6 +1586,7 @@ if (process.versions.electron) {
         assert.match(await evaluate('document.querySelector("#session-jump-other")?.textContent ?? ""'), /Dirty worktree/);
         await query("archived codex dirty");
         await waitFor('document.querySelectorAll("#session-jump-results [role=option]").length===1 && document.querySelector("#session-jump-other")?.getAttribute("aria-selected")==="true"');
+        assert.deepEqual(await marked('#session-jump-other'), ['Archived', 'Codex', 'Dirty', 'dirty']);
         await key('Enter');
         await waitFor('fixture.activeSessionId==="other" && !document.querySelector(".session-jump-dialog")');
         assert.equal(await evaluate('fixture.selections'), 3);

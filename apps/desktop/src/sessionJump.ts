@@ -87,6 +87,44 @@ export function sessionJumpStatusMetadata(
   return { toolId, rawStatus, codingTool, lifecycleBadge, attentionLabel, searchableAttention, worktreeBadge };
 }
 
+export function jumpSearchTerms(query: string): string[] {
+  return [...new Set(query.toLocaleLowerCase().match(/\S+/g))];
+}
+
+interface MatchRange { start: number; end: number }
+
+export function jumpMatchRanges(value: string, terms: readonly string[]): MatchRange[] {
+  if (!terms.length) return [];
+  const folded = value.toLocaleLowerCase();
+  const hits: MatchRange[] = [];
+  for (const term of terms) {
+    if (!term) continue;
+    for (let start = folded.indexOf(term); start !== -1; start = folded.indexOf(term, start + 1)) {
+      hits.push({ start, end: start + term.length });
+    }
+  }
+  // Lowercasing can expand a character (e.g. İ). Keep offsets in the displayed text.
+  if (hits.length && folded.length !== value.length) {
+    const offsets: MatchRange[] = [];
+    for (const { segment, index } of new Intl.Segmenter().segment(value)) {
+      const original = { start: index, end: index + segment.length };
+      const length = segment.toLocaleLowerCase().length;
+      for (let i = 0; i < length; i++) offsets.push(original);
+    }
+    for (const hit of hits) {
+      hit.start = offsets[hit.start].start;
+      hit.end = offsets[hit.end - 1].end;
+    }
+  }
+  const merged: MatchRange[] = [];
+  for (const hit of hits.sort((a, b) => a.start - b.start)) {
+    const last = merged.at(-1);
+    if (last && hit.start <= last.end) last.end = Math.max(last.end, hit.end);
+    else merged.push(hit);
+  }
+  return merged;
+}
+
 export function jumpCandidates(
   visible: SessionInfo[],
   query: string,
@@ -96,9 +134,8 @@ export function jumpCandidates(
   const byId = new Map(visible.map(session => [session.id, session]));
   const ordered = [...recentIds.map(id => byId.get(id)).filter((session): session is SessionInfo => !!session),
     ...visible.filter(session => !recentIds.includes(session.id))];
-  const normalizedQuery = query.trim().toLocaleLowerCase();
-  if (!normalizedQuery) return ordered;
-  const terms = normalizedQuery.split(/\s+/);
+  const terms = jumpSearchTerms(query);
+  if (!terms.length) return ordered;
   return ordered.filter(session => {
     const { branch, worktrees } = sessionJumpLocation(session);
     const { codingTool, lifecycleBadge, searchableAttention, worktreeBadge } = sessionJumpStatusMetadata(session, harnesses);
