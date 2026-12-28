@@ -39,6 +39,11 @@ body:has(.workflow-preview) { margin: 0; background: var(--surface-0); }
 .workflow-details h4 { font-size: .85rem; margin: 0 0 .4rem; }
 .workflow-details dt { color: var(--text-muted); font-size: .75rem; margin-top: 1rem; }
 .workflow-details dd { font-size: .85rem; margin: .3rem 0 0; line-height: 1.5; }
+.workflow-subagents { margin-top: .35rem; padding-top: .6rem; border-top: 1px solid var(--border-default); font-size: .8rem; line-height: 1.5; }
+.workflow-subagents strong { font-weight: 500; color: var(--text-secondary); }
+.workflow-subagents ul { margin: 0; padding-left: 1.2rem; }
+.workflow-subagents li { margin-top: .4rem; }
+.workflow-subagents li::marker { color: var(--accent); }
 .workflow-skill-detail { border-top: 1px solid var(--border-default); padding: .8rem 0; }
 .workflow-skill-detail p, .workflow-detail-note { font-size: .78rem; color: var(--text-secondary); line-height: 1.6; margin: .35rem 0; }
 .workflow-detail-note { margin-top: 1.1rem; color: var(--text-muted); }

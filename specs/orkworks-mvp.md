@@ -1127,6 +1127,17 @@ The first useful MVP should include:
   A fresh Start remains explicit; uncertain outcomes require acknowledgment.
 - central context shows Terminal, the reusable Review surface, transient Recommendations or Skills, or Workflow when
   a validated and separately gated orchestration projection is available
+- In the standalone [synthetic workflow preview](../docs/superpowers/plans/2026-10-26-hierarchy-ui-preview.md),
+  show read-only subagent activity beneath the parent that supplied the
+  observations. A matched stop means the preview saw a start and a stop
+  for the same child. It establishes neither task success nor parent readiness.
+  Repeated or unmatched observations cannot create extra children or prove
+  completion. Hide activity on tasks without evidence. Changing the selection
+  must never move reports to another task. Omit native identifiers, prompts,
+  results and controls.
+  [#4115](https://github.com/Rambolarsen/orkworks/issues/4115) covers this
+  fixture only. Live display requires a reviewed parent-bound projection
+  and qualification under [ADR 0164](../docs/adr/0164-claude-foreground-readiness.md).
 - no user-arranged panels, drag-and-drop docking, movable floating panels, or
   tab-based navigation; users resize fixed regions and navigate through explicit
   controls. The fixed right inspector overlays the central view by default with
