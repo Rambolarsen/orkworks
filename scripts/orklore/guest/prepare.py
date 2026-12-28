@@ -12,6 +12,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 PREFIX = "ubuntu-24.04-server-cloudimg-"
 PYTHON = "usr/lib/python3.12/"
+LOADERS = {"arm64": "lib/ld-linux-aarch64.so.1", "amd64": "lib64/ld-linux-x86-64.so.2"}
 CANDIDATE = "1c3eafab9aa411fd3674bb233f9447d5e0d8b808c79c2b22fe7d721729c30f46"
 
 
@@ -35,7 +36,8 @@ def archive(files):
             raise ValueError("invalid guest path")
         for end in range(1, len(parts)):
             entries["/".join(parts[:end])] = (stat.S_IFDIR | 0o755, b"")
-        mode = 0o555 if name == "init" or name.startswith("usr/bin/") else 0o444
+        executable = name == "init" or name in LOADERS.values() or name.startswith("usr/bin/")
+        mode = 0o555 if executable else 0o444
         entries[name] = (stat.S_IFREG | mode, data)
     out = bytearray()
     ordered = sorted(entries.items()) + [("TRAILER!!!", (0, b""))]
@@ -67,7 +69,7 @@ def guest_files(disk, arch):
     arm = arch == "arm64"
     triplet = ("aarch64" if arm else "x86_64") + "-linux-gnu"
     lib = "usr/lib/" + triplet + "/"
-    loader = "lib/ld-linux-aarch64.so.1" if arm else "lib64/ld-linux-x86-64.so.2"
+    loader = LOADERS[arch]
     files = {loader: read(lib + loader.split("/")[-1])}
     for name in ("libc.so.6", "libm.so.6", "libcrypto.so.3", "libexpat.so.1",
                  "libz.so.1", "libzstd.so.1", "liblzma.so.5"):
@@ -120,7 +122,7 @@ def check_runtime(files, arch):
             raise ValueError(f"unexpected architecture in {path}")
         for segment in elf.iter_segments():
             if segment.header.p_type == "PT_INTERP":
-                if segment.get_interp_name().lstrip("/") not in files:
+                if segment.get_interp_name() != "/" + LOADERS[arch] or LOADERS[arch] not in files:
                     raise ValueError(f"missing ELF loader for {path}")
         dynamic = elf.get_section_by_name(".dynamic")
         if dynamic is not None:

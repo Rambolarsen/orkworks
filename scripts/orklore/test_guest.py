@@ -52,6 +52,18 @@ class GuestTests(unittest.TestCase):
                 with prepare.verified(source, "0" * 64):
                     self.fail("unverified bytes were made available")
 
+    def test_archive_executable_modes(self):
+        for path, expected in [("init", 0o555), ("usr/bin/python3.12", 0o555),
+                               ("lib/ld-linux-aarch64.so.1", 0o555),
+                               ("lib64/ld-linux-x86-64.so.2", 0o555),
+                               ("usr/lib/libc.so.6", 0o444), ("guest/add.py", 0o444)]:
+            with self.subTest(path=path):
+                data = prepare.archive({path: b"fixture"})
+                # A newc header precedes the NUL-terminated filename by 110 bytes.
+                header = data.index(path.encode("ascii") + b"\0") - 110
+                self.assertEqual(data[header:header + 6], b"070701")
+                self.assertEqual(int(data[header + 14:header + 22], 16) & 0o777, expected)
+
     def test_archive_paths_and_order(self):
         files = {"usr/test": b"a", "init": b"b"}
         self.assertEqual(prepare.archive(files), prepare.archive(dict(reversed(files.items()))))

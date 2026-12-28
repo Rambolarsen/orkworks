@@ -203,8 +203,8 @@ manager, SSH daemon, cloud provisioning or shell is included.
 
 | Target | Kernel SHA-256 | Initramfs SHA-256 |
 | --- | --- | --- |
-| arm64 | `1245bde3616020288f7ed6a823640c3207c58c67212287c139665141f95558aa` | `d7837a86f7f36626c2dd42a37c88bd5d7d24315f0582e286e757e008f3a28198` |
-| amd64 | `83c9ad01c3198d234cdf451e416bb10f969c369b04855be1b5bcf9133b0c13cd` | `3e683ad94218385daa208abbf6109e804a617efc1fc86a589b9f2ad58765b3ce` |
+| arm64 | `1245bde3616020288f7ed6a823640c3207c58c67212287c139665141f95558aa` | `6580b71c50405a71ccf07a6e9cec76b132a50caded13e11e83b27757e4299486` |
+| amd64 | `83c9ad01c3198d234cdf451e416bb10f969c369b04855be1b5bcf9133b0c13cd` | `36e2081f4f572af6a2b37dbea27e47c5c98823b7d5c29ff8eb88bec7fc963b26` |
 
 The intended guest init loads the transport drivers, drops supplementary
 groups and switches to UID and GID 65534 before importing the fixed case.
@@ -213,7 +213,7 @@ finish sending before reading a response. The guest expects exactly eight
 bytes through EOF, returns a tagged integer when representable and waits
 for external disposal. The guest never receives the expected answer.
 
-Static checks cover ELF architecture, loader and library presence, archive
+Static checks cover ELF architecture, loader permissions and library presence, archive
 contents and the addition case digest. They do not prove Linux startup,
 driver loading, privilege changes, transport isolation or termination.
 Before any boot, review native signing and peer verification, boot media
