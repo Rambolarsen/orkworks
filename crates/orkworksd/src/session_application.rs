@@ -8701,7 +8701,7 @@ fn windows_image_workspace_changed(
 async fn acquire_create_workspace_for_admission<'a, F, Fut>(
     state: &'a AppState,
     workspace_ctx: &CreateWorkspaceContext,
-    provisioned_worktree: Option<&crate::managed_worktree::ProvisionedWorktree>,
+    fixed_workspace: bool,
     staged_images: &StagedCreateImages,
     meta_git_ctx: &mut git::GitContext,
     scan_git: &F,
@@ -8733,7 +8733,7 @@ where
                     return Ok(Some(workspace));
                 }
                 Some(ws) if ws.path == metadata_git_cwd => return Ok(None),
-                _ if staged_images.bundle.is_some() || provisioned_worktree.is_some() => {
+                _ if staged_images.bundle.is_some() || fixed_workspace => {
                     return Ok(None);
                 }
                 Some(ws) => {
@@ -8932,6 +8932,17 @@ where
             })
         });
     let git_ctx = scan_git(PathBuf::from(&cwd)).await?;
+    if let Some(original) = &reservation {
+        if !original.directory_is_current()
+            || git_ctx.unavailable_reason.is_some()
+            || !git_ctx.is_worktree
+            || git_ctx.repo_root.as_deref().map(Path::new) != Some(Path::new(&cwd))
+            || git_ctx.branch.is_none()
+            || git_ctx.branch.as_deref() != original.branch()
+        {
+            return Err(SessionError::Conflict);
+        }
+    }
     let now = iso_now();
     let mut info = build_created_session_info(
         id,
@@ -9006,7 +9017,7 @@ where
         let Some(creation_workspace) = acquire_create_workspace_for_admission(
             state,
             workspace_ctx,
-            provisioned_worktree,
+            reserved || provisioned_worktree.is_some(),
             &staged_images,
             &mut meta_git_ctx,
             scan_git,
@@ -9524,20 +9535,19 @@ async fn admit_in_workspace(
     workspace_ctx: CreateWorkspaceContext,
     reservation: Option<research_bridge::ResearchReservation>,
 ) -> Result<AdmittedCreatedSession, SessionError> {
-    let id = match &reservation {
-        Some(original) => original
-            .child_id(
-                workspace_ctx
-                    .adoption
-                    .as_ref()
-                    .ok_or(SessionError::Conflict)?,
-                &Arc::downgrade(workspace_ctx.lease.as_ref().ok_or(SessionError::Conflict)?),
-            )
-            .ok_or(SessionError::Conflict)?,
-        None => uuid::Uuid::new_v4().to_string(),
+    let (id, mut cwd, reservation) = match reservation {
+        Some(original) => {
+            let (id, cwd, original) =
+                research_bridge::select_child(&workspace_ctx, original).await?;
+            (id, cwd, Some(original))
+        }
+        None => (
+            uuid::Uuid::new_v4().to_string(),
+            workspace_ctx.cwd.clone(),
+            None,
+        ),
     };
     let managed_worktree_base_ref = resolve_create_worktree_base_ref(&req, &workspace_ctx.cwd)?;
-    let mut cwd = workspace_ctx.cwd.clone();
     let registry = state
         .harness_catalog
         .read()

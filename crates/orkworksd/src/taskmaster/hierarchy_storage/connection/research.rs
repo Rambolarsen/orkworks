@@ -19,13 +19,14 @@ mod retained;
 #[cfg(test)]
 mod retained_tests;
 
+use crate::held_dir::Stamp;
 use crate::taskmaster::child_sources::wire::{commit, domain, identity, reservation_ref};
 use crate::taskmaster::root_bootstrap::source;
 use crate::taskmaster::root_bootstrap::wire::{digest, exact, id, number, sealed};
 use crate::workspace_runtime::{WorkspaceIdentity, WorkspaceLease};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::Value;
-use std::sync::Weak;
+use std::sync::{Arc, Weak};
 
 #[cfg(test)]
 pub(crate) use tests::{test_reservation, TestReservation};
@@ -33,27 +34,94 @@ pub(crate) use tests::{test_reservation, TestReservation};
 /// The immutable ordinary member, including its full assignment and commit.
 pub(crate) struct VerifiedAssignment(Value);
 
+/// Only these handles survive successful binding. The preparation records
+/// and approved prompt do not have to live as long as the generation.
+pub(crate) struct ResearchDirectory {
+    parent: Weak<WorkspaceIdentity>,
+    child: Arc<WorkspaceIdentity>,
+    allocated: Stamp,
+}
+
+impl ResearchDirectory {
+    pub(crate) fn is_current(&self) -> bool {
+        self.parent.upgrade().is_some_and(|parent| {
+            parent != self.child
+                && parent.revalidate().is_ok()
+                && self.child.revalidate().is_ok()
+                // A rename and restoration can leave the same object at the
+                // same path. Reject observed changes on the retained handle
+                // too. A matching stamp cannot establish Git ownership.
+                && self.child.directory_stamp().is_ok_and(|now| now == self.allocated)
+        })
+    }
+}
+
 /// The original successful reservation, moved into admission exactly once.
 /// Only the qualified owner can pair its sidecar-generated UUID with the
 /// committed row. Neither ordinary creation nor recovery can mint one.
 pub(crate) struct ResearchReservation {
-    adoption: Weak<WorkspaceIdentity>,
+    directory: ResearchDirectory,
     lease: Weak<WorkspaceLease>,
     child_id: uuid::Uuid,
     row: Value,
     commit: Value,
+    plan: Value,
+    allocation: Value,
+    allocation_commit: Value,
 }
 
 impl ResearchReservation {
+    pub(crate) fn directory_is_current(&self) -> bool {
+        self.directory.is_current()
+    }
+
+    pub(crate) fn into_directory(self) -> ResearchDirectory {
+        self.directory
+    }
+
+    pub(crate) fn branch(&self) -> Option<&str> {
+        self.allocation["group"]["branchName"]
+            .as_str()
+            .filter(|b| !b.is_empty())
+    }
+
+    /// Use only the directory held by the original allocator. The canonical
+    /// name alone cannot distinguish two directories at the same location.
+    pub(crate) fn launch_directory(&self) -> Option<String> {
+        sealed(
+            &self.plan,
+            "planDefinitionDigest",
+            "orkworks.research-source-plan.v1",
+        )
+        .ok()?;
+        if self.plan["planDefinitionDigest"] != self.row["approval"]["plan"]["planDefinitionDigest"]
+            || self.commit["storageEpoch"] != self.allocation_commit["storageEpoch"]
+            || ledger::sequence(&self.commit)? >= ledger::sequence(&self.allocation_commit)?
+            || !matches_allocation_body(
+                &self.allocation,
+                &reservation_ref(&self.row["task"], &self.row),
+                &self.plan,
+            )
+            || !self.directory.is_current()
+        {
+            return None;
+        }
+        let cwd = crate::session_location::normalize_windows_path(
+            self.directory.child.canonical_path().to_str()?,
+        );
+        matches_native_path(&self.allocation["allocatedWorktree"]["canonicalRoot"], &cwd)
+            .then_some(cwd)
+    }
+
     pub(crate) fn child_id(
         &self,
         adoption: &Weak<WorkspaceIdentity>,
         lease: &Weak<WorkspaceLease>,
     ) -> Option<String> {
         let id = self.child_id.to_string();
-        if !self.adoption.ptr_eq(adoption)
+        if !self.directory.parent.ptr_eq(adoption)
             || !self.lease.ptr_eq(lease)
-            || self.adoption.upgrade().is_none()
+            || self.directory.parent.upgrade().is_none()
             || self.lease.upgrade().is_none()
             || self.row["childSessionId"] != id
             || commit(&self.commit).is_err()
@@ -100,6 +168,52 @@ pub(crate) struct ResearchPreparation {
     lineage: Value,
 }
 
+fn matches_allocation_body(row: &Value, reservation: &Value, plan: &Value) -> bool {
+    let worktree = &row["allocatedWorktree"];
+    let repository = &worktree["repositoryBinding"];
+    let parent = &plan["parentPlanBinding"];
+    exact(
+        row,
+        "schemaVersion reservation allocationId group allocatedWorktree allocationDigest",
+    )
+    .is_ok()
+        && row["schemaVersion"] == 1
+        && row["reservation"] == *reservation
+        && row["group"] == plan["task"]["group"]
+        && id(&row["allocationId"]).is_ok()
+        // Join the recorded destination to the original approval. The
+        // allocator still has to prove native ownership and non-aliasing.
+        && source::repository(repository).is_ok()
+        && repository["bindingDigest"] == parent["repositoryBindingDigest"]
+        && source::worktree(worktree, repository).is_ok()
+        && worktree["kind"] == "linked"
+        && worktree["canonicalRoot"] == plan["task"]["group"]["absolutePath"]
+        && digest(&parent["sourceWorktreeBindingDigest"]).is_ok()
+        && worktree["worktreeBindingDigest"] != parent["sourceWorktreeBindingDigest"]
+        && sealed(
+            row,
+            "allocationDigest",
+            "orkworks.research-source-allocation.v1",
+        )
+        .is_ok()
+}
+
+fn matches_native_path(root: &Value, cwd: &str) -> bool {
+    let Some(bytes) = root["base64"]
+        .as_str()
+        .and_then(|s| STANDARD.decode(s).ok())
+    else {
+        return false;
+    };
+    match root["encoding"].as_str() {
+        Some("unix-bytes") if cfg!(unix) => bytes == cwd.as_bytes(),
+        Some("windows-utf16le") if cfg!(windows) => {
+            cwd.encode_utf16().flat_map(u16::to_le_bytes).eq(bytes)
+        }
+        _ => false,
+    }
+}
+
 impl ResearchPreparation {
     pub(crate) fn verify(
         self,
@@ -108,10 +222,12 @@ impl ResearchPreparation {
         created_at: &str,
         launch_cwd: &str,
     ) -> Option<VerifiedAssignment> {
-        if !self.adoption.ptr_eq(&original.adoption)
+        if !self.adoption.ptr_eq(&original.directory.parent)
             || !self.lease.ptr_eq(&original.lease)
             || self.reservation != original.row
             || self.reservation_commit != original.commit
+            || self.allocation != original.allocation
+            || self.allocation_commit != original.allocation_commit
             || !self.matches(session_id, created_at)
             || !self.matches_launch_directory(launch_cwd)
         {
@@ -124,20 +240,7 @@ impl ResearchPreparation {
     // against the approved group. Compare the exact command bytes without
     // resolving aliases or treating a spelling match as native custody.
     fn matches_launch_directory(&self, cwd: &str) -> bool {
-        let root = &self.allocation["allocatedWorktree"]["canonicalRoot"];
-        let Some(bytes) = root["base64"]
-            .as_str()
-            .and_then(|s| STANDARD.decode(s).ok())
-        else {
-            return false;
-        };
-        match root["encoding"].as_str() {
-            Some("unix-bytes") if cfg!(unix) => bytes == cwd.as_bytes(),
-            Some("windows-utf16le") if cfg!(windows) => {
-                cwd.encode_utf16().flat_map(u16::to_le_bytes).eq(bytes)
-            }
-            _ => false,
-        }
+        matches_native_path(&self.allocation["allocatedWorktree"]["canonicalRoot"], cwd)
     }
 
     fn matches(&self, session_id: &str, created_at: &str) -> bool {
@@ -232,33 +335,8 @@ impl ResearchPreparation {
 
     fn matches_allocation(&self) -> bool {
         let row = &self.allocation;
-        let worktree = &row["allocatedWorktree"];
-        let repository = &worktree["repositoryBinding"];
-        let parent = &self.approved.plan["parentPlanBinding"];
         let reference = &self.source["allocation"];
-        exact(
-            row,
-            "schemaVersion reservation allocationId group allocatedWorktree allocationDigest",
-        )
-        .is_ok()
-            && row["schemaVersion"] == 1
-            && row["reservation"] == self.allocation_key
-            && id(&row["allocationId"]).is_ok()
-            // Join the recorded destination to the original approval. The
-            // allocator still has to prove native ownership and non-aliasing.
-            && source::repository(repository).is_ok()
-            && repository["bindingDigest"] == parent["repositoryBindingDigest"]
-            && source::worktree(worktree, repository).is_ok()
-            && worktree["kind"] == "linked"
-            && worktree["canonicalRoot"] == self.approved.plan["task"]["group"]["absolutePath"]
-            && digest(&parent["sourceWorktreeBindingDigest"]).is_ok()
-            && worktree["worktreeBindingDigest"] != parent["sourceWorktreeBindingDigest"]
-            && sealed(
-                row,
-                "allocationDigest",
-                "orkworks.research-source-allocation.v1",
-            )
-            .is_ok()
+        matches_allocation_body(row, &self.allocation_key, &self.approved.plan)
             && exact(reference, "reservation allocationId allocationDigest").is_ok()
             && reference["reservation"] == self.allocation_key
             && reference["allocationId"] == row["allocationId"]
@@ -397,6 +475,79 @@ mod tests {
     }
 
     #[test]
+    fn research_directory_requires_the_original_approved_group_and_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = Arc::new(WorkspaceIdentity::resolve(dir.path()).unwrap());
+        let child = crate::session_location::canonical_git_path(dir.path())
+            .unwrap()
+            .join("child");
+        std::fs::create_dir(&child).unwrap();
+        let cwd = child.to_str().unwrap();
+        let reserved = test_reservation(
+            uuid::Uuid::new_v4(),
+            cwd,
+            Arc::downgrade(&parent),
+            Weak::new(),
+        );
+        assert_eq!(reserved.issue().launch_directory().as_deref(), Some(cwd));
+        for change in 0..4 {
+            let mut original = reserved.issue();
+            match change {
+                0 => original.allocation["group"]["branchName"] = json!("other"),
+                1 => {
+                    original.allocation["allocatedWorktree"]["worktreeBindingDigest"] =
+                        json!("0".repeat(64))
+                }
+                2 => original.allocation_commit = original.commit.clone(),
+                _ => {
+                    // A new plan can agree with the new group without
+                    // being the revision approved for this reservation.
+                    original.allocation["group"]["branchName"] = json!("other");
+                    original.plan["task"]["group"] = original.allocation["group"].clone();
+                    reseal(
+                        &mut original.plan,
+                        "planDefinitionDigest",
+                        "orkworks.research-source-plan.v1",
+                    );
+                }
+            }
+            reseal(
+                &mut original.allocation,
+                "allocationDigest",
+                "orkworks.research-source-allocation.v1",
+            );
+            assert!(original.launch_directory().is_none(), "change {change}");
+        }
+    }
+
+    #[test]
+    fn research_preparation_must_use_the_same_allocation_and_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_str().unwrap();
+        let child = uuid::Uuid::new_v4();
+        let created = "2026-12-01T00:00:00Z";
+        for replace_commit in [true, false] {
+            let reserved = test_reservation(child, cwd, Weak::new(), Weak::new());
+            let mut original = reserved.issue();
+            if replace_commit {
+                original.allocation_commit["changeDigest"] = json!("0".repeat(64));
+                assert!(commit(&original.allocation_commit).is_ok());
+            } else {
+                original.allocation["allocationId"] = json!("another-allocation");
+                reseal(
+                    &mut original.allocation,
+                    "allocationDigest",
+                    "orkworks.research-source-allocation.v1",
+                );
+            }
+            let proof = reserved.attach(created);
+            assert!(proof
+                .verify(&original, &child.to_string(), created, cwd)
+                .is_none());
+        }
+    }
+
+    #[test]
     fn research_bridge_requires_the_original_child_and_reservation_commit() {
         let dir = tempfile::tempdir().unwrap();
         let cwd = dir.path().to_str().unwrap();
@@ -412,7 +563,7 @@ mod tests {
         );
         let mut original = reserved.issue();
         let id = child.to_string();
-        let supplied = |r: &ResearchReservation| r.child_id(&r.adoption, &r.lease);
+        let supplied = |r: &ResearchReservation| r.child_id(&r.directory.parent, &r.lease);
         assert_eq!(supplied(&original).as_ref(), Some(&id));
         original.child_id = uuid::Uuid::new_v4();
         assert!(supplied(&original).is_none());
@@ -534,17 +685,26 @@ mod tests {
     pub(crate) struct TestReservation {
         id: uuid::Uuid,
         row: ResearchPreparation,
+        directory: Arc<WorkspaceIdentity>,
+        allocated: Stamp,
     }
 
     impl TestReservation {
         // Tests can replay the same reservation to exercise duplicate refusal.
         pub(crate) fn issue(&self) -> ResearchReservation {
             ResearchReservation {
-                adoption: self.row.adoption.clone(),
+                directory: ResearchDirectory {
+                    parent: self.row.adoption.clone(),
+                    child: Arc::clone(&self.directory),
+                    allocated: self.allocated,
+                },
                 lease: self.row.lease.clone(),
                 child_id: self.id,
                 row: self.row.reservation.clone(),
                 commit: self.row.reservation_commit.clone(),
+                plan: self.row.approved.plan.clone(),
+                allocation: self.row.allocation.clone(),
+                allocation_commit: self.row.allocation_commit.clone(),
             }
         }
 
@@ -579,7 +739,13 @@ mod tests {
         row.authorization["body"]["intent"]["attachment"]["childSessionId"] = json!(id);
         refresh_links(&mut row);
         super::ledger_tests::bind_controls(&mut row);
-        TestReservation { id: child_id, row }
+        let directory = Arc::new(WorkspaceIdentity::resolve(directory.as_ref()).unwrap());
+        TestReservation {
+            id: child_id,
+            row,
+            allocated: directory.directory_stamp().unwrap(),
+            directory,
+        }
     }
 
     fn reseal(value: &mut Value, field: &str, label: &str) {
@@ -607,6 +773,7 @@ mod tests {
             "orkworks.worktree-binding.v1",
         );
         row.allocation["group"]["absolutePath"] = path.clone();
+        row.allocation["group"]["branchName"] = json!("research-child");
         let approved = &mut row.approved;
         approved.plan["task"]["group"] = row.allocation["group"].clone();
         reseal(
