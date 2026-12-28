@@ -89,7 +89,21 @@ pub(crate) fn session_env_overrides_with_prompt_generation(
 pub(crate) const WORKFLOW_REPORT_RATE_LIMIT: usize = 30;
 pub(crate) const WORKFLOW_REPORT_RATE_WINDOW: Duration = Duration::from_secs(60);
 
+pub(crate) fn with_report_generation<T>(
+    id: &str,
+    bearer: Option<&str>,
+    op: impl FnOnce(uuid::Uuid) -> T,
+) -> Option<T> {
+    let registry = report_capabilities().lock().ok()?;
+    let live = registry.get(id)?;
+    if bearer.is_some_and(|b| !constant_time_eq(&live.token, b)) {
+        return None;
+    }
+    Some(op(live.generation))
+}
+
 struct ReportCapability {
+    generation: uuid::Uuid,
     token: String,
     attempts: StdMutex<VecDeque<Instant>>,
 }
@@ -106,6 +120,7 @@ pub(crate) fn set_workflow_report_token(session_id: &str, token: String) {
     report_capabilities().lock().unwrap().insert(
         session_id.to_string(),
         Arc::new(ReportCapability {
+            generation: uuid::Uuid::new_v4(),
             token,
             attempts: StdMutex::new(VecDeque::new()),
         }),
@@ -1245,6 +1260,9 @@ pub(crate) fn queue_initial_prompt_label_hint(state: &Arc<AppState>, id: &str, l
 #[test]
 fn metadata_protocol_marker_cannot_be_inherited_from_the_parent() {
     assert!(!should_forward_terminal_env(
+        "orkworks_codex_diagnostic_protocol"
+    ));
+    assert!(!should_forward_terminal_env(
         "ORKWORKS_SESSION_METADATA_API_VERSION"
     ));
     assert!(!should_forward_terminal_env(
@@ -1269,6 +1287,7 @@ pub(crate) fn should_forward_terminal_env(key: &str) -> bool {
         && key != "ORKWORKS_OPEN_PLAN_TOKEN"
         && key != crate::http::api_auth::RENDERER_TOKEN_ENV
         && key != "ORKWORKS_CODEX_SESSION_REPORT_DIR"
+        && !key.eq_ignore_ascii_case("ORKWORKS_CODEX_DIAGNOSTIC_PROTOCOL")
         && !key.eq_ignore_ascii_case("ORKWORKS_CODEX_NATIVE_APPROVAL")
         && !key.eq_ignore_ascii_case("ORKWORKS_SESSION_METADATA_API_VERSION")
         && !key.eq_ignore_ascii_case("ORKWORKS_SESSION_STORAGE_PROTOCOL")

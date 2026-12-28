@@ -546,6 +546,7 @@ pub(crate) fn build_router_with_access(
         .allow_methods(Any)
         .allow_headers(Any);
 
+    let hook_diagnostics = Arc::new(http::codex_diagnostics::Hub::default());
     let router = Router::new();
     #[cfg(all(
         windows,
@@ -620,6 +621,18 @@ pub(crate) fn build_router_with_access(
             "/settings/privacy/taskmaster-disclosure/review",
             post(http::privacy_authority_handlers::post_taskmaster_disclosure_review)
                 .layer(axum::extract::DefaultBodyLimit::max(8 * 1024)),
+        )
+        .route(
+            "/sessions/:id/codex-diagnostic-control",
+            post(http::codex_diagnostics::control)
+                .layer::<_, std::convert::Infallible>(axum::Extension(hook_diagnostics.clone()))
+                .layer(DefaultBodyLimit::max(2048)),
+        )
+        .route(
+            "/sessions/:id/codex-diagnostic-report",
+            post(http::codex_diagnostics::report)
+                .layer::<_, std::convert::Infallible>(axum::Extension(hook_diagnostics))
+                .layer(DefaultBodyLimit::max(2048)),
         )
         .route(
             "/sessions/:id/peon-evaluation-capture",

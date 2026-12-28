@@ -42,14 +42,14 @@ function record(value: unknown): Record<string, unknown> {
 function bounded(value: unknown, limit: number): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= limit && !/[\p{Cc}\p{Cf}]/u.test(value);
 }
-function targetFrom(value: unknown): Target {
+export function targetFrom(value: unknown): Target {
   const input = record(value);
   if (Object.keys(input).length !== 3 || !bounded(input.workspaceIdentity, 4096)
     || !bounded(input.sessionId, 256) || !bounded(input.createdAt, 80)) throw unavailable();
   return { workspaceIdentity: input.workspaceIdentity, sessionId: input.sessionId, createdAt: input.createdAt };
 }
 
-async function boundedJsonText(response: Response, limit: number): Promise<string> {
+export async function boundedJsonText(response: Response, limit: number): Promise<string> {
   if (!response.ok || !response.body || response.headers.get("content-type")?.split(";")[0] !== "application/json") {
     await response.body?.cancel().catch(() => {});
     throw unavailable();

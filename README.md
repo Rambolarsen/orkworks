@@ -31,6 +31,10 @@ You; automatic approval review remains Working. Explicit user/agent waits stay
 protected. No hook reinstall or extra observer is needed; non-emitting Codex
 versions retain the earlier hook behavior. See [ADR 0093](docs/adr/0093-codex-terminal-program-status.md).
 
+Current source builds also offer [temporary Codex hook diagnostics](docs/user/coding-tools.md)
+under **Session info** with debug metadata enabled. These checks compare
+hook fields in memory and have no authority to change attention.
+
 The separately gated [Codex native approval attention design](docs/superpowers/specs/2026-10-03-codex-native-approval-status-design.md)
 uses a runtime-owned native server and passive observer with a two-second grace.
 The serial payload gate for [#690](https://github.com/Rambolarsen/orkworks/issues/690)

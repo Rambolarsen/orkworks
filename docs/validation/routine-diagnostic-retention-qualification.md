@@ -30,6 +30,12 @@ backdated fixture across two workspaces. The Windows fixture checks absence
 after hook delivery. Older installations can still write the shared file.
 No upgrade or workspace operation imports or expires it.
 
+The [temporary session check](../adr/0165-codex-diagnostics.md) uses no
+account file. The Rust test `real_reporter_and_desktop_are_separate_and_revoked_on_resume`
+uses an authenticated loopback server and the POSIX reporter to exercise
+role separation, numbered correlation, absence of a new trace and writer
+replacement. This source fixture does not qualify a published installer.
+
 ## Producer and custody inventory at inspection
 
 | Source family | Observed writer and lifetime | Retention disposition |
