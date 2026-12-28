@@ -651,13 +651,16 @@ function App() {
     setRecommendationSeed(null);
     setProviderRuntime(null);
     setContinuationSeed({
-      ...buildOrdinaryContinuationDraft(transferSource ? { ...session, cwd: transferSource.root, branch: transferSource.branch } : session),
+      ...buildOrdinaryContinuationDraft(
+        transferSource ? { ...session, cwd: transferSource.root, branch: transferSource.branch } : session,
+        transferSource ? undefined : { workspacePath: workspace?.path },
+      ),
       transferSource,
       checkpointAt: session.handoverCheckpoint?.observedAt,
     });
     setNewSessionOpen(true);
     requestShellCommand("new-session");
-  }, [workspaceSessionController, requestShellCommand]);
+  }, [workspaceSessionController, requestShellCommand, workspace?.path]);
 
   const handleDraftRecommendationInNewSession = useCallback((recommendation: WorkflowRecommendation) => {
     if (!workspaceSessionController.isAdmissionEnabled()) return;

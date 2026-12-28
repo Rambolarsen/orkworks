@@ -4,9 +4,11 @@ import { createHash } from "node:crypto";
 
 import {
   MAX_CONTINUATION_HANDOVER_BYTES,
+  STALE_HANDOVER_NOTE_MS,
   buildOrdinaryContinuationDraft,
   computeHandoverDigest,
   frameUntrustedContinuationHandover,
+  isHandoverNoteStale,
   ordinaryContinuationBlockReason,
   recoverySource,
   worktreeTransferSource,
@@ -359,4 +361,109 @@ test("capped drafts preserve bounded failure history without leaking secrets or 
     handoverCheckpoint: { ...checkpoint, text: long, failures: [long, long + "a", long + "b"] },
   });
   assert.ok(validateContinuationHandover(full.handoverText).valid);
+});
+
+test("capped drafts flag aged or superseded notes as stale while keeping fresh notes clean", () => {
+  const baseMs = Date.parse("2026-12-28T10:00:00Z");
+  assert.equal(isHandoverNoteStale("2026-12-28T09:55:00Z", baseMs), false);
+  assert.equal(isHandoverNoteStale("2026-12-28T08:59:59Z", baseMs), true);
+  assert.equal(isHandoverNoteStale("2026-12-28T09:55:00Z", baseMs, "2026-12-28T09:56:00Z"), true);
+  assert.equal(isHandoverNoteStale("2026-12-28T10:05:00Z", baseMs), false);
+  assert.equal(isHandoverNoteStale("not-a-date", baseMs), false);
+  assert.equal(STALE_HANDOVER_NOTE_MS, 60 * 60 * 1000);
+
+  const fresh = buildOrdinaryContinuationDraft(makeSession({
+    atUsageLimit: true,
+    summaryObservedAt: "2026-12-28T09:55:00Z",
+    handoverCheckpoint: {
+      text: "Progress: wired check | Next: run suite",
+      kind: "structured", observedAt: "2026-12-28T09:55:00Z", branch: "feat/auth", headChanged: false,
+    },
+  }), { nowMs: baseMs, workspacePath: "/repo/worktree-a/" }).handoverText;
+  assert.doesNotMatch(fresh, /stale|workspace changed|Workspace mismatch/i);
+  assert.match(fresh, /HEAD matched at last check/);
+
+  const aged = buildOrdinaryContinuationDraft(makeSession({
+    atUsageLimit: true,
+    summaryObservedAt: "2026-12-28T08:30:00Z",
+    handoverCheckpoint: {
+      text: "Progress: older note | Next: verify",
+      kind: "automatic", observedAt: "2026-12-28T08:30:00Z", branch: "feat/auth", headChanged: false,
+    },
+  }), { nowMs: baseMs }).handoverText;
+  assert.match(aged, /Checkpoint \(automatic, 2026-12-28T08:30:00Z, stale note, HEAD matched at last check\)/);
+  assert.match(aged, /Summary observed: 2026-12-28T08:30:00Z \(stale\)/);
+
+  const superseded = buildOrdinaryContinuationDraft(makeSession({
+    atUsageLimit: true,
+    summary: "Newer summary after checkpoint",
+    summaryObservedAt: "2026-12-28T09:58:00Z",
+    handoverCheckpoint: {
+      text: "Progress: earlier checkpoint | Next: recheck",
+      kind: "structured", observedAt: "2026-12-28T09:50:00Z", branch: "feat/auth", headChanged: false,
+    },
+  }), { nowMs: baseMs }).handoverText;
+  assert.match(superseded, /Checkpoint \(structured, 2026-12-28T09:50:00Z, stale note, HEAD matched at last check\)/);
+  assert.match(superseded, /Summary observed: 2026-12-28T09:58:00Z\n/);
+});
+
+test("capped drafts flag changed workspace, withhold secrets, and never claim matched HEAD across workspaces", () => {
+  const baseMs = Date.parse("2026-12-28T10:00:00Z");
+  const session = makeSession({
+    atUsageLimit: true,
+    cwd: "/repo/worktree-a",
+    summaryObservedAt: "2026-12-28T09:55:00Z",
+    handoverCheckpoint: {
+      text: "Progress: local fix | Next: test",
+      kind: "structured", observedAt: "2026-12-28T09:55:00Z", branch: "feat/auth", headChanged: false,
+    },
+  });
+  const mismatched = buildOrdinaryContinuationDraft(session, {
+    nowMs: baseMs,
+    workspacePath: "/repo/other-workspace",
+  }).handoverText;
+  assert.match(mismatched, /Workspace mismatch:.*\/repo\/other-workspace.*verify before reuse/);
+  assert.match(mismatched, /workspace changed, HEAD unverified/);
+  assert.doesNotMatch(mismatched, /HEAD matched/);
+
+  const secretWorkspace = buildOrdinaryContinuationDraft(session, {
+    nowMs: baseMs,
+    workspacePath: "/tmp/TOKEN=private-secret",
+  }).handoverText;
+  assert.doesNotMatch(secretWorkspace, /private-secret/);
+  assert.match(secretWorkspace, /withheld/);
+  assert.ok(validateContinuationHandover(secretWorkspace).valid);
+
+  const long = "🧪".repeat(3000);
+  const maxPath = (prefix: string) => `${prefix}/${"a".repeat(79 - prefix.length - 3)}.ts`;
+  const maxCmd = `node --test ${"a".repeat(256 - "node --test ".length - 3)}.ts`;
+  const maxFailure = `${"b".repeat(256 - 3)}.ts`;
+  const checkpointWithRefs = `Progress: issue #999999999 issue #999999998 PR #999999997 PR #999999996 | Next: ${long}`;
+  const hugeMismatch = buildOrdinaryContinuationDraft({
+    ...session,
+    label: long,
+    branch: long,
+    cwd: long,
+    summary: "x" + long,
+    summaryObservedAt: "2026-12-28T08:00:00Z",
+    changedFiles: 999999,
+    failedCommand: maxCmd,
+    failedTest: maxFailure,
+    nextAction: long,
+    blockerDescription: long,
+    handoverCheckpoint: {
+      text: checkpointWithRefs,
+      kind: "structured",
+      reportedBoundary: "testsPassed",
+      observedAt: "2026-12-28T08:00:00Z",
+      branch: "other",
+      headChanged: true,
+      changedPaths: [maxPath("src"), maxPath("lib"), maxPath("pkg")],
+      failures: [long, long + "a", long + "b"],
+    },
+  }, { nowMs: baseMs, workspacePath: "/other/" + long }).handoverText;
+  assert.ok(validateContinuationHandover(hugeMismatch).valid);
+  assert.match(hugeMismatch, /Workspace mismatch:/);
+  assert.match(hugeMismatch, /Session next action:/);
+  assert.match(hugeMismatch, /Tracked changes at checkpoint \(sample\):/);
 });
