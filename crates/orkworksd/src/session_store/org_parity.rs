@@ -560,11 +560,10 @@ fn decode_raw_transfer_fence_row(
     Ok(record)
 }
 
-pub(crate) fn export_all_transfer_fences_on_conn(
+pub(crate) fn export_all_transfer_fences_in_tx(
     conn: &Connection,
 ) -> Result<Vec<TransferFenceRecord>> {
-    let tx = conn.unchecked_transaction()?;
-    let mut stmt = tx.prepare(
+    let mut stmt = conn.prepare(
         "SELECT tf.session_id, tf.owner_session_id, tf.role, tf.canonical_root, tf.fenced_at, s.id
          FROM transfer_fences tf
          LEFT JOIN sessions s ON s.id = tf.session_id
@@ -590,8 +589,14 @@ pub(crate) fn export_all_transfer_fences_on_conn(
             fenced_at,
         )?);
     }
-    drop(rows);
-    drop(stmt);
+    Ok(records)
+}
+
+pub(crate) fn export_all_transfer_fences_on_conn(
+    conn: &Connection,
+) -> Result<Vec<TransferFenceRecord>> {
+    let tx = conn.unchecked_transaction()?;
+    let records = export_all_transfer_fences_in_tx(&tx)?;
     tx.commit()?;
     Ok(records)
 }
@@ -1358,7 +1363,7 @@ impl SchemaV3ParityStore {
         tx.execute_batch(SCHEMA_V4_TRANSFER_FENCES_DDL)?;
         let updated = tx.execute(
             "UPDATE store_header
-             SET schema_version = ?1, generation = generation + 1
+             SET schema_version = ?1
              WHERE singleton = 1 AND schema_version = ?2",
             rusqlite::params![
                 ORDINARY_ORG_PARITY_SCHEMA_VERSION,
@@ -1368,6 +1373,7 @@ impl SchemaV3ParityStore {
         if updated != 1 {
             return Err(StoreError::Conflict);
         }
+        bump_generation(&tx)?;
         tx.pragma_update(None, "user_version", ORDINARY_ORG_PARITY_SCHEMA_VERSION)?;
         tx.commit()?;
 

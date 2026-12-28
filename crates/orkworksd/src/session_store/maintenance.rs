@@ -571,13 +571,12 @@ fn upgrade(
     console.say(format!("Backup verified: {}", saved.bundle_dir.display()))?;
     console.say("Upgrading database to schema 4...")?;
 
-    let upgraded =
-        upgrade_workspace_schema_v3_to_v4(&lease, &target.root, &target.workspace, &iso_now())
-            .map_err(activation_failure)
-            .and_then(|_| {
-                console.say("Checking the upgraded workspace...")?;
-                verify_upgraded(&target, lease, expected_sessions)
-            });
+    let upgraded = upgrade_workspace_schema_v3_to_v4(&lease, &target.root, &target.workspace)
+        .map_err(activation_failure)
+        .and_then(|_| {
+            console.say("Checking the upgraded workspace...")?;
+            verify_upgraded(&target, lease, expected_sessions)
+        });
     match upgraded {
         Ok(sessions) => console.say(format!(
             "\nDone. {sessions} sessions now live in SQLite schema 4.\nKeep the pre-upgrade backup for rollback: {}",

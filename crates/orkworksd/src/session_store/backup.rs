@@ -1086,8 +1086,10 @@ fn validate_legacy_json_records(
                 }
             }
         } else if let Some(file_name) = entry.relative_path.strip_prefix("session-state/") {
-            if !file_name.contains('/') && file_name.ends_with(".handover") {
-                let stem = file_name.trim_end_matches(".handover");
+            if let Some(stem) = (!file_name.contains('/'))
+                .then(|| file_name.strip_suffix(".handover"))
+                .flatten()
+            {
                 let full_path = objects_root.join(&entry.relative_path);
                 let valid = if entry.byte_len > MAX_HANDOVER_BYTES || !is_valid_session_id(stem) {
                     false
@@ -1778,7 +1780,8 @@ fn inspect_objects_format_and_validate(
                 })?;
             validate_retained_import_record(&retained, expected_workspace)
                 .map_err(WorkspaceBackupError::CorruptBundle)?;
-            if retained.manifest.epoch != marker.epoch
+            if retained.manifest.schema_version > marker.schema_version
+                || retained.manifest.epoch != marker.epoch
                 || retained.manifest.import_digest != marker.import_digest
             {
                 return Err(WorkspaceBackupError::CorruptBundle(
@@ -5108,6 +5111,25 @@ mod tests {
 
         // Malformed handover (invalid session ID body) must fail RecoverableWorkspace capture.
         std::fs::write(ws.path().join("session-state/s1.handover"), b"bad/owner").unwrap();
+        assert!(matches!(
+            capture_workspace_backup(
+                ws.path(),
+                WORKSPACE,
+                &lease,
+                backups.path(),
+                BackupPurpose::RecoverableWorkspace,
+                BACKUP_AT,
+            ),
+            Err(WorkspaceBackupError::CorruptBundle(_))
+        ));
+
+        // Repeated `.handover.handover` suffix must fail RecoverableWorkspace capture.
+        std::fs::remove_file(ws.path().join("session-state/s1.handover")).unwrap();
+        std::fs::write(
+            ws.path().join("session-state/s1.handover.handover"),
+            b"succ-1",
+        )
+        .unwrap();
         assert!(matches!(
             capture_workspace_backup(
                 ws.path(),

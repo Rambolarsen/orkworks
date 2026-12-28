@@ -1063,15 +1063,6 @@ pub(crate) fn validate_schema_v3_backup(
             "unsupported backup manifest version".into(),
         ));
     }
-    if !matches!(
-        manifest.schema_version,
-        ORDINARY_ORG_PARITY_SCHEMA_V3 | ORDINARY_ORG_PARITY_SCHEMA_VERSION
-    ) {
-        return Err(BackupError::UnsupportedSchema(format!(
-            "manifest schema version {} is not supported schema 3 or 4",
-            manifest.schema_version
-        )));
-    }
     match manifest.schema_version {
         ORDINARY_ORG_PARITY_SCHEMA_V3 => {
             if manifest.transfer_fence_count.is_some() || manifest.transfer_fences_digest.is_some()
@@ -1089,7 +1080,11 @@ pub(crate) fn validate_schema_v3_backup(
                 ));
             }
         }
-        _ => unreachable!(),
+        other => {
+            return Err(BackupError::UnsupportedSchema(format!(
+                "manifest schema version {other} is not supported schema 3 or 4"
+            )));
+        }
     }
     if manifest.workspace != expected_workspace {
         return Err(BackupError::Conflict(

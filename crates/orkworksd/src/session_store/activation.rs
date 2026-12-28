@@ -1651,13 +1651,7 @@ pub(crate) fn upgrade_workspace_schema_v3_to_v4(
     lease: &WorkspaceLease,
     workspace_root: &Path,
     expected_workspace: &str,
-    upgraded_at: &str,
 ) -> std::result::Result<FormatActivationMarker, ActivationError> {
-    if !is_valid_rfc3339_timestamp(upgraded_at) {
-        return Err(ActivationError::InvalidMarker(
-            "invalid upgradedAt timestamp".into(),
-        ));
-    }
     let identity = verify_lease_and_root(lease, workspace_root)?;
     let (marker, database_path) =
         match inspect_workspace_storage_format(workspace_root, expected_workspace) {
@@ -3371,13 +3365,8 @@ mod tests {
         );
 
         // Explicit closed-app upgrade transitions to schema 4 and keeps retained v3 manifest valid.
-        let upgraded = upgrade_workspace_schema_v3_to_v4(
-            &lease_v3,
-            v3_ws.path(),
-            WORKSPACE,
-            "2026-03-02T00:00:00Z",
-        )
-        .unwrap();
+        let upgraded =
+            upgrade_workspace_schema_v3_to_v4(&lease_v3, v3_ws.path(), WORKSPACE).unwrap();
         assert_eq!(upgraded.schema_version, ORDINARY_ORG_PARITY_SCHEMA_VERSION);
         assert_eq!(upgraded.epoch, epoch);
         assert!(matches!(

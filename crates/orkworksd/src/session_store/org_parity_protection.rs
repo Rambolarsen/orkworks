@@ -6,7 +6,7 @@
 
 use super::org_parity::{
     checked_next_revision, choice_str, decode_organization_row_on_conn,
-    decode_raw_organization_row, export_all_transfer_fences_on_conn, is_valid_rfc3339_timestamp,
+    decode_raw_organization_row, export_all_transfer_fences_in_tx, is_valid_rfc3339_timestamp,
     validate_record_for_schema_v3, SchemaV3ParityStore, ORDINARY_ORG_PARITY_SCHEMA_V3,
     ORDINARY_ORG_PARITY_SCHEMA_VERSION,
 };
@@ -535,7 +535,7 @@ pub(crate) fn inspect_sqlite_workspace_worktree_conflict(
         RESTORE_FENCE_TMP_FILE, SESSION_STORE_DIR,
     };
     use crate::workspace_runtime::{
-        ensure_single_link_regular_file, read_origin_file, workspace_hash,
+        ensure_single_link_regular_file, workspace_hash, WorkspaceOrigin,
     };
 
     let busy = |reason: String| std::io::Error::new(std::io::ErrorKind::WouldBlock, reason);
@@ -596,9 +596,17 @@ pub(crate) fn inspect_sqlite_workspace_worktree_conflict(
             let origin_path = workspace_meta_dir.join("origin.json");
             match std::fs::symlink_metadata(&origin_path) {
                 Ok(_) => {
-                    let Some(origin) = read_origin_file(workspace_meta_dir) else {
-                        return Err(busy("sibling origin.json is unreadable or invalid".into()));
-                    };
+                    let origin_bytes =
+                        read_regular_bounded_file(&origin_path, MAX_ACTIVATION_MARKER_BYTES as u64)
+                            .map_err(|reason| {
+                                busy(format!("sibling origin.json is invalid: {reason}"))
+                            })?;
+                    let origin: WorkspaceOrigin =
+                        serde_json::from_slice(&origin_bytes).map_err(|err| {
+                            busy(format!(
+                                "sibling origin.json is unreadable or invalid: {err}"
+                            ))
+                        })?;
                     if workspace_hash(&origin.canonical_path) != dir_name {
                         return Err(busy(
                             "sibling origin.json workspace hash does not match directory".into(),
@@ -673,6 +681,14 @@ pub(crate) fn inspect_sqlite_workspace_worktree_conflict(
         ));
     }
 
+    let normalized_target_root = crate::session_location::canonical_git_path(canonical_root)
+        .unwrap_or_else(|_| {
+            canonical_root
+                .to_str()
+                .map(|raw| PathBuf::from(crate::session_location::normalize_windows_path(raw)))
+                .unwrap_or_else(|| canonical_root.to_path_buf())
+        });
+
     let conflict = (|| -> Result<bool> {
         let _budget = queries::ReadBudget::new(store.conn());
         let tx = store.conn().unchecked_transaction()?;
@@ -721,11 +737,13 @@ pub(crate) fn inspect_sqlite_workspace_worktree_conflict(
             if let Some(wt) = record.managed_worktree {
                 if wt.cleanup_status.protects_from_deletion() {
                     let other_root = Path::new(&wt.root);
-                    if other_root == canonical_root
-                        || crate::session_location::canonical_git_path(other_root)
-                            .ok()
-                            .as_deref()
-                            == Some(canonical_root)
+                    let normalized_other = crate::session_location::canonical_git_path(other_root)
+                        .unwrap_or_else(|_| {
+                            PathBuf::from(crate::session_location::normalize_windows_path(&wt.root))
+                        });
+                    if normalized_other == normalized_target_root
+                        || Path::new(&crate::session_location::normalize_windows_path(&wt.root))
+                            == normalized_target_root
                     {
                         drop(rows);
                         drop(stmt);
@@ -864,10 +882,8 @@ pub(crate) fn evaluate_workspace_gc_protection(
         }
         drop(rows);
         drop(stmt);
+        let protected_transfer_fence_count = export_all_transfer_fences_in_tx(&tx)?.len();
         tx.commit()?;
-
-        let protected_transfer_fence_count =
-            export_all_transfer_fences_on_conn(store.conn())?.len();
 
         if unknown_state_count > 0 {
             Ok(WorkspaceGcProtectionDecision::BlockedUnknown {
@@ -2710,5 +2726,97 @@ mod tests {
                 .kind(),
             std::io::ErrorKind::WouldBlock
         );
+
+        // Tombstoned session (deleted = 1 with zero deletion_jobs) fails closed.
+        let tombstoned_ws = make_sibling("fail-tombstone", false, true);
+        {
+            let mut store = SchemaV3ParityStore::open(
+                &tombstoned_ws
+                    .join(SESSION_STORE_DIR)
+                    .join(FINAL_DATABASE_FILE),
+                ws_str,
+            )
+            .unwrap();
+            let mut doc = session_doc("s-tomb", CREATED, "ended", NOW_ISO);
+            doc["workspace"] = serde_json::json!(ws_str);
+            store.insert_session(doc).unwrap();
+            store
+                .conn()
+                .execute("UPDATE sessions SET deleted = 1 WHERE id = 's-tomb'", [])
+                .unwrap();
+        }
+        assert_eq!(
+            inspect_sqlite_workspace_worktree_conflict(&tombstoned_ws, None, &target_wt_canon)
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+
+        // Corrupt managed_worktree JSON fails closed.
+        let corrupt_wt = make_sibling("fail-corrupt-wt", false, true);
+        {
+            let mut store = SchemaV3ParityStore::open(
+                &corrupt_wt.join(SESSION_STORE_DIR).join(FINAL_DATABASE_FILE),
+                ws_str,
+            )
+            .unwrap();
+            let mut doc = session_doc("s-bad-wt", CREATED, "ended", NOW_ISO);
+            doc["workspace"] = serde_json::json!(ws_str);
+            store.insert_session(doc).unwrap();
+            store
+                .conn()
+                .execute(
+                    "INSERT INTO organization (id, created_at, choice, revision, changed_at, favorited, archived_at, restored_at, managed_worktree)
+                     VALUES ('s-bad-wt', ?1, 'closed', '1', ?2, 0, NULL, NULL, '{\"broken\":true}')",
+                    rusqlite::params![CREATED, NOW_ISO],
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            inspect_sqlite_workspace_worktree_conflict(&corrupt_wt, None, &target_wt_canon)
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+
+        // Orphan organization row (with FK off) fails closed.
+        let orphan_org = make_sibling("fail-orphan-org", false, true);
+        {
+            let conn =
+                Connection::open(orphan_org.join(SESSION_STORE_DIR).join(FINAL_DATABASE_FILE))
+                    .unwrap();
+            conn.execute_batch(&format!(
+                "PRAGMA foreign_keys = OFF;
+                 INSERT INTO organization (id, created_at, choice, revision, changed_at, favorited, archived_at, restored_at, managed_worktree)
+                 VALUES ('ghost', '{CREATED}', 'closed', '1', '{NOW_ISO}', 0, NULL, NULL, '{{\"root\":\"/x\",\"commonDir\":\"/y\",\"branch\":\"b\",\"baseRef\":\"main\",\"cleanupStatus\":\"active\",\"managedHookFiles\":[]}}');"
+            ))
+            .unwrap();
+        }
+        assert_eq!(
+            inspect_sqlite_workspace_worktree_conflict(&orphan_org, None, &target_wt_canon)
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+
+        // Symlinked origin.json fails closed (never follows symlinks).
+        #[cfg(unix)]
+        {
+            let symlink_origin = make_sibling("fail-symlink-origin", false, false);
+            let outside_origin = tmp.path().join("outside-origin.json");
+            std::fs::write(
+                &outside_origin,
+                serde_json::to_vec(&serde_json::json!({ "canonical_path": ws_canon })).unwrap(),
+            )
+            .unwrap();
+            std::os::unix::fs::symlink(&outside_origin, symlink_origin.join("origin.json"))
+                .unwrap();
+            assert_eq!(
+                inspect_sqlite_workspace_worktree_conflict(&symlink_origin, None, &target_wt_canon)
+                    .unwrap_err()
+                    .kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+        }
     }
 }

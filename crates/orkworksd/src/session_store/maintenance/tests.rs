@@ -1038,4 +1038,22 @@ fn upgrade_backs_up_schema_3_upgrades_to_schema_4_and_restores_back_to_schema_3(
         fixture.target().assess(),
         MaintenanceRecoveryAssessment::NeedsSchemaUpgrade { .. }
     ));
+
+    // Simulated mid-upgrade crash (v1.sqlite upgraded to v4 while format.json stays at v3)
+    // fails closed to RequiresBackupRestore and recovers via `workspace-storage restore`.
+    super::super::org_parity::SchemaV3ParityStore::upgrade_schema_v3_to_v4(&db_path, ws_str)
+        .unwrap();
+    assert!(matches!(
+        fixture.target().assess(),
+        MaintenanceRecoveryAssessment::RequiresBackupRestore { .. }
+    ));
+    let (recover_restore, _) = fixture.run(
+        Request::Restore(fixture.path.clone(), pre_upgrade_backup.clone(), None),
+        CONFIRM_RESTORE,
+    );
+    recover_restore.unwrap();
+    assert!(matches!(
+        fixture.target().assess(),
+        MaintenanceRecoveryAssessment::NeedsSchemaUpgrade { .. }
+    ));
 }
