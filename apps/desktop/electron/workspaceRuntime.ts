@@ -95,6 +95,7 @@ export interface WorkspaceRuntimeSideEffectsContext {
 }
 
 export interface WorkspaceRuntimeOptions {
+  onClaudeStatus?: (label: string) => void;
   spawnSidecar(cwd: string, openPlanToken: string): SidecarProcess;
   generateToken?(): string;
   sidecarSend?: typeof sidecarSend;
@@ -475,6 +476,7 @@ const DEFAULT_RETENTION_RETRY_DELAYS_MS: readonly number[] = [250, 1000, 2500, 5
   });
 
   const sidecar = createSidecarLifecycle({
+    onClaudeStatus: options.onClaudeStatus,
     spawn: (cwd) => {
       openPlanToken = generateToken();
       return options.spawnSidecar(cwd, openPlanToken);

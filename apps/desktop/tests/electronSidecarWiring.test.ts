@@ -1,3 +1,4 @@
+import { claudeDiagnosticsEnabled } from "../electron/claudeDiagnostics.ts";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
@@ -732,4 +733,14 @@ test("Electron keeps readiness stdout and discards raw sidecar diagnostics", () 
   const launch = mainSource.slice(mainSource.indexOf("spawnSidecar:"), mainSource.indexOf("validateDestination:"));
   assert.match(launch, /stdio:\s*\["ignore", "pipe", "ignore"\]/);
   assert.doesNotMatch(launch, /console\.|child\.stderr/);
+});
+
+test("only unpackaged Apple silicon dev launches request Claude comparisons", () => {
+  const dev = "http://localhost:5173";
+  assert.equal(claudeDiagnosticsEnabled(false, dev, "darwin", "arm64"), true);
+  assert.equal(claudeDiagnosticsEnabled(true, dev, "darwin", "arm64"), false);
+  assert.equal(claudeDiagnosticsEnabled(false, undefined, "darwin", "arm64"), false);
+  assert.equal(claudeDiagnosticsEnabled(false, dev, "darwin", "x64"), false);
+  assert.equal(claudeDiagnosticsEnabled(false, dev, "linux", "arm64"), false);
+  assert.ok(mainSource.includes('compareClaude ? ["--dev-claude-status"] : []'));
 });

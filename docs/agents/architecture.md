@@ -26,6 +26,11 @@ orkworks/
 
 `electron/main.ts` spawns `orkworksd` as a child process and discovers its port by reading stdout for the line `ORKWORKSD_PORT=<n>`. The app icon is platform-aware: macOS uses `icon.png`/`icon-dark.png` (squircle background baked in) via `app.dock.setIcon()`; Windows uses `icon.ico`/`icon-dark.ico` (transparent background, multi-resolution) via `BrowserWindow.setIcon()`. Both swap on `nativeTheme` change. The port is dynamic — there is no fixed localhost port. The frontend gets the URL via the preload bridge: `window.orkworks.getBackendUrl()`.
 
+In unpackaged Apple silicon development launches, [ADR 0165](../adr/0165-development-claude-diagnostics.md)
+adds seven fixed Claude comparison records on stdout after port discovery.
+The Electron main process discards raw stderr in every build and only
+prints allowlisted labels from the current ready sidecar.
+
 ### Sidecar lifecycle and runtime recovery
 
 `electron/workspaceRuntime.ts` composes sidecar process lifecycle (`electron/sidecarLifecycle.ts`),

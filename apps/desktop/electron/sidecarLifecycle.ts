@@ -1,3 +1,5 @@
+import { createClaudeDecoder } from "./claudeDiagnostics.ts";
+
 export type SidecarState = "starting" | "ready" | "failed" | "retrying" | "exhausted";
 
 export type SidecarCleanupFailureCode = "cleanup_timeout" | "cleanup_failed";
@@ -29,6 +31,7 @@ export interface SidecarLifecycle {
 }
 
 export interface SidecarLifecycleOptions {
+  onClaudeStatus?: (label: string) => void;
   spawn(cwd: string): SidecarProcess;
   setTimeout(callback: () => void, delayMs: number): unknown;
   clearTimeout(timer: unknown): void;
@@ -272,9 +275,14 @@ export function createSidecarLifecycle(options: SidecarLifecycleOptions): Sideca
       candidate.readinessTimer = options.setTimeout(() => {
         fail(candidate, new Error("Sidecar readiness timed out"));
       }, readinessTimeoutMs);
+      const decode = options.onClaudeStatus && createClaudeDecoder(options.onClaudeStatus);
       candidate.process.stdout?.on("data", (data: Buffer | string) => {
         const readingSettlement = candidate.gracefulStop && !candidate.cleanupSettled;
-        if (!readingSettlement && (!isCurrent(candidate) || candidate.failed || candidate.ready)) return;
+        if (!readingSettlement && (!isCurrent(candidate) || candidate.failed)) return;
+        if (!readingSettlement && candidate.ready) {
+          decode?.(data.toString());
+          return;
+        }
         const stdout = candidate.stdout + data.toString();
         candidate.stdout = stdout.slice(-MAX_READINESS_OUTPUT_LENGTH);
         if (readingSettlement) {
@@ -290,6 +298,9 @@ export function createSidecarLifecycle(options: SidecarLifecycleOptions): Sideca
           if (announcedPort >= 1 && announcedPort <= 65_535) {
             candidate.coordinatedShutdown = match[1] !== undefined;
             ready(candidate, announcedPort);
+            if (decode && isCurrent(candidate) && !candidate.failed) {
+              decode(stdout.slice((match.index ?? 0) + match[0].length));
+            }
           } else {
             fail(candidate, new Error("invalid port announcement"));
           }

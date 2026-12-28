@@ -17,6 +17,11 @@ mod branch_documents;
 mod branch_documents_store;
 mod capacity_analysis;
 mod capacity_state;
+#[cfg(any(
+    test,
+    all(debug_assertions, target_os = "macos", target_arch = "aarch64")
+))]
+mod claude_diagnostics;
 mod codex_session_store;
 mod durable_file;
 mod git;
@@ -354,7 +359,7 @@ fn sidecar_log_writer(
 ) -> impl for<'a> MakeWriter<'a> {
     use tracing_subscriber::fmt::writer::MakeWriterExt;
 
-    // Electron consumes stdout for readiness and settlement only.
+    // Keep comparison traces out of stdout. ADR 0165 emits its own fixed records.
     stderr
         .with_filter(|meta| {
             meta.target() == session_application::harness_reporting::CLAUDE_JOBS_TARGET
@@ -363,6 +368,8 @@ fn sidecar_log_writer(
 }
 
 async fn run_sidecar() {
+    #[cfg(all(debug_assertions, target_os = "macos", target_arch = "aarch64"))]
+    claude_diagnostics::start();
     tracing_subscriber::registry()
         .with(
             tracing_subscriber::EnvFilter::try_from_default_env()

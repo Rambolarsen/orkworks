@@ -84,6 +84,17 @@ An idle candidate requires an empty parent Stop, no outstanding jobs and
 independent idle evidence. Unknown covers missing readiness. No candidate
 changes attention, retention eligibility or identity.
 
+### Inspect Claude comparisons in development
+
+On Apple silicon, run `pnpm --dir apps/desktop dev` with a debug sidecar and
+the installed job hooks. In the launch terminal, look for
+`[Claude comparison]` followed by a foreground or job label from
+[ADR 0165](../adr/0165-development-claude-diagnostics.md). Use one active
+Claude session for attribution. The channel includes no identifiers.
+A job label and a foreground comparison arrive independently. A missing
+record can mean a dropped, stale or unavailable observation. Never infer
+Idle from silence or Jobs inactive. Packaged apps do not enable the channel.
+
 ### Claude clear comparison
 
 Under [ADR 0154](../adr/0154-claude-clear.md), explicit Claude integration

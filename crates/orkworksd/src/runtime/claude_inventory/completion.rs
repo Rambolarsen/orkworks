@@ -161,6 +161,16 @@ pub(crate) fn schedule(
 }
 
 fn log_result(result: Option<Candidate>) {
+    #[cfg(debug_assertions)]
+    {
+        use crate::claude_diagnostics::{publish, Event};
+        publish(match &result {
+            Some(Candidate::NeedsYou) => Event::NeedsYou,
+            Some(Candidate::Idle) => Event::Idle,
+            Some(Candidate::Working) => Event::Working,
+            None => Event::Unknown,
+        });
+    }
     let candidate = match result {
         Some(Candidate::NeedsYou) => "needs_you",
         Some(Candidate::Idle) => "idle",
