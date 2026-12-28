@@ -139,7 +139,7 @@ See [ADR 0001](./0001-record-architecture-decisions.md) for the rationale.
 
 - [Readiness evidence before candidates](0099-readiness-evidence-before-candidates.md) — Approved #1175 evidence-first investigation after two independently failed fixed sets; live qualification remains separate.
 
-- [ADR 0102 — Slow terminal projections compute outside the input fence](0102-terminal-projection-input-fence.md) — Accepted; scoped implementation approved.
+- [ADR 0102 — Slow terminal projections compute outside the input fence](0102-terminal-projection-input-fence.md) — Accepted; scoped implementation approved. Published 0102 URL intentionally preserved alongside `0102-branch-document-association.md` per [#3769](https://github.com/Rambolarsen/orkworks/issues/3769) (cite both by full link).
 
 - [ADR 0103: Ordinary sessions use SQLite with bounded history reads](0103-sqlite-session-storage.md) — Accepted session storage/migration; linked-profile worker separation superseded in part by [0106](0106-joint-child-preparation.md); implementation/qualification pending. The dated 2026-11-07 amendment accepts additive retained-source recovery for qualification only.
 
