@@ -8,6 +8,8 @@ A user can see what OrkWorks stores and sends, choose whether OrkWorks sends wor
 
 Scope covers the desktop app and sidecar, user-selected model providers and coding-tool integrations, the public site and downloads/updates, and OrkWorks support. Hosted inference, sync, accounts, organization-wide dashboards, and employee monitoring require their own assessment and product decision.
 
+The [OrkLore research proposal](orklore-research.md) covers voluntary studies of repository changes. Hosted collection remains outside this release scope and requires separate approval.
+
 The desktop app already keeps terminal replay and session information locally and supports session deletion. Current source builds use staged retention: auto-archive after seven days, including idle Active sessions with advance warning, and delete non-favorited Archived sessions after 30 days of archived age. Either timer can be disabled. Favorited sessions and archived sessions with dirty managed worktrees are protected from automatic cleanup. The source baseline is recorded at [main commit 0460230](https://github.com/Rambolarsen/orkworks/blob/0460230675d7ae56b877f1046aedf8fff4e99764/docs/user/sessions.md#L207-L227). Older installers may retain the legacy age/count settings; verify the actual shipped defaults in the packaged inventory. Enabled Peon inference can use terminal context. Taskmaster can send permitted workflow or repository context to its selected model. See the [getting-started guide](../docs/user/getting-started.md), [session guide](../docs/user/sessions.md), and [Taskmaster knowledge contract](taskmaster-knowledge.md).
 
 ## 1. Establish the processing inventory
