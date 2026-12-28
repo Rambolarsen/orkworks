@@ -578,6 +578,14 @@ function renderLocationControls({
   );
 }
 
+function availableToolsMessage(selectable: HarnessConfig[]) {
+  const tools = selectable.filter(tool => tool.id !== "generic-shell");
+  if (tools.length === 0) return "";
+  return tools.length === 1
+    ? `${tools[0].name} is now available.`
+    : `${tools.length} coding tools are now available.`;
+}
+
 function codingToolSetup(
   listStatus: NewSessionDialogProps["harnessListStatus"],
   harnesses: HarnessConfig[],
@@ -864,6 +872,7 @@ export default function NewSessionDialog({
   const [detectionStatuses, setDetectionStatuses] = useState<Record<string, IntegrationStatusResult | undefined>>({});
   const [detectionComplete, setDetectionComplete] = useState(false);
   const [detectionAttempt, setDetectionAttempt] = useState(0);
+  const [retryFeedback, setRetryFeedback] = useState<"checking" | "complete" | null>(null);
   const [retryingList, setRetryingList] = useState(false);
   const detectedHarnessIds = useMemo(() => new Set([
     "generic-shell",
@@ -1075,7 +1084,9 @@ export default function NewSessionDialog({
           if (!cancelled) setDetectionStatuses((current) => ({ ...current, [harness.id]: result }));
         }),
     ).then(() => {
-      if (!cancelled) setDetectionComplete(true);
+      if (cancelled) return;
+      setDetectionComplete(true);
+      setRetryFeedback(current => current === "checking" ? "complete" : null);
     });
     return () => { cancelled = true; };
   }, [harnessesKey, detectionAttempt, retryingList]);
@@ -1126,6 +1137,7 @@ export default function NewSessionDialog({
   }, [draft.harnessId]);
 
   function handleHarnessChange(id: string) {
+    setRetryFeedback(null);
     selectionEdited.current = true;
     recoveredSelectionRef.current = false;
     setReviewRecoveredSelection(false);
@@ -1312,6 +1324,7 @@ export default function NewSessionDialog({
   }
 
   async function retryDetection() {
+    setRetryFeedback("checking");
     promptRef.current?.focus();
     setDetectionComplete(false);
     if (harnessListStatus === "failed" && onRetryHarnessList) {
@@ -1369,9 +1382,11 @@ export default function NewSessionDialog({
             })}
           </p>
           {renderWorkspaceContextRow(workspacePath, workspaceDisplayPath, startInWorktree, harnesses, confirmBusy, onOpenUsage)}
-          {(retryingList || (detectionAttempt > 0 && !detectionComplete)) && (
-            <output className="new-session-lookup-status">Checking coding tools…</output>
-          )}
+          <output id="nsd-tool-status" className="new-session-lookup-status">
+            {retryFeedback === "checking" && "Checking coding tools…"}
+            {retryFeedback === "complete" && detectionComplete && harnessListStatus === "ready"
+              && availableToolsMessage(selectable)}
+          </output>
           {setup && (
             <div className="new-session-tool-setup">
               <span role="status">{setup.message}</span>

@@ -4680,6 +4680,7 @@ if (process.versions.electron) {
           const selectionWarning = '[...document.querySelectorAll("button")].find(button=>["Use tool defaults","Use default effort"].includes(button.textContent))?.closest(".new-session-draft-recovery")';
           const resetButton = selectionWarning + '?.querySelector("button")';
           await waitFor('[...document.querySelector("#nsd-harness").options].some(option=>option.value==="codex")');
+          assert.equal(await evaluate('document.querySelector("output#nsd-tool-status")?.textContent'), '', 'automatic detection stays quiet');
           await choose('#nsd-harness','codex');
           await waitFor('[...document.querySelector("#nsd-model").options].some(option=>option.value==="fixture-model")');
           await choose('#nsd-model','fixture-model');
@@ -4941,16 +4942,26 @@ if (process.versions.electron) {
         await evaluate('fixture.toolDetected=true;fixture.deferDetection=false;fixture.releaseDetection()');
         await waitFor('[...document.querySelector("#nsd-harness").options].some(option=>option.value==="codex"&&!option.disabled)');
         assert.equal(await evaluate(setup), null);
+        const status = 'document.querySelector("output#nsd-tool-status")?.textContent';
+        await waitFor(status + '==="Codex is now available."');
+        assert.equal(await evaluate('document.querySelector("#nsd-harness").value'), 'generic-shell');
+        await captureReplay('tool-available');
         assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'), 'Keep my draft');
         assert.equal(await evaluate('document.activeElement.id'), 'nsd-prompt');
         assert.equal(await evaluate('fixture.posts'), 0);
         await evaluate('fixture.lifecycle({state:"opening"})');
         await waitFor('!document.querySelector("#nsd-prompt")');
-        await evaluate('window.orkworks.getHarnessIntegrationStatus=async()=>({ok:false,error:"offline"});fixture.lifecycle({state:"ready",workspace:{path:"/tmp/other",workspaceIdentity:"/tmp/other",lastActiveSessionId:null,activeHarnessIds:["codex"]},historyDiagnostic:null})');
+        await evaluate('window.orkworks.getHarnessIntegrationStatus=async()=>({ok:false,error:"offline"});fixture.lifecycle({state:"ready",workspace:{path:"/tmp/other",workspaceIdentity:"/tmp/other",lastActiveSessionId:null,activeHarnessIds:["codex","copilot","generic-shell"]},historyDiagnostic:null})');
         await waitFor(setup + '?.innerText.includes("Could not check")');
+        assert.equal(await evaluate(status), '', 'the previous workspace confirmation is cleared');
         assert.equal(await evaluate(setup + '.querySelector("a")'), null);
         await evaluate('window.orkworks.getHarnessIntegrationStatus=async()=>({ok:true,status:{toolDetected:false}});(' + retry + ').click()');
         await waitFor(setup + '?.innerText.includes("No enabled coding tool")');
+        assert.equal(await evaluate(status), '', 'an unsuccessful retry must not confirm availability');
+        await evaluate('window.orkworks.getHarnessIntegrationStatus=async()=>({ok:true,status:{toolDetected:true}});(' + retry + ').click()');
+        await waitFor(status + '==="2 coding tools are now available."');
+        await evaluate('const picker=document.querySelector("#nsd-harness");picker.value="codex";picker.dispatchEvent(new Event("change",{bubbles:true}))');
+        await waitFor(status + '===""');
         assert.equal(await evaluate('fixture.posts'), 0);
         assert.deepEqual(await evaluate('fixture.errors'), []);
         return;
@@ -7770,12 +7781,13 @@ if (process.versions.electron) {
     const harnesses = [];
     if (settingsUsage || ['app-tool-setup', 'app-creation-draft-selection', 'app-creation-draft-predispatch'].includes(scenario)) {
       harnesses.push({id:'codex', name:'Codex', retired:false, launch:{kind:'command-template', command:'codex', args:[], modelPrefix:null}, defaultModel:null, integration:settingsUsage ? {kind:'codex'} : null});
-      if (settingsUsage) {
+      if (settingsUsage || scenario === 'app-tool-setup') {
         harnesses.push({id:'copilot', name:'GitHub Copilot', retired:false, launch:{kind:'command-template', command:'copilot', args:[], modelPrefix:null}, defaultModel:null, integration:null});
       }
       harnesses.push({id:'generic-shell', name:'Shell', retired:false, launch:{kind:'platform-shell', login:true}, defaultModel:null, integration:null});
     }
-    const activeHarnessIds = harnesses.length ? harnesses.map(tool => tool.id)
+    const activeHarnessIds = scenario === 'app-tool-setup' ? ['codex','generic-shell']
+      : harnesses.length ? harnesses.map(tool => tool.id)
       : scenario === 'app-coding-tools-keyboard' ? [] : ['generic-shell'];
     const directory = mkdtempSync(join(tmpdir(), 'orkworks-shell-'));
     const replayArtifacts = ['app-review-replay','app-review-terminal-fill'].includes(scenario)
