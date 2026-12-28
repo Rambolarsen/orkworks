@@ -292,6 +292,11 @@ run_prerequisites() {
     echo '[verify] Install the Rust toolchain from rust-toolchain.toml, then confirm cargo --version in the same shell.' >&2
     return 1
   fi
+  if [ "$run_rust" -eq 1 ] && ! cargo fmt --version >/dev/null 2>&1; then
+    echo '[verify] Rust verification requires the rustfmt component for the toolchain in rust-toolchain.toml.' >&2
+    echo '[verify] With rustup, run rustup component add rustfmt, then confirm cargo fmt --version in the same shell.' >&2
+    return 1
+  fi
   if [ "$run_rust" -eq 1 ] && ! python3 -c 'import sys; sys.exit(sys.version_info.major != 3)' >/dev/null 2>&1; then
     echo '[verify] A working python3 command is required on this Bash PATH for reporter tests.' >&2
     echo '[verify] Add a Python 3 interpreter as python3, then confirm python3 --version in the same shell.' >&2

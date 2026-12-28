@@ -36,6 +36,26 @@ uses an authenticated loopback server and the POSIX reporter to exercise
 role separation, numbered correlation, absence of a new trace and writer
 replacement. This source fixture does not qualify a published installer.
 
+### Legacy account inventory
+
+Follow the [account review procedure](../user/privacy-requests.md#legacy-codex-account-inventory).
+The source tool checks only the immediate hook directory. It groups
+`report-harness-event-diagnostic.json`, `report-harness-event-diagnostic.lock`
+and possible `.report-harness-event-` temporary files by case-insensitive
+name. It never opens candidate files. It compares two metadata scans and
+rechecks directory identity and modification times. More than 4,096 entries
+(including unrelated files), detected changes, redirects, ambiguous candidates
+or access failures make the result unavailable. Exit codes are 0 for a
+completed observation, 1 for unavailable and 2 for unexpected arguments.
+
+POSIX checks use directory descriptors and require the effective user to own
+the home, inspected descendants and candidates. Windows checks paths and
+reparse flags without verifying ACLs or ownership. Neither scan is atomic.
+A stable count or byte total cannot establish that a writer stopped.
+The synthetic tests in `legacy-hook-inventory.test.py` run through the docs
+suite and exercise both observed and unavailable results without using
+the operator’s account.
+
 ## Producer and custody inventory at inspection
 
 | Source family | Observed writer and lifetime | Retention disposition |
