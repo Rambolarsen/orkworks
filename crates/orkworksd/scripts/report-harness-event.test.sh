@@ -99,49 +99,29 @@ diagnostic_file="$temp_dir/home/.orkworks/hook-scripts/report-harness-event-diag
 printf '%s' '{"session_id":"codex-session-secret","source":"startup"}' |
   run_reporter SessionStart
 
-python3 - "$diagnostic_file" <<'PY'
-import json
-import pathlib
-import sys
-
-record = json.loads(pathlib.Path(sys.argv[1]).read_text())
-assert record == {
-    "event": "SessionStart",
-    "harnessSessionIdParsed": True,
-    "orkworksSessionIdPresent": True,
-    "portPresent": True,
-    "reportTokenPresent": True,
-    "attentionPost": {"result": "not_applicable"},
-    "harnessSessionPost": {"curlExit": 0, "httpStatus": "204"},
-    "codexPayloadCapture": [],
-}, record
-serialized = json.dumps(record)
-for secret in ("codex-session-secret", "orkworks-session-secret", "report-token-secret", "response-body-secret"):
-    assert secret not in serialized
-PY
-
 printf '%s' '{"hook_event_name":"PermissionRequest","permission_mode":"default","turn_id":"turn-1","tool_name":"Bash","tool_use_id":"call-123","tool_input":{"command":"private-command-text"}}' |
-  run_reporter PermissionRequest
+  TEST_CURL_BODIES_FILE="$temp_dir/codex-posts" run_reporter PermissionRequest
 printf '%s' '{"hook_event_name":"PostToolUse","permission_mode":"default","turn_id":"turn-1","tool_name":"Bash","tool_use_id":"call-123","tool_response":"private-response"}' |
-  run_reporter PostToolUse
+  TEST_CURL_BODIES_FILE="$temp_dir/codex-posts" run_reporter PostToolUse
+printf '%s' '{"session_id":"private-id","tool_input":"private-input"}' |
+  TEST_CURL_BODIES_FILE="$temp_dir/codex-posts" run_reporter PreToolUse
 
-python3 - "$diagnostic_file" <<'PY'
-import json
-import pathlib
-import sys
+python3 - "$temp_dir/codex-posts" <<'PY'
+import json, pathlib, sys
 
-record = json.loads(pathlib.Path(sys.argv[1]).read_text())
-captures = record["codexPayloadCapture"]
-assert [capture["event"] for capture in captures] == ["PermissionRequest", "PostToolUse"], captures
-assert captures[0]["payloadScalars"]["tool_use_id"] == "call-123", captures
-assert captures[1]["payloadScalars"]["tool_use_id"] == "call-123", captures
-assert "tool_use_id" in captures[0]["payloadKeys"], captures
-assert "tool_use_id" in captures[1]["payloadKeys"], captures
-for secret in ("private-command-text", "private-response"):
-    assert secret not in json.dumps(record), secret
+post, = pathlib.Path(sys.argv[1]).read_text().splitlines()
+body = json.loads(post)
+assert body["event"] == "PermissionRequest"
+assert body["status"] == "waiting_for_input"
+assert body["source"] == "codex_hook"
+assert set(body) == {"status", "observedAt", "source", "event"}
 PY
 
-# The account file spans workspaces. A fresh mtime does not date its rows.
+test ! -e "$diagnostic_file"
+mkdir -p "$(dirname "$diagnostic_file")"
+printf 'legacy private evidence' > "$diagnostic_file"
+touch -t 200101010101 "$diagnostic_file"
+cp -p "$diagnostic_file" "$temp_dir/before-stop.json"
 for owner in a b; do
   mkdir "$temp_dir/workspace-$owner"
   (
@@ -150,176 +130,50 @@ for owner in a b; do
       run_reporter PostToolUse codex "private-owner-$owner"
   )
 done
-python3 - "$diagnostic_file" <<'PY'
-import os, sys, time
-old = time.time() - 10 * 86400
-os.utime(sys.argv[1], (old, old))
-PY
-cp -p "$diagnostic_file" "$temp_dir/before-stop.json"
 printf '%s' '{"session_id":"private-native-b"}' | run_reporter Stop codex private-owner-b
-python3 - "$diagnostic_file" "$temp_dir/before-stop.json" <<'PY'
-import json, pathlib, stat, sys
-current, previous = map(pathlib.Path, sys.argv[1:])
-record = json.loads(current.read_text())
-rows = record["codexPayloadCapture"]
-assert record["event"] == "Stop"
-assert [row["payloadScalars"]["turn_id"] for row in rows[-2:]] == ["turn-a", "turn-b"]
-assert rows == json.loads(previous.read_text())["codexPayloadCapture"]
-assert current.stat().st_mtime - previous.stat().st_mtime > 9 * 86400
-assert stat.S_IMODE(current.stat().st_mode) == 0o600
-for marker in ("private-native-", "private-owner-", "workspace-a", "workspace-b"):
-    assert marker not in current.read_text()
-PY
 
 python3 - <<'PY' | run_reporter PostToolUse
 import json
 print(json.dumps({"tool_use_id": "x" * 129}))
 PY
-python3 - "$diagnostic_file" <<'PY'
-import json
-import pathlib
-import sys
-
-record = json.loads(pathlib.Path(sys.argv[1]).read_text())
-assert "tool_use_id" not in record["codexPayloadCapture"][-1]["payloadScalars"], record
-PY
 
 printf '%s' '{not-json' | run_reporter PermissionRequest
-python3 - "$diagnostic_file" <<'PY'
-import json
-import pathlib
-import sys
 
-record = json.loads(pathlib.Path(sys.argv[1]).read_text())
-assert record["event"] == "PermissionRequest", record
-assert record["codexPayloadCapture"][-1]["event"] == "PermissionRequest", record
-assert record["codexPayloadCapture"][-1]["payloadKeys"] == [], record
-assert record["codexPayloadCapture"][-1]["payloadScalars"] == {}, record
-PY
-
-python3 - "$diagnostic_file" <<'PY'
-import json
-import pathlib
-import sys
-
-path = pathlib.Path(sys.argv[1])
-record = json.loads(path.read_text())
-record["codexPayloadCapture"] = [
-    {
-        "event": "PermissionRequest" if index % 2 == 0 else "PostToolUse",
-        "payloadKeys": ["hook_event_name", "session_id"],
-        "payloadScalars": {"turn_id": f"turn-{index}", "cwd": "/private/path"},
-        "attentionPost": {"result": "posted"},
-        "harnessSessionPost": {"result": "posted"},
-    }
-    for index in range(20)
-]
-path.write_text(json.dumps(record))
-PY
 printf '%s' '{"hook_event_name":"PostToolUse","turn_id":"turn-new"}' |
   run_reporter PostToolUse
-python3 - "$diagnostic_file" <<'PY'
-import json
-import pathlib
-import sys
-
-record = json.loads(pathlib.Path(sys.argv[1]).read_text())
-captures = record["codexPayloadCapture"]
-assert len(captures) == 16, captures
-assert captures[0]["payloadScalars"]["turn_id"] == "turn-5", captures
-assert captures[-1]["event"] == "PostToolUse", captures
-assert captures[-1]["payloadScalars"]["turn_id"] == "turn-new", captures
-serialized = json.dumps(record)
-assert "session_id" not in serialized and "/private/path" not in serialized
-PY
 
 : > "$temp_dir/python3-calls"
 printf '%s' '{"session_id":"codex-session-secret"}' |
   run_reporter UserPromptSubmit
 python_calls="$(wc -l < "$temp_dir/python3-calls")"
-if [ "$python_calls" -ne 4 ]; then
-  printf 'Expected 4 Python startups for a Codex turn hook, got %s\n' "$python_calls" >&2
+if [ "$python_calls" -ne 3 ]; then
+  printf 'Expected 3 Python startups for a Codex turn hook, got %s\n' "$python_calls" >&2
   exit 1
 fi
-
-python3 - "$diagnostic_file" <<'PY'
-import json
-import pathlib
-import sys
-
-record = json.loads(pathlib.Path(sys.argv[1]).read_text())
-assert record["attentionPost"] == {"curlExit": 0, "httpStatus": "204"}, record
-assert record["harnessSessionPost"] == {"curlExit": 0, "httpStatus": "204"}, record
-PY
 
 TEST_HTTP_STATUS=403 TEST_CURL_EXIT=0 \
   printf '%s' '{"session_id":"codex-session-secret"}' |
   TEST_HTTP_STATUS=403 TEST_CURL_EXIT=0 run_reporter UserPromptSubmit
 
-python3 - "$diagnostic_file" <<'PY'
-import json
-import pathlib
-import sys
-
-record = json.loads(pathlib.Path(sys.argv[1]).read_text())
-assert record["event"] == "UserPromptSubmit", record
-assert record["harnessSessionIdParsed"] is True, record
-assert record["attentionPost"] == {"curlExit": 0, "httpStatus": "403"}, record
-assert record["harnessSessionPost"] == {"curlExit": 0, "httpStatus": "403"}, record
-PY
-
 TEST_HTTP_STATUS=000 TEST_CURL_EXIT=7 \
   printf '%s' '{"session_id":"codex-session-secret"}' |
   TEST_HTTP_STATUS=000 TEST_CURL_EXIT=7 run_reporter UserPromptSubmit
 
-python3 - "$diagnostic_file" <<'PY'
-import json
-import pathlib
-import sys
-
-record = json.loads(pathlib.Path(sys.argv[1]).read_text())
-assert record["event"] == "UserPromptSubmit", record
-assert record["attentionPost"] == {"curlExit": 7, "httpStatus": "000"}, record
-assert record["harnessSessionPost"] == {"curlExit": 7, "httpStatus": "000"}, record
-PY
-
 printf '%s' '{"event":"SessionStart","session_id":17}' |
   run_reporter SessionStart
-
-python3 - "$diagnostic_file" <<'PY'
-import json
-import pathlib
-import sys
-
-record = json.loads(pathlib.Path(sys.argv[1]).read_text())
-assert record["event"] == "SessionStart"
-assert record["harnessSessionIdParsed"] is False
-assert record["harnessSessionPost"] == {"result": "skipped_no_harness_session_id"}
-PY
 
 printf '%s' '{"session_id":"codex-session-secret"}' |
   env -u ORKWORKS_SESSION_ID -u ORKWORKS_PORT -u ORKWORKS_REPORT_TOKEN \
     PATH="$temp_dir/bin:$PATH" HOME="$temp_dir/home" REAL_PYTHON3="$real_python3" \
     bash "$reporter" --marker 'orkworks:harness-integration:codex' --event Stop
 
-python3 - "$diagnostic_file" <<'PY'
-import json
-import pathlib
-import sys
-
-record = json.loads(pathlib.Path(sys.argv[1]).read_text())
-assert record["harnessSessionIdParsed"] is True, record
-assert record["orkworksSessionIdPresent"] is False, record
-assert record["portPresent"] is False, record
-assert record["reportTokenPresent"] is False, record
-assert record["attentionPost"] == {"result": "skipped_missing_environment"}, record
-assert record["harnessSessionPost"] == {"result": "skipped_missing_environment"}, record
-PY
-
+cmp "$diagnostic_file" "$temp_dir/before-stop.json"
+test ! "$diagnostic_file" -nt "$temp_dir/before-stop.json"
+test ! -e "$temp_dir/home/.orkworks/hook-scripts/report-harness-event-diagnostic.lock"
 codex_stderr="$(printf '%s' '{"session_id":"codex-session-secret"}' |
   TEST_HTTP_STATUS=000 TEST_CURL_EXIT=7 run_reporter UserPromptSubmit codex 2>&1)"
 if [ -n "$codex_stderr" ]; then
-  printf 'Codex curl errors should be captured by the redacted diagnostic, got: %s\n' "$codex_stderr" >&2
+  printf 'Codex curl errors should stay silent, got: %s\n' "$codex_stderr" >&2
   exit 1
 fi
 
@@ -592,7 +446,6 @@ for event,status in (('Stop','idle'),('UserPromptSubmit','working')):
     assert any(b.get('event') == event and b.get('status') == status for b in bodies)
 NATIVE
 
-
 # A startup-busy response must preserve the exact report and retry it.
 printf '503\n503\n200\n' > "$temp_dir/startup-responses"
 printf '%s' '{"session_id":"claude-startup-id"}' |
@@ -610,7 +463,6 @@ printf '400\n200\n' > "$temp_dir/rejected-responses"
 printf '%s' '{"session_id":"claude-startup-id"}' |
   TEST_CURL_SEQUENCE_FILE="$temp_dir/rejected-responses" TEST_CURL_BODIES_FILE="$temp_dir/rejected-bodies" run_reporter SessionStart claude-code
 [ "$(wc -l < "$temp_dir/rejected-bodies" | tr -d ' ')" = 1 ]
-
 
 # Exhausted startup retries stay bounded, with no false successful identity.
 printf '503\n503\n503\n503\n' > "$temp_dir/exhausted-responses"

@@ -83,7 +83,7 @@ fn run_reporter_for_event(
     let diagnostic = dir
         .path()
         .join(".orkworks/hook-scripts/report-harness-event-diagnostic.json");
-    assert!(diagnostic.is_file(), "reporter diagnostic was not written");
+    assert!(!diagnostic.exists());
 
     let captured = fs::read_to_string(&capture).ok()?;
     Some(serde_json::from_str(&captured).unwrap_or_else(|e| {
