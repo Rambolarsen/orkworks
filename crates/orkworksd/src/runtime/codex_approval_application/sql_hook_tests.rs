@@ -1,16 +1,20 @@
 use super::sql_tests::{fixture_with_root, ID};
 use super::*;
-use crate::session_application::sql_writes::SqlHookOutcome;
+use crate::session_application::sql_writes::{SessionWrites, SqlHookOutcome};
 use std::sync::atomic::AtomicBool;
 const TOKEN: &str = "sql-hook-report-token";
-fn report(event: HookEvent, at: chrono::DateTime<chrono::Utc>) -> NativeHookReport {
+fn report(
+    writes: &SessionWrites,
+    event: HookEvent,
+    at: chrono::DateTime<chrono::Utc>,
+) -> NativeHookReport {
     NativeHookReport {
         root_id: "root".into(),
         turn_id: Some("turn".into()),
         tool_use_id: None,
         event,
         observed_at: at.to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
-        hook_fingerprint: expected_fingerprint().unwrap(),
+        hook_fingerprint: fixture_fingerprint(writes.store().location().0),
     }
 }
 #[tokio::test]
@@ -40,7 +44,7 @@ async fn sql_hook_relay_activates_then_applies_boundaries_without_replaying_an_o
                     TOKEN.into(),
                     generation,
                     Instant::now(),
-                    report(event, at + chrono::Duration::milliseconds(offset)),
+                    report(&writes, event, at + chrono::Duration::milliseconds(offset)),
                     cancelled.clone()
                 )
                 .await
@@ -62,7 +66,7 @@ async fn sql_hook_relay_activates_then_applies_boundaries_without_replaying_an_o
                 TOKEN.into(),
                 generation,
                 Instant::now(),
-                report(HookEvent::PermissionRequest, at),
+                report(&writes, HookEvent::PermissionRequest, at),
                 cancelled
             )
             .await
@@ -96,7 +100,7 @@ async fn sql_hook_relay_consumes_real_approval_mailboxes_and_identity_without_js
     };
     super::super::terminal_runtime::set_workflow_report_token(ID, TOKEN.into());
     let relay = super::super::codex_hook_report_relay::CodexHookReportRelay::new().unwrap();
-    let report = report(HookEvent::PermissionRequest, chrono::Utc::now());
+    let report = report(&writes, HookEvent::PermissionRequest, chrono::Utc::now());
     let approval = relay
         .mailbox_path()
         .join(format!("{}.json", uuid::Uuid::new_v4().simple()));
@@ -111,7 +115,7 @@ async fn sql_hook_relay_consumes_real_approval_mailboxes_and_identity_without_js
         &identity,
         serde_json::json!({"report": {
             "harnessSessionId":"root", "source":"codex_hook", "confidence":0.98,
-            "hookFingerprint":expected_fingerprint().unwrap(),
+            "hookFingerprint":report.hook_fingerprint,
         }})
         .to_string(),
     )
@@ -155,10 +159,47 @@ async fn inactive_fixture() -> super::sql_tests::Fixture {
     super::super::terminal_runtime::set_workflow_report_token(ID, TOKEN.into());
     fixture
 }
+#[tokio::test]
+async fn sql_hook_rejects_the_other_platform_reporter_before_activation() {
+    use crate::harness::integrations::{fixture_codex_hook_fingerprint, ReporterPlatform};
+
+    let _guard = crate::runtime::peon_runtime::diagnostic_test_guard();
+    let (_dir, state, store, writes, _effect, _commands) = inactive_fixture().await;
+    let generation = state.sessions.lock().unwrap()[ID].runtime.run_generation();
+    let before = store.get(ID.into()).await.unwrap().unwrap();
+    let mut request = report(&writes, HookEvent::PermissionRequest, chrono::Utc::now());
+    let home = store.location().0;
+    let other = match ReporterPlatform::current() {
+        ReporterPlatform::Posix => ReporterPlatform::WindowsPowerShell,
+        ReporterPlatform::WindowsPowerShell => ReporterPlatform::Posix,
+    };
+    let reporter = home.join(".orkworks/hook-scripts").join(other.asset_name());
+    request.hook_fingerprint = fixture_codex_hook_fingerprint(home, &reporter).unwrap();
+
+    assert_eq!(
+        writes
+            .report_native_hook(
+                ID.into(),
+                TOKEN.into(),
+                generation,
+                Instant::now(),
+                request,
+                Arc::new(AtomicBool::new(false)),
+            )
+            .await
+            .unwrap(),
+        SqlHookOutcome::Rejected
+    );
+    assert_eq!(store.get(ID.into()).await.unwrap().unwrap(), before);
+    assert!(!state.sessions.lock().unwrap()[ID].active_work_hook);
+    super::super::terminal_runtime::clear_workflow_report_token(ID);
+    store.close().await.unwrap();
+}
 fn queue_permission(
+    writes: &SessionWrites,
     relay: &super::super::codex_hook_report_relay::CodexHookReportRelay,
 ) -> std::path::PathBuf {
-    let report = report(HookEvent::PermissionRequest, chrono::Utc::now());
+    let report = report(writes, HookEvent::PermissionRequest, chrono::Utc::now());
     let path = relay
         .mailbox_path()
         .join(format!("{}.json", uuid::Uuid::new_v4().simple()));
@@ -174,7 +215,7 @@ async fn sql_hook_relay_storage_retry_retains_the_first_receipt_instead_of_renew
     let (_dir, state, store, writes, _effect, _commands) = inactive_fixture().await;
     let generation = state.sessions.lock().unwrap()[ID].runtime.run_generation();
     let relay = super::super::codex_hook_report_relay::CodexHookReportRelay::new().unwrap();
-    let path = queue_permission(&relay);
+    let path = queue_permission(&writes, &relay);
     store.close().await.unwrap();
     let result = relay
         .consume_ready_sql(
@@ -200,11 +241,7 @@ async fn sql_hook_relay_storage_retry_retains_the_first_receipt_instead_of_renew
             .await
             .unwrap(),
     );
-    let writes = crate::session_application::sql_writes::SessionWrites::bind(
-        state.clone(),
-        reopened.clone(),
-    )
-    .unwrap();
+    let writes = SessionWrites::bind(state.clone(), reopened.clone()).unwrap();
     let retried = relay
         .consume_ready_sql(
             state.clone(),
@@ -246,7 +283,7 @@ async fn sql_hook_relay_counter_exhaustion_persists_and_protects_a_conservative_
                 TOKEN.into(),
                 generation,
                 Instant::now(),
-                report(HookEvent::PermissionRequest, chrono::Utc::now()),
+                report(&writes, HookEvent::PermissionRequest, chrono::Utc::now()),
                 Arc::new(AtomicBool::new(false))
             )
             .await
@@ -275,7 +312,7 @@ async fn sql_hook_relay_retries_transition_contention_without_discarding_a_valid
     let _guard = crate::runtime::peon_runtime::diagnostic_test_guard();
     let (_dir, state, store, writes, _effect, _commands) = inactive_fixture().await;
     let generation = state.sessions.lock().unwrap()[ID].runtime.run_generation();
-    let original = report(HookEvent::PermissionRequest, chrono::Utc::now());
+    let original = report(&writes, HookEvent::PermissionRequest, chrono::Utc::now());
     let receipt = Instant::now();
     let cancelled = Arc::new(AtomicBool::new(false));
     let transition = state.prompt_transition_lock.lock().unwrap();
@@ -349,7 +386,7 @@ async fn sql_hook_relay_rejects_stale_context_after_a_stalled_metadata_read() {
                     TOKEN.into(),
                     generation,
                     Instant::now(),
-                    report(HookEvent::PermissionRequest, chrono::Utc::now()),
+                    report(&writes, HookEvent::PermissionRequest, chrono::Utc::now()),
                     cancellation,
                 )
                 .await
@@ -429,7 +466,7 @@ async fn sql_hook_relay_committed_write_cannot_publish_into_a_replacement_contro
                 TOKEN.into(),
                 generation,
                 Instant::now(),
-                report(HookEvent::PermissionRequest, chrono::Utc::now()),
+                report(&writes, HookEvent::PermissionRequest, chrono::Utc::now()),
                 Arc::new(AtomicBool::new(false)),
             )
             .await
@@ -478,7 +515,7 @@ async fn sql_hook_relay_caller_cancellation_after_claim_retains_the_definitive_a
                 TOKEN.into(),
                 generation,
                 Instant::now(),
-                report(HookEvent::PermissionRequest, chrono::Utc::now()),
+                report(&writes, HookEvent::PermissionRequest, chrono::Utc::now()),
                 Arc::new(AtomicBool::new(false)),
             )
             .await
@@ -536,7 +573,7 @@ async fn sql_hook_relay_caller_cancellation_before_claim_removes_queued_admissio
                 TOKEN.into(),
                 generation,
                 Instant::now(),
-                report(HookEvent::PermissionRequest, chrono::Utc::now()),
+                report(&writes, HookEvent::PermissionRequest, chrono::Utc::now()),
                 Arc::new(AtomicBool::new(false)),
             )
             .await
@@ -587,7 +624,7 @@ async fn sql_hook_relay_retries_contention_at_execution_claim() {
         .unwrap();
     let lane = reservation.lane().unwrap().lock_owned().await;
     let ready = crate::session_application::sql_writes::testing::before_hook_lane(&writes);
-    let original = report(HookEvent::PermissionRequest, chrono::Utc::now());
+    let original = report(&writes, HookEvent::PermissionRequest, chrono::Utc::now());
     let retry_report = original.clone();
     let receipt = Instant::now();
     let owner = writes.clone();
@@ -651,7 +688,7 @@ async fn sql_hook_relay_equal_reports_at_exhaustion_cannot_adopt_an_older_applic
         )
         .unwrap();
     let lane = reservation.lane().unwrap().lock_owned().await;
-    let report = report(HookEvent::PermissionRequest, chrono::Utc::now());
+    let report = report(&writes, HookEvent::PermissionRequest, chrono::Utc::now());
     let receipt = Instant::now();
     let first_ready = crate::session_application::sql_writes::testing::before_hook_lane(&writes);
     let first_owner = writes.clone();
@@ -730,7 +767,7 @@ async fn sql_hook_relay_preparing_a_boundary_revokes_an_earlier_emitted_native_e
                 TOKEN.into(),
                 generation,
                 Instant::now(),
-                report(HookEvent::Stop, chrono::Utc::now()),
+                report(&owner, HookEvent::Stop, chrono::Utc::now()),
                 Arc::new(AtomicBool::new(false)),
             )
             .await
@@ -776,7 +813,7 @@ async fn sql_hook_relay_stalled_execution_leaves_real_pty_input_delivery_availab
                 TOKEN.into(),
                 generation,
                 Instant::now(),
-                report(HookEvent::PermissionRequest, chrono::Utc::now()),
+                report(&writes, HookEvent::PermissionRequest, chrono::Utc::now()),
                 Arc::new(AtomicBool::new(false)),
             )
             .await
@@ -876,7 +913,7 @@ async fn sql_hook_relay_review_unknown_live_root_retains_valid_approval() {
         h.runtime.run_generation()
     };
     let relay = super::super::codex_hook_report_relay::CodexHookReportRelay::new().unwrap();
-    let path = queue_permission(&relay);
+    let path = queue_permission(&writes, &relay);
     let result = relay
         .consume_ready_sql(
             state.clone(),
@@ -923,7 +960,7 @@ async fn sql_hook_relay_review_cancelled_drain_preserves_original_receipt() {
     let generation = state.sessions.lock().unwrap()[ID].runtime.run_generation();
     let relay =
         Arc::new(super::super::codex_hook_report_relay::CodexHookReportRelay::new().unwrap());
-    let path = queue_permission(&relay);
+    let path = queue_permission(&writes, &relay);
     let paused = crate::session_store::test_worker::pause(&store);
     let owner = relay.clone();
     let application = writes.clone();
@@ -973,7 +1010,7 @@ async fn sql_hook_relay_review_contention_after_activation_commit_retains_packet
     let generation = state.sessions.lock().unwrap()[ID].runtime.run_generation();
     let relay =
         Arc::new(super::super::codex_hook_report_relay::CodexHookReportRelay::new().unwrap());
-    let path = queue_permission(&relay);
+    let path = queue_permission(&writes, &relay);
     let mut held = crate::session_store::test_worker::hold_next_internal(&store, ID);
     let owner = relay.clone();
     let application = writes.clone();
@@ -1038,7 +1075,7 @@ async fn sql_hook_relay_review_native_effect_cannot_publish_after_token_replacem
                 TOKEN.into(),
                 generation,
                 Instant::now() - std::time::Duration::from_secs(3),
-                report(HookEvent::PermissionRequest, chrono::Utc::now()),
+                report(&writes, HookEvent::PermissionRequest, chrono::Utc::now()),
                 Arc::new(AtomicBool::new(false)),
             )
             .await
@@ -1086,7 +1123,7 @@ async fn sql_hook_relay_review_native_claim_revalidates_capability_and_retries_c
                     TOKEN.into(),
                     generation,
                     Instant::now() - std::time::Duration::from_secs(3),
-                    report(HookEvent::PermissionRequest, chrono::Utc::now()),
+                    report(&writes, HookEvent::PermissionRequest, chrono::Utc::now()),
                     Arc::new(AtomicBool::new(false)),
                 )
                 .await
@@ -1140,7 +1177,7 @@ async fn sql_hook_relay_review_post_commit_contention_retries_native_and_fallbac
             }
             h.runtime.run_generation()
         };
-        let original = report(HookEvent::PermissionRequest, chrono::Utc::now());
+        let original = report(&writes, HookEvent::PermissionRequest, chrono::Utc::now());
         let retry_report = original.clone();
         let receipt = Instant::now() - std::time::Duration::from_secs(3);
         let mut held = crate::session_store::test_worker::hold_next_internal(&store, ID);
@@ -1229,7 +1266,7 @@ async fn sql_hook_relay_review_expiry_drains_resources_while_claim_guards_are_bl
                     TOKEN.into(),
                     generation,
                     Instant::now() - std::time::Duration::from_secs(3),
-                    report(HookEvent::PermissionRequest, chrono::Utc::now()),
+                    report(&writes, HookEvent::PermissionRequest, chrono::Utc::now()),
                     Arc::new(AtomicBool::new(false)),
                 )
                 .await

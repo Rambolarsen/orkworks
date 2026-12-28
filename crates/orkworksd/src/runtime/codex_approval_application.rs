@@ -117,7 +117,7 @@ pub(crate) enum HookReportOutcome {
 }
 
 #[cfg(test)]
-fn fixture_fingerprint(home: &std::path::Path) -> String {
+pub(crate) fn fixture_fingerprint(home: &std::path::Path) -> String {
     let platform = crate::harness::integrations::ReporterPlatform::current();
     let reporter = home
         .join(".orkworks/hook-scripts")

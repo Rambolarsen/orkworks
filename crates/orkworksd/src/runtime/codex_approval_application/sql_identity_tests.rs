@@ -318,6 +318,7 @@ async fn sql_identity_binding_preserves_intervening_input_and_user_attention() {
 }
 
 fn queue_identity(
+    writes: &SessionWrites,
     relay: &crate::runtime::codex_hook_report_relay::CodexHookReportRelay,
     root: &str,
 ) -> std::path::PathBuf {
@@ -328,7 +329,7 @@ fn queue_identity(
         &path,
         serde_json::json!({"report": {
             "harnessSessionId":root, "source":"codex_hook", "confidence":0.98,
-            "hookFingerprint":expected_fingerprint().unwrap(),
+            "hookFingerprint":fixture_fingerprint(writes.store().location().0),
             "sessionStartSource":"startup", "sessionStartEvent":"SessionStart"
         }})
         .to_string(),
@@ -350,7 +351,7 @@ async fn sql_identity_mailbox_binds_before_retrying_the_original_unbound_approva
         serde_json::json!({"approval": {
             "rootId":"root-one", "turnId":"turn", "toolUseId":null, "event":"PermissionRequest",
             "observedAt":chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
-            "hookFingerprint":expected_fingerprint().unwrap()
+            "hookFingerprint":fixture_fingerprint(writes.store().location().0)
         }})
         .to_string(),
     )
@@ -368,7 +369,7 @@ async fn sql_identity_mailbox_binds_before_retrying_the_original_unbound_approva
         .await;
     assert_eq!(first.activity.reports_consumed, 0);
     assert!(approval.exists());
-    let identity = queue_identity(&relay, "root-one");
+    let identity = queue_identity(&writes, &relay, "root-one");
     let second = relay
         .consume_ready_sql(
             state.clone(),
@@ -859,7 +860,7 @@ async fn sql_identity_mailbox_storage_retry_reopens_without_json_fallback() {
     let (dir, state, store, writes, _commands) = fixture(None).await;
     let generation = state.sessions.lock().unwrap()[ID].runtime.run_generation();
     let relay = crate::runtime::codex_hook_report_relay::CodexHookReportRelay::new().unwrap();
-    let file = queue_identity(&relay, "root-one");
+    let file = queue_identity(&writes, &relay, "root-one");
     store.close().await.unwrap();
     let failed = relay
         .consume_ready_sql(
@@ -916,7 +917,7 @@ async fn sql_identity_cancelled_drain_retains_original_bytes_and_rejects_changed
     let generation = state.sessions.lock().unwrap()[ID].runtime.run_generation();
     let relay =
         Arc::new(crate::runtime::codex_hook_report_relay::CodexHookReportRelay::new().unwrap());
-    let file = queue_identity(&relay, "root-one");
+    let file = queue_identity(&writes, &relay, "root-one");
     let paused = crate::session_store::test_worker::pause(&store);
     let owner = relay.clone();
     let application = writes.clone();
