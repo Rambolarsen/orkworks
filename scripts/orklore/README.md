@@ -5,7 +5,7 @@ and tests with Python 3.9 or newer.
 
 ```sh
 python3 -B scripts/orklore/simulation.py
-python3 -B -m unittest discover -s scripts/orklore
+python3 -B -S -m unittest discover -s scripts/orklore
 ```
 
 The script prints a synthetic preview to standard output. It takes no data
@@ -30,18 +30,32 @@ The adapter reconciles both freezes. A task that never submitted work stays
 in the denominator with an unknown outcome. If a recorded failure went
 missing in transit, the whole comparison is suppressed. See the
 [qualification cases](../../specs/orklore-evidence.md#synthetic-qualification-before-a-live-adapter)
-and run them with `python3 -B -m unittest discover -s scripts/orklore -p test_evidence.py`.
+and run them with `python3 -B -S -m unittest discover -s scripts/orklore -p test_evidence.py`.
+
+## Disposable runner and recovery tests
+
+The test suite exercises the [producer proposal](../../specs/orklore-producer.md)
+on fixed Python examples. It creates temporary directories, copies an invented
+candidate into a read-only snapshot and launches a child interpreter. Only
+the fixed test manifest runs. A printed pass earns no credit. If the first
+snapshot fails, its accepted submission stays unknown even after a passing retry.
+
+A temporary SQLite database holds a simulated consent decision and one
+synthetic count. The tests stop a child process after each enrollment commit
+and between withdrawal and deletion. Reopening clears the count and requires
+fresh enrollment. Other cases exercise a locked database, restored copies
+and two clients sharing one authority. The script above remains in memory.
 
 ## Limits
 
-- The clock advances in simulated hours. Tests interleave single-threaded
-  actions to exercise stale work. They do not establish crash safety.
-- The fixture supplies the authoritative sequences, task identity and
-  adoption boundary. Object identity simulates one grant. These assumptions
-  cannot authenticate a real runner or establish live workflow coverage.
-- All state disappears on exit, including the simulated prompt decision.
-  Revocation invalidates in-memory work. There is no database, retry queue,
-  export service or server to erase.
-- Before a live pilot, the [research proposal](../../specs/orklore-research.md#conditions-for-a-pilot)
+- The runner trusts the fixed code and exit codes. It cannot isolate hostile
+  code, authenticate a real runner or establish coverage of ordinary work.
+- The tests use serialized actions, simulated hours and an invented owner.
+  They exercise logical deletion and process exits. Power loss, native access
+  controls, independent app instances and secure erasure remain unverified.
+- The driver reconciles both windows together in memory. It does not implement
+  per-window deletion, background expiry or a participant rights service.
+- No OrkWorks integration or upload is enabled. Before a live pilot, the
+  [research proposal](../../specs/orklore-research.md#conditions-for-a-pilot)
   requires separate approval and evidence for eligibility, capture authority,
   durable consent, recovery, retention and rights handling.

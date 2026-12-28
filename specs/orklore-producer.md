@@ -121,8 +121,8 @@ verification request. Record the ordered submission at that point, before
 snapshot preparation or dispatch. A failed snapshot leaves the first
 submission unbound and its outcome unknown. A later success cannot replace
 it. If the acceptance record is lost, suppress the pair. The synthetic
-adapter needs a distinct case for an accepted but unbound submission before
-it can qualify this path.
+adapter now exercises an accepted but unbound submission and rejects any
+reservation against it. This exercise supplies no live runner authority.
 
 The runner must freeze its first submission in a read-only snapshot with
 the exact test manifest, dependencies, interpreter and runner version.

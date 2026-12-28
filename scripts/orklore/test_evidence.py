@@ -148,3 +148,18 @@ class EvidenceTests(unittest.TestCase):
         report = self.study.preview(fresh, 3 * FREEZE)
         self.assertIsNotNone(report)
         self.assertEqual(report["after"]["known"], 40)
+
+    def test_accepted_but_unbound_submission_pins_unknown_before_a_later_pass(self):
+        first, later = self.evidence.submissions.expected
+        g = self.grant
+        tasks, checks = self.read(
+            submissions=recorded(replace(first, revision=None), later),
+            reservations=recorded(Reservation(g, 6, 2, "lint")),
+            results=recorded(Result(g, 7, 1, "pass")))
+        self.assertEqual(tasks, [self.task])
+        self.assertEqual(checks, [])
+
+    def test_unbound_submission_cannot_have_dispatch_evidence(self):
+        first, later = self.evidence.submissions.expected
+        self.assertIsNone(self.read(submissions=recorded(replace(first, revision=None), later)))
+        self.assertIsNone(self.read(submissions=recorded(replace(first, revision=""), later)))
