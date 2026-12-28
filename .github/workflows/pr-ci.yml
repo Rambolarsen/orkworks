@@ -471,7 +471,10 @@ jobs:
         run: pnpm build
 
   rust:
-    name: Rust
+    name: Linux Rust suite
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     needs: changes
     if: needs.changes.outputs.rust_changed == 'true'
     runs-on: ubuntu-latest
@@ -565,9 +568,6 @@ jobs:
           done
           cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- --exact "${tests[@]}"
 
-      - name: Compare the standalone Git scanner with sidecar scan mode
-        run: python3 -B crates/orkworksd/tests/git_scanner_test.py
-
       - name: Run Rust tests
         run: bash scripts/test-rust.sh
 
@@ -591,6 +591,34 @@ jobs:
       - name: Test POSIX harness reporter diagnostics
         run: bash crates/orkworksd/scripts/report-harness-event.test.sh
 
+  scanner:
+    name: Git scanner comparison
+    needs: changes
+    if: needs.changes.outputs.rust_changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/orkworksd
+      - name: Compare the standalone Git scanner with sidecar scan mode
+        run: python3 -B crates/orkworksd/tests/git_scanner_test.py
+
+  # Keep both parallel jobs under the existing required check.
+  rust-gate:
+    name: Rust
+    needs: [changes, rust, scanner]
+    if: always() && (needs.changes.result != 'success' || needs.changes.outputs.rust_changed != 'false')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require the suite and scanner comparison
+        run: |
+          test "${{ needs.changes.result }}" = success
+          test "${{ needs.rust.result }}" = success
+          test "${{ needs.scanner.result }}" = success
+
   windows-inference:
     name: Windows custom inference
     needs: changes
@@ -599,6 +627,8 @@ jobs:
     timeout-minutes: 20
     env:
       RUST_TEST_THREADS: 4
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -608,6 +638,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: crates/orkworksd
+          shared-key: windows-inference-v1
       - name: Test native custom inference transport
         shell: pwsh
         run: |

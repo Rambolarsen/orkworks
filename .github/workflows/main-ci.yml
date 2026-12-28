@@ -88,6 +88,9 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust_changed == 'true'
     name: Rust
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
