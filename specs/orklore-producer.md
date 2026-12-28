@@ -1,11 +1,12 @@
 # First local verification producer for OrkLore
 
-**Proposed for review in [#4114](https://github.com/Rambolarsen/orkworks/issues/4114).**
-This is a design for a future local pilot. No producer, runner, consent store
-or deployment is approved here. Keep all qualification synthetic until the
-[research gates](orklore-research.md#conditions-for-a-pilot) are satisfied.
+**Local design accepted for qualification in [#4135](https://github.com/Rambolarsen/orkworks/issues/4135).**
+The scope, local notice, measurement limits and isolation architecture apply
+to synthetic qualification only. No runner build or participant deployment
+is approved. Keep the [research gates](orklore-research.md#conditions-for-a-pilot)
+closed until there is separate evidence and approval for real use.
 
-[Proposed ADR 0167](../docs/adr/0167-orklore-local-authority.md) describes
+[ADR 0167](../docs/adr/0167-orklore-local-authority.md) describes
 who can authorize observation, how to recover after withdrawal and what
 the independent runner must prove before any live study.
 
@@ -37,8 +38,8 @@ does not prove correctness or establish the effect of instructions by itself.
 Use a separate **Local study** choice in Settings → Privacy. Keep it off on
 install and upgrade. Explain the study duration, measured facts, local limits,
 exclusions and withdrawal before selecting a repository. Require the personal
-use declaration and explicit confirmation of the exact selection. Show the
-following text for the proposed local stage.
+use declaration and explicit confirmation of the exact selection.
+Use this invitation for local notice version 1.
 
 > **Compare verification results on this device?**
 >
@@ -46,7 +47,61 @@ following text for the proposed local stage.
 > changes pass the selected checks. Results stay on this device. You run your
 > checks as usual. You can stop and delete the study in Settings → Privacy.
 >
-> [Review local data] [No thanks] [Start local study]
+> [Review local study] [No thanks]
+
+Opening the review grants nothing. Show the following before offering an
+empty checkout selector. Keep **No thanks** available throughout.
+
+> **What will I learn?**
+>
+> Compare the first 28 days with 28 days after you adopt scoped repository
+> instructions. Make and confirm the change together, from the end of
+> day 28 through the end of day 35. You can’t backdate it. In each period
+> you’ll see tasks started, tasks with a known result and first passes. We
+> show the share of known results that passed and how many starts had a
+> known result. Differences alone cannot tell you what caused them.
+>
+> **Which work qualifies?**
+>
+> Choose one personal checkout where you’re the only contributor. Shared,
+> employer and client work is excluded. We check for overlapping work
+> when you adopt the instructions. An overlap can invalidate the comparison.
+>
+> **What stays on my device?**
+>
+> We keep your choice, a local identifier for your selected checkout,
+> verification profile, study times, temporary task and submission
+> references, check order and outcomes.
+> We count only tasks you explicitly start for this study. OrkLore never reads
+> your old sessions, prompts, code, commands or logs. Your separate runner
+> still needs the code to run your checks. Nothing goes to OrkLore online.
+>
+> **When does it end?**
+>
+> Each period has seven extra days to receive results. We then delete its
+> task details. Collection ends within 70 days. You need 20 known results
+> per period for a comparison. The preview lasts up to 24 hours, ending
+> by day 71. Missing the change deadline or restarting the study service
+> ends this comparison. Starting again means a new baseline.
+>
+> **Can I stop?**
+>
+> Choose **Stop and delete study** in Settings → Privacy at any time.
+> Recording stops immediately. Your checks and ordinary features keep
+> working. We show whether the stop was saved and whether deletion
+> finished. You can retry, inspect, export or delete remaining records
+> there. Copies you export or back up yourself are outside our control.
+> After cleanup, only your preference to skip this invitation remains.
+> You can reset that preference in Settings.
+
+Require an unchecked **I’m the only contributor and this is my personal
+repository. It contains no employer or client work** declaration. On the final screen
+show the exact checkout, harness, model, runner and suite, the notice version,
+the study dates and the local-only purpose. Offer **Start local study** and
+**Cancel**, with neither preselected. Revalidate everything on confirmation.
+Calculate actual deadlines from that instant and refresh the displayed dates.
+Cancellation discards the selection. Refusal, dismissal and confirmation
+suppress further invitations. Rejoining starts only from Settings.
 
 The user can decline and keep every ordinary feature. Do not prompt again
 after dismissal or refusal. Never use the hosted **Join and share** disclosure
@@ -194,14 +249,14 @@ freshness record outside that rollback boundary before allowing continuation.
 Until it is qualified, treat a restart as ending the pair and require fresh
 enrollment. Never claim to erase external copies outside operator control.
 
-## Proposed storage limits
+## Local storage limits
 
 Keep the [existing windows and minimum counts](orklore-local.md#calculation-and-timing).
 Allow up to seven days after baseline closes to confirm adoption. At the
 latest this gives 28 days of baseline, seven days of gap, 28 days of follow-up
 and seven days to freeze. End collection by day 70. Expire the local preview
 24 hours after it becomes available and no later than day 71. Never send it.
-These limits are proposed for review, not shipped defaults.
+These limits define the qualification cases. No installer enables them.
 
 Measure days as elapsed 24-hour intervals from confirmation. Accept adoption
 exactly at day 35. If it is still missing after that deadline, discard the pair.
@@ -212,8 +267,21 @@ On expiry delete preview data and remaining counts, including cached copies.
 Delete per-task details at each freeze after reconciliation. Keep only the
 minimum active marker needed to decide overlap until adoption. Purge abandoned
 or invalid comparisons immediately. Enforce expiry before any read on restart
-and retry interrupted deletion before another enrollment. Document and
-approve any separate retention of consent proof before activation.
+and retry interrupted deletion before another enrollment.
+Use this proposed minimum for decision evidence in the qualification cases.
+
+| Record | Deletion rule |
+| --- | --- |
+| Unconfirmed selection and declaration | Keep in memory only. Clear on cancel, dismissal, stale review or disconnect. |
+| Affirmative decision, binding and generation | Delete with the comparison on stop, restart, invalidation or expiry. No separate archive or grace period. |
+| Denial and cleanup progress | Retain only the minimum recovery state until deletion is verified. Clear it before a new review. A failure keeps access blocked and visible as pending. |
+| Invitation preference | Store only a local do-not-prompt flag across upgrades, independent of enrollment. Clear on explicit preference reset. Never use it as permission. |
+
+When the authority is unavailable, enforce deadlines before any access on
+reopen and retry cleanup. Expiry does not prove physical deletion while a
+device is off. If no decision evidence remains, show that result in rights
+access. Do not reconstruct a receipt. Any longer retention needs a new
+decision and revised notice before use.
 
 Keep a separate local rights action available after withdrawal. Verify the
 local owner independently of study permission. Allow inspection, export and
@@ -242,9 +310,9 @@ outcomes in addition to the [adapter cases](orklore-evidence.md#synthetic-qualif
 | The participant has withdrawn | They request a copy of retained consent evidence | Rights access works without activating research |
 | An interrupted purge or an expired study | The app reopens offline | No readable expired report and no automatic re-enrollment |
 
-Before implementation, approve this scope, the separate local notice and
-retention limits. Record the architecture decision, concrete runner and
-platform trust model, storage and recovery design, and implementation plan.
+Before either prototype, resolve the remaining build and storage choices
+in [ADR 0167](../docs/adr/0167-orklore-local-authority.md) and review the
+concrete evidence plan. An absent build or unsupported platform stays blocked.
 Before any real participant use, complete the privacy register, recipient and
 risk review, deletion drills and build-specific evidence required by the
 [GDPR readiness specification](gdpr-readiness.md). A later hosted transfer

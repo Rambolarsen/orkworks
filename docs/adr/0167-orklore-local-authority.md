@@ -1,15 +1,15 @@
 ---
 type: Architecture Decision
 title: Keep OrkLore study permission separate from verification
-description: Propose one local consent authority, fresh enrollment after restart and independent proof of test outcomes.
+description: Require one local consent authority, fresh enrollment after restart and independent proof of test outcomes.
 tags: [orkworks, orklore, privacy]
-status: draft
+status: stable
 ---
 
 # Keep OrkLore study permission separate from verification
 
-- Status: proposed
-- Deciders: Repository owner, pending review
+- Status: accepted for synthetic qualification only
+- Deciders: Repository owner
 - Date: 2026-12-28
 
 ## Context
@@ -22,9 +22,12 @@ shows how to count invented attempts and recover after a process exit.
 It trusts fixed Python code and serializes clients in one process. Those
 assumptions fail for independent app instances and arbitrary repository code.
 
-This proposal for [#4133](https://github.com/Rambolarsen/orkworks/issues/4133)
-covers only the [local producer](https://github.com/Rambolarsen/orkworks/blob/f697d44aaf464a3172d0d005bb6075a14d2df8bb/specs/orklore-producer.md).
-Merging this record leaves implementation, enrollment and transfer disabled.
+This decision originated in [#4133](https://github.com/Rambolarsen/orkworks/issues/4133)
+and covers only the [local producer](https://github.com/Rambolarsen/orkworks/blob/main/specs/orklore-producer.md).
+[#4135](https://github.com/Rambolarsen/orkworks/issues/4135) accepts the
+local scope, notice, collection windows and isolation architecture for
+qualification. The detailed platform profiles below are verification targets.
+No implementation, runner build, enrollment or transfer is enabled.
 
 ## Decision
 
@@ -98,6 +101,42 @@ that imports the candidate into the trusted controller is ineligible.
 Preserve acceptance before snapshot creation. A failed snapshot stays
 unknown after a retry. Missing acceptance evidence invalidates the pair.
 
+### Platform qualification targets
+
+Use separate test machines. The packaged desktop gains no virtualization
+privileges. The independently installed runner owns guest lifecycle. These
+targets require evidence on the actual host and guest builds.
+
+| Target | Guest transport | Study peer checks to demonstrate |
+| --- | --- | --- |
+| Apple silicon macOS, arm64 Linux guest | Apple Virtualization with a dedicated [Virtio socket](https://developer.apple.com/documentation/virtualization/vzvirtiosocketdevice) | Require mutual [XPC signing requirements](https://developer.apple.com/documentation/xpc/xpc_connection_set_peer_code_signing_requirement%28_%3A_%3A%29), exact reviewed signing identities and builds, and the same local account. |
+| Windows 11 Pro or Enterprise x64 with [Hyper-V prerequisites](https://learn.microsoft.com/en-us/virtualization/hyper-v-on-windows/reference/hyper-v-requirements), x64 Linux guest | A dedicated [Hyper-V socket](https://learn.microsoft.com/en-us/windows-server/virtualization/hyper-v/make-integration-service) bound to the specific VM and service | Require a local-only named pipe restricted to the owner. Verify both endpoint processes, account and session against held process handles and pinned signed images. Reject identity changes and ambiguous process reuse. |
+
+Treat guest messages as untrusted data. Never bridge the guest socket to
+study IPC. Prove the guest cannot open unrelated host services. Bind each
+study connection to a fresh challenge, the current grant and the reviewed
+peer. Reject replay after disconnect. Test a different signed application,
+a replaced executable, another account and a copied endpoint. Require zero
+accepted events from each. Reject any configuration where those checks
+cannot be enforced. No silent switch to a host interpreter or shared VM.
+
+### Evidence required before a prototype
+
+Record one immutable build manifest per target. Include the runner source
+revision, controller binary digest and signer, host OS and hypervisor builds,
+guest kernel and image digests, interpreter and dependency versions, suite
+digest, allowed message shapes and size limits. Record the exact tested
+privileges and shutdown procedure. Requalify on change. The fixed Python
+example in `scripts/orklore/fixture_runner.py` shares a process with test
+code and cannot fill this manifest. No qualifying runner artifact has been
+identified. A platform name or CI job cannot substitute for one.
+
+Document private directory ownership, maximum record sizes, publication
+ordering, durable flush guarantees and cleanup checks for each filesystem.
+Require a failed flush or a lost lock to close admission. Exercise deletion
+with a file still open, interrupted cleanup and a restored pre-stop copy.
+The only valid outcomes are verified removal or visible blocked recovery.
+
 ## Consequences
 
 A sidecar restart can cost weeks of comparison data. Explain this before
@@ -106,13 +145,11 @@ could override withdrawal. The local pilot stays unavailable on any platform
 where peer identity, candidate isolation or reliable withdrawal remains
 unproved. No runner qualifies through this decision.
 
-### Implementation sequence after approval
+### Implementation sequence
 
-Before starting either prototype, obtain approval of the scope, separate
-local notice and retention limits. Accept the architecture decision and
-record the storage and recovery design, implementation plan, exact runner
-build and platform trust model. Name the VM backend, peer identity checks
-and isolation controls for each target. Those selections remain open.
+Before either prototype, review the build manifest, storage and recovery
+details and test plan above. Resolve any change to this boundary separately.
+The decision-evidence retention proposal still requires review before real use.
 
 1. Exercise a consent-only sidecar prototype in disposable profiles on macOS
    and Windows. Use two independent clients, terminate the writer between
