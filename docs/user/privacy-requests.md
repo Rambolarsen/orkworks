@@ -30,6 +30,7 @@ Scope every privacy request by who controls the data:
 
 | Data domain | Typical custodian / controller | Notes for privacy requests |
 | --- | --- | --- |
+| Legacy Codex hook trace shared by the account | Device custodian and affected workspace owners | [Inspect account-level metadata](#legacy-codex-account-inventory) before any decision. |
 | OrkWorks-owned local workspace stores | App user or workspace operator | Inspectable and removable locally using the workflow below. |
 | Customer workspace files, Git history, branches, and commits | App user or workspace operator | Outside OrkWorks session deletion; OrkWorks does not delete Git branches or rewrite repository history. |
 | Native coding tools (Codex, Claude Code, OpenCode, Antigravity, GitHub Copilot) | Separate tool / provider under its own terms | Native transcripts, login state, and tool-side caches remain outside OrkWorks custody. |
@@ -71,8 +72,67 @@ unrelated workspaces.
 | `~/.orkworks/workspaces/<hash>/session-images/<session-id>/` | Accepted image attachments and `owner.json` ownership manifest for the session | Image files + JSON manifest; removed with the owning session on Forget |
 | `~/.orkworks/workspaces/<hash>/workspace.json` | Workspace-level metadata and settings | JSON |
 | `~/.orkworks/worktrees/<hash>/<worktree-id>/` | Opt-in managed Git worktrees created by OrkWorks | Filesystem directory; clean worktrees are removed on Archive/Delete, while dirty/failed worktrees and Git branches remain preserved |
+| `~/.orkworks/hook-scripts/` | Legacy account-wide Codex trace, lock and possible temporary files | [Local JSON inventory](#legacy-codex-account-inventory) of aggregate metadata only. |
 | `~/.orkworks/taskmaster/` | Global Taskmaster settings, verified signed-knowledge activation metadata, and inference-trust records | JSON; in-app **Settings → Recommendations** |
 | Electron `userData` directory (`~/Library/Application Support/OrkWorks` on macOS, `%APPDATA%\OrkWorks` on Windows) | `privacy/` dispatch-authorization grants (`GET /settings/privacy/authority`), remembered workspace history, layout preferences, settings recovery, and cached signed knowledge (`knowledge/`) | JSON; in-app **Settings** |
+
+## Legacy Codex account inventory
+
+Run this check only for an authorized device account. Earlier reporters used
+one file across workspaces. A session deletion, an empty workspace preview or
+the end of a temporary diagnostic run does not remove that file.
+
+From a current source checkout with Python 3.9 or later, run
+`python3 -I -B docs/validation/legacy-hook-inventory.py` on macOS or Linux,
+or `py -3 -I -B docs/validation/legacy-hook-inventory.py` on Windows.
+Use the account and home directory that ran the old reporter. Do not elevate
+privileges. The tool accepts no arguments and has no removal mode.
+
+The tool checks directory entries immediately under `~/.orkworks/hook-scripts`.
+It reads metadata only. It prints aggregate counts and logical bytes to the
+terminal. Keep the result private. Shell transcripts or redirected output
+can retain it.
+
+| Result | What to do |
+| --- | --- |
+| `observed` | Review the three groups separately. A zero-byte lock still counts. Temporary files are possible matches only. |
+| `none-observed` | No matching entries were visible during this check. Other home directories, backups, exports and future writes remain outside this result. |
+| `unavailable` | Stop. No counts are reliable. Resolve access, changes, links or unexpected file types with the device custodian before repeating the check. |
+
+Every result reports `removal: blocked`. The check cannot establish who owns
+the records inside a trace, which sessions they came from, whether an old
+writer is running or whether a record is under an evidence hold.
+
+### Account removal review
+
+1. **Confirm scope.** Identify the device custodian and affected workspaces.
+   Record the private request reference, time, build and aggregate impact.
+   A trace may contain turn and tool-use IDs from unrelated sessions.
+   If a request covers only one workspace, do not remove the shared trace.
+2. **Verify writer shutdown.** Coordinate with the account owner to finish
+   active work safely. Check all installations, running sessions and hook
+   registrations, including old copies and restored profiles. Verify that
+   each old writer has been stopped or replaced. A quiet file, unchanged
+   size, absent lock or recent upgrade cannot prove shutdown.
+3. **Check custody and holds.** Ask the responsible owners about support
+   cases, investigations, audit evidence and preservation requirements.
+   Keep unknown or disputed files unchanged. Review possible temporary
+   files independently. Never infer ownership from a filename prefix.
+4. **Review recovery and get a decision.** Identify backup, snapshot and
+   export owners. Document how restored copies will be quarantined before
+   use. Explain the loss of troubleshooting history across all workspaces.
+   Record a separate, explicit decision for each verified target. The
+   seven-day design for completed diagnostics does not apply here.
+5. **Stop at the approval boundary.** This source tool provides inspection only.
+   Keep the request open until a separately approved removal procedure can
+   revalidate the exact files, writer shutdown and holds immediately before
+   action. If anything changes, repeat the review. Do not use a wildcard,
+   remove the hook directory or delete a lock to force access.
+6. **Verify any future authorized action.** Recheck the account after removal
+   and after a normal restart. Verify that updated hooks still report normally.
+   Record unresolved copies, failure or reappearance separately and route them
+   back to the custodian. An empty scan alone cannot close an erasure request.
+
 
 ## Scoped local inspection and retrieval workflow
 
