@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent, RefObject, UIEvent } from "react";
+import HarnessIcon from "./HarnessIcon";
 import { negotiatedSessionReadBase, type SessionReadBinding } from "../pagedSessionReads.ts";
 import {
   createPagedSessionsController,
@@ -150,9 +151,10 @@ const PagedSessionOptionRow = memo(function PagedSessionOptionRow({
       style={{ height: rowHeight, boxSizing: "border-box" }}
       onClick={() => onSelect(row.summary.id, row.summary.createdAt)}
     >
-      <span data-testid="paged-row-title">{title}</span>
+      <HarnessIcon tool={row.summary.harness} size={17} />
+      <span data-testid="paged-row-title" title={title}>{title}</span>
       <span data-testid="paged-row-state">{row.isLive ? "live" : row.summary.state}</span>
-      {row.summary.branch ? <span data-testid="paged-row-branch">{row.summary.branch}</span> : null}
+      {row.summary.branch ? <span data-testid="paged-row-branch" title={row.summary.branch}>{row.summary.branch}</span> : null}
       {pending ? <span data-testid="paged-row-pending">{pending}</span> : null}
     </li>
   );

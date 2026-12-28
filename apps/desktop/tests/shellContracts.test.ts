@@ -529,7 +529,7 @@ test("session list uses one status slot and keeps tool/time metadata separate fr
   const css = readFileSync(new URL("../src/App.css", import.meta.url), "utf8");
 
   assert.match(panel, /className="session-row-meta"[\s\S]*HarnessIcon[\s\S]*session-row-time/);
-  assert.match(panel, /className="session-row-primary"[\s\S]*<StatusIndicator[^>]*variant=\{unread \? "unread" : "status"\}/);
+  assert.match(panel, /className="session-row-select"[\s\S]*<StatusIndicator[^>]*variant=\{unread \? "unread" : "status"\}/);
   assert.doesNotMatch(panel, /session-row-unread-slot/);
   assert.doesNotMatch(panel, /session-row-unread-dot/);
   assert.match(css, /\.session-row-meta\s*\{/);

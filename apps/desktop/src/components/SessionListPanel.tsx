@@ -267,6 +267,9 @@ function renderSessionRowSecondary(params: {
           {attn === "capped" && s.usageLimitInherited === true ? " · inherited" : null}
         </span>
       )}
+      {!attention && attn !== "neutral" && (
+        <span className="session-row-activity" aria-hidden={tone !== "neutral"}>{attentionRowLabel(attn, waitReason)}</span>
+      )}
       {renderRowOptionalBadges(s, archiveCountdown)}
       <span className="session-row-meta">
         <span className="session-row-tool" aria-hidden={!tool}>
@@ -379,13 +382,13 @@ const SessionListRow = memo(function SessionListRow({
     >
       <button type="button" className="session-row-select" tabIndex={-1} aria-pressed={selected}
         aria-description={locationDescription || undefined}>
+      <StatusIndicator
+        tone={tone}
+        label={attentionAccessibleLabel(attn, waitReason)}
+        variant={unread ? "unread" : "status"}
+      />
       <span className="session-row-leading">
         <span className="session-row-primary">
-          <StatusIndicator
-            tone={tone}
-            label={attentionAccessibleLabel(attn, waitReason)}
-            variant={unread ? "unread" : "status"}
-          />
           <span className="session-row-label" title={locationDescription ? `${s.label}\n${locationDescription}` : s.label}>{s.label}</span>
           {s.favorited === true && (
             <Star size={12} className="session-row-favorite" aria-label="Favorited" />

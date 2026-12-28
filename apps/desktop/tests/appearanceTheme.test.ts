@@ -260,6 +260,10 @@ test("session titles and timestamps remain readable across palettes and row stat
         assert.ok(contrastRatio(resolveCssVar(env, hoverOutline), resolveCssVar(env, hover)) >= 3,
           `${palette} ${mode}: hover outline must contrast with the fill`);
       }
+      for (const bg of ["--surface-0", hover, "--surface-2"]) {
+        assert.ok(contrastRatio(resolveCssVar(env, "--text-muted"), resolveCssVar(env, bg)) >= 4.5,
+          `${palette} ${mode}: muted session activity must be readable on ${bg}`);
+      }
       for (const fg of ["--text-primary", historicalTitle, timestamp]) {
         for (const bg of ["--surface-0", hover, "--surface-2", "--surface-3"]) {
           const contrast = contrastRatio(resolveCssVar(env, fg), resolveCssVar(env, bg));
