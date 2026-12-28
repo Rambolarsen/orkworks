@@ -1,5 +1,5 @@
 //! ADR 0164. Observe only. No session handle or transition lock crosses an await.
-use super::{readiness, Candidate};
+use super::{readiness, Candidate, Signal};
 use crate::runtime::{
     observed_status::AttentionWriteToken,
     prompt_authority::{registry, Completion, PromptAuthorityRegistry},
@@ -30,6 +30,26 @@ impl Turn {
         runtime.matches_identity(&self.identity)
             && self.input == runtime.input_generation
             && runtime.attention_owner.owns(&self.attention)
+    }
+
+    // A stale read is discarded. Some(None) still reports Unknown.
+    fn compare(
+        &self,
+        runtime: &SessionRuntime,
+        event: &Completion,
+        output: u64,
+        started: Instant,
+        signal: Option<Signal>,
+    ) -> Option<Option<Candidate>> {
+        if !event.current() || !self.current(runtime) || output != runtime.peon_output_revision {
+            return None;
+        }
+        Some(readiness(
+            signal.filter(|_| started.elapsed() < BUDGET),
+            runtime.active_prompt_kind.is_some(),
+            event.active || runtime.claude_background.active(Instant::now()),
+            event.empty_parent,
+        ))
     }
 }
 
@@ -138,20 +158,7 @@ pub(crate) fn schedule(
             return;
         }
         let result = inspect(&state, &id, |runtime| {
-            if !event.current() || !turn.current(runtime) || output != runtime.peon_output_revision
-            {
-                return None;
-            }
-            let signal = row
-                .filter(|_| before.at.elapsed() < BUDGET)
-                .map(|r| r.signal);
-            let candidate = readiness(
-                signal,
-                runtime.active_prompt_kind.is_some(),
-                event.active || runtime.claude_background.active(Instant::now()),
-                event.empty_parent,
-            );
-            Some(candidate)
+            turn.compare(runtime, &event, output, before.at, row.map(|r| r.signal))
         });
         drop(_transition);
         if let Some(candidate) = result {
@@ -183,6 +190,56 @@ fn log_result(result: Option<Candidate>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::prompt_authority::{ClaudeJobs, TaskPresence};
+
+    fn assert_stale_read_dropped(
+        change: impl FnOnce(&mut SessionRuntime, &PromptAuthorityRegistry),
+    ) {
+        let registry = PromptAuthorityRegistry::default();
+        registry.issue_with_native_id("s", "claude-code", "gen", Some("native"));
+        let stop = ClaudeJobs::Stop {
+            tasks: TaskPresence::Empty,
+        };
+        let event = registry
+            .observe_claude_jobs("s", "gen", "native", stop)
+            .unwrap()
+            .completion
+            .unwrap();
+        let mut runtime = SessionRuntime::detached(24, 80);
+        let turn = Turn::capture(&runtime).unwrap();
+        let output = runtime.peon_output_revision;
+        let idle = |runtime: &SessionRuntime, started| {
+            turn.compare(runtime, &event, output, started, Some(Signal::Idle))
+        };
+        let now = Instant::now();
+        assert_eq!(idle(&runtime, now), Some(Some(Candidate::Idle)));
+        assert_eq!(idle(&runtime, now - BUDGET), Some(None));
+
+        change(&mut runtime, &registry);
+        assert_eq!(idle(&runtime, now), None);
+    }
+
+    #[test]
+    fn claude_completion_discards_idle_when_output_changes_during_read() {
+        assert_stale_read_dropped(|runtime, _| runtime.peon_output_revision += 1);
+    }
+
+    #[test]
+    fn claude_completion_discards_idle_when_input_resumes_during_read() {
+        assert_stale_read_dropped(|runtime, _| runtime.input_generation += 1);
+    }
+
+    #[test]
+    fn claude_completion_discards_idle_when_a_child_starts_during_read() {
+        assert_stale_read_dropped(|_, registry| {
+            let start = ClaudeJobs::SubagentStart {
+                agent: "a".repeat(64),
+            };
+            registry
+                .observe_claude_jobs("s", "gen", "native", start)
+                .unwrap();
+        });
+    }
 
     #[test]
     fn claude_completion_cannot_cross_input_attention_or_runtime_replacement() {
