@@ -245,3 +245,4 @@ See [ADR 0001](./0001-record-architecture-decisions.md) for the rationale.
 - [Bind temporary Codex diagnostics to a live session](0165-codex-diagnostics.md) — Accepted memory-only controls for #2173.
 - [Expose only fixed Claude comparisons in development](0166-development-claude-diagnostics.md) — Accepted local diagnostics for #4091.
 - [Keep OrkLore study permission separate from verification](0167-orklore-local-authority.md) — Accepted local qualification boundary for #4135. No participant activation.
+- [Keep native research execution in the harness](0168-native-research-adapter.md) — Proposed adapter requirements for #610. No launch authority.
