@@ -38,6 +38,8 @@ pub(crate) type DiagnosticSink = Arc<std::sync::Mutex<DiagnosticMetrics>>;
 pub(crate) struct NativeApprovalState {
     #[cfg(test)]
     pub(crate) diagnostic: Option<DiagnosticSink>,
+    #[cfg(test)]
+    fixture_reporter_home: Option<std::path::PathBuf>,
     reducer: ApprovalReducer,
     fence: Fence,
     root: Option<String>,
@@ -73,6 +75,8 @@ impl NativeApprovalState {
         Self {
             #[cfg(test)]
             diagnostic: None,
+            #[cfg(test)]
+            fixture_reporter_home: None,
             reducer: ApprovalReducer::new(fence),
             fence,
             root: None,
@@ -110,6 +114,15 @@ pub(crate) enum HookReportOutcome {
     Accepted,
     Retry,
     Rejected,
+}
+
+#[cfg(test)]
+fn fixture_fingerprint(home: &std::path::Path) -> String {
+    let platform = crate::harness::integrations::ReporterPlatform::current();
+    let reporter = home
+        .join(".orkworks/hook-scripts")
+        .join(platform.asset_name());
+    crate::harness::integrations::fixture_codex_hook_fingerprint(home, &reporter).unwrap()
 }
 
 pub(crate) fn expected_fingerprint() -> Option<String> {
@@ -257,6 +270,7 @@ pub(crate) fn report_hook(
     if !super::terminal_runtime::verify_workflow_report_token(id, token) {
         return HookReportOutcome::Rejected;
     }
+    #[cfg(not(test))]
     let fingerprint = expected_fingerprint();
     let workspace = state.workspace.lock().unwrap();
     let Some(workspace) = workspace.as_ref() else {
@@ -277,6 +291,13 @@ pub(crate) fn report_hook(
     let Some(mut tracker) = handle.runtime.native_approval.take() else {
         return HookReportOutcome::Rejected;
     };
+    // Relay callbacks run on blocking workers. Keep the synthetic home on
+    // the owning tracker, independent of the report or the worker thread.
+    #[cfg(test)]
+    let fingerprint = tracker
+        .fixture_reporter_home
+        .as_deref()
+        .map_or_else(expected_fingerprint, |home| Some(fixture_fingerprint(home)));
     let outcome = (|| {
         let Some(mut meta) = workspace.metadata.read_session(id) else {
             return HookReportOutcome::Retry;
@@ -1037,7 +1058,9 @@ mod tests {
         handle.info.detected_question = Some("old question".into());
         handle.info.suggested_options = Some(vec!["old option".into()]);
         handle.active_work_hook = false;
-        handle.runtime.native_approval = Some(NativeApprovalState::new(generation));
+        let mut tracker = NativeApprovalState::new(generation);
+        tracker.fixture_reporter_home = Some(dir.path().to_path_buf());
+        handle.runtime.native_approval = Some(tracker);
         let mut meta =
             test_session_metadata(&session_id, "native", "/tmp", "running", "now", "now");
         meta.harness = "codex".into();
@@ -1079,7 +1102,7 @@ mod tests {
             tool_use_id: None,
             event: HookEvent::PermissionRequest,
             observed_at: chrono::Utc::now().to_rfc3339(),
-            hook_fingerprint: expected_fingerprint().unwrap(),
+            hook_fingerprint: fixture_fingerprint(dir.path()),
         };
         (dir, state, generation, report, t)
     }
@@ -1150,6 +1173,7 @@ mod tests {
 
     async fn deliver_http_hook(
         state: &Arc<AppState>,
+        home: &std::path::Path,
         id: &str,
         report: &NativeHookReport,
         event: &str,
@@ -1160,11 +1184,11 @@ mod tests {
             "observedAt":report.observed_at, "hookFingerprint":report.hook_fingerprint
         }))
         .unwrap();
-        crate::http::session_handlers::report_attention_with_headers(
-            axum::extract::State(state.clone()),
-            axum::extract::Path(id.to_owned()),
-            axum::http::HeaderMap::new(),
-            axum::Json(request),
+        crate::http::session_handlers::report_attention_with_fixture_home(
+            state.clone(),
+            home,
+            id.to_owned(),
+            request,
         )
         .await
         .status()
@@ -1175,7 +1199,7 @@ mod tests {
         for correlation in ["PreToolUse", "PostToolUse"] {
             for boundary in ["Stop", "UserPromptSubmit"] {
                 for private_first in [false, true] {
-                    let (_dir, state, generation, mut report, _) = callback_fixture();
+                    let (dir, state, generation, mut report, _) = callback_fixture();
                     let id = state
                         .sessions
                         .lock()
@@ -1215,6 +1239,7 @@ mod tests {
                     assert_eq!(
                         deliver_http_hook(
                             &state,
+                            dir.path(),
                             &id,
                             &report,
                             boundary,
@@ -1281,8 +1306,7 @@ mod tests {
 
     #[tokio::test]
     async fn reordered_boundary_fences_old_permission_without_replaying_over_newer_attention() {
-        // Fingerprint construction and validation both resolve HOME; isolate in
-        // an exact child process instead of mutating process-wide HOME.
+        // Retain the isolated child's panic and HOME restoration checks.
         let Some(_home) = crate::test_support::isolated_git_fixture::home(
             "runtime::codex_approval_application::tests::reordered_boundary_fences_old_permission_without_replaying_over_newer_attention",
             "orkworks-codex-approval-",
@@ -1296,7 +1320,7 @@ mod tests {
             for boundary in ["Stop", "UserPromptSubmit"] {
                 for private_first in [false, true] {
                     for native_attention in [false, true] {
-                        let (_dir, state, generation, mut report, _) = callback_fixture();
+                        let (dir, state, generation, mut report, _) = callback_fixture();
                         let id = state
                             .sessions
                             .lock()
@@ -1341,6 +1365,7 @@ mod tests {
                             assert_eq!(
                                 deliver_http_hook(
                                     &state,
+                                    dir.path(),
                                     &id,
                                     &report,
                                     "PermissionRequest",
@@ -1380,6 +1405,7 @@ mod tests {
                         assert_eq!(
                             deliver_http_hook(
                                 &state,
+                                dir.path(),
                                 &id,
                                 &report,
                                 boundary,
@@ -1516,7 +1542,7 @@ mod tests {
     async fn relay_trusted_http_and_private_boundaries_fence_older_permission() {
         for event in ["Stop", "UserPromptSubmit"] {
             for private_first in [false, true] {
-                let (_dir, state, generation, mut report, _) = callback_fixture();
+                let (dir, state, generation, mut report, _) = callback_fixture();
                 let id = state
                     .sessions
                     .lock()
@@ -1540,20 +1566,11 @@ mod tests {
                         1
                     );
                 }
-                let request = serde_json::from_value(serde_json::json!({
-                    "status":if event == "Stop" { "idle" } else { "working" },
-                    "source":"codex_hook", "event":event, "observedAt":report.observed_at,
-                    "hookFingerprint":report.hook_fingerprint
-                }))
-                .unwrap();
-                let response = crate::http::session_handlers::report_attention_with_headers(
-                    axum::extract::State(state.clone()),
-                    axum::extract::Path(id.clone()),
-                    axum::http::HeaderMap::new(),
-                    axum::Json(request),
-                )
-                .await;
-                assert_eq!(response.status(), axum::http::StatusCode::OK);
+                let status = if event == "Stop" { "idle" } else { "working" };
+                assert_eq!(
+                    deliver_http_hook(&state, dir.path(), &id, &report, event, status).await,
+                    axum::http::StatusCode::OK
+                );
                 if !private_first {
                     // Before the private boundary arrives, the accepted HTTP
                     // watermark alone already fences the old private event.
@@ -1611,7 +1628,7 @@ mod tests {
 
     #[tokio::test]
     async fn relay_rejected_http_and_wrong_generation_cannot_create_a_watermark() {
-        let (_dir, state, generation, mut report, _) = callback_fixture();
+        let (dir, state, generation, mut report, _) = callback_fixture();
         let id = state
             .sessions
             .lock()
@@ -1624,11 +1641,11 @@ mod tests {
         let future = (chrono::Utc::now() + chrono::Duration::seconds(10))
             .to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
         let request = serde_json::from_value(serde_json::json!({"status":"idle", "source":"codex_hook", "event":"Stop", "observedAt":future, "hookFingerprint":"0".repeat(64)})).unwrap();
-        let response = crate::http::session_handlers::report_attention_with_headers(
-            axum::extract::State(state.clone()),
-            axum::extract::Path(id.clone()),
-            axum::http::HeaderMap::new(),
-            axum::Json(request),
+        let response = crate::http::session_handlers::report_attention_with_fixture_home(
+            state.clone(),
+            dir.path(),
+            id.clone(),
+            request,
         )
         .await;
         assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
@@ -1760,6 +1777,8 @@ mod tests {
             let store = &workspace.as_ref().unwrap().metadata;
             let mut meta = store.read_session(&id).unwrap();
             meta.harness_session_id_source = None;
+            // Identity delivery must not schedule a lookup in the user's Codex store.
+            meta.label_source = crate::metadata::LabelSource::User;
             store.write_session(&meta);
         }
         let relay = super::super::codex_hook_report_relay::CodexHookReportRelay::new().unwrap();
@@ -2143,8 +2162,21 @@ mod tests {
 
     #[test]
     fn callback_auth_root_bounds_and_generation_cannot_be_asserted_by_caller() {
-        for invalid in 0..6 {
-            let (_dir, state, generation, mut report, t) = callback_fixture();
+        use crate::harness::integrations::{fixture_codex_hook_fingerprint, ReporterPlatform};
+
+        for invalid in 0..7 {
+            let (dir, state, generation, mut report, t) = callback_fixture();
+            let fingerprint = |platform: ReporterPlatform| {
+                let reporter = dir
+                    .path()
+                    .join(".orkworks/hook-scripts")
+                    .join(platform.asset_name());
+                fixture_codex_hook_fingerprint(dir.path(), &reporter).unwrap()
+            };
+            assert_eq!(
+                report.hook_fingerprint,
+                fingerprint(ReporterPlatform::current())
+            );
             let id = state
                 .sessions
                 .lock()
@@ -2158,6 +2190,12 @@ mod tests {
                 1 => report.hook_fingerprint = "a".repeat(64),
                 2 => report.tool_use_id = Some("x".repeat(129)),
                 3 => report.turn_id = Some("bad\nturn".into()),
+                6 => {
+                    report.hook_fingerprint = fingerprint(match ReporterPlatform::current() {
+                        ReporterPlatform::Posix => ReporterPlatform::WindowsPowerShell,
+                        ReporterPlatform::WindowsPowerShell => ReporterPlatform::Posix,
+                    });
+                }
                 _ => {}
             }
             let token = if invalid == 4 {
