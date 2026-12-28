@@ -161,6 +161,7 @@ impl AdmittedCreatedSession {
 
 #[cfg(test)]
 mod tests {
+    use super::super::sql_attention::tests::{Fixture as SqlFixture, CREATED};
     use super::super::{admit_new_session, tests::git_creation_request, SessionError};
     use super::{admit_research, AdmittedCreatedSession, ResearchPreparation};
     use crate::taskmaster::hierarchy_storage::connection::research::{
@@ -511,15 +512,20 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn reused_child_cannot_replace_an_existing_sql_record() {
-        let fixture = super::super::sql_attention::tests::Fixture::new("host", "codex", None).await;
-        let state = &fixture.state;
+    async fn adopted_sql() -> SqlFixture {
+        let fixture = SqlFixture::new("host", "codex", None).await;
         {
-            let mut workspace = state.workspace.lock().unwrap();
+            let mut workspace = fixture.state.workspace.lock().unwrap();
             let ws = workspace.as_mut().unwrap();
             ws.adopted_identity = Some(Arc::new(WorkspaceIdentity::resolve(&ws.path).unwrap()));
         }
+        fixture
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn reused_child_cannot_replace_an_existing_sql_record() {
+        let fixture = adopted_sql().await;
+        let state = &fixture.state;
         let child = uuid::Uuid::new_v4();
         let reservation = reserve(state, child, None);
         let id = child.to_string();
@@ -561,6 +567,53 @@ mod tests {
         ));
         assert!(!state.sessions.lock().unwrap().contains_key(&id));
         assert_eq!(fixture.store.get(id).await.unwrap().unwrap(), saved);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pending_sql_deletion_keeps_the_child_id_occupied() {
+        let fixture = adopted_sql().await;
+        let store = &fixture.store;
+        let child = uuid::Uuid::new_v4();
+        let id = child.to_string();
+        let reservation = reserve(&fixture.state, child, None);
+        let closed = crate::test_support::test_session_metadata(
+            &id,
+            "closed",
+            fixture.record().await.workspace,
+            "ended",
+            CREATED,
+            CREATED,
+        );
+        store
+            .create(serde_json::to_value(closed).unwrap())
+            .await
+            .unwrap();
+        store
+            .begin_delete(id.clone(), CREATED.into(), "1".into(), "0".into())
+            .await
+            .unwrap();
+        assert!(store.exists(vec![id.clone()]).await.unwrap().is_empty());
+        let deletion = || store.deletion_record(id.clone(), CREATED.into());
+        let before = serde_json::to_value(deletion().await.unwrap().unwrap()).unwrap();
+        for held in [false, true] {
+            let _lane = if held {
+                Some(store.session_lane(&id).unwrap().lock_owned().await)
+            } else {
+                None
+            };
+            assert!(
+                matches!(
+                    admit(&fixture.state, &reservation).await,
+                    Err(SessionError::Conflict)
+                ),
+                "held = {held}"
+            );
+            assert!(!fixture.state.sessions.lock().unwrap().contains_key(&id));
+            assert_eq!(
+                serde_json::to_value(deletion().await.unwrap().unwrap()).unwrap(),
+                before
+            );
+        }
     }
 
     #[tokio::test]

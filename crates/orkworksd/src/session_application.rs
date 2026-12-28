@@ -9133,13 +9133,7 @@ where
     if let Some(writes) = blocked_writes {
         // A reader can hold a saved child's lane without a live handle. Check
         // the same store after releasing both guards, only to classify refusal.
-        if reserved
-            && writes
-                .store()
-                .exists(vec![id.to_owned()])
-                .await
-                .is_ok_and(|found| !found.is_empty())
-        {
+        if reserved && matches!(writes.store().session_id_occupied(id).await, Ok(true)) {
             return Err(SessionError::Conflict);
         }
         return Err(SessionError::Internal(CREATED_RECORD_NOT_SAVED));
