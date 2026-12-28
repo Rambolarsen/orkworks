@@ -76,6 +76,7 @@ impl PendingCreation {
 pub(super) struct SavedSession {
     pub(super) record: RevisionedSession,
     pub(super) archived: bool,
+    pub(super) transfer_blocked: bool,
     pub(super) worktree: Option<crate::session_archive::ManagedWorktreeRecord>,
     writes: Arc<SessionWrites>,
 }
@@ -98,6 +99,7 @@ impl SavedSession {
         Ok(Self {
             archived: organization.effective_state
                 == crate::session_archive::SessionState::Archived,
+            transfer_blocked: organization.transfer_blocked,
             worktree: organization.managed_worktree_custody,
             record,
             writes: writes.clone(),
@@ -135,6 +137,11 @@ pub(super) async fn admit_resume(
     let lane = tokio::time::timeout(END_TURN, writes.turn(id)).await;
     let lane = lane.map_err(|_| READ_FAILED)?.map_err(|_| READ_FAILED)?;
     let saved = SavedSession::read(writes, id).await?;
+    if saved.transfer_blocked {
+        return Err(SessionError::ConflictWithMessage(
+            "Worktree transferred or launch interrupted. Check the successor before recovery.",
+        ));
+    }
     let (current, planned) = (&saved.record.metadata, &prepared.meta);
     if saved.archived
         || current.lifecycle_phase != "ended"

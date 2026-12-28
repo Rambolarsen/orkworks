@@ -260,6 +260,7 @@ pub(crate) struct EffectiveOrganizationView {
     pub(crate) changed_at: Option<String>,
     pub(crate) managed_worktree_projection: Option<ManagedWorktreeProjection>,
     pub(crate) managed_worktree_custody: Option<ManagedWorktreeRecord>,
+    pub(crate) transfer_blocked: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -770,6 +771,7 @@ pub(super) fn project_effective_organization_on_conn(
     let managed_worktree_projection = managed_worktree_custody
         .clone()
         .map(ManagedWorktreeProjection::from);
+    let transfer_blocked = session_has_transfer_fence(conn, id)?;
     Ok(EffectiveOrganizationView {
         proven_absent,
         effective_state,
@@ -782,6 +784,7 @@ pub(super) fn project_effective_organization_on_conn(
         changed_at,
         managed_worktree_projection,
         managed_worktree_custody,
+        transfer_blocked,
     })
 }
 
