@@ -1367,6 +1367,28 @@ if (process.versions.electron) {
         assert.equal(await evaluate('document.querySelector(' + JSON.stringify(opener) + ').getAttribute("aria-description")'), 'Option plus Command plus P');
         assert.equal(await evaluate('document.querySelector("#session-jump-coding .session-jump-recent")?.textContent'), 'Recent');
         assert.equal(await evaluate('!!document.querySelector("#session-jump-other .session-jump-recent")'), false);
+        assert.equal(await evaluate('document.querySelector("#session-jump-coding .harness-icon title")?.textContent'), 'Codex',
+          'the tool tooltip uses its display name');
+        const assertJumpRow = async () => {
+          const row = await evaluate(`(() => {
+            const list = document.getElementById('session-jump-results');
+            const option = document.getElementById('session-jump-coding');
+            const bounds = selector => option.querySelector(selector)?.getBoundingClientRect();
+            const icon = bounds('.harness-icon'), title = bounds('.session-jump-title');
+            const status = bounds('.status-indicator'), tool = bounds('[data-jump-tool]');
+            const time = bounds('time'), recent = bounds('.session-jump-recent');
+            return {
+              fits: list.scrollWidth <= list.clientWidth,
+              leading: !!icon && icon.right < title.left && icon.top < title.bottom && icon.bottom > status?.top,
+              activity: !!status && status.left === title.left && status.top >= title.bottom,
+              age: option.querySelector('time')?.textContent,
+              aligned: !!time && time.left > tool.right && time.right === recent.right && time.top >= title.bottom,
+            };
+          })()`);
+          assert.ok(row.fits && row.leading && row.activity && row.age && row.aligned,
+            'Jump results align the tool, activity and time without horizontal scrolling: ' + JSON.stringify(row));
+        };
+        await assertJumpRow();
         await captureReplay('jump-picker-default');
         await win.setContentSize(1000,570);
         win.webContents.setZoomFactor(2);
@@ -1430,6 +1452,7 @@ if (process.versions.electron) {
           { text: 'Branch: feature/refresh-workspace-history-after-identity-change', clipped: true },
           { text: 'Worktree: orkworks-refresh-workspace-history-after-identity-change', clipped: true },
         ]);
+        await assertJumpRow();
         await captureReplay('jump-picker-narrow-location-preview');
         const fullNamesButton = 'document.querySelector("button[aria-controls=session-jump-results]")';
         const fullNamesPressed = fullNamesButton + '?.getAttribute("aria-pressed")';
@@ -8466,7 +8489,7 @@ if (process.versions.electron) {
                 activeId:activeSessionId,
                 unreadIds:new Set(${javascriptLiteral(scenario)}==='actions'?['other']:[]),
                 acknowledgedIds:new Set(),
-                harnesses:${javascriptLiteral(scenario)}==='toolbar-summary' ? [
+                harnesses:['toolbar-summary','jump-to-session'].includes(${javascriptLiteral(scenario)}) ? [
                   {id:'codex',name:'Codex'}, {id:'generic-shell',name:'Shell'}, {id:'custom-tool',name:'My Coding Tool'},
                   {id:'long-custom',name:'LongCustomToolName'.repeat(16)},
                 ] : ['open-session-app','compact-menus'].includes(${javascriptLiteral(scenario)}) ? [{id:'codex',origin:'builtin'},{id:'claude-code',origin:'builtin'}] : [],
