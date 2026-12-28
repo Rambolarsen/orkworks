@@ -310,9 +310,11 @@ outcomes in addition to the [adapter cases](orklore-evidence.md#synthetic-qualif
 | The participant has withdrawn | They request a copy of retained consent evidence | Rights access works without activating research |
 | An interrupted purge or an expired study | The app reopens offline | No readable expired report and no automatic re-enrollment |
 
-Before either prototype, resolve the remaining build and storage choices
-in [ADR 0167](../docs/adr/0167-orklore-local-authority.md) and review the
-concrete evidence plan. An absent build or unsupported platform stays blocked.
+The [build inventory and recovery design](orklore-qualification.md) records
+known components, missing artifacts and the proposed filesystem tests.
+Before either prototype, review complete target manifests, storage choices
+and the test plan under [ADR 0167](../docs/adr/0167-orklore-local-authority.md).
+An absent build or unsupported platform stays blocked.
 Before any real participant use, complete the privacy register, recipient and
 risk review, deletion drills and build-specific evidence required by the
 [GDPR readiness specification](gdpr-readiness.md). A later hosted transfer
