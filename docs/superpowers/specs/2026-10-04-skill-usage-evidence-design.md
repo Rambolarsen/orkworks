@@ -995,6 +995,15 @@ the old writer. Physical removal still waits for that connection to close.
 If the deleting process dies before commit, a retry starts the deadline.
 After commit, the retry preserves the original deadline.
 
+[Multiple writer checks #4054](https://github.com/Rambolarsen/orkworks/issues/4054)
+keep two connections open on distinct streams while a separate process
+deletes the workspace. The writers take turns because SQLite allows only
+one write transaction at a time. If the deleting process dies before commit,
+both connections retain their earlier state. After commit, both see the
+same deletion and retries preserve its deadline. Closing only one connection
+still blocks removal. Once both close, recovery permits the new assignment
+and rejects both earlier streams.
+
 These checks cover cooperating processes on one machine. They assume the
 guard file stays in place and do not establish production locking policy.
 

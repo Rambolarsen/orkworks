@@ -916,3 +916,66 @@ test('removal and recovery block new writer admission', t => {
   apply(file, declare(fresh));
   assert.equal(inspect(file).slots, 1);
 });
+
+for (const point of ['before', 'after']) {
+  test(`two writers survive interruption ${point} deletion commit`, t => {
+    const file = fixture(t, 2);
+    const retry = { ...deletion, now: 200 };
+    const deadline = day + (point === 'before' ? retry.now : deletion.now);
+    reopen(file, first => {
+      reopen(file, second => {
+        provision(second, left, 2);
+        const other = declare(left);
+        transition(first, steps[2], position => {
+          if (position === 'before') {
+            assert.throws(() => transition(second, other), { errcode: 5 });
+          }
+        });
+        transition(second, other);
+        const both = db => [snapshot(db), snapshot(db, 0, left.stream)];
+        const original = both(first);
+        assert.equal(original[0].slots, 2);
+        assert.deepEqual(original[0].state, states[2]);
+        assert.deepEqual(original[1].state, states[0]);
+
+        interrupt(file, deletion, point);
+        const recovered = both(second);
+        assert.deepEqual(both(first), recovered);
+        if (point === 'before') {
+          assert.deepEqual(recovered, original);
+          assert.equal(transition(first, steps[2]), receipt);
+          transition(second, other);
+        } else {
+          assert.ok(recovered.every(row => row.deleted && row.slots === 0));
+        }
+
+        transition(second, retry);
+        transition(first, { ...retry, now: 300 });
+        assert.throws(() => transition(first, steps[2]), /stale/);
+        assert.throws(() => transition(second, other), /stale/);
+        const deleted = both(first);
+        assert.deepEqual(both(second), deleted);
+        for (const row of deleted) {
+          assert.equal(row.generation, 2);
+          assert.equal(row.fenceUntil, deadline);
+          assert.equal(row.actor, null);
+          assert.equal(row.raw, false);
+          assert.equal(row.slots, 0);
+        }
+        expectBusyOwner(file);
+      });
+      // Closing one connection must leave the other connection protected.
+      expectBusyOwner(file);
+      assert.equal(existsSync(file + '.owner'), false);
+      assert.equal(snapshot(first).deleted, true);
+    });
+    loseOwner(file);
+    recoverDeletion(file, 2);
+    assert.equal(inspect(file).fenceUntil, deadline);
+    apply(file, { ...recreate, now: deadline });
+    assert.throws(() => apply(file, steps[2]), /stale/);
+    assert.throws(() => apply(file, declare(left)), /stale/);
+    apply(file, declare(fresh));
+    assert.equal(inspect(file, deadline).slots, 1);
+  });
+}
