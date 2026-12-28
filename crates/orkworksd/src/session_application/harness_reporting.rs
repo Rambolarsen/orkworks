@@ -1,6 +1,7 @@
 //! Application-layer harness session reporting used by HTTP routes and the local Codex relay.
 
 use crate::metadata;
+use crate::runtime::prompt_authority::JobEvidence;
 use crate::runtime::terminal_runtime::verify_workflow_report_token;
 use crate::session_application::sql_runtime::IdentityFailure;
 use crate::session_application::{self, SessionApplication};
@@ -295,7 +296,7 @@ pub(crate) async fn report_harness_session(
             }
             let active = observed.active;
             let idle_conflict = active && live_phase.is_some_and(|(_, _, idle)| idle);
-            log_claude_jobs(active, idle_conflict);
+            log_claude_jobs(active, idle_conflict, observed.evidence);
             return HarnessReportOutcome::Accepted;
         }
         if clear_end {
@@ -605,8 +606,8 @@ fn displays_idle(attention: Option<&str>) -> bool {
 
 pub(crate) const CLAUDE_JOBS_TARGET: &str = "orkworksd::claude_jobs";
 
-fn log_claude_jobs(active: bool, idle_conflict: bool) {
-    tracing::debug!(target: CLAUDE_JOBS_TARGET, parent: None, active, idle_conflict, "observed Claude delegated work");
+fn log_claude_jobs(active: bool, idle_conflict: bool, evidence: JobEvidence) {
+    tracing::debug!(target: CLAUDE_JOBS_TARGET, parent: None, active, idle_conflict, ?evidence, "observed Claude delegated work");
 }
 
 #[cfg(test)]
@@ -623,7 +624,7 @@ mod tests {
     }
 
     #[test]
-    fn claude_jobs_only_forward_comparison_flags_to_desktop_diagnostics() {
+    fn claude_jobs_only_forward_flags_and_delivery_category_to_desktop_diagnostics() {
         let out = tempfile::NamedTempFile::new().unwrap();
         let err = tempfile::NamedTempFile::new().unwrap();
         let subscriber = tracing_subscriber::fmt()
@@ -640,11 +641,11 @@ mod tests {
         tracing::subscriber::with_default(subscriber, || {
             tracing::debug!("unrelated");
             let _span = tracing::debug_span!("report", private = "must stay out").entered();
-            log_claude_jobs(true, true);
-            log_claude_jobs(false, false);
+            log_claude_jobs(true, true, JobEvidence::UnmatchedStop);
+            log_claude_jobs(false, false, JobEvidence::RepeatedStop);
         });
         assert_eq!(std::fs::read_to_string(err.path()).unwrap(),
-            "observed Claude delegated work active=true idle_conflict=true\nobserved Claude delegated work active=false idle_conflict=false\n");
+            "observed Claude delegated work active=true idle_conflict=true evidence=UnmatchedStop\nobserved Claude delegated work active=false idle_conflict=false evidence=RepeatedStop\n");
         assert_eq!(std::fs::read_to_string(out.path()).unwrap(), "unrelated\n");
     }
 }

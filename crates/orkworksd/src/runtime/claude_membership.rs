@@ -16,6 +16,18 @@ pub(super) enum Candidate {
 
 pub(super) const MAX_JOBS: usize = 256;
 
+// Hooks have no execution sequence. These categories describe delivery only.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum JobEvidence {
+    Started,
+    RepeatedStart,
+    MatchedStop,
+    UnmatchedStop,
+    RepeatedStop,
+    UntrackedStop,
+    ParentStop,
+}
+
 #[derive(Default)]
 pub(super) struct Membership {
     agents: HashSet<String>,
@@ -24,29 +36,41 @@ pub(super) struct Membership {
 }
 
 impl Membership {
-    pub(super) fn start(&mut self, id: String) -> bool {
-        if self.finished.contains(&id)
-            || (self.agents.len() + self.finished.len() >= MAX_JOBS && !self.agents.contains(&id))
-        {
-            return false;
+    pub(super) fn start(&mut self, id: String) -> Option<JobEvidence> {
+        if self.agents.contains(&id) {
+            return Some(JobEvidence::RepeatedStart);
+        }
+        if self.finished.contains(&id) || self.agents.len() + self.finished.len() >= MAX_JOBS {
+            return None;
         }
         self.agents.insert(id);
-        true
+        Some(JobEvidence::Started)
     }
 
     pub(super) fn finished(&self, id: &str) -> bool {
         self.finished.contains(id)
     }
 
-    pub(super) fn stop(&mut self, id: String, tasks: Option<bool>) {
+    pub(super) fn stop(&mut self, id: String, tasks: Option<bool>) -> JobEvidence {
         if self.agents.remove(&id) {
             self.finished.insert(id);
             self.tasks = tasks;
+            JobEvidence::MatchedStop
+        } else if self.finished(&id) {
+            JobEvidence::RepeatedStop
         } else if self.agents.len() + self.finished.len() < MAX_JOBS {
             // Delivery can be reversed. Remember the completion without
             // trusting its snapshot to replace a newer parent observation.
             self.finished.insert(id);
+            JobEvidence::UnmatchedStop
+        } else {
+            JobEvidence::UntrackedStop
         }
+    }
+
+    pub(super) fn parent_stop(&mut self, tasks: Option<bool>) -> JobEvidence {
+        self.tasks = tasks;
+        JobEvidence::ParentStop
     }
 
     pub(super) fn active(&self) -> bool {
@@ -64,13 +88,20 @@ mod tests {
         jobs.tasks = Some(true);
         jobs.stop("late".into(), Some(false));
         assert!(jobs.active());
-        assert!(!jobs.start("late".into()));
+        assert!(jobs.start("late".into()).is_none());
         jobs.tasks = Some(false);
         assert!(!jobs.active());
         for i in 0..MAX_JOBS {
             jobs.stop(i.to_string(), None);
         }
         assert_eq!(jobs.finished.len(), MAX_JOBS);
-        assert!(!jobs.start("overflow".into()));
+        assert!(jobs.start("overflow".into()).is_none());
+        assert_eq!(jobs.stop("late".into(), None), JobEvidence::RepeatedStop);
+        assert_eq!(
+            jobs.stop("overflow".into(), Some(true)),
+            JobEvidence::UntrackedStop
+        );
+        assert_eq!(jobs.finished.len(), MAX_JOBS);
+        assert!(!jobs.active());
     }
 }
