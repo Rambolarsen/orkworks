@@ -1109,3 +1109,161 @@ fn closure_retries_still_require_the_original_workspace_and_review() {
     refused(&mut run, ui(APPROVAL));
     assert!(run.occupied());
 }
+
+mod strategy_tests {
+    use super::super::strategy::*;
+    use super::{id, Binding, Runtime, BINDING};
+
+    const TASK: Research = Research {
+        parent_build: id(70),
+        requested_build: id(70),
+        tasks: 1,
+        read_only: true,
+        independent_resume: false,
+        separate_worktree: false,
+        independent_review: false,
+        ordinary_trial: false,
+    };
+    const VERIFIED: Qualification = Qualification {
+        evidence: id(71),
+        configuration: BINDING.plan.configuration,
+        build: id(70),
+        approval: true,
+        identity: true,
+        isolation: true,
+        limits: true,
+        cancellation: true,
+        delivery: true,
+    };
+
+    #[test]
+    fn qualified_research_can_use_a_native_child() {
+        let native = Selection::propose(&BINDING, TASK, Some(VERIFIED));
+        assert_eq!(native.route(), &Route::Native(VERIFIED.evidence));
+        assert!(native.is_current(&BINDING, TASK, Some(VERIFIED)));
+    }
+
+    #[test]
+    fn missing_or_wrong_evidence_disqualifies_native_and_stops_an_existing_selection() {
+        let native = Selection::propose(&BINDING, TASK, Some(VERIFIED));
+        for evidence in [
+            None,
+            Some(Qualification {
+                approval: false,
+                ..VERIFIED
+            }),
+            Some(Qualification {
+                identity: false,
+                ..VERIFIED
+            }),
+            Some(Qualification {
+                isolation: false,
+                ..VERIFIED
+            }),
+            Some(Qualification {
+                limits: false,
+                ..VERIFIED
+            }),
+            Some(Qualification {
+                cancellation: false,
+                ..VERIFIED
+            }),
+            Some(Qualification {
+                delivery: false,
+                ..VERIFIED
+            }),
+            Some(Qualification {
+                configuration: id(72),
+                ..VERIFIED
+            }),
+            Some(Qualification {
+                build: id(72),
+                ..VERIFIED
+            }),
+        ] {
+            assert_eq!(
+                Selection::propose(&BINDING, TASK, evidence).route(),
+                &Route::Ordinary
+            );
+            assert!(!native.is_current(&BINDING, TASK, evidence));
+        }
+    }
+
+    #[test]
+    fn ordinary_only_work_keeps_its_session() {
+        for task in [
+            Research { tasks: 0, ..TASK },
+            Research { tasks: 2, ..TASK },
+            Research {
+                parent_build: id(72),
+                ..TASK
+            },
+            Research {
+                requested_build: id(72),
+                ..TASK
+            },
+            Research {
+                read_only: false,
+                ..TASK
+            },
+            Research {
+                independent_resume: true,
+                ..TASK
+            },
+            Research {
+                separate_worktree: true,
+                ..TASK
+            },
+            Research {
+                independent_review: true,
+                ..TASK
+            },
+            Research {
+                ordinary_trial: true,
+                ..TASK
+            },
+        ] {
+            assert_eq!(
+                Selection::propose(&BINDING, task, Some(VERIFIED)).route(),
+                &Route::Ordinary
+            );
+        }
+    }
+
+    #[test]
+    fn rechecking_never_upgrades_an_ordinary_selection_or_rebinds_native_evidence() {
+        let ordinary = Selection::propose(&BINDING, TASK, None);
+        assert!(ordinary.is_current(&BINDING, TASK, Some(VERIFIED)));
+        assert_eq!(ordinary.route(), &Route::Ordinary);
+        let native = Selection::propose(&BINDING, TASK, Some(VERIFIED));
+        assert!(!native.is_current(
+            &BINDING,
+            TASK,
+            Some(Qualification {
+                evidence: id(73),
+                ..VERIFIED
+            })
+        ));
+        let replaced = Binding {
+            parent: Runtime {
+                generation: id(74),
+                ..BINDING.parent
+            },
+            ..BINDING
+        };
+        let mut revised = BINDING;
+        revised.plan.revision += 1;
+        for selection in [native, ordinary] {
+            assert!(!selection.is_current(&replaced, TASK, Some(VERIFIED)));
+            assert!(!selection.is_current(&revised, TASK, Some(VERIFIED)));
+            assert!(!selection.is_current(
+                &BINDING,
+                Research {
+                    read_only: false,
+                    ..TASK
+                },
+                Some(VERIFIED)
+            ));
+        }
+    }
+}
