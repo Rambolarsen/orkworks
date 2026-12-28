@@ -695,7 +695,16 @@ async function startDesktopApp(): Promise<void> {
     });
   }
 
+  function pendingPeonRestore() {
+    const restore = peonRestore;
+    if (!restore || restore.signal.aborted) return undefined;
+    return restore.done.then(() => {
+      if (restore.signal.aborted || restore !== peonRestore) throw new StaleBackendGenerationError();
+    });
+  }
+
   const peonTransaction: PeonSelectionTransaction = createPeonSelectionTransaction({
+    pendingRestore: pendingPeonRestore,
     discover: (provider, ollamaBaseUrl) => runtime.runReady(async ({ port, signal }) =>
       (await discoverProviderModels(port, provider, ollamaBaseUrl, signal)).models),
     verify: ({ provider, ollamaBaseUrl, generation, readyPort, signal }) =>
@@ -1007,7 +1016,7 @@ async function startDesktopApp(): Promise<void> {
     withReady: operation => runtime.runReady(operation),
     enqueueSettingsWrite,
     assertPeonSettingsRestored,
-    pendingPeonRestore: () => peonRestore?.signal.aborted ? undefined : peonRestore?.done,
+    pendingPeonRestore,
     duringPeonAuthorityChange,
   });
 
