@@ -2009,6 +2009,41 @@ test("a past session of a SQLite workspace is read before it is shown and stays 
   f.controller.dispose();
 });
 
+test("browsing past sessions between live updates keeps only the latest history row", async () => {
+  const live = session("live");
+  const history = Array.from({ length: 500 }, (_, i) => session(`past-${i}`, "dead", "ended"));
+  const f = pagedWorkspace(() => [live, ...history]);
+  await f.open();
+  for (const row of history) {
+    assert.equal(await f.controller.openPastSession(row.id), true);
+  }
+  assert.equal(f.state.sessions.length, 2);
+  assert.deepEqual(f.ids(), ["live", "past-499"]);
+  assert.equal(f.state.active, "past-499");
+  assert.equal(f.controller.isUnlistedPastSession("past-0"), true, "revisiting needs a fresh read");
+  f.controller.dispose();
+});
+
+test("a history read keeps newer live rows and replaces the old selection only on success", async () => {
+  const slow = deferred<SessionInfo[]>();
+  const f = pagedWorkspace(() => [], {
+    listSessions: async (_url, selected) => {
+      if (selected === "next") return slow.promise;
+      return selected ? [session(selected, "dead", "ended")] : [];
+    },
+  });
+  await f.open();
+  await f.controller.openPastSession("previous");
+  const opening = f.controller.openPastSession("next");
+  await settled();
+  f.push([session("live")]);
+  assert.deepEqual(f.ids(), ["live", "previous"]);
+  slow.resolve([session("next", "dead", "ended")]);
+  assert.equal(await opening, true);
+  assert.deepEqual(f.ids(), ["live", "next"]);
+  f.controller.dispose();
+});
+
 test("only the last chosen past session is opened", async () => {
   const slow = deferred<SessionInfo[]>();
   const f = pagedWorkspace(() => [], {
