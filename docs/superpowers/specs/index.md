@@ -8,6 +8,8 @@ Dated design records; these do not establish current product behavior.
 
 ## Documents
 
+- [SQLite schema v4 worktree transfer parity](2026-12-28-sqlite-worktree-transfer-v4-design.md) — Accepted schema v4 `transfer_fences` table, atomic SQLite transfer admission, dual-version backup/restore parity, and read-only sibling SQLite inspection design for #3879; implementation pending.
+
 - [Safe expiry for hook diagnostics](2026-12-28-hook-diagnostic-expiry-design.md) — Proposed capture limits, evidence protection and restore rules for future diagnostic runs under #2173. The shared account file remains excluded.
 
 - [Verify the file read in a Codex research round trip](2026-12-27-research-challenge-design.md) — Accepted assignment, evidence and recovery checks for one fresh file under #610.
