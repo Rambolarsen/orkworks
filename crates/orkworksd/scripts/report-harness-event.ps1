@@ -114,8 +114,6 @@ $claudePromptEventValid = $false
 $promptObservedAt = ""
 $codexAttention = $false
 $codexCaptureOnly = $false
-$codexPayloadCapture = $null
-$safeCodexPayloadKeys = @("hook_event_name", "model", "permission_mode", "turn_id", "tool_name", "tool_use_id", "tool_response")
 function Get-ExactJsonPropertyValue {
     param($Object, [string]$Name)
     if ($Object -isnot [System.Management.Automation.PSCustomObject]) {
@@ -180,48 +178,10 @@ if ($Marker -clike "*:claude-code") {
     } catch {}
     $sessionSource = "claude_hook"
 } elseif ($Marker -clike "*:codex") {
-    if ($Event -in @("PreToolUse", "PermissionRequest", "PostToolUse")) {
-        # Always append a current event, even when JSON is malformed or is not
-        # an object, so an older event cannot masquerade as this invocation.
-        $codexPayloadCapture = @{
-            event = $Event
-            payloadKeys = @()
-            payloadScalars = @{}
-        }
-    }
     try {
         $data = $payload | ConvertFrom-Json
         if ($data -is [System.Management.Automation.PSCustomObject] -and (Test-SafeHookString $data.session_id) -and $data.session_id) {
             $harnessSessionId = ([string]$data.session_id).Trim()
-        }
-        if ($data -is [System.Management.Automation.PSCustomObject] -and $Event -in @("PreToolUse", "PermissionRequest", "PostToolUse")) {
-            $payloadKeys = @(
-                $data.PSObject.Properties.Name | Where-Object {
-                    $_ -cin $safeCodexPayloadKeys
-                } | Sort-Object -Unique | Select-Object -First 64
-            )
-            $payloadScalars = @{}
-            foreach ($key in @("hook_event_name", "permission_mode", "turn_id", "tool_name", "tool_use_id")) {
-                $property = Get-ExactJsonPropertyValue $data $key
-                $value = $null
-                if ($null -ne $property) {
-                    $value = $property.Value
-                }
-                if ($key -eq "tool_use_id") {
-                    if ($value -is [string] -and $value.Length -le 128) {
-                        $payloadScalars[$key] = $value
-                    }
-                } elseif ($null -ne $value -and $value -is [string] -and $value.Length -le 128) {
-                    $payloadScalars[$key] = $value
-                } elseif ($null -ne $value -and $value -is [ValueType]) {
-                    $payloadScalars[$key] = $value
-                }
-            }
-            $codexPayloadCapture = @{
-                event = $Event
-                payloadKeys = $payloadKeys
-                payloadScalars = $payloadScalars
-            }
         }
         if ($Event -eq "SessionStart" -and $data -is [System.Management.Automation.PSCustomObject] -and $data.source -in @("startup", "resume", "clear", "compact")) {
             $sessionStartSource = [string]$data.source
@@ -564,133 +524,6 @@ if ($nativeRegistrationAccepted -and $promptNotificationAllowed -and $sessionId 
         $attentionPostKind = "posted"
     } catch {
         $attentionPostKind = "failed"
-    }
-}
-
-# Keep the same private redacted local diagnostic as the POSIX reporter. Its
-# capture-only exception stores a bounded ordered sequence of at most 16
-# PreToolUse/PermissionRequest/PostToolUse records, with allowlisted top-level key names
-# and only hook_event_name, permission_mode, turn_id, tool_name, and bounded
-# tool_use_id scalar values. Never store tool_input, transcript_path, cwd,
-# session IDs, tokens, arbitrary free text, full payloads, or response bodies.
-if ($sessionSource -eq "codex_hook" -and $HOME) {
-    $diagnosticDirectory = Join-Path $HOME ".orkworks/hook-scripts"
-    $diagnosticPath = Join-Path $diagnosticDirectory "report-harness-event-diagnostic.json"
-    $diagnosticMutex = $null
-    $temporaryDiagnostic = $null
-    function Set-PrivateDiagnosticAcl {
-        param([string]$Path)
-        if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
-            $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
-            $acl = New-Object System.Security.AccessControl.FileSecurity
-            $acl.SetAccessRuleProtection($true, $false)
-            $acl.SetOwner($identity.User)
-            $rule = [System.Security.AccessControl.FileSystemAccessRule]::new(
-                $identity.User,
-                [System.Security.AccessControl.FileSystemRights]::FullControl,
-                [System.Security.AccessControl.AccessControlType]::Allow
-            )
-            $acl.SetAccessRule($rule)
-            Set-Acl -LiteralPath $Path -AclObject $acl
-        }
-    }
-    function Get-PrivateDiagnosticResult {
-        param($Value)
-        $result = $Value.result
-        if ($result -in @("posted", "failed", "enqueued", "skipped_no_harness_session_id", "skipped_missing_environment", "skipped_capture_only", "not_applicable")) {
-            return @{ result = $result }
-        }
-        return @{ result = "not_applicable" }
-    }
-    try {
-        [System.IO.Directory]::CreateDirectory($diagnosticDirectory) | Out-Null
-        # A named mutex serializes the read/merge/replace transaction without
-        # leaving a lock file whose ACL or inode lifecycle must be managed.
-        $diagnosticMutex = [System.Threading.Mutex]::new($false, "Local\OrkWorks.ReportHarnessEventDiagnostic")
-        try {
-            $null = $diagnosticMutex.WaitOne()
-        } catch [System.Threading.AbandonedMutexException] {
-            # WaitOne throws only after granting ownership of an abandoned mutex.
-        }
-        $captures = [System.Collections.Generic.List[object]]::new()
-        if ([System.IO.File]::Exists($diagnosticPath)) {
-            try {
-                $previous = [System.IO.File]::ReadAllText($diagnosticPath) | ConvertFrom-Json
-                $oldCaptures = $previous.codexPayloadCapture
-                foreach ($old in @($oldCaptures)) {
-                    if ($old.event -notin @("PreToolUse", "PermissionRequest", "PostToolUse")) {
-                        continue
-                    }
-                    $oldKeys = @($old.payloadKeys | Where-Object {
-                        $_ -is [string] -and $_ -cin $safeCodexPayloadKeys
-                    } | Sort-Object -Unique | Select-Object -First 64)
-                    $oldScalars = @{}
-                    foreach ($key in @("hook_event_name", "permission_mode", "turn_id", "tool_name", "tool_use_id")) {
-                        $property = Get-ExactJsonPropertyValue $old.payloadScalars $key
-                        $value = $null
-                        if ($null -ne $property) {
-                            $value = $property.Value
-                        }
-                        if ($key -eq "tool_use_id") {
-                            if ($value -is [string] -and $value.Length -le 128) {
-                                $oldScalars[$key] = $value
-                            }
-                        } elseif ($null -ne $value -and $value -is [string] -and $value.Length -le 128) {
-                            $oldScalars[$key] = $value
-                        } elseif ($null -ne $value -and $value -is [ValueType]) {
-                            $oldScalars[$key] = $value
-                        }
-                    }
-                    $captures.Add(@{
-                        event = $old.event
-                        payloadKeys = $oldKeys
-                        payloadScalars = $oldScalars
-                        attentionPost = Get-PrivateDiagnosticResult $old.attentionPost
-                        harnessSessionPost = Get-PrivateDiagnosticResult $old.harnessSessionPost
-                    })
-                }
-            } catch {}
-        }
-        if ($Event -in @("PreToolUse", "PermissionRequest", "PostToolUse")) {
-            $codexPayloadCapture["attentionPost"] = @{ result = $attentionPostKind }
-            $codexPayloadCapture["harnessSessionPost"] = @{ result = $harnessSessionPostKind }
-            $captures.Add($codexPayloadCapture)
-        }
-        $captures = @($captures.ToArray() | Select-Object -Last 16)
-        $record = @{
-            event = $(if ($Event -in @("SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "PostToolUse", "Stop")) { $Event } else { "Unknown" })
-            harnessSessionIdParsed = [bool]$harnessSessionId
-            orkworksSessionIdPresent = [bool]$sessionId
-            portPresent = [bool]$port
-            reportTokenPresent = [bool]$env:ORKWORKS_REPORT_TOKEN
-            attentionPost = @{ result = $attentionPostKind }
-            harnessSessionPost = @{ result = $harnessSessionPostKind }
-            codexPayloadCapture = @($captures)
-        }
-        $diagnosticBody = $record | ConvertTo-Json -Compress -Depth 8
-        $temporaryDiagnostic = Join-Path $diagnosticDirectory (".report-harness-event-" + [guid]::NewGuid().ToString("N"))
-        $stream = [System.IO.File]::Open($temporaryDiagnostic, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
-        $stream.Dispose()
-        Set-PrivateDiagnosticAcl $temporaryDiagnostic
-        [System.IO.File]::WriteAllText($temporaryDiagnostic, $diagnosticBody, [System.Text.UTF8Encoding]::new($false))
-
-        if ([System.IO.File]::Exists($diagnosticPath)) {
-            Set-PrivateDiagnosticAcl $diagnosticPath
-            [System.IO.File]::Replace($temporaryDiagnostic, $diagnosticPath, $null)
-        } else {
-            [System.IO.File]::Move($temporaryDiagnostic, $diagnosticPath)
-        }
-        Set-PrivateDiagnosticAcl $diagnosticPath
-        $temporaryDiagnostic = $null
-    } catch {
-        if ($temporaryDiagnostic -and [System.IO.File]::Exists($temporaryDiagnostic)) {
-            try { [System.IO.File]::Delete($temporaryDiagnostic) } catch {}
-        }
-    } finally {
-        if ($diagnosticMutex) {
-            $diagnosticMutex.ReleaseMutex()
-            $diagnosticMutex.Dispose()
-        }
     }
 }
 

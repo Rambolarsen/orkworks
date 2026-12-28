@@ -1553,76 +1553,10 @@ function Invoke-RestMethod {
             .filter(|b| b["status"] == "waiting_for_input")
             .count();
         assert_eq!(waits, 5, "unowned or full native routes use immediate HTTP");
-        let diagnostic = std::fs::read_to_string(
-            temp.path()
-                .join(".orkworks/hook-scripts/report-harness-event-diagnostic.json"),
-        )
-        .unwrap();
-        for secret in [
-            "command-secret",
-            "response-secret",
-            "report-secret",
-            "session-secret",
-            "root-1",
-        ] {
-            assert!(!diagnostic.contains(secret));
-        }
-        // Inspect the actual file's ACL without exporting identities, ACLs or errors.
-        let acl_verifier = temp.path().join("verify-diagnostic-acl.ps1");
-        std::fs::write(
-            &acl_verifier,
-            r#"try {
-    if (-not [string]::Equals($HOME, $env:ORKWORKS_FIXTURE_HOME, [System.StringComparison]::OrdinalIgnoreCase)) { exit 1 }
-    $acl = Get-Acl -LiteralPath $env:ORKWORKS_FIXTURE_DIAGNOSTIC -ErrorAction Stop
-    $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
-    try {
-        $sid = $identity.User
-        $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier])
-        $rules = $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
-        if (-not $acl.AreAccessRulesProtected -or -not $owner.Equals($sid) -or $rules.Count -ne 1) { exit 1 }
-        $rule = $rules[0]
-        if ($rule.IsInherited -or
-            $rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow -or
-            $rule.FileSystemRights -ne [System.Security.AccessControl.FileSystemRights]::FullControl -or
-            -not $rule.IdentityReference.Equals($sid)) { exit 1 }
-    } finally {
-        $identity.Dispose()
-    }
-    [Console]::Out.Write('diagnostic-acl-private')
-} catch {
-    exit 1
-}"#,
-        )
-        .unwrap();
-        let acl_result = Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-            ])
-            .arg(&acl_verifier)
-            .env_remove("PSModulePath")
-            .env("USERPROFILE", temp.path())
-            .env("ORKWORKS_FIXTURE_HOME", temp.path())
-            .env(
-                "ORKWORKS_FIXTURE_DIAGNOSTIC",
-                temp.path()
-                    .join(".orkworks/hook-scripts/report-harness-event-diagnostic.json"),
-            )
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .unwrap();
-        assert!(
-            acl_result.status.success(),
-            "diagnostic ACL verification failed"
-        );
-        assert!(
-            acl_result.stdout == b"diagnostic-acl-private",
-            "diagnostic ACL verification marker missing"
-        );
+        assert!(!temp
+            .path()
+            .join(".orkworks/hook-scripts/report-harness-event-diagnostic.json")
+            .exists());
     }
 
     #[cfg(windows)]
@@ -1777,42 +1711,13 @@ function Invoke-RestMethod {
     }
 
     #[test]
-    fn report_harness_event_ps1_uses_exact_case_for_redacted_payload_fields() {
+    fn report_harness_event_ps1_leaves_legacy_diagnostics_alone() {
         let script = include_str!("../../../scripts/report-harness-event.ps1");
         assert!(script.contains("$property.Name -ceq $Name"));
         assert!(script.contains("return $property;"));
-        assert!(script.contains("$property = Get-ExactJsonPropertyValue $data $key"));
-        assert!(script.contains("$property = Get-ExactJsonPropertyValue $old.payloadScalars $key"));
-        assert!(script.contains("$value = $property.Value"));
-        assert!(!script.contains("$value = if ($null -ne $property)"));
-        assert!(!script.contains("return $property.Value"));
-        assert!(script.contains("-cin $safeCodexPayloadKeys"));
-        assert!(
-            script.contains("$Event -in @(\"PreToolUse\", \"PermissionRequest\", \"PostToolUse\")")
-        );
         assert!(script.contains("$Event -in @(\"PreToolUse\", \"PostToolUse\")"));
-        assert!(script.contains(
-            "$old.event -notin @(\"PreToolUse\", \"PermissionRequest\", \"PostToolUse\")"
-        ));
-        assert!(!script.contains("$_ -in $safeCodexPayloadKeys"));
-        assert!(!script.contains("$value = $data.$key"));
-        assert!(!script.contains("$value = $old.payloadScalars.$key"));
-        assert!(script.contains("Always append a current event"));
-        assert!(script.contains(
-            "$harnessSessionPostKind = if ($reportSpooled) { \"enqueued\" } else { \"posted\" }"
-        ));
-        assert!(script.contains("codexPayloadCapture = @($captures)"));
-        assert!(script.contains("Select-Object -Last 16"));
-        let create_temp = script
-            .find("[System.IO.File]::Open($temporaryDiagnostic")
-            .unwrap();
-        let secure_temp = script
-            .find("Set-PrivateDiagnosticAcl $temporaryDiagnostic")
-            .unwrap();
-        let write_temp = script
-            .find("[System.IO.File]::WriteAllText($temporaryDiagnostic")
-            .unwrap();
-        assert!(create_temp < secure_temp && secure_temp < write_temp);
+        assert!(!script.contains("report-harness-event-diagnostic"));
+        assert!(!script.contains("codexPayloadCapture"));
     }
 
     // Every prior test above (and the .sh equivalents) reads asset content

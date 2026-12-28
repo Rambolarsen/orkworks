@@ -111,20 +111,12 @@ sidecar port at runtime. Restart Codex after changing its configuration. See
 the [Codex configuration reference](https://developers.openai.com/codex/config-reference/)
 for the network proxy settings.
 
-On macOS and Linux, the latest OrkWorks Codex hook result is recorded at
-`~/.orkworks/hook-scripts/report-harness-event-diagnostic.json`; the Windows
-reporter writes the same file. In addition to whether the native ID was parsed
-and the POST result, the diagnostic keeps a bounded ordered sequence of at most
-16 redacted `PreToolUse`, `PermissionRequest`, and `PostToolUse` records: only the top-level key names
-`hook_event_name`, `model`, `permission_mode`, `turn_id`, `tool_name`,
-`tool_use_id`, and `tool_response`, plus only the `hook_event_name`,
-`permission_mode`, `turn_id`, `tool_name`, and `tool_use_id` scalar values.
-`tool_use_id` is retained only when it is a string of at most 128 characters.
-The sequence preserves event order but omits session IDs, paths, `tool_input`,
-token fields, all other values, and response bodies. `PreToolUse` and
-`PostToolUse` are capture-only and do not change **Needs You** behavior. The
-additional events change Codex's hook fingerprint, so approve the updated
-OrkWorks bundle once in Codex's `/hooks` screen after updating the integration.
+The Codex reporters in current source builds leave routine diagnostics off on
+macOS, Linux and Windows. `PreToolUse` and `PostToolUse` do not change **Needs You**.
+Older installations can still write `~/.orkworks/hook-scripts/report-harness-event-diagnostic.json`.
+That account file may contain turn and tool identifiers from several workspaces.
+Updating the reporter leaves it untouched. Deleting a session does not remove it.
+If Codex requests approval after an integration update, review the bundle in `/hooks`.
 
 Use the arrow beside a tool to show or hide its details; collapsing keeps
 unsaved custom-path edits. If an enabled tool needs installation or repair,

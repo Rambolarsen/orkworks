@@ -12,6 +12,9 @@ mod claude_membership;
 mod claude_process;
 pub(crate) mod codex_approval;
 pub(crate) mod codex_approval_application;
+// No live hook diagnostics until owner controls and authenticated delivery qualify.
+#[allow(dead_code)]
+pub(crate) mod codex_diagnostics;
 // Dormant until installed stream/configuration and #789 producer gates qualify.
 #[allow(dead_code)]
 pub(crate) mod codex_completion;

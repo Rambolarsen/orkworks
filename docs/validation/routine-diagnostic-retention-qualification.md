@@ -22,7 +22,15 @@ contract. The seven-day duration is an accepted design direction, not permission
 to expire the nearest file named diagnostic. Do not change the preview to zero or
 make any existing trace eligible.
 
-## Producer and custody inventory
+## Current reporter behavior
+
+Both source reporters stopped automatic account-file capture after the audit
+below. The POSIX regression now checks an absent trace and an unchanged
+backdated fixture across two workspaces. The Windows fixture checks absence
+after hook delivery. Older installations can still write the shared file.
+No upgrade or workspace operation imports or expires it.
+
+## Producer and custody inventory at inspection
 
 | Source family | Observed writer and lifetime | Retention disposition |
 | --- | --- | --- |
@@ -73,7 +81,7 @@ these writer paths. This is a source-slice inventory, not an exhaustive proof
 that a packaged installer, plugin, native coding tool or OS never writes logs.
 Unknown producers remain unavailable.
 
-## Exact reporter predicate
+## Historical reporter predicate
 
 The POSIX source's `clean_capture`, `clean_result` and final `record` construction
 and the Windows writer's corresponding capture/result logic establish:
@@ -103,7 +111,7 @@ and the Windows writer's corresponding capture/result logic establish:
   or completion of any retained capture. A later event can preserve older
   captured entries while refreshing that timestamp.
 
-## Isolated synthetic evidence (macOS development host)
+## Historical isolated synthetic evidence (macOS development host)
 
 The existing POSIX regression `crates/orkworksd/scripts/report-harness-event.test.sh`
 ran with a cleared environment and the fixture's disposable HOME and stub `curl`.
@@ -146,12 +154,10 @@ owners. Passing session expiry tests does not establish reporter expiry.
 | Peon evaluation | The gated [capture fixture](./peon-capture-export-qualification.md) uses in-memory deadlines. A user export remains under the user's control. |
 
 Run `bash crates/orkworksd/scripts/report-harness-event.test.sh` for the
-repeatable POSIX check. On a disposable account, two workspaces append
-distinct synthetic turn IDs. The fixture backdates the file ten days, sends
-`Stop`, and checks that the modification time advances by more than nine days
-while all rows survive unchanged. It checks mode `0600` and excludes the
-synthetic workspace and session values. Both IDs are still available for turn
-correlation. This is a source fixture, with no native PowerShell expiry claim.
+current POSIX check. It uses a disposable account and verifies that two
+workspaces, a turn stop, malformed input and delivery failures leave the
+backdated file and its timestamp unchanged. It also checks that permission
+requests still deliver the expected attention fields.
 
 In `runtime/retention.rs`, the `expiry_logs_the_operation_without_the_session_identifier`
 test calls the JSON deletion pass exactly 30 days after a synthetic archive.

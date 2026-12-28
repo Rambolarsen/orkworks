@@ -590,7 +590,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn reporter_captures_redacted_pre_permission_and_post_tool_events_locally() {
+    fn concurrent_codex_events_leave_legacy_diagnostics_untouched() {
         let home = tempfile::tempdir().unwrap();
         let diagnostic_path = home
             .path()
@@ -624,6 +624,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         curl_permissions.set_mode(0o700);
         std::fs::set_permissions(&curl_stub, curl_permissions).unwrap();
+        let original = std::fs::read(&diagnostic_path).unwrap();
         let reporter =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/report-harness-event.sh");
 
@@ -721,114 +722,8 @@ mod tests {
         }
 
         assert_eq!(std::fs::read_to_string(&curl_calls).unwrap(), "xx");
-        assert!(
-            home.path()
-                .join(".orkworks/hook-scripts/report-harness-event-diagnostic.lock")
-                .is_file(),
-            "the persistent lock protects concurrent diagnostic updates"
-        );
-
-        let diagnostic = std::fs::read_to_string(diagnostic_path).unwrap();
-        let diagnostic_json: Value = serde_json::from_str(&diagnostic).unwrap();
-        let captured = diagnostic_json["codexPayloadCapture"]
-            .as_array()
-            .expect("capture has a bounded ordered event sequence");
-        assert_eq!(captured.len(), 4);
-        assert_eq!(captured[0]["event"], "PermissionRequest");
-        assert_eq!(
-            captured[0]["payloadScalars"]["turn_id"],
-            "private-old-turn-id"
-        );
-        assert_eq!(captured[0]["payloadKeys"], json!(["hook_event_name"]));
-        let by_event = captured
-            .iter()
-            .map(|capture| (capture["event"].as_str().unwrap(), capture))
-            .collect::<std::collections::HashMap<_, _>>();
-        for event in ["PreToolUse", "PermissionRequest", "PostToolUse"] {
-            let entry = by_event[event];
-            assert_eq!(entry["payloadScalars"]["hook_event_name"], event);
-            assert_eq!(entry["payloadScalars"]["permission_mode"], "default");
-            assert_eq!(entry["payloadScalars"]["turn_id"], "turn-abc123");
-            assert_eq!(entry["payloadScalars"]["tool_name"], "Bash");
-            if event == "PermissionRequest" {
-                assert!(entry["payloadScalars"].get("tool_use_id").is_none());
-                assert!(!entry["payloadKeys"]
-                    .as_array()
-                    .unwrap()
-                    .contains(&json!("tool_use_id")));
-            } else {
-                assert_eq!(entry["payloadScalars"]["tool_use_id"], "call-123");
-            }
-            for key in ["hook_event_name", "permission_mode", "turn_id", "tool_name"] {
-                assert!(entry["payloadKeys"]
-                    .as_array()
-                    .unwrap()
-                    .contains(&json!(key)));
-            }
-            assert_eq!(
-                entry["payloadKeys"]
-                    .as_array()
-                    .unwrap()
-                    .contains(&json!("tool_use_id")),
-                event != "PermissionRequest"
-            );
-            for forbidden_key in ["api_key", "password", "secret"] {
-                assert!(!entry["payloadKeys"]
-                    .as_array()
-                    .unwrap()
-                    .contains(&json!(forbidden_key)));
-            }
-        }
-        let post_tool_capture = by_event["PostToolUse"];
-        assert_eq!(
-            post_tool_capture["attentionPost"]["result"],
-            "skipped_capture_only"
-        );
-        assert_eq!(
-            post_tool_capture["harnessSessionPost"]["result"],
-            "skipped_capture_only"
-        );
-        for event in ["PreToolUse", "PostToolUse"] {
-            assert_eq!(
-                by_event[event]["attentionPost"]["result"],
-                "skipped_capture_only"
-            );
-            assert_eq!(
-                by_event[event]["harnessSessionPost"]["result"],
-                "skipped_capture_only"
-            );
-        }
-        assert_eq!(
-            by_event["PreToolUse"]["payloadScalars"]["tool_use_id"],
-            by_event["PostToolUse"]["payloadScalars"]["tool_use_id"],
-            "pre/post events must retain the invocation key needed for the live sequence check"
-        );
-        for forbidden in [
-            "private-harness-session-id",
-            "/private/transcript.jsonl",
-            "/private/workspace",
-            "private-command-text",
-            "private-api-key-value",
-            "private-password-value",
-            "private-secret-value",
-            "private-tool-response",
-            "private-model-name",
-            "private-orkworks-session-id",
-            "private-report-token",
-        ] {
-            assert!(
-                !diagnostic.contains(forbidden),
-                "diagnostic leaked {forbidden}"
-            );
-        }
-        for event in ["PreToolUse", "PermissionRequest", "PostToolUse"] {
-            for forbidden_key in ["session_id", "transcript_path", "cwd", "tool_input"] {
-                assert!(!by_event[event]["payloadKeys"]
-                    .as_array()
-                    .unwrap()
-                    .contains(&json!(forbidden_key)));
-            }
-        }
+        assert!(!diagnostic_path.with_extension("lock").exists());
+        assert_eq!(std::fs::read(diagnostic_path).unwrap(), original);
     }
 
     #[test]
