@@ -21,7 +21,7 @@ function saveFeedbackText(busy: boolean, saved: boolean, dirty: boolean): string
   return "No unsaved changes.";
 }
 
-export default function TaskmasterSettings(_props: Readonly<{ currentWorkspacePath?: string | null }> = {}) {
+export default function TaskmasterSettings({ enabledToolIds }: Readonly<{ enabledToolIds: readonly string[] }>) {
   const [status, setStatus] = useState<TaskmasterSettingsStatus | null>(null);
   const [draft, setDraft] = useState<Settings | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -48,8 +48,11 @@ export default function TaskmasterSettings(_props: Readonly<{ currentWorkspacePa
 
   const provider = draft?.selection?.provider ?? "";
   const isSupportedCliProvider = CLI_PROVIDER_IDS.has(provider);
-  const cliProviders = (status?.providers ?? []).filter((item) => CLI_PROVIDER_IDS.has(item.id));
-  const selectedProvider = isSupportedCliProvider ? cliProviders.find((item) => item.id === provider) : undefined;
+  const cliProviders = (status?.providers ?? []).filter(
+    (item) => CLI_PROVIDER_IDS.has(item.id) && enabledToolIds.includes(item.id),
+  );
+  const selectedProvider = cliProviders.find((item) => item.id === provider);
+  const canRefreshModels = selectedProvider?.id === "codex";
   const currentRefreshKey = useRef(provider);
   currentRefreshKey.current = provider;
 
@@ -57,9 +60,8 @@ export default function TaskmasterSettings(_props: Readonly<{ currentWorkspacePa
     refreshGeneration.current++;
     setRefreshBusy(false);
     setRefreshError(null);
-  }, [provider]);
+  }, [provider, canRefreshModels]);
 
-  const canRefreshModels = provider === "codex";
   const models = refreshed?.key === provider
     ? refreshed.models
     : (selectedProvider?.models ?? []).map((id) => ({ id, displayName: id }));
@@ -67,13 +69,13 @@ export default function TaskmasterSettings(_props: Readonly<{ currentWorkspacePa
   useEffect(() => {
     if (canRefreshModels) void refreshModels();
     return () => { refreshGeneration.current++; };
-  }, [provider]);
+  }, [provider, canRefreshModels]);
 
   useEffect(() => {
     const first = models[0];
-    if (!first || !isSupportedCliProvider || draft?.selection?.model || editedModels.current.has(provider)) return;
+    if (!first || !selectedProvider || draft?.selection?.model || editedModels.current.has(provider)) return;
     edit({ selection: { ...draft!.selection!, model: first.id } });
-  }, [models, provider, isSupportedCliProvider, draft?.selection?.model]);
+  }, [models, provider, selectedProvider, draft?.selection?.model]);
 
   function editModel(model: string) {
     editedModels.current.add(provider);
@@ -170,7 +172,10 @@ export default function TaskmasterSettings(_props: Readonly<{ currentWorkspacePa
           <option value={provider} disabled>{provider} — unsupported for Brain analysis (choose Codex or Claude Code)</option>
         )}
         {provider && isSupportedCliProvider && !selectedProvider && (
-          <option value={provider} disabled>{provider} — unavailable (saved selection)</option>
+          <option value={provider} disabled>
+            {status.providers.find((item) => item.id === provider)?.label ?? provider}
+            {enabledToolIds.includes(provider) ? " — unavailable" : " — disabled in Coding tools"} (saved selection)
+          </option>
         )}
         {cliProviders.map((item) => (
           <option key={item.id} value={item.id} disabled={!supportsTaskmasterAnalysis(item)}>
@@ -180,7 +185,11 @@ export default function TaskmasterSettings(_props: Readonly<{ currentWorkspacePa
       </select>
     </label>
 
-    {isSupportedCliProvider && <>
+    {!enabledToolIds.some((id) => CLI_PROVIDER_IDS.has(id)) && (
+      <p className="settings-section-copy">Enable Codex or Claude Code in Coding tools to choose a provider.</p>
+    )}
+
+    {selectedProvider && <>
       <label>
         <span>Model</span>
         <select
