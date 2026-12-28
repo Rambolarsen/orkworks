@@ -161,7 +161,7 @@ impl AdmittedCreatedSession {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{admit_new_session, tests::git_creation_request};
+    use super::super::{admit_new_session, tests::git_creation_request, SessionError};
     use super::{admit_research, AdmittedCreatedSession, ResearchPreparation};
     use crate::taskmaster::hierarchy_storage::connection::research::{
         test_reservation, TestReservation,
@@ -188,7 +188,7 @@ mod tests {
     async fn admit(
         state: &Arc<AppState>,
         reserved: &TestReservation,
-    ) -> Result<AdmittedCreatedSession, super::super::SessionError> {
+    ) -> Result<AdmittedCreatedSession, SessionError> {
         admit_research(
             state.clone(),
             git_creation_request(state),
@@ -393,7 +393,7 @@ mod tests {
             reservation.issue(),
         )
         .await;
-        assert!(matches!(result, Err(super::super::SessionError::Conflict)));
+        assert!(matches!(result, Err(SessionError::Conflict)));
         // The original reservation also fails at entry under the replacement.
         let retry = admit_research(
             state.clone(),
@@ -402,7 +402,7 @@ mod tests {
             reservation.issue(),
         )
         .await;
-        assert!(matches!(retry, Err(super::super::SessionError::Conflict)));
+        assert!(matches!(retry, Err(SessionError::Conflict)));
         assert!(state.sessions.lock().unwrap().is_empty());
         assert!(!state
             .workspace
@@ -441,7 +441,10 @@ mod tests {
             .metadata
             .delete_session(&first.info.id)
             .unwrap();
-        assert!(admit(&state, &reservation).await.is_err());
+        assert!(matches!(
+            admit(&state, &reservation).await,
+            Err(SessionError::Conflict)
+        ));
         assert!(first.original.unwrap().is_current(&state));
         assert_eq!(state.sessions.lock().unwrap().len(), 1);
     }
@@ -458,7 +461,10 @@ mod tests {
             .unwrap()
             .remove(&first.info.id)
             .unwrap();
-        assert!(admit(&state, &reservation).await.is_err());
+        assert!(matches!(
+            admit(&state, &reservation).await,
+            Err(SessionError::Conflict)
+        ));
         assert!(state.sessions.lock().unwrap().is_empty());
         let saved = state
             .workspace
@@ -495,7 +501,10 @@ mod tests {
             };
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&occupied, b"broken").unwrap();
-            assert!(admit(&state, &reservation).await.is_err());
+            assert!(matches!(
+                admit(&state, &reservation).await,
+                Err(SessionError::Conflict)
+            ));
             assert!(state.sessions.lock().unwrap().is_empty());
             assert_eq!(std::fs::read(&occupied).unwrap(), b"broken");
             assert_eq!(path.exists(), !quarantine);
@@ -515,10 +524,43 @@ mod tests {
         let first = admit(state, &reservation).await.unwrap();
         let id = first.info.id;
         let saved = fixture.store.get(id.clone()).await.unwrap().unwrap();
+        // A concurrent winner can still own the SQL lane when the losing
+        // scan reaches registration. It must not invite a storage retry.
+        let busy = fixture.store.session_lane(&id).unwrap().lock_owned().await;
+        let competing = admit(state, &reservation).await;
+        drop(busy);
+        assert!(matches!(competing, Err(SessionError::Conflict)));
+        assert!(first.original.unwrap().is_current(state));
         state.sessions.lock().unwrap().remove(&id).unwrap();
-        assert!(admit(state, &reservation).await.is_err());
+        assert!(matches!(
+            admit(state, &reservation).await,
+            Err(SessionError::Conflict)
+        ));
         assert!(!state.sessions.lock().unwrap().contains_key(&id));
         assert_eq!(fixture.store.get(id).await.unwrap().unwrap(), saved);
+    }
+
+    #[tokio::test]
+    async fn reserved_child_reports_a_storage_failure_when_the_directory_is_blocked() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = adopted(dir.path());
+        let reservation = reserve(&state, uuid::Uuid::new_v4(), None);
+        let records = state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .sessions_dir();
+        std::fs::create_dir_all(records.parent().unwrap()).unwrap();
+        std::fs::write(&records, b"blocked").unwrap();
+        assert!(matches!(
+            admit(&state, &reservation).await,
+            Err(SessionError::Internal(_))
+        ));
+        assert!(state.sessions.lock().unwrap().is_empty());
+        assert_eq!(std::fs::read(records).unwrap(), b"blocked");
     }
 
     #[tokio::test]

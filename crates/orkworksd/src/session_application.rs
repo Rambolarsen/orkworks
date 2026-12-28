@@ -8757,23 +8757,28 @@ fn persist_created_session_records(
     inputs: &CreatedRecordInputs<'_>,
     image_bundle: &mut Option<crate::image_context::ImageBundle>,
     reserved: bool,
-) -> Result<(), &'static str> {
+) -> Result<(), SessionError> {
     if let Some(managed) = inputs.managed_record {
         ws.metadata
             .organization
             .set_managed_worktree(inputs.id, inputs.created_at, managed.clone())
             .map_err(|error| {
                 tracing::error!(session_id = %inputs.id, %error, "managed worktree ownership persistence failed");
-                "Cannot save managed worktree state. Check storage access and retry."
+                SessionError::Internal("Cannot save managed worktree state. Check storage access and retry.")
             })?;
     }
     let record = created_session_record(ws, inputs);
     let saved = if reserved {
         ws.metadata.try_create_session(&record)
     } else {
-        ws.metadata.try_write_session(&record)
+        ws.metadata
+            .try_write_session(&record)
+            .map_err(SessionTransactionError::Io)
     };
     if let Err(error) = saved {
+        if matches!(error, SessionTransactionError::Conflict) {
+            return Err(SessionError::Conflict);
+        }
         tracing::error!(session_id = %inputs.id, %error, "new session persistence failed");
         if inputs.managed_record.is_some() {
             // Only discard the unpublished record. Transfer fences and the
@@ -8782,7 +8787,7 @@ fn persist_created_session_records(
                 tracing::error!(session_id = %inputs.id, %error, "ownership rollback failed");
             }
         }
-        return Err(CREATED_RECORD_NOT_SAVED);
+        return Err(SessionError::Internal(CREATED_RECORD_NOT_SAVED));
     }
     if let Some(bundle) = image_bundle.as_mut() {
         bundle.accept();
@@ -8996,6 +9001,7 @@ where
     let mut startup_managed_rollback = None;
     let mut pending = None;
     let mut persist_result = Ok(());
+    let reserved = reservation.is_some();
     {
         let Some(creation_workspace) = acquire_create_workspace_for_admission(
             state,
@@ -9044,7 +9050,6 @@ where
             runtime.bind_workspace_lease(ws.lease.as_ref());
             runtime.bind_output_recency_store(ws.metadata.session_reader());
         }
-        let reserved = reservation.is_some();
         original = creation_workspace.as_ref().and_then(|ws| {
             research_bridge::OriginalSession::capture(
                 workspace_ctx,
@@ -9074,14 +9079,16 @@ where
             .and_then(|ws| sql_writes::SessionWrites::for_workspace(state, ws));
         if let (Some(writes), Some(ws)) = (&writes, creation_workspace.as_ref()) {
             let record = created_session_record(ws, &record);
-            pending = Some(
-                PendingCreation::begin(writes.clone(), ws, record)
-                    .ok_or(SessionError::Internal(CREATED_RECORD_NOT_SAVED))?,
-            );
+            pending = PendingCreation::begin(writes.clone(), ws, record);
         }
         let mut sessions = state.sessions.lock().unwrap();
+        // A competing admission can own both the handle and the SQL lane.
+        // Report the duplicate before interpreting a busy lane as a save error.
         if reserved && sessions.contains_key(id) {
             return Err(SessionError::Conflict);
+        }
+        if writes.is_some() && pending.is_none() {
+            return Err(SessionError::Internal(CREATED_RECORD_NOT_SAVED));
         }
         sessions.insert(
             id.to_string(),
@@ -9125,8 +9132,11 @@ where
     if let Some(pending) = pending {
         let worktree = provisioned_worktree.map(|provisioned| provisioned.record.clone());
         persist_result = pending.save(worktree).await.map_err(|error| {
+            if reserved && matches!(error, crate::session_store::StoreError::Conflict) {
+                return SessionError::Conflict;
+            }
             tracing::error!(session_id = %id, %error, "new session persistence failed");
-            CREATED_RECORD_NOT_SAVED
+            SessionError::Internal(CREATED_RECORD_NOT_SAVED)
         });
         if persist_result.is_ok() {
             if let Some(bundle) = staged_images.bundle.as_mut() {
@@ -9134,9 +9144,9 @@ where
             }
         }
     }
-    if let Err(error_message) = persist_result {
+    if let Err(error) = persist_result {
         retire_failed_created_session(state, id, run_generation);
-        return Err(SessionError::Internal(error_message));
+        return Err(error);
     }
 
     #[cfg(not(all(windows, target_arch = "x86_64")))]
