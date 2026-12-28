@@ -7047,8 +7047,9 @@ fn install_resume_handle(
     {
         return Err(());
     }
-    // SQL resume already holds its own reservation and cannot read JSON
-    // ownership records. Only the file-backed path can transfer a worktree.
+    // SQL resume already holds its own reservation and checks `transfer_blocked`
+    // in `admit_resume` without reading JSON ownership records; root and
+    // directory claims apply to both storage modes.
     let org = &ws.metadata.organization;
     let binding = replacement.info.worktree_binding.as_ref();
     if (ws.metadata.session_storage() == SessionStorage::LegacyJson && org.pending(id))
@@ -9031,7 +9032,42 @@ where
             .continuation_lineage
             .as_ref()
             .ok_or(SessionError::Conflict)?;
-        let current = worktree_transfer::inspect_sql(state, &writes, request, lineage).await?;
+        if lineage.predecessor_session_id == id {
+            return Err(SessionError::Conflict);
+        }
+        // Acquire predecessor reservation and session lanes BEFORE final
+        // re-inspection so no concurrent resume, organization action, or agent
+        // patch can mutate predecessor state or runtime identity between
+        // inspection and commit grant.
+        let (pred_reservation, to_lane, org_store, ws_lease) = {
+            let workspace = state.workspace.lock().unwrap();
+            let ws = workspace.as_ref().ok_or(SessionError::Conflict)?;
+            let org = &ws.metadata.organization;
+            if !writes.owns(ws)
+                || ws.path != workspace_ctx.parent_path
+                || !Arc::ptr_eq(&workspace_ctx.reader, &ws.metadata.session_reader())
+                || !option_lease_ptr_eq(&workspace_ctx.lease, &ws.lease)
+                || !org.permits_directory(&ws.path.to_string_lossy(), id)
+                || !org.permits_directory(&info.cwd, id)
+            {
+                return Err(SessionError::Conflict);
+            }
+            let pred_reservation = org
+                .reserve(&lineage.predecessor_session_id)
+                .ok_or(SessionError::Conflict)?;
+            let to_lane = writes.try_turn(id).ok_or(SessionError::Conflict)?;
+            (pred_reservation, to_lane, org.clone(), ws.lease.clone())
+        };
+        let from_lane = tokio::time::timeout(
+            std::time::Duration::from_secs(12),
+            writes.turn(&lineage.predecessor_session_id),
+        )
+        .await
+        .map_err(|_| SessionError::Conflict)?
+        .map_err(|_| SessionError::Conflict)?;
+
+        let current =
+            worktree_transfer::inspect_sql(state, &writes, request, lineage, true).await?;
         if &current != owner || info.cwd != current.binding.root {
             return Err(SessionError::Conflict);
         }
@@ -9045,7 +9081,7 @@ where
             meta_git_ctx: &meta_git_ctx,
             managed_record: current.managed.as_ref(),
         };
-        let (record, pred_reservation, org_store, ws_lease) = {
+        let record = {
             let workspace = state.workspace.lock().unwrap();
             let ws = workspace.as_ref().ok_or(SessionError::Conflict)?;
             let org = &ws.metadata.organization;
@@ -9060,42 +9096,11 @@ where
             }
             runtime.bind_workspace_lease(ws.lease.as_ref());
             runtime.bind_output_recency_store(ws.metadata.session_reader());
-            let record = created_session_record(ws, &record_inputs);
-            let pred_reservation = org
-                .reserve(&lineage.predecessor_session_id)
-                .ok_or(SessionError::Conflict)?;
-            (record, pred_reservation, org.clone(), ws.lease.clone())
+            created_session_record(ws, &record_inputs)
         };
         original = None;
-        let from_lane = writes
-            .turn(&lineage.predecessor_session_id)
-            .await
-            .map_err(|_| SessionError::Conflict)?;
-        let to_lane = writes.turn(id).await.map_err(|_| SessionError::Conflict)?;
-        let org_for_claim = org_store.clone();
-        let to_id_claim = id.to_owned();
-        let root_for_claim = current.binding.root.clone();
-        let transfer_leases = tokio::task::spawn_blocking(move || {
-            org_for_claim.acquire_transfer_root_and_leases(&to_id_claim, &root_for_claim)
-        })
-        .await
-        .map_err(|_| SessionError::Conflict)?
-        .map_err(|_| SessionError::Conflict)?;
-
-        let successor_document = match serde_json::to_value(&record) {
-            Ok(doc) => doc,
-            Err(_) => {
-                drop(transfer_leases);
-                let org_release = org_store.clone();
-                let root_release = current.binding.root.clone();
-                let id_release = id.to_owned();
-                let _ = tokio::task::spawn_blocking(move || {
-                    org_release.release_root(&root_release, &id_release)
-                })
-                .await;
-                return Err(SessionError::Internal(CREATED_RECORD_NOT_SAVED));
-            }
-        };
+        let successor_document = serde_json::to_value(&record)
+            .map_err(|_| SessionError::Internal(CREATED_RECORD_NOT_SAVED))?;
         let admission = crate::session_store::SqlWorktreeTransferAdmission {
             predecessor_id: lineage.predecessor_session_id.clone(),
             predecessor_created_at: current.created_at.clone(),
@@ -9121,78 +9126,115 @@ where
             resume_in_progress: false,
             capacity: crate::capacity_state::CapacityState::default(),
         };
-        let installed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let installed_check = installed.clone();
-        let auth_state = state.clone();
-        let auth_writes = writes.clone();
-        let auth_parent_path = workspace_ctx.parent_path.clone();
-        let auth_reader = workspace_ctx.reader.clone();
-        let auth_lease = workspace_ctx.lease.clone();
-        let auth_from_id = lineage.predecessor_session_id.clone();
-        let auth_to_id = id.to_owned();
-        let auth_root = current.binding.root.clone();
+        let task_state = state.clone();
+        let task_writes = writes.clone();
+        let task_parent_path = workspace_ctx.parent_path.clone();
+        let task_reader = workspace_ctx.reader.clone();
+        let task_lease = workspace_ctx.lease.clone();
+        let task_from_id = lineage.predecessor_session_id.clone();
+        let task_to_id = id.to_owned();
+        let task_root = current.binding.root.clone();
+        let task_runtime_key = current.runtime_key.clone();
 
-        let admit_result = writes
-            .admit_worktree_transfer(admission, resources, move |exec_req| {
-                let workspace = auth_state.workspace.lock().unwrap();
-                let Some(ws) = workspace.as_ref() else {
-                    return Err(crate::session_store::StoreError::Conflict);
-                };
-                if !auth_writes.owns(ws)
-                    || ws.path != auth_parent_path
-                    || !Arc::ptr_eq(&auth_reader, &ws.metadata.session_reader())
-                    || !option_lease_ptr_eq(&auth_lease, &ws.lease)
-                {
-                    return Err(crate::session_store::StoreError::Conflict);
-                }
-                let mut sessions = auth_state.sessions.lock().unwrap();
-                let pids = auth_state.session_pids.lock().unwrap();
-                let reported_cwds = auth_state.peon.reported_cwd.read().unwrap();
-                if !session_actions::runtime_closed(
-                    sessions.get(&auth_from_id),
-                    pids.contains_key(&auth_from_id),
-                ) || crate::managed_worktree::other_live_session_uses_worktree(
-                    &auth_from_id,
-                    Path::new(&auth_root),
-                    &sessions,
-                    &pids,
-                    &reported_cwds,
-                ) || sessions.contains_key(&auth_to_id)
-                {
-                    return Err(crate::session_store::StoreError::Conflict);
-                }
-                let grant = exec_req.grant()?;
-                sessions.insert(auth_to_id, handle);
-                installed_check.store(true, std::sync::atomic::Ordering::Release);
-                drop(reported_cwds);
-                drop(pids);
-                drop(sessions);
-                drop(workspace);
-                Ok(grant)
+        // Run root-claim acquisition, SQLite transfer commit, and rollback in a
+        // spawned task so cancelling the outer HTTP request future never
+        // strands `root-<sha256>.owner` on disk without a committed successor.
+        let admit_task = tokio::spawn(async move {
+            let org_for_claim = org_store.clone();
+            let to_id_claim = task_to_id.clone();
+            let root_for_claim = task_root.clone();
+            let transfer_leases = tokio::task::spawn_blocking(move || {
+                org_for_claim.acquire_transfer_root_and_leases(&to_id_claim, &root_for_claim)
             })
-            .await;
-        drop(transfer_leases);
+            .await
+            .map_err(|_| SessionError::Conflict)?
+            .map_err(|_| SessionError::Conflict)?;
 
-        if let Err(error) = admit_result {
-            if installed.load(std::sync::atomic::Ordering::Acquire) {
-                retire_failed_created_session(state, id, run_generation);
+            #[cfg(test)]
+            worktree_transfer::run_post_claim_hook(&task_to_id, &task_root).await;
+
+            let installed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let installed_check = installed.clone();
+            let auth_state = task_state.clone();
+            let auth_writes = task_writes.clone();
+            let auth_parent_path = task_parent_path;
+            let auth_reader = task_reader;
+            let auth_lease = task_lease;
+            let auth_from_id = task_from_id;
+            let auth_to_id = task_to_id.clone();
+            let auth_root = task_root.clone();
+            let auth_runtime_key = task_runtime_key;
+
+            let admit_result = task_writes
+                .admit_worktree_transfer(admission, resources, move |exec_req| {
+                    let workspace = auth_state.workspace.lock().unwrap();
+                    let Some(ws) = workspace.as_ref() else {
+                        return Err(crate::session_store::StoreError::Conflict);
+                    };
+                    if !auth_writes.owns(ws)
+                        || ws.path != auth_parent_path
+                        || !Arc::ptr_eq(&auth_reader, &ws.metadata.session_reader())
+                        || !option_lease_ptr_eq(&auth_lease, &ws.lease)
+                    {
+                        return Err(crate::session_store::StoreError::Conflict);
+                    }
+                    let mut sessions = auth_state.sessions.lock().unwrap();
+                    let pids = auth_state.session_pids.lock().unwrap();
+                    let reported_cwds = auth_state.peon.reported_cwd.read().unwrap();
+                    let pred_handle = sessions.get(&auth_from_id);
+                    if !session_actions::runtime_closed(
+                        pred_handle,
+                        pids.contains_key(&auth_from_id),
+                    ) || session_actions::runtime_key(pred_handle) != auth_runtime_key
+                        || crate::managed_worktree::other_live_session_uses_worktree(
+                            &auth_from_id,
+                            Path::new(&auth_root),
+                            &sessions,
+                            &pids,
+                            &reported_cwds,
+                        )
+                        || sessions.contains_key(&auth_to_id)
+                    {
+                        return Err(crate::session_store::StoreError::Conflict);
+                    }
+                    let grant = exec_req.grant()?;
+                    sessions.insert(auth_to_id, handle);
+                    installed_check.store(true, std::sync::atomic::Ordering::Release);
+                    drop(reported_cwds);
+                    drop(pids);
+                    drop(sessions);
+                    drop(workspace);
+                    Ok(grant)
+                })
+                .await;
+            drop(transfer_leases);
+
+            if let Err(error) = admit_result {
+                if installed.load(std::sync::atomic::Ordering::Acquire) {
+                    retire_failed_created_session(&task_state, &task_to_id, run_generation);
+                }
+                let org_release = org_store.clone();
+                let root_release = task_root;
+                let id_release = task_to_id.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    org_release.release_root(&root_release, &id_release)
+                })
+                .await;
+                return Err(
+                    if matches!(error, crate::session_store::StoreError::Conflict) {
+                        SessionError::Conflict
+                    } else {
+                        tracing::error!(session_id = %task_to_id, %error, "SQLite worktree transfer admission failed");
+                        SessionError::Internal(CREATED_RECORD_NOT_SAVED)
+                    },
+                );
             }
-            let org_release = org_store.clone();
-            let root_release = current.binding.root.clone();
-            let id_release = id.to_owned();
-            let _ = tokio::task::spawn_blocking(move || {
-                org_release.release_root(&root_release, &id_release)
-            })
-            .await;
-            return Err(
-                if matches!(error, crate::session_store::StoreError::Conflict) {
-                    SessionError::Conflict
-                } else {
-                    tracing::error!(session_id = %id, %error, "SQLite worktree transfer admission failed");
-                    SessionError::Internal(CREATED_RECORD_NOT_SAVED)
-                },
-            );
-        }
+            Ok(())
+        });
+
+        admit_task
+            .await
+            .map_err(|_| SessionError::Internal(CREATED_RECORD_NOT_SAVED))??;
         if let Some(bundle) = staged_images.bundle.as_mut() {
             bundle.accept();
         }
@@ -9737,7 +9779,7 @@ async fn admit_with_transfer(
             sql_writes::SessionWrites::for_workspace(&state, ws)
         };
         let owner = if let Some(writes) = sql_writes {
-            worktree_transfer::inspect_sql(&state, &writes, &request, lineage).await?
+            worktree_transfer::inspect_sql(&state, &writes, &request, lineage, false).await?
         } else {
             let workspace = state.workspace.lock().unwrap();
             let ws = workspace.as_ref().ok_or(SessionError::Conflict)?;

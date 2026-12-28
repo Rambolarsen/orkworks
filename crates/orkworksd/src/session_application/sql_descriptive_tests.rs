@@ -1077,6 +1077,42 @@ async fn fenced_or_unowned_root_agent_patch_is_rejected_by_validate_and_apply() 
     let canonical_wt = crate::session_location::canonical_git_path(&wt_dir).unwrap();
     let wt_str = canonical_wt.to_string_lossy().into_owned();
 
+    // 0. While existing worktree_binding is None, another session claiming wt_str must
+    //    independently reject target-only worktreePath binding on validate_only and apply.
+    {
+        let workspace = f.state.workspace.lock().unwrap();
+        let org = &workspace.as_ref().unwrap().metadata.organization;
+        let _leases = org
+            .acquire_transfer_root_and_leases("other-owner", &wt_str)
+            .unwrap();
+    }
+    let rev = json!(f.revision().await);
+    assert!(f.record().await.worktree_binding.is_none());
+    assert!(matches!(
+        f.access(patch_body(
+            &rev,
+            json!({"agentMetadata": {"worktreePath": wt_str}}),
+            true
+        ))
+        .await,
+        Err(MetadataAccessError::Conflict)
+    ));
+    assert!(matches!(
+        f.patch(&rev, json!({"agentMetadata": {"worktreePath": wt_str}}))
+            .await,
+        Err(MetadataAccessError::Conflict)
+    ));
+    {
+        let workspace = f.state.workspace.lock().unwrap();
+        workspace
+            .as_ref()
+            .unwrap()
+            .metadata
+            .organization
+            .release_root(&wt_str, "other-owner")
+            .unwrap();
+    }
+
     // 1. Bind the session to the linked worktree while unowned (succeeds).
     let rev = json!(f.revision().await);
     f.patch(&rev, json!({"agentMetadata": {"worktreePath": wt_str}}))

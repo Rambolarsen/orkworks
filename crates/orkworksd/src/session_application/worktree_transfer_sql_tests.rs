@@ -342,6 +342,59 @@ async fn activated_sql_managed_worktree_transfer_commits_fences_and_finishes_on_
             if msg == "Worktree transferred or launch interrupted. Check the successor before recovery."
     ));
 
+    // Archive and Delete with valid current action tokens are rejected while fenced.
+    let pred_token = writes
+        .capture_organization("codex-managed-pred".into())
+        .await
+        .unwrap()
+        .projection()
+        .session_action_token
+        .unwrap();
+    for action in [
+        crate::session_application::session_actions::SessionAction::Archive,
+        crate::session_application::session_actions::SessionAction::Delete,
+    ] {
+        let pred_err = f
+            .application
+            .session_action(
+                "codex-managed-pred",
+                crate::session_application::session_actions::SessionActionRequest {
+                    action,
+                    token: pred_token.clone(),
+                },
+            )
+            .await;
+        assert!(matches!(
+            pred_err,
+            Err(SessionError::ConflictWithMessage(
+                "A session action is already running"
+            ))
+        ));
+    }
+    let succ_token = writes
+        .capture_organization(info.id.clone())
+        .await
+        .unwrap()
+        .projection()
+        .session_action_token
+        .unwrap();
+    let succ_delete_err = f
+        .application
+        .session_action(
+            &info.id,
+            crate::session_application::session_actions::SessionActionRequest {
+                action: crate::session_application::session_actions::SessionAction::Delete,
+                token: succ_token,
+            },
+        )
+        .await;
+    assert!(matches!(
+        succ_delete_err,
+        Err(SessionError::ConflictWithMessage(
+            "A session action is already running"
+        ))
+    ));
+
     // Before startup finishes (simulating crash/hook failure before finish_worktree_transfer),
     // reopening the SQLite store preserves both fences, root claim, and the checkout on disk.
     {
@@ -830,7 +883,83 @@ async fn activated_sql_transfer_rejects_reserved_or_live_predecessor_without_str
     )
     .await;
 
-    // Hold org.reserve("codex-race-pred") as a concurrent resume or organization action does.
+    // 1. Live predecessor handle in state.sessions must reject transfer.
+    {
+        let mut live_info = crate::test_support::test_session_info(
+            "codex-race-pred",
+            "Live predecessor",
+            root_str.clone(),
+            "running",
+            CREATED,
+        );
+        live_info.lifecycle = "alive".into();
+        live_info.lifecycle_phase = "active".into();
+        let (live_handle, _rx) = crate::session_application::sql_fixture::live_handle(live_info);
+        f.state
+            .sessions
+            .lock()
+            .unwrap()
+            .insert("codex-race-pred".into(), live_handle);
+
+        let (cmd, _) = handover_command("codex-race-pred", "Blocked by live predecessor.");
+        let res = admit_for_test(
+            f.state.clone(),
+            cmd,
+            Request {
+                root: root_str.clone(),
+                branch: "sql-race".into(),
+                workspace: ws_path.clone(),
+                closed_token: closed_token.clone(),
+                background_jobs_stopped: true,
+            },
+        )
+        .await;
+        assert!(matches!(
+            res,
+            Err(SessionError::Conflict | SessionError::ConflictWithMessage(_))
+        ));
+        f.state.sessions.lock().unwrap().remove("codex-race-pred");
+    }
+
+    // 2. Live peer session using the same worktree must reject transfer.
+    {
+        let mut peer_info = crate::test_support::test_session_info(
+            "live-peer-session",
+            "Live peer",
+            root_str.clone(),
+            "running",
+            CREATED,
+        );
+        peer_info.lifecycle = "alive".into();
+        peer_info.lifecycle_phase = "active".into();
+        let (peer_handle, _rx) = crate::session_application::sql_fixture::live_handle(peer_info);
+        f.state
+            .sessions
+            .lock()
+            .unwrap()
+            .insert("live-peer-session".into(), peer_handle);
+
+        let (cmd, _) = handover_command("codex-race-pred", "Blocked by live peer.");
+        let res = admit_for_test(
+            f.state.clone(),
+            cmd,
+            Request {
+                root: root_str.clone(),
+                branch: "sql-race".into(),
+                workspace: ws_path.clone(),
+                closed_token: closed_token.clone(),
+                background_jobs_stopped: true,
+            },
+        )
+        .await;
+        assert!(matches!(
+            res,
+            Err(SessionError::Conflict | SessionError::ConflictWithMessage(_))
+        ));
+        f.state.sessions.lock().unwrap().remove("live-peer-session");
+    }
+
+    // 3. Hold org.reserve("codex-race-pred") as a concurrent resume or organization action does.
     let guard = {
         let workspace = f.state.workspace.lock().unwrap();
         let org = &workspace.as_ref().unwrap().metadata.organization;
@@ -852,7 +981,7 @@ async fn activated_sql_transfer_rejects_reserved_or_live_predecessor_without_str
     assert!(matches!(res, Err(SessionError::Conflict)));
     drop(guard);
 
-    // No root claim or fence was left behind.
+    // No root claim or fence was left behind by any of the rejected attempts.
     {
         let workspace = f.state.workspace.lock().unwrap();
         let org = &workspace.as_ref().unwrap().metadata.organization;
@@ -866,4 +995,185 @@ async fn activated_sql_transfer_rejects_reserved_or_live_predecessor_without_str
             .unwrap()
             .transfer_blocked
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn activated_sql_transfer_post_claim_failure_and_cancellation_release_root_claim() {
+    let _serial = crate::runtime::peon_runtime::diagnostic_test_guard();
+    let f = Fixture::new("sql-wt-postclaim-host", "codex", None).await;
+    let wt_parent = tempfile::tempdir().unwrap();
+    let wt_dir = wt_parent.path().join("postclaim-wt");
+    let (canonical_wt, canonical_common) =
+        init_git_repo_with_worktree(f._dir.path(), &wt_dir, "sql-postclaim");
+    let root_str = canonical_wt.to_string_lossy().into_owned();
+    let (ws_path, closed_token, _) = seed_closed_codex_predecessor(
+        &f,
+        "codex-postclaim-pred",
+        &canonical_wt,
+        &canonical_common,
+        "sql-postclaim",
+        true,
+    )
+    .await;
+
+    // A. Failure inside ExecutionRequest AFTER acquire_transfer_root_and_leases wrote root claim.
+    let claimed_id = Arc::new(std::sync::Mutex::new(None::<String>));
+    {
+        let hook_state = f.state.clone();
+        let hook_root = root_str.clone();
+        let hook_claimed_id = claimed_id.clone();
+        install_post_claim_hook(move |to_id, root| async move {
+            assert_eq!(root, hook_root);
+            {
+                let workspace = hook_state.workspace.lock().unwrap();
+                let org = &workspace.as_ref().unwrap().metadata.organization;
+                assert!(org.permits_root(&root, &to_id));
+                assert!(!org.permits_root(&root, "other-session"));
+            }
+            *hook_claimed_id.lock().unwrap() = Some(to_id);
+            // Flip predecessor to live right before ExecutionRequest runs.
+            let mut live_info = crate::test_support::test_session_info(
+                "codex-postclaim-pred",
+                "Raced live predecessor",
+                root,
+                "running",
+                CREATED,
+            );
+            live_info.lifecycle = "alive".into();
+            live_info.lifecycle_phase = "active".into();
+            let (live_handle, _rx) =
+                crate::session_application::sql_fixture::live_handle(live_info);
+            hook_state
+                .sessions
+                .lock()
+                .unwrap()
+                .insert("codex-postclaim-pred".into(), live_handle);
+        });
+
+        let (cmd, _) = handover_command("codex-postclaim-pred", "Fails after root claim.");
+        let res = admit_for_test(
+            f.state.clone(),
+            cmd,
+            Request {
+                root: root_str.clone(),
+                branch: "sql-postclaim".into(),
+                workspace: ws_path.clone(),
+                closed_token: closed_token.clone(),
+                background_jobs_stopped: true,
+            },
+        )
+        .await;
+        assert!(matches!(res, Err(SessionError::Conflict)));
+        f.state
+            .sessions
+            .lock()
+            .unwrap()
+            .remove("codex-postclaim-pred");
+        let to_id = claimed_id
+            .lock()
+            .unwrap()
+            .take()
+            .expect("post-claim hook must have run after acquire_transfer_root_and_leases");
+        assert!(!f.state.sessions.lock().unwrap().contains_key(&to_id));
+        assert!(f.store.get(to_id).await.unwrap().is_none());
+        {
+            let workspace = f.state.workspace.lock().unwrap();
+            let org = &workspace.as_ref().unwrap().metadata.organization;
+            assert!(
+                org.permits_root(&root_str, "other-session"),
+                "post-claim ExecutionRequest failure must release root-<sha256>.owner"
+            );
+        }
+    }
+
+    // B. Dropping/cancelling the outer HTTP future AFTER acquire_transfer_root_and_leases
+    //    must still allow the spawned critical section to release root-<sha256>.owner on failure.
+    {
+        let (claimed_tx, claimed_rx) = tokio::sync::oneshot::channel::<String>();
+        let (proceed_tx, proceed_rx) = tokio::sync::oneshot::channel::<()>();
+        let hook_state = f.state.clone();
+        let hook_root = root_str.clone();
+        install_post_claim_hook(move |to_id, root| async move {
+            assert_eq!(root, hook_root);
+            {
+                let workspace = hook_state.workspace.lock().unwrap();
+                let org = &workspace.as_ref().unwrap().metadata.organization;
+                assert!(org.permits_root(&root, &to_id));
+                assert!(!org.permits_root(&root, "other-session"));
+            }
+            let _ = claimed_tx.send(to_id);
+            let _ = proceed_rx.await;
+        });
+
+        let (cmd, _) = handover_command("codex-postclaim-pred", "Cancelled after root claim.");
+        let mut admit_fut = Box::pin(admit_for_test(
+            f.state.clone(),
+            cmd,
+            Request {
+                root: root_str.clone(),
+                branch: "sql-postclaim".into(),
+                workspace: ws_path.clone(),
+                closed_token: closed_token.clone(),
+                background_jobs_stopped: true,
+            },
+        ));
+        let cancelled_to_id = tokio::select! {
+            res = &mut admit_fut => panic!("expected post-claim hook to pause admission, got {res:?}"),
+            id = claimed_rx => id.unwrap(),
+        };
+        // Simulate HTTP client disconnect by dropping the outer future while root claim is held.
+        drop(admit_fut);
+
+        // Make predecessor live so the detached spawned task fails ExecutionRequest and rolls back.
+        let mut live_info = crate::test_support::test_session_info(
+            "codex-postclaim-pred",
+            "Raced during cancel",
+            root_str.clone(),
+            "running",
+            CREATED,
+        );
+        live_info.lifecycle = "alive".into();
+        live_info.lifecycle_phase = "active".into();
+        let (live_handle, _rx) = crate::session_application::sql_fixture::live_handle(live_info);
+        f.state
+            .sessions
+            .lock()
+            .unwrap()
+            .insert("codex-postclaim-pred".into(), live_handle);
+        let _ = proceed_tx.send(());
+
+        // Wait up to 3s for the detached spawned task to finish rollback & release root claim.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            let released = {
+                let workspace = f.state.workspace.lock().unwrap();
+                workspace
+                    .as_ref()
+                    .unwrap()
+                    .metadata
+                    .organization
+                    .permits_root(&root_str, "other-session")
+            };
+            if released {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "cancelled transfer left root-<sha256>.owner stranded"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        f.state
+            .sessions
+            .lock()
+            .unwrap()
+            .remove("codex-postclaim-pred");
+        assert!(!f
+            .state
+            .sessions
+            .lock()
+            .unwrap()
+            .contains_key(&cancelled_to_id));
+        assert!(f.store.get(cancelled_to_id).await.unwrap().is_none());
+    }
 }

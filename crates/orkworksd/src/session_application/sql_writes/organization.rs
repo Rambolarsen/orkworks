@@ -556,7 +556,7 @@ impl CapturedOrganization {
         wait: Duration,
         may_stop: impl FnOnce(&crate::SessionHandle) -> bool + Send + 'static,
     ) -> Result<ActionWrite, StoreError> {
-        if !self.permits(action) {
+        if self.view.transfer_blocked || !self.permits(action) {
             return Err(StoreError::Conflict);
         }
         // Re-read SQL outside guards before any stop signal. The original memory

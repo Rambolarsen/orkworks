@@ -20,6 +20,7 @@ pub(super) struct Ownership {
     pub(super) managed: Option<ManagedWorktreeRecord>,
     pub(super) created_at: String,
     pub(super) organization_revision: u64,
+    pub(super) runtime_key: String,
     head: git2::Oid,
 }
 
@@ -157,6 +158,7 @@ pub(super) fn inspect(
         managed: details.managed_worktree,
         created_at: meta.created_at,
         organization_revision: details.revision,
+        runtime_key: key,
         head: head.target().ok_or(SessionError::Conflict)?,
     })
 }
@@ -166,6 +168,7 @@ pub(super) async fn inspect_sql(
     writes: &Arc<sql_writes::SessionWrites>,
     request: &Request,
     lineage: &metadata::ContinuationLineage,
+    caller_holds_reservation: bool,
 ) -> Result<Ownership, SessionError> {
     let id = &lineage.predecessor_session_id;
     let ws_path = {
@@ -176,7 +179,7 @@ pub(super) async fn inspect_sql(
             || ws.metadata.session_storage() != SessionStorage::ActivatedSql
             || !request.background_jobs_stopped
             || request.workspace != ws.path.to_string_lossy()
-            || org.pending(id)
+            || (!caller_holds_reservation && org.pending(id))
             || !org.permits_root(&request.root, id)
         {
             return Err(SessionError::Conflict);
@@ -202,19 +205,23 @@ pub(super) async fn inspect_sql(
         return Err(SessionError::Conflict);
     }
     let binding = meta.worktree_binding.ok_or(SessionError::Conflict)?;
-    if binding.root != request.root
-        || WorktreeBinding::resolve(&request.workspace, &request.root)
-            .ok()
-            .as_ref()
-            != Some(&binding)
-    {
+    if binding.root != request.root {
         return Err(SessionError::Conflict);
     }
 
     let git_binding = binding.clone();
+    let git_workspace = request.workspace.clone();
+    let git_root_req = request.root.clone();
     let git_branch = request.branch.clone();
     let git_ws_path = ws_path.clone();
     let (root, head_oid) = tokio::task::spawn_blocking(move || {
+        if WorktreeBinding::resolve(&git_workspace, &git_root_req)
+            .ok()
+            .as_ref()
+            != Some(&git_binding)
+        {
+            return Err(SessionError::Conflict);
+        }
         let root = git_binding.validate().map_err(|_| SessionError::Conflict)?;
         let repo = git2::Repository::open(&root).map_err(|_| SessionError::Conflict)?;
         let head = repo.head().map_err(|_| SessionError::Conflict)?;
@@ -259,12 +266,12 @@ pub(super) async fn inspect_sql(
         return Err(SessionError::Conflict);
     }
 
-    let (projection, deferred) = {
+    let (key, projection, deferred) = {
         let workspace = state.workspace.lock().unwrap();
         let ws = workspace.as_ref().ok_or(SessionError::Conflict)?;
         if !writes.owns(ws)
             || ws.path != ws_path
-            || ws.metadata.organization.pending(id)
+            || (!caller_holds_reservation && ws.metadata.organization.pending(id))
             || !ws.metadata.organization.permits_root(&request.root, id)
         {
             return Err(SessionError::Conflict);
@@ -286,12 +293,13 @@ pub(super) async fn inspect_sql(
                 "Worktree ownership changed or another session is still active",
             ));
         }
-        ws.metadata.organization.project_saved(
+        let (projection, deferred) = ws.metadata.organization.project_saved(
             id,
             &meta.created_at,
-            std::borrow::Cow::Owned(key),
+            std::borrow::Cow::Owned(key.clone()),
             Some(&view),
-        )
+        );
+        (key, projection, deferred)
     };
     let actual_token = deferred
         .map(|token| token.settle())
@@ -307,6 +315,7 @@ pub(super) async fn inspect_sql(
         managed: view.managed_worktree_custody,
         created_at: meta.created_at,
         organization_revision: view.revision,
+        runtime_key: key,
         head: head_oid,
     })
 }
@@ -323,6 +332,36 @@ pub(crate) async fn start(
     check_note(&request, lineage)?;
     let admitted = admit_with_transfer(state.clone(), request, git::detect, Some(transfer)).await?;
     Ok(start_admitted(state, admitted).await)
+}
+
+#[cfg(test)]
+type PostClaimTransferHook = Box<
+    dyn FnOnce(String, String) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+        + Send,
+>;
+
+#[cfg(test)]
+static POST_CLAIM_TRANSFER_HOOK: std::sync::Mutex<Option<PostClaimTransferHook>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(test)]
+pub(super) async fn run_post_claim_hook(to_id: &str, root: &str) {
+    let hook = POST_CLAIM_TRANSFER_HOOK.lock().unwrap().take();
+    if let Some(hook) = hook {
+        hook(to_id.to_owned(), root.to_owned()).await;
+    }
+}
+
+#[cfg(all(test, unix))]
+pub(crate) fn install_post_claim_hook<F, Fut>(hook: F)
+where
+    F: FnOnce(String, String) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    let mut slot = POST_CLAIM_TRANSFER_HOOK.lock().unwrap();
+    assert!(slot
+        .replace(Box::new(move |id, root| Box::pin(hook(id, root))))
+        .is_none());
 }
 
 #[cfg(all(test, unix))]
