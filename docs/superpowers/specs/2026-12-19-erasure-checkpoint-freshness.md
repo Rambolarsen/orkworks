@@ -74,6 +74,61 @@ and a previous signed installer. A current clean image with the original
 witness must reach validation. Keep a separate control where all evidence
 rolls back together and explicitly record that detection is unsupported.
 
+## Restore decision before touching a destination
+
+The [complete backup drill](../../../privacy/erasure-recovery.md#check-a-complete-backup-against-a-missing-destination)
+reproduced an older session and its replay when the saved workspace folder
+was missing. At [354acb5a](https://github.com/Rambolarsen/orkworks/tree/354acb5a6e487379012143af9796f2fdb58e9f8c)
+the [maintenance handler](../../../crates/orkworksd/src/session_store/maintenance.rs)
+checks a backup seal and can then take a [lease](../../../crates/orkworksd/src/workspace_runtime.rs)
+that creates the destination directory. Neither that seal nor both operator
+confirmations establish whether Forget or expiry happened after capture.
+
+The proposed sidecar decision applies before ordinary startup, background
+cleanup and offline maintenance. Keep the candidate, the installed workspace
+and the profile authority distinct. Evaluate each affected scope even if
+the candidate itself already fails.
+
+1. **Establish scope without opening owners.** Resolve enrollment and any
+   pending operation from outside the replacement set. Check the original
+   profile authority and, where required, the independent witness. Inspect
+   candidate evidence with bounded read-only validation. Do this before
+   destination initialization, ordinary metadata reads or a lease that
+   creates a path. A missing destination is a possible recovery case.
+   It supplies no evidence of first use or of an empty erasure history.
+2. **Decide whether review can proceed.** Reject the entire candidate when
+   authenticated evidence proves a stale decision or an erased generation,
+   including replay alone. Isolate uncertain evidence in place. A healthy
+   destination remains available when only the external copy fails. A
+   pending operation still fences its affected owners. If the authority
+   itself is uncertain, hold every profile-dependent workspace. A matching
+   decision permits the separate complete-set and storage-format checks.
+3. **Bind the review.** Enter the [exclusive maintenance boundary](2026-11-07-session-backup-restore-contract.md#same-version-restore-and-preservation)
+   in [ADR lock order](../../adr/0145-session-erasure-custody.md#commit-and-recovery).
+   Drain writers, recheck authority and capture the destination state
+   without creating a missing root. If the platform cannot hold an absent
+   destination this way, refuse that route. Show what would be lost.
+   Bind both confirmations to this operation, exact sealed bytes,
+   enrolled lineage, current erasure decision and destination identity
+   or verified absence. For an absent
+   destination, bind its verified parent and intended child name under
+   exclusion. Do not create the child to test for absence.
+4. **Recheck before replacement.** Revalidate the decision, complete set
+   and destination under exclusion before any creation or replacement.
+   If another process creates the missing folder, the decision changes
+   or the witness disconnects, stop and require a new review.
+   Preserve all existing destination data
+   and unresolved evidence separately. Failure to preserve either blocks replacement.
+   Bind the preservation evidence or verified absence to the maintenance
+   record before publishing the restore fence. Keep both fences through
+   verification of the installed owners. Interruption requires reconciliation.
+
+The same admission rules apply to the offline inspect, backup, switch,
+upgrade and recover paths where they read or change protected owners.
+Finishing or discarding an interrupted format operation cannot clear an
+erasure hold. Do not expose session lists, export data or run recommendation
+evaluation through a recovery screen.
+
 ## Optional offline protection to investigate
 
 For an operator who requires detection of paired rollback, evaluate one
@@ -172,6 +227,67 @@ indefinitely. An operator may recover the exact verified successor from
 preserved evidence under a separately approved procedure. A manual override
 or a new blank device must never authorize the old copy. The witness proves
 freshness only. It cannot reconstruct lost content, keys or receipts.
+
+## Loss of access and recovery
+
+Keep a restricted status view available even when ordinary access is
+blocked. Show the affected scope, reason, whether work is pending and the
+next permitted action. Do not display names, paths, identifiers, key
+material or record contents. Record the outcome privately against the
+support case. Support cannot grant an exception.
+
+| Condition | What can restore access |
+| --- | --- |
+| Key store locked or enrolled device temporarily unavailable | Unlock or reconnect the original authority. Start a fresh check. Discard prior confirmations. |
+| Interrupted operation with an exact successor | Verify the bound inventory and owner evidence. Finish only the recorded transition. If the effect may have run, require its matching atomic receipt and postimage before acknowledging it. |
+| Pending reservation with only the predecessor, or a missing receipt after possible dispatch | Preserve both slots, job and owner evidence. Keep the affected scope on hold until independently reconciled. Elapsed time cannot cancel the reservation or authorize a retry. |
+| Lost key, destroyed witness or unknown enrollment | Keep dependent data inaccessible. A replacement device, support code, copied backup or reinstallation cannot establish continuity. Permanent loss of access is possible. |
+
+Before enrollment, explain this loss risk and verify that the owner can
+perform a restricted recovery drill. If the owner needs guaranteed access
+after losing the sole authority, this design is unsuitable. A second
+authority or remote escrow would require a separate design addressing
+freshness, revocation and custody. Neither is a fallback here.
+
+### Starting again without recovering old data
+
+An operator could request a separately provisioned empty profile for new
+work. This option is conditional on [verified empty enrollment](../../adr/0145-session-erasure-custody.md#enrollment-and-bounded-retention).
+Require an explicit decision and an independently established new identity
+and storage boundary. Never offer a reset of the held profile. A new name,
+an empty directory or a missing profile marker is insufficient.
+
+Exclude all held roots, aliases, backup and staging locations, previous
+keys, cached projections, native resume references and automatic workspace
+discovery. No old session, setting, hook registration or recommendation
+may be imported. If an older launcher, direct sidecar or alternate profile
+could still reach the held lineage, refuse provisioning. Do not enable
+this route until those exclusions are enforceable.
+
+A new profile neither settles an old request nor retires the original
+evidence. Keep its custody, access restrictions, preservation requirements
+and retention review with the original owner. A later recheck must use the
+original authority and the original recovery process.
+
+### Required recovery demonstrations
+
+Use disposable signed installations on each supported platform and
+backend. Inspect owner calls and files through two restarts.
+
+- Given a stale backup and a missing destination, when both confirmations
+  are supplied, reject the backup without creating a destination or reading
+  ordinary records. Repeat with unknown evidence and require isolation.
+  Restore a verified current backup as a positive control.
+- Given a reviewed candidate, when a writer creates a previously absent
+  destination or changes the selected backup, cancel the operation. Preserve
+  the intervening data and require a fresh review.
+- Given a held profile, when the original authority returns, repeat every
+  check before releasing access. A different authority or an older binary
+  must leave the hold intact.
+- Given an independently provisioned empty profile, when a recent-workspace
+  entry, alias or resume action points into held data, deny access before
+  any owner call. Verify an unrelated new workspace opens and the original
+  profile and outstanding requests remain unchanged.
 
 ## Qualification plan and decision gate
 
