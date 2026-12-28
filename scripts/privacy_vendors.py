@@ -2,6 +2,27 @@
 from datetime import date
 import re
 
+# Minimum supported routes, independent of the mutable evidence register.
+REQUIRED_VENDOR_LINKS = {
+    "native-codex": ("native-tools",),
+    "native-claude-code": ("native-tools",),
+    "native-copilot-cli": ("native-tools",),
+    "native-antigravity": ("native-tools",),
+    "native-opencode": ("native-tools",),
+    "native-custom": ("native-tools",),
+    "inference-codex": ("peon", "taskmaster"),
+    "inference-claude-code": ("peon", "taskmaster"),
+    "inference-copilot-cli": ("peon",),
+    "inference-opencode": ("peon",),
+    "inference-ollama": ("peon",),
+    "inference-custom": ("peon",),
+    "github-pages": ("knowledge", "site"),
+    "github-raw": ("codex-catalog", "claude-catalog"),
+    "github-releases": ("updates", "site"),
+    "github-issues": ("issues",),
+    "private-channel": ("requests",),
+}
+
 # ISO 3166-1 alpha-2, IANA tzdb public-domain iso3166.tab (2024-02-29 list).
 # Pin the codes so PR and release runners use the same offline data.
 COUNTRIES = frozenset("""
@@ -104,6 +125,10 @@ def vendor_report(vendors, activities, today):
         flag = " **DUE**" if key in due else ""
         lines.append(f"- `{key}` — {status} ({role}) · {', '.join(sorted(links))} "
                      f"· subprocessors: {onward}{reminders}{flag}")
+    for scope, required in REQUIRED_VENDOR_LINKS.items():
+        for activity in required:
+            if scope not in vendors or activity not in vendors[scope]["activities"]:
+                raise ValueError(f"Missing vendor link: {scope} / {activity}")
     missing = {name for name, row in activities.items() if row["recipient"] != "local"} - covered
     if missing:
         raise ValueError("Missing vendor coverage for " + ", ".join(sorted(missing)))

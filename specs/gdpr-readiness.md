@@ -165,7 +165,10 @@ Scenario: A new call reaches an existing handler
 The owner adopted an automated vendor and subprocessor register on
 2026-12-27. Link every nonlocal processing activity to at least one
 [service scope](../privacy/README.md#vendor-and-subprocessor-reviews)
-with the same recipient ID. A reviewed scope needs a role, a review
+with the same recipient ID. Require each supported service and activity
+pair even when another service handles the same activity. Check active
+built-in native and Peon providers against the harness catalog.
+A reviewed scope needs a role, a review
 interval, storage and remote access countries, terms and transfer evidence
 references, and an explicit subprocessor inventory. Each listed subprocessor
 needs its own locations, terms, transfer and authorization references.
