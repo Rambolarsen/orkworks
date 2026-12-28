@@ -16,6 +16,8 @@ Capability research, validation results, and evidence fixtures.
 
 - [Windows Git Changes serial capture stage profile](windows-git-capture-stage-profile.md) - Native loose/packed object and worktree-open timing evidence for #2989; no production activation.
 
+- [Copilot live status observer qualification](copilot-live-status-observer.md) — Inert event-observation fixture and partial native qualification for #3165.
+
 - [Completion follow-up watermark continuity](completion-watermark-continuity.md) — Synthetic ordering and counter controls; follow-up window remains unqualified.
 
 - [Windows ConPTY input mode visibility](windows-conpty-input-mode.md) — Native host pipe and attached child input mode evidence for #2599.
