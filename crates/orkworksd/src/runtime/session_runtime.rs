@@ -3561,6 +3561,10 @@ async fn build_pty_command_and_env(
         );
         "failed to generate a secure workflow-observation reporting capability".to_string()
     })?;
+    if options.is_codex_session {
+        cmd.env("ORKWORKS_CODEX_DIAGNOSTIC_PROTOCOL", "1");
+        execution_env.push(("ORKWORKS_CODEX_DIAGNOSTIC_PROTOCOL".into(), "1".into()));
+    }
     let codex_hook_report_relay =
         create_codex_hook_report_relay(options.is_codex_session, &mut cmd, &mut execution_env);
     let prompt_generation = super::prompt_authority::registry().generation_for_launch(id);

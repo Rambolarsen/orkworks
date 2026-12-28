@@ -8056,6 +8056,7 @@ struct AdmittedCreatedSession {
 struct CreateAdmissionInputs<'a> {
     state: &'a Arc<AppState>,
     id: &'a str,
+    reservation: Option<research_bridge::ResearchReservation>,
     workspace_ctx: &'a CreateWorkspaceContext,
     cwd: String,
     session_harness: Option<&'a crate::harness::registry::ResolvedHarness>,
@@ -8755,20 +8756,29 @@ fn persist_created_session_records(
     ws: &WorkspaceState,
     inputs: &CreatedRecordInputs<'_>,
     image_bundle: &mut Option<crate::image_context::ImageBundle>,
-) -> Result<(), &'static str> {
+    reserved: bool,
+) -> Result<(), SessionError> {
     if let Some(managed) = inputs.managed_record {
         ws.metadata
             .organization
             .set_managed_worktree(inputs.id, inputs.created_at, managed.clone())
             .map_err(|error| {
                 tracing::error!(session_id = %inputs.id, %error, "managed worktree ownership persistence failed");
-                "Cannot save managed worktree state. Check storage access and retry."
+                SessionError::Internal("Cannot save managed worktree state. Check storage access and retry.")
             })?;
     }
-    if let Err(error) = ws
-        .metadata
-        .try_write_session(&created_session_record(ws, inputs))
-    {
+    let record = created_session_record(ws, inputs);
+    let saved = if reserved {
+        ws.metadata.try_create_session(&record)
+    } else {
+        ws.metadata
+            .try_write_session(&record)
+            .map_err(SessionTransactionError::Io)
+    };
+    if let Err(error) = saved {
+        if matches!(error, SessionTransactionError::Conflict) {
+            return Err(SessionError::Conflict);
+        }
         tracing::error!(session_id = %inputs.id, %error, "new session persistence failed");
         if inputs.managed_record.is_some() {
             // Only discard the unpublished record. Transfer fences and the
@@ -8777,7 +8787,7 @@ fn persist_created_session_records(
                 tracing::error!(session_id = %inputs.id, %error, "ownership rollback failed");
             }
         }
-        return Err(CREATED_RECORD_NOT_SAVED);
+        return Err(SessionError::Internal(CREATED_RECORD_NOT_SAVED));
     }
     if let Some(bundle) = image_bundle.as_mut() {
         bundle.accept();
@@ -8897,6 +8907,7 @@ where
     let CreateAdmissionInputs {
         state,
         id,
+        reservation,
         workspace_ctx,
         cwd,
         session_harness,
@@ -8990,7 +9001,8 @@ where
     let mut startup_managed_rollback = None;
     let mut pending = None;
     let mut persist_result = Ok(());
-    {
+    let reserved = reservation.is_some();
+    let blocked_writes = 'register: {
         let Some(creation_workspace) = acquire_create_workspace_for_admission(
             state,
             workspace_ctx,
@@ -9039,8 +9051,17 @@ where
             runtime.bind_output_recency_store(ws.metadata.session_reader());
         }
         original = creation_workspace.as_ref().and_then(|ws| {
-            research_bridge::OriginalSession::capture(workspace_ctx, ws, &info, &runtime)
+            research_bridge::OriginalSession::capture(
+                workspace_ctx,
+                ws,
+                &info,
+                &runtime,
+                reservation,
+            )
         });
+        if reserved && original.is_none() {
+            return Err(SessionError::Conflict);
+        }
         let record = CreatedRecordInputs {
             id,
             created_at: &info.created_at,
@@ -9058,12 +9079,18 @@ where
             .and_then(|ws| sql_writes::SessionWrites::for_workspace(state, ws));
         if let (Some(writes), Some(ws)) = (&writes, creation_workspace.as_ref()) {
             let record = created_session_record(ws, &record);
-            pending = Some(
-                PendingCreation::begin(writes.clone(), ws, record)
-                    .ok_or(SessionError::Internal(CREATED_RECORD_NOT_SAVED))?,
-            );
+            pending = PendingCreation::begin(writes.clone(), ws, record);
         }
-        state.sessions.lock().unwrap().insert(
+        let mut sessions = state.sessions.lock().unwrap();
+        // A competing admission can own both the handle and the SQL lane.
+        // Report the duplicate before interpreting a busy lane as a save error.
+        if reserved && sessions.contains_key(id) {
+            return Err(SessionError::Conflict);
+        }
+        if writes.is_some() && pending.is_none() {
+            break 'register writes;
+        }
+        sessions.insert(
             id.to_string(),
             SessionHandle {
                 info: info.clone(),
@@ -9078,6 +9105,7 @@ where
                 capacity: crate::capacity_state::CapacityState::default(),
             },
         );
+        drop(sessions);
         #[cfg(test)]
         evaluation_close_tests::attach_creation(state, id);
 
@@ -9092,16 +9120,32 @@ where
                     writes,
                 });
             if pending.is_none() {
-                persist_result =
-                    persist_created_session_records(ws, &record, &mut staged_images.bundle);
+                persist_result = persist_created_session_records(
+                    ws,
+                    &record,
+                    &mut staged_images.bundle,
+                    reserved,
+                );
             }
         }
+        None
+    };
+    if let Some(writes) = blocked_writes {
+        // A reader can hold a saved child's lane without a live handle. Check
+        // the same store after releasing both guards, only to classify refusal.
+        if reserved && matches!(writes.store().session_id_occupied(id).await, Ok(true)) {
+            return Err(SessionError::Conflict);
+        }
+        return Err(SessionError::Internal(CREATED_RECORD_NOT_SAVED));
     }
     if let Some(pending) = pending {
         let worktree = provisioned_worktree.map(|provisioned| provisioned.record.clone());
         persist_result = pending.save(worktree).await.map_err(|error| {
+            if reserved && matches!(error, crate::session_store::StoreError::Conflict) {
+                return SessionError::Conflict;
+            }
             tracing::error!(session_id = %id, %error, "new session persistence failed");
-            CREATED_RECORD_NOT_SAVED
+            SessionError::Internal(CREATED_RECORD_NOT_SAVED)
         });
         if persist_result.is_ok() {
             if let Some(bundle) = staged_images.bundle.as_mut() {
@@ -9109,9 +9153,9 @@ where
             }
         }
     }
-    if let Err(error_message) = persist_result {
+    if let Err(error) = persist_result {
         retire_failed_created_session(state, id, run_generation);
-        return Err(SessionError::Internal(error_message));
+        return Err(error);
     }
 
     #[cfg(not(all(windows, target_arch = "x86_64")))]
@@ -9451,11 +9495,10 @@ async fn admit_new_session(
 
 async fn admit_with_transfer(
     state: Arc<AppState>,
-    mut req: CreateSessionCommand,
+    req: CreateSessionCommand,
     detect_git: impl Fn(&Path) -> git::GitContext + Send + Sync + 'static,
     transfer: Option<worktree_transfer::Request>,
 ) -> Result<AdmittedCreatedSession, crate::session_application::SessionError> {
-    let id = uuid::Uuid::new_v4().to_string();
     let workspace_ctx = if let Some(request) = transfer {
         let mut context = snapshot_create_workspace(&state, None).await?;
         let workspace = state.workspace.lock().unwrap();
@@ -9470,6 +9513,28 @@ async fn admit_with_transfer(
         context
     } else {
         snapshot_create_workspace(&state, req.continuation_lineage.as_ref()).await?
+    };
+    admit_in_workspace(state, req, detect_git, workspace_ctx, None).await
+}
+
+async fn admit_in_workspace(
+    state: Arc<AppState>,
+    mut req: CreateSessionCommand,
+    detect_git: impl Fn(&Path) -> git::GitContext + Send + Sync + 'static,
+    workspace_ctx: CreateWorkspaceContext,
+    reservation: Option<research_bridge::ResearchReservation>,
+) -> Result<AdmittedCreatedSession, SessionError> {
+    let id = match &reservation {
+        Some(original) => original
+            .child_id(
+                workspace_ctx
+                    .adoption
+                    .as_ref()
+                    .ok_or(SessionError::Conflict)?,
+                &Arc::downgrade(workspace_ctx.lease.as_ref().ok_or(SessionError::Conflict)?),
+            )
+            .ok_or(SessionError::Conflict)?,
+        None => uuid::Uuid::new_v4().to_string(),
     };
     let managed_worktree_base_ref = resolve_create_worktree_base_ref(&req, &workspace_ctx.cwd)?;
     let mut cwd = workspace_ctx.cwd.clone();
@@ -9544,6 +9609,7 @@ async fn admit_with_transfer(
         CreateAdmissionInputs {
             state: &state,
             id: &id,
+            reservation,
             workspace_ctx: &workspace_ctx,
             cwd,
             session_harness,

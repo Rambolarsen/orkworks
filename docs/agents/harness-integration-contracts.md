@@ -577,12 +577,16 @@ metadata launch marker or shipping row is enabled. Current hook behavior below
 is unchanged; this core alone does not fix #690.
 
 The [bounded qualification design](../superpowers/specs/2026-12-28-hook-diagnostic-expiry-design.md)
-has a dormant sidecar implementation in `runtime/codex_diagnostics.rs`.
-It limits a run to 16 events, 16 KiB and 15 minutes. Only a typed preview
-with run-local ordinal labels can survive finish, for up to ten minutes.
-No desktop or hook adapter starts a run. Activation needs authenticated
-owner controls, live writer binding, ordered loss detection, deadline checks
-and cancellation on authority changes. No persistence or export is enabled.
+uses [ADR 0165](../adr/0165-codex-diagnostics.md). Newly launched Codex
+sessions receive `ORKWORKS_CODEX_DIAGNOSTIC_PROTOCOL=1`. The marker is a
+compatibility hint. The updated reporters invoke the local Python helper
+after normal delivery for `PreToolUse`, `PermissionRequest` and `PostToolUse`.
+Only the live session bearer can obtain a single-use ticket from
+`POST /sessions/:id/codex-diagnostic-report`. Only Electron main can use
+`POST /sessions/:id/codex-diagnostic-control` to check, start, inspect,
+finish or dismiss the slot. The desktop checks the original frame and
+workspace generation across confirmation and each request. No persistence
+or export is enabled. Missing probes cannot establish complete coverage.
 
 The #690 serial capture gate has passed; current behavior below is unchanged.
 [Accepted ADR 0076](../adr/0076-codex-owned-native-approval-observer.md) and its

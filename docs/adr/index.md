@@ -238,3 +238,4 @@ Decision records and their original rationale and consequences.
 - [Bind the research fixture to one ordinary child](0162-one-file-research-qualification.md) — Accepted one-file qualification for #610. No live read or launch authority.
 - [Choose how to delegate research before plan approval](0163-native-delegation.md) — Accepted offline selection rules for research. No launch authority.
 - [Check Claude foreground readiness after completion](0164-claude-foreground-readiness.md) — Accepted asynchronous comparison and qualification for #4058.
+- [Bind temporary Codex diagnostics to a live session](0165-codex-diagnostics.md) — Accepted memory-only controls for #2173.

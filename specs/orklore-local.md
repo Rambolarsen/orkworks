@@ -7,15 +7,15 @@ improved first-pass verification. The [research proposal](orklore-research.md)
 defines the question, eligibility, report and privacy gates. This design
 defines how to answer it locally for one repository in one study.
 
-The first prototype would run on invented records with a simulated clock.
-It would have no real repository access, production enrollment, telemetry,
-network client or upload queue. The controls below describe future behavior.
-Approval of the design alone cannot enable it.
+The [offline prototype](https://github.com/Rambolarsen/orkworks/blob/695bb70e1608e3dffef5cc231688e9ce5fa122a6/scripts/orklore/README.md) runs on invented records
+with a simulated clock. It has no live repository adapter, production
+enrollment, telemetry, network client or upload queue. The controls below
+describe proposed product behavior. Approval of this design cannot enable it.
 
 ## Decisions and boundaries
 
 Use a deterministic calculation over a small set of typed facts. A final
-[completion packet](../apps/desktop/src/api.ts) can describe a verification
+[completion packet](https://github.com/Rambolarsen/orkworks/blob/695bb70e1608e3dffef5cc231688e9ce5fa122a6/apps/desktop/src/api.ts) can describe a verification
 result for a revision. It cannot establish the complete required suite, the
 first attempt for each check or every eligible task. Reading history would
 also cross the consent boundary. Do not reconstruct attempts from commands,
@@ -178,9 +178,10 @@ establish causation or change the readiness score.
 
 ## Decisions before implementation
 
-First review the proposed counting rules, particularly partial failures and
-the treatment of tasks active at adoption. Then qualify a synthetic calculator
-and consent state machine in isolation. Before any live adapter, identify
+The [evidence source proposal](orklore-evidence.md) describes how a future
+workflow could supply these facts and when it must withhold a comparison.
+
+Before any live adapter, identify
 an authoritative source for each fact, design durable revocation and local
 identity, and record the architecture and recovery decisions. Require the
 [privacy and pilot gates](orklore-research.md#conditions-for-a-pilot) before

@@ -488,3 +488,35 @@ accepted the measured speeds, with the slow switch, and no support there for a
 workspace of 100,000 sessions. Everything else above applies unchanged: no release
 enables the feature, and each switch of a live workspace needs separate owner
 approval.
+
+## Amendment — 2026-12-28: ordinary schema 4 worktree transfer fences
+
+**Accepted (owner approved concrete design and plan on 2026-12-28; implementation
+pending).** To bring manual Codex-to-Claude linked-worktree transfer
+([ADR 0146](0146-bounded-fresh-session-continuation.md),
+[#3879](https://github.com/Rambolarsen/orkworks/issues/3879)) to `ActivatedSql`
+workspaces without writing per-session fence files outside SQLite, the
+[schema v4 transfer design](../superpowers/specs/2026-12-28-sqlite-worktree-transfer-v4-design.md)
+bumps ordinary unlinked SQLite storage from schema version **3** to **4**
+(keeping schema version 2 reserved for [ADR 0106](0106-joint-child-preparation.md)):
+
+- Add a `STRICT` `transfer_fences` table (`session_id`, `owner_session_id`,
+  `role` in `'predecessor'|'successor'`, nullable `canonical_root`, nullable
+  `fenced_at`) with `FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE RESTRICT`
+  (and no FK on `owner_session_id`), paired with transaction-time fence checks
+  blocking tombstoning, resume, organization mutation, and worktree-binding
+  agent patches, plus schema-shape/FK checks, dual-version v3/v4 offline
+  backup/restore digests, workspace GC protection, and legacy `.handover`
+  staging import.
+- Keep cross-workspace root claims (`root-<sha256>.owner`) in shared `claim_dir`
+  and inspect sibling workspaces with SQLite cutover evidence (`session-store/v1.sqlite`)
+  strictly read-only under their `WorkspaceLease` (resolving workspace identity
+  from `origin.json` or `format.json`, accepting schema 3 or 4, failing closed
+  on corrupt/unreadable/sidecar/tombstoned/pending-deletion stores).
+- Fresh `workspace-storage switch` targets schema 4 directly; runtime openers
+  strictly require schema 4 and refuse schema 3 without mutating bytes. Existing
+  personal schema-3 workspaces upgrade only via an explicit closed-app
+  `workspace-storage upgrade` command after capturing and verifying a schema-3
+  backup (with rollback via `workspace-storage restore` of that backup). Packaged
+  builds continue to keep `sqlite-activation` disabled and live workspace
+  switches separately owner-approved.

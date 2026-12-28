@@ -65,6 +65,13 @@ while [ $# -gt 0 ]; do
 done
 
 # Capture once, before parsing or network I/O. UUID filenames carry no order.
+diagnostic_observed=""
+if [ "${ORKWORKS_CODEX_DIAGNOSTIC_PROTOCOL:-}" = "1" ]; then
+  case "$marker/$event" in
+    *:codex/PreToolUse|*:codex/PermissionRequest|*:codex/PostToolUse)
+      diagnostic_observed=$(python3 -I -B -c 'import time;print(time.time_ns()//1000)' 2>/dev/null) || true ;;
+  esac
+fi
 native_observed_at=""
 if [ "${ORKWORKS_CODEX_NATIVE_APPROVAL:-}" = "1" ]; then
   native_observed_at="$(python3 -c 'from datetime import datetime,timezone; print(datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00","Z"))' 2>/dev/null)" || true
@@ -645,6 +652,15 @@ print(json.dumps(d,separators=(",",":")))' "$session_source" "$event" "$prompt_n
   else
     attention_post_kind="failed"
   fi
+fi
+
+# Normal reporting is complete. A refused ticket never receives payload fields.
+if [ "$session_source" = "codex_hook" ] && [ -n "$diagnostic_observed" ]; then
+  if [ "$attention_post_kind" = "posted" ] && { [ "$attention_curl_exit" != "0" ] || [[ "$attention_http_status" != 2?? ]]; }; then
+    attention_post_kind=failed
+  fi
+  { printf '%s' "$payload" | python3 -I -B "$(dirname -- "${BASH_SOURCE[0]}")/session-metadata.py" \
+      hook-diagnostic "$event" "$attention_post_kind" "$diagnostic_observed"; } >/dev/null 2>&1 || true
 fi
 
 # Worktree-only reporting is independent of the qualified general metadata gate.

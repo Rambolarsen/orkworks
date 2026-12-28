@@ -58,6 +58,7 @@ import StatusIndicator from "./StatusIndicator";
 import ResumeChooser from "./ResumeChooser";
 import SessionTitleEditor from "./SessionTitleEditor";
 import SessionAttentionOverrideControl from "./SessionAttentionOverrideControl";
+import CodexDiagnostics from "./CodexDiagnostics";
 import PeonCaptureInspector from "./PeonCaptureInspector";
 import BranchDocumentSteps from "./BranchDocumentSteps";
 
@@ -647,8 +648,12 @@ function SessionDetailPanel({ sessions, visibleSessionId, captureSelectionId, ha
               {openInfoId === active.id && actionsEnabled && workspaceIdentity && captureSelectionId === active.id
                 && active.lifecycle === "alive" && active.lifecyclePhase === "active" && active.sessionState === "active"
                 && active.created_at && (
+                  <Fragment key={JSON.stringify([workspaceIdentity, active.id, active.created_at])}>
+                  {sessionCodingTool(active)==="codex" && <CodexDiagnostics
+                    subject={{ workspaceIdentity, sessionId: active.id, createdAt: active.created_at }} />}
                   <PeonCaptureInspector key={JSON.stringify([workspaceIdentity, active.id, active.created_at])}
                     subject={{ workspaceIdentity, sessionId: active.id, createdAt: active.created_at }} />
+                  </Fragment>
               )}
               {workflowObservationsUnavailable && <p role="status" className="detail-muted">Workflow observations are unavailable right now.</p>}
               {workflowObservations.length > 0 && <WorkflowObservationsList entries={workflowObservations} now={now} />}

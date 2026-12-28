@@ -1,4 +1,4 @@
-//! In-memory Codex qualification only. No reporter, HTTP, export or disk adapter.
+//! In-memory Codex qualification only. No export or disk adapter.
 //! The owner must serialize admission and finish, supply current authority from
 //! trusted state, cancel on detach and tick while idle. Never infer a position
 //! from arrival order. Missing producer coverage invalidates the entire run.
@@ -43,14 +43,14 @@ impl Clock {
     }
 }
 
-#[derive(Serialize)]
+#[derive(serde::Deserialize, Serialize)]
 pub(crate) enum Kind {
     PreToolUse,
     PermissionRequest,
     PostToolUse,
 }
 
-#[derive(Serialize)]
+#[derive(serde::Deserialize, Serialize)]
 pub(crate) enum Delivery {
     Posted,
     Enqueued,
@@ -58,7 +58,8 @@ pub(crate) enum Delivery {
     Failed,
 }
 
-#[derive(Default, Serialize)]
+#[derive(Default, serde::Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Fields {
     pub hook_event_name: bool,
     pub model: bool,
@@ -171,6 +172,12 @@ impl Run {
         self.state = State::Closed;
     }
 
+    pub fn closed(&self) -> bool {
+        matches!(self.state, State::Closed)
+    }
+    pub fn admission_closed(&self) -> bool {
+        matches!(self.state, State::Preview { .. })
+    }
     pub fn incomplete(&self) -> bool {
         matches!(self.state, State::Incomplete)
     }
@@ -255,6 +262,19 @@ impl Run {
         };
         *verified = true;
         true
+    }
+
+    pub fn remaining_ms(&self, now: Clock) -> Option<u64> {
+        let State::Preview {
+            finished,
+            lifetime,
+            verified: true,
+            ..
+        } = &self.state
+        else {
+            return None;
+        };
+        Some(lifetime.checked_sub(now.elapsed(*finished)?)?.as_millis() as u64)
     }
 
     pub fn preview(&mut self, current: Owner, id: Uuid, now: Clock) -> Option<&str> {

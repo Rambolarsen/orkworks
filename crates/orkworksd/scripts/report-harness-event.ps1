@@ -17,6 +17,10 @@ param(
 )
 
 # Fixed hook receipt, including capture-only events. Reuse for all transports.
+$diagnosticObserved = $null
+if ($env:ORKWORKS_CODEX_DIAGNOSTIC_PROTOCOL -ceq "1" -and $Marker -clike "*:codex" -and $Event -cin @("PreToolUse", "PermissionRequest", "PostToolUse")) {
+    $diagnosticObserved = [long](([DateTime]::UtcNow.Ticks - 621355968000000000) / 10)
+}
 $nativeObservedAt = ""
 if ($env:ORKWORKS_CODEX_NATIVE_APPROVAL -ceq "1") {
     $nativeObservedAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.ffffffZ")
@@ -525,6 +529,19 @@ if ($nativeRegistrationAccepted -and $promptNotificationAllowed -and $sessionId 
     } catch {
         $attentionPostKind = "failed"
     }
+}
+
+if ($diagnosticObserved -and $sessionSource -eq "codex_hook") {
+    $previousEncoding = $OutputEncoding
+    try {
+        $python = Get-Command python.exe -CommandType Application -All -ErrorAction SilentlyContinue |
+            Where-Object { (Get-Item -LiteralPath $_.Source -ErrorAction SilentlyContinue).Length -gt 0 } |
+            Select-Object -First 1
+        if ($python) {
+            $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+            $payload | & $python.Source -I -B (Join-Path $PSScriptRoot "session-metadata.py") hook-diagnostic $Event $attentionPostKind $diagnosticObserved *> $null
+        }
+    } catch {} finally { $OutputEncoding = $previousEncoding }
 }
 
 # The host hook delivers context; worktree reporting runs in the agent tool context.
