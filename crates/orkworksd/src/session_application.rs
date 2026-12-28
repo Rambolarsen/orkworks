@@ -8963,6 +8963,15 @@ where
             .await?;
     let (initial_prompt, runtime_initial_prompt) =
         prepare_create_initial_prompt(req_prompt, &mut resolved_launch, &staged_images)?;
+    if let Some(original) = &reservation {
+        research_bridge::check_prepared(
+            original,
+            state,
+            &resolved_launch,
+            initial_prompt.as_deref(),
+            runtime_initial_prompt.as_deref(),
+        )?;
+    }
     let command = resolved_launch.command.clone();
     let initial_prompt_label = initial_prompt
         .as_deref()
@@ -9834,12 +9843,20 @@ async fn admit_in_workspace(
             None,
         ),
     };
-    let managed_worktree_base_ref = resolve_create_worktree_base_ref(&req, &workspace_ctx.cwd)?;
-    let registry = state
-        .harness_catalog
-        .read()
-        .expect("harness catalog lock poisoned")
-        .clone();
+    let (managed_worktree_base_ref, registry) = if let Some(original) = &reservation {
+        (
+            None,
+            research_bridge::check_request(original, &req, &state)?,
+        )
+    } else {
+        let base_ref = resolve_create_worktree_base_ref(&req, &workspace_ctx.cwd)?;
+        let registry = state
+            .harness_catalog
+            .read()
+            .expect("harness catalog lock poisoned")
+            .clone();
+        (base_ref, registry)
+    };
     let mut resolved_launch =
         resolve_create_session_launch(&state, &registry, &req, cwd.clone()).await?;
     if req.continuation_lineage.is_some()
