@@ -1,6 +1,7 @@
 """Join four invented producer records. No live source or storage."""
 
 from dataclasses import dataclass, replace
+from typing import Optional
 
 from calculator import FREEZE, WINDOW, Check, Task
 from consent import Grant
@@ -19,7 +20,7 @@ class Submission:
     grant: Grant
     at: int
     task: str
-    revision: str
+    revision: Optional[str]  # Accepted, but snapshot preparation may have failed.
 
 
 @dataclass(frozen=True)
@@ -100,7 +101,9 @@ def adapt(evidence: Evidence, grant: Grant, adoption: int):
     for row in submissions:
         candidate = row.fact
         task = tasks.get(candidate.task)
-        if task is None or not candidate.revision or candidate.at < task.start:
+        if task is None or candidate.at < task.start:
+            return None
+        if candidate.revision is not None and not candidate.revision:
             return None
         if task.end is not None and candidate.at > task.end:
             return None
@@ -115,7 +118,8 @@ def adapt(evidence: Evidence, grant: Grant, adoption: int):
     for row in reservations:
         reservation = row.fact
         submission = candidates.get(reservation.submission)
-        if submission is None or reservation.at < submission.fact.at:
+        if (submission is None or submission.fact.revision is None
+                or reservation.at < submission.fact.at):
             return None
         key = submission.fact.task
         task = tasks[key]
