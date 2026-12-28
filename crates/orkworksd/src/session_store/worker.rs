@@ -95,6 +95,12 @@ enum Command {
         progress: u8,
     },
     CompleteDelete(SqlDeletionIdentity),
+    AdmitWorktreeTransfer(Box<super::org_parity::SqlWorktreeTransferAdmission>),
+    FinishWorktreeTransfer(String),
+    HasCompetingManagedWorktree {
+        exclude_session_id: String,
+        canonical_root: String,
+    },
     #[cfg(test)]
     #[serde(skip)]
     Pause(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>),
@@ -144,7 +150,8 @@ impl Command {
             | Self::WorkspaceInventoryCounts
             | Self::MembershipBatch { .. }
             | Self::InternalInventoryPage(_)
-            | Self::Retention(..) => true,
+            | Self::Retention(..)
+            | Self::HasCompetingManagedWorktree { .. } => true,
             #[cfg(test)]
             Self::Pause(..) => true,
             _ => false,
@@ -189,7 +196,9 @@ impl Command {
     fn result_bound(&self) -> usize {
         match self {
             Self::Get(_) => MAX_RECORD,
-            Self::SessionIdOccupied(_) => std::mem::size_of::<bool>(),
+            Self::SessionIdOccupied(_) | Self::HasCompetingManagedWorktree { .. } => {
+                std::mem::size_of::<bool>()
+            }
             #[cfg(test)]
             Self::Patch { .. } => MAX_RECORD,
             Self::OrganizationState(_) | Self::DeletionRecord(..) => MAX_RECORD + 4096,
@@ -355,6 +364,23 @@ impl Command {
             Self::CompleteDelete(original) => {
                 db.complete_delete(&original).map(Reply::PreservedWorktree)
             }
+            Self::AdmitWorktreeTransfer(admission) => {
+                db.admit_worktree_transfer(*admission)?;
+                Ok(Reply::Unit)
+            }
+            Self::FinishWorktreeTransfer(successor_id) => {
+                db.finish_worktree_transfer(&successor_id)?;
+                Ok(Reply::Unit)
+            }
+            Self::HasCompetingManagedWorktree {
+                exclude_session_id,
+                canonical_root,
+            } => Ok(Reply::CompetingManagedWorktree(
+                db.has_competing_managed_worktree(
+                    &exclude_session_id,
+                    std::path::Path::new(&canonical_root),
+                )?,
+            )),
             #[cfg(test)]
             Self::Pause(entered, release) => {
                 let _ = entered.send(());
@@ -390,6 +416,7 @@ enum Reply {
     OwnedAttention(Option<(serde_json::Value, super::AttentionProof)>),
     Detail(Option<serde_json::Value>),
     SessionIdOccupied(bool),
+    CompetingManagedWorktree(bool),
     OrganizationState(Option<super::OrganizationRecord>),
     OrganizationRecordV2(crate::session_archive::OrganizationRecord),
     EffectiveOrganization(super::org_parity::EffectiveOrganizationLookup),
@@ -688,10 +715,15 @@ pub(crate) struct InternalMutationTicket {
 }
 pub(crate) struct RuntimeWriteResources {
     _lane: tokio::sync::OwnedMutexGuard<()>,
+    _secondary_lane: Option<tokio::sync::OwnedMutexGuard<()>>,
     _lease: Option<Arc<crate::workspace_runtime::WorkspaceLease>>,
     _organization: Option<crate::session_archive::Reservation>,
 }
 impl RuntimeWriteResources {
+    pub(crate) fn with_secondary_lane(mut self, lane: tokio::sync::OwnedMutexGuard<()>) -> Self {
+        self._secondary_lane = Some(lane);
+        self
+    }
     pub(crate) fn with_organization(
         mut self,
         reservation: crate::session_archive::Reservation,
@@ -705,6 +737,7 @@ impl RuntimeWriteResources {
     ) -> Self {
         Self {
             _lane: lane,
+            _secondary_lane: None,
             _lease: lease,
             _organization: None,
         }
@@ -813,6 +846,42 @@ impl OrganizationTicket {
             _resources: resources,
             _permit,
         })
+    }
+}
+pub(crate) struct PreparedWorktreeTransfer {
+    prepared: PreparedJob,
+}
+pub(crate) struct WorktreeTransferTicket {
+    ticket: Ticket,
+}
+impl PreparedWorktreeTransfer {
+    pub(crate) fn cancellation(&self) -> MutationCancellation {
+        MutationCancellation {
+            state: self.prepared.ticket.state.clone(),
+        }
+    }
+    pub(crate) fn enqueue(
+        mut self,
+        resources: RuntimeWriteResources,
+    ) -> Result<(WorktreeTransferTicket, oneshot::Receiver<ExecutionRequest>)> {
+        let (ready, request) = oneshot::channel();
+        self.prepared.job.resources = Some(resources);
+        let ticket = self.prepared.enqueue(Some(ready))?;
+        Ok((WorktreeTransferTicket { ticket }, request))
+    }
+}
+impl WorktreeTransferTicket {
+    pub(crate) async fn finish(self) -> Result<()> {
+        let Delivered {
+            result,
+            _permit,
+            resources,
+        } = receive_delivery(self.ticket).await?;
+        drop(resources);
+        match result? {
+            Reply::Unit => Ok(()),
+            _ => Err(StoreError::Unavailable),
+        }
     }
 }
 pub(crate) struct SessionStore {
@@ -1455,6 +1524,63 @@ impl SessionStore {
         }
         let prepared = self.prepare(Command::BeginDelete(request))?;
         Ok(PreparedOrganization { prepared, id })
+    }
+    pub(crate) fn prepare_worktree_transfer(
+        &self,
+        admission: super::org_parity::SqlWorktreeTransferAdmission,
+    ) -> Result<PreparedWorktreeTransfer> {
+        if !crate::session_archive::is_valid_session_id(&admission.predecessor_id)
+            || admission.predecessor_created_at.is_empty()
+            || admission.predecessor_created_at.len() > 256
+            || admission.canonical_root.is_empty()
+            || admission.canonical_root.len() > 4096
+        {
+            return Err(StoreError::Invalid(
+                "invalid worktree transfer admission request".into(),
+            ));
+        }
+        let prepared = self.prepare(Command::AdmitWorktreeTransfer(Box::new(admission)))?;
+        Ok(PreparedWorktreeTransfer { prepared })
+    }
+    pub(crate) async fn finish_worktree_transfer(&self, successor_id: &str) -> Result<()> {
+        if !crate::session_archive::is_valid_session_id(successor_id) {
+            return Err(StoreError::Invalid("invalid session id".into()));
+        }
+        match self
+            .request(Command::FinishWorktreeTransfer(successor_id.to_owned()))
+            .await?
+        {
+            Reply::Unit => Ok(()),
+            _ => Err(StoreError::Unavailable),
+        }
+    }
+    pub(crate) async fn has_competing_managed_worktree(
+        &self,
+        exclude_session_id: &str,
+        canonical_root: &std::path::Path,
+    ) -> Result<bool> {
+        if !exclude_session_id.is_empty()
+            && !crate::session_archive::is_valid_session_id(exclude_session_id)
+        {
+            return Err(StoreError::Invalid("invalid session id".into()));
+        }
+        let canonical_root = canonical_root
+            .to_str()
+            .ok_or_else(|| StoreError::Invalid("non-utf8 worktree root".into()))?
+            .to_owned();
+        if canonical_root.is_empty() || canonical_root.len() > 4096 {
+            return Err(StoreError::Invalid("invalid worktree root".into()));
+        }
+        match self
+            .request(Command::HasCompetingManagedWorktree {
+                exclude_session_id: exclude_session_id.to_owned(),
+                canonical_root,
+            })
+            .await?
+        {
+            Reply::CompetingManagedWorktree(found) => Ok(found),
+            _ => Err(StoreError::Unavailable),
+        }
     }
     /// Fixture admission for a session without a managed worktree.
     #[cfg(test)]
@@ -3187,6 +3313,96 @@ mod tests {
         assert_eq!(store.shared.queue.lock().unwrap().bytes, 0);
         drop(paused);
         store.validate_observation_source(source).await.unwrap();
+        store.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn worktree_transfer_worker_commands_honor_execution_grant_and_finish_lifecycle() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::initialize(dir.path().into(), "/workspace".into())
+            .await
+            .unwrap();
+        let wt = crate::session_archive::ManagedWorktreeRecord {
+            root: "/wt/worker".into(),
+            common_dir: "/repo/.git".into(),
+            branch: "feat/worker".into(),
+            base_ref: "main".into(),
+            cleanup_status: crate::session_archive::ManagedWorktreeCleanupStatus::Active,
+            cleanup_note: None,
+            hook_note: None,
+            managed_hook_files: vec![],
+        };
+        store
+            .create_with_worktree(super::super::tests::closed_document("pred"), wt.clone())
+            .await
+            .unwrap();
+
+        assert!(store
+            .has_competing_managed_worktree("other", std::path::Path::new("/wt/worker"))
+            .await
+            .unwrap());
+        assert!(!store
+            .has_competing_managed_worktree("pred", std::path::Path::new("/wt/worker"))
+            .await
+            .unwrap());
+
+        let admission = super::org_parity::SqlWorktreeTransferAdmission {
+            predecessor_id: "pred".into(),
+            predecessor_created_at: "2026-01-01T00:00:00Z".into(),
+            expected_predecessor_organization_revision: 1,
+            expected_predecessor_managed_worktree: Some(wt.clone()),
+            canonical_root: "/wt/worker".into(),
+            successor_document: document("succ"),
+            successor_managed_worktree: Some(wt.clone()),
+            fenced_at: "2026-01-02T00:00:00Z".into(),
+        };
+
+        // Dropping ExecutionRequest rejects without writing successor or transfer_fences.
+        let lane = store.session_lane("pred").unwrap().lock_owned().await;
+        let to_lane = store.session_lane("succ").unwrap().lock_owned().await;
+        let resources = RuntimeWriteResources::new(lane, None).with_secondary_lane(to_lane);
+        let prepared = store.prepare_worktree_transfer(admission.clone()).unwrap();
+        let (ticket, ready) = prepared.enqueue(resources).unwrap();
+        let request = ready.await.unwrap();
+        drop(request);
+        assert!(matches!(ticket.finish().await, Err(StoreError::Conflict)));
+        assert!(store.get("succ".into()).await.unwrap().is_none());
+
+        // Granting ExecutionRequest commits atomically.
+        let lane = store.session_lane("pred").unwrap().lock_owned().await;
+        let to_lane = store.session_lane("succ").unwrap().lock_owned().await;
+        let resources = RuntimeWriteResources::new(lane, None).with_secondary_lane(to_lane);
+        let prepared = store.prepare_worktree_transfer(admission).unwrap();
+        let (ticket, ready) = prepared.enqueue(resources).unwrap();
+        let request = ready.await.unwrap();
+        request.grant().unwrap().execute().unwrap();
+        ticket.finish().await.unwrap();
+
+        assert!(store.get("succ".into()).await.unwrap().is_some());
+        assert!(matches!(
+            store.finish_worktree_transfer("pred").await,
+            Err(StoreError::Conflict)
+        ));
+        store.finish_worktree_transfer("succ").await.unwrap();
+
+        let pred_view = match store
+            .effective_organization("pred".into(), "2026-01-01T00:00:00Z".into(), false)
+            .await
+            .unwrap()
+        {
+            super::org_parity::EffectiveOrganizationLookup::Known(v) => v,
+            _ => panic!("pred missing"),
+        };
+        assert!(pred_view.transfer_blocked);
+        let succ_view = match store
+            .effective_organization("succ".into(), "2026-01-01T00:00:00Z".into(), true)
+            .await
+            .unwrap()
+        {
+            super::org_parity::EffectiveOrganizationLookup::Known(v) => v,
+            _ => panic!("succ missing"),
+        };
+        assert!(!succ_view.transfer_blocked);
         store.close().await.unwrap();
     }
 }

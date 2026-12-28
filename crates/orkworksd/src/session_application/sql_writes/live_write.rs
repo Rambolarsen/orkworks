@@ -524,6 +524,105 @@ impl SessionWrites {
         Ok(())
     }
 
+    /// Persists reconciled harness hook notes/files for a managed worktree,
+    /// including while a transferred successor holds its startup fence.
+    #[cfg_attr(not(test), allow(dead_code))] // Consumed by ActivatedSql transfer admission in Slice 3.
+    pub(crate) async fn update_managed_worktree_hooks(
+        &self,
+        id: &str,
+        created_at: &str,
+        worktree: crate::session_archive::ManagedWorktreeRecord,
+    ) -> Result<(), StoreError> {
+        let expected_revision = self.organization(id, created_at, true).await?.revision;
+        let change = crate::session_store::OrganizationMutation {
+            id: id.to_owned(),
+            created_at: created_at.to_owned(),
+            expected_revision,
+            now: iso_now(),
+            intent: crate::session_store::OrganizationMutationIntent::UpdateManagedWorktreeHooks {
+                worktree,
+            },
+        };
+        self.store.apply_organization_mutation(change).await?;
+        Ok(())
+    }
+
+    /// Checks whether another session in this SQLite workspace owns a protected
+    /// managed worktree at `canonical_root`.
+    #[cfg_attr(not(test), allow(dead_code))] // Consumed by ActivatedSql transfer admission in Slice 3.
+    pub(crate) async fn has_competing_managed_worktree(
+        &self,
+        exclude_session_id: &str,
+        canonical_root: &std::path::Path,
+    ) -> Result<bool, StoreError> {
+        self.store
+            .has_competing_managed_worktree(exclude_session_id, canonical_root)
+            .await
+    }
+
+    /// Atomically admits a SQLite worktree transfer using the worker's
+    /// `ExecutionRequest`/`ExecutionGrant` handshake so runtime currentness is
+    /// rechecked under short locks without holding locks across `.await`.
+    #[cfg_attr(not(test), allow(dead_code))] // Consumed by ActivatedSql transfer admission in Slice 3.
+    pub(crate) async fn admit_worktree_transfer<F>(
+        &self,
+        params: crate::session_store::SqlWorktreeTransferAdmission,
+        resources: RuntimeWriteResources,
+        authorize: F,
+    ) -> Result<(), StoreError>
+    where
+        F: FnOnce(ExecutionRequest) -> Result<ExecutionGrant, StoreError> + Send + 'static,
+    {
+        let prepared = self.store.prepare_worktree_transfer(params)?;
+        let _cancellation = prepared.cancellation();
+        let (ticket, ready) = prepared.enqueue(resources)?;
+        let mut finished = Box::pin(ticket.finish());
+        let request = tokio::select! {
+            biased;
+            completion = &mut finished => return completion,
+            request = ready => request.map_err(|_| StoreError::Unavailable)?,
+        };
+        // Execute the grant immediately inside the same blocking closure once
+        // `authorize` returns (after dropping all local lock guards) so there
+        // is no `.await` cancellation window between `grant()` and `execute()`.
+        let mut granting = Box::pin(tokio::task::spawn_blocking(move || {
+            let grant = authorize(request)?;
+            grant.execute()
+        }));
+        let executed = tokio::select! {
+            biased;
+            completion = &mut finished => {
+                let _ = granting.await;
+                return completion;
+            }
+            granted = &mut granting => match granted {
+                Ok(result) => result,
+                Err(_) => {
+                    let _ = finished.await;
+                    return Err(StoreError::Unavailable);
+                }
+            },
+        };
+        match executed {
+            Ok(()) => finished.await,
+            Err(err) => {
+                // Wait for the worker to process the rejection and release
+                // `RuntimeWriteResources` before returning control to the caller.
+                let _ = finished.await;
+                Err(err)
+            }
+        }
+    }
+
+    /// Removes only the successor's startup fence after confirmed PTY launch.
+    #[cfg_attr(not(test), allow(dead_code))] // Consumed by ActivatedSql transfer admission in Slice 3.
+    pub(crate) async fn finish_worktree_transfer(
+        &self,
+        successor_id: &str,
+    ) -> Result<(), StoreError> {
+        self.store.finish_worktree_transfer(successor_id).await
+    }
+
     /// Whether this is still the open workspace's store.
     pub(crate) fn is_open(&self) -> bool {
         let workspace = self.state.workspace.lock().unwrap();

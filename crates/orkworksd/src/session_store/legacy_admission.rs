@@ -19,10 +19,7 @@ pub(crate) fn select_session_storage(workspace_root: &Path) -> io::Result<Sessio
     Ok(SessionStorage::LegacyJson)
 }
 
-/// Succeeds only when every evidence name is proven absent. Links are not
-/// followed, so a dangling link counts as evidence, and an unreadable entry is
-/// refused rather than assumed absent. Call while holding the workspace lease.
-pub(crate) fn require_no_cutover_evidence(workspace_root: &Path) -> io::Result<()> {
+fn first_cutover_evidence(workspace_root: &Path) -> io::Result<Option<&'static str>> {
     for name in [
         ACTIVATION_MARKER_FILE,
         ACTIVATION_MARKER_TMP_FILE,
@@ -38,13 +35,28 @@ pub(crate) fn require_no_cutover_evidence(workspace_root: &Path) -> io::Result<(
                     format!("unable to inspect {name}: {error}"),
                 ))
             }
-            Ok(_) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    format!("{name} is present; format-1 JSON is not authoritative"),
-                ))
-            }
+            Ok(_) => return Ok(Some(name)),
         }
+    }
+    Ok(None)
+}
+
+/// Returns `Ok(true)` if any SQLite cutover or restore-fence entry exists
+/// (without following symlinks), `Ok(false)` when every entry is proven absent,
+/// and `Err` when an entry cannot be inspected. Call while holding the lease.
+pub(crate) fn has_cutover_evidence(workspace_root: &Path) -> io::Result<bool> {
+    Ok(first_cutover_evidence(workspace_root)?.is_some())
+}
+
+/// Succeeds only when every evidence name is proven absent. Links are not
+/// followed, so a dangling link counts as evidence, and an unreadable entry is
+/// refused rather than assumed absent. Call while holding the workspace lease.
+pub(crate) fn require_no_cutover_evidence(workspace_root: &Path) -> io::Result<()> {
+    if let Some(name) = first_cutover_evidence(workspace_root)? {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{name} is present; format-1 JSON is not authoritative"),
+        ));
     }
     Ok(())
 }
