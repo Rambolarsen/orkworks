@@ -239,7 +239,7 @@ run_rust_fixture() (
   export RUST_RUNNER_CALLS="$fixture/rust-calls"
   export GITHUB_ACTIONS="${4:-false}"
   : >"$RUST_RUNNER_CALLS"
-  bash "$rust_runner"
+  bash "$rust_runner" "${@:5}"
 )
 
 # The policy guard must reject an unqualified future proxy feature graph.
@@ -276,6 +276,26 @@ test "${#calls[@]}" -eq 5
 [[ "${calls[0]}" == *"--list --exact $bridge_test" ]]
 [[ "${calls[1]}" == *"--exact $bridge_test --ignored --nocapture" ]]
 [[ "${calls[4]}" == *"--skip $publisher_test" ]]
+
+# Each group owns one isolated test. Every bulk filter is complemented by
+# the other group, including new test modules which default to remaining.
+run_rust_fixture Linux 0 0 true runtime
+read_calls
+test "${#calls[@]}" -eq 3
+[[ "${calls[1]}" == *"--exact $publisher_test" ]]
+[[ "${calls[2]}" == *" -- runtime:: session_store:: workflow_observations:: --skip $publisher_test" ]]
+
+run_rust_fixture Linux 0 0 true remaining
+read_calls
+test "${#calls[@]}" -eq 3
+[[ "${calls[1]}" == *"--exact $bridge_test --ignored --nocapture" ]]
+[[ "${calls[2]}" == *" -- --skip runtime:: --skip session_store:: --skip workflow_observations::" ]]
+
+if run_rust_fixture Linux 0 0 true typo; then
+  echo 'Unknown Rust test group was accepted' >&2
+  exit 1
+fi
+test ! -s "$fixture/rust-calls"
 
 if run_rust_fixture Linux 0 1 true >"$fixture/output" 2>&1; then
   echo 'Rust CI silently skipped the missing composer bridge' >&2
