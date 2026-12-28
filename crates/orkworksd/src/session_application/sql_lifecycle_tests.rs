@@ -477,6 +477,11 @@ async fn ordinary_continuation_reads_its_predecessor_from_sql() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fenced_successor_cannot_be_resumed_at_admission_or_sql_mutation() {
     let f = ended("sql-fenced-resume").await;
+    let (before, generation) = (f.revision().await, f.run());
+    // Capture a pre-fence resume plan before inserting the transfer fence so
+    // admit_resume is exercised against a pre-planned resume race.
+    let (saved, prepared, handle) = f.plan().await;
+
     let db_path = f
         .state
         .workspace
@@ -501,7 +506,6 @@ async fn fenced_successor_cannot_be_resumed_at_admission_or_sql_mutation() {
     let saved_after_fence = SavedSession::read(&writes, f.id).await.unwrap();
     assert!(saved_after_fence.transfer_blocked);
 
-    let (before, generation) = (f.revision().await, f.run());
     let resume_res = f
         .application
         .resume_session(f.id, Some(harness::ResumeStrategy::LatestCwd), None)
@@ -515,8 +519,7 @@ async fn fenced_successor_cannot_be_resumed_at_admission_or_sql_mutation() {
         "expected transfer-blocked conflict on resume_session, got {resume_res:?}"
     );
 
-    // Direct admit_resume must also reject a fenced session.
-    let (saved, prepared, handle) = f.plan().await;
+    // Direct admit_resume must also reject a pre-planned resume once fenced.
     let admit_res =
         admit_resume(&f.state, &saved, "now", &prepared, handle, Some(generation)).await;
     assert!(
