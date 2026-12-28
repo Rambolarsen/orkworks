@@ -4,6 +4,7 @@
 //! and original reservation ownership. There is no production constructor.
 mod accounting;
 mod approval;
+mod command;
 mod discovery;
 mod ledger;
 #[cfg(test)]
@@ -29,10 +30,14 @@ use serde_json::Value;
 use std::sync::{Arc, Weak};
 
 #[cfg(test)]
+pub(crate) use command::tests::{catalog as test_catalog, PROGRAM as TEST_PROGRAM};
+#[cfg(test)]
 pub(crate) use tests::{test_reservation, TestReservation};
 
 /// The immutable ordinary member, including its full assignment and commit.
 pub(crate) struct VerifiedAssignment(Value);
+
+pub(crate) use command::ReviewedDefinition;
 
 /// Only these handles survive successful binding. The preparation records
 /// and approved prompt do not have to live as long as the generation.
@@ -66,6 +71,7 @@ pub(crate) struct ResearchReservation {
     row: Value,
     commit: Value,
     plan: Value,
+    inputs: Arc<command::CommandInputs>,
     allocation: Value,
     allocation_commit: Value,
 }
@@ -226,6 +232,7 @@ impl ResearchPreparation {
             || !self.lease.ptr_eq(&original.lease)
             || self.reservation != original.row
             || self.reservation_commit != original.commit
+            || self.approved.plan != original.plan
             || self.allocation != original.allocation
             || self.allocation_commit != original.allocation_commit
             || !self.matches(session_id, created_at)
@@ -521,6 +528,35 @@ mod tests {
     }
 
     #[test]
+    fn research_binding_requires_the_original_prompt_and_configuration() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_str().unwrap();
+        let child = uuid::Uuid::new_v4();
+        let created = "2026-12-01T00:00:00Z";
+        for field in ["initialPrompt", "configuration"] {
+            let reserved = test_reservation(child, cwd, Weak::new(), Weak::new());
+            let mut original = reserved.issue();
+            if field == "initialPrompt" {
+                original.plan["task"][field] = json!("a different question");
+            } else {
+                original.plan["task"][field]["configurationDigest"] = json!("1".repeat(64));
+            }
+            reseal(
+                &mut original.plan,
+                "planDefinitionDigest",
+                "orkworks.research-source-plan.v1",
+            );
+            assert!(
+                reserved
+                    .attach(created)
+                    .verify(&original, &child.to_string(), created, cwd)
+                    .is_none(),
+                "{field}"
+            );
+        }
+    }
+
+    #[test]
     fn research_preparation_must_use_the_same_allocation_and_commit() {
         let dir = tempfile::tempdir().unwrap();
         let cwd = dir.path().to_str().unwrap();
@@ -685,6 +721,7 @@ mod tests {
     pub(crate) struct TestReservation {
         id: uuid::Uuid,
         row: ResearchPreparation,
+        inputs: Arc<command::CommandInputs>,
         directory: Arc<WorkspaceIdentity>,
         allocated: Stamp,
     }
@@ -703,6 +740,7 @@ mod tests {
                 row: self.row.reservation.clone(),
                 commit: self.row.reservation_commit.clone(),
                 plan: self.row.approved.plan.clone(),
+                inputs: Arc::clone(&self.inputs),
                 allocation: self.row.allocation.clone(),
                 allocation_commit: self.row.allocation_commit.clone(),
             }
@@ -725,6 +763,12 @@ mod tests {
     ) -> TestReservation {
         let id = child_id.to_string();
         let mut row = fixture();
+        let inputs = Arc::new(command::tests::inputs());
+        let digest = &inputs.config["configurationDigest"];
+        row.approved.plan["task"]["configuration"]["configurationDigest"] = digest.clone();
+        row.reservation["configurationDigest"] = digest.clone();
+        row.source["configuration"]["configurationDigest"] = digest.clone();
+        row.frozen["configurationDigest"] = digest.clone();
         set_approved_directory(&mut row, directory);
         row.adoption = adoption;
         row.lease = lease;
@@ -743,20 +787,19 @@ mod tests {
         TestReservation {
             id: child_id,
             row,
+            inputs,
             allocated: directory.directory_stamp().unwrap(),
             directory,
         }
     }
 
-    fn reseal(value: &mut Value, field: &str, label: &str) {
+    pub(super) fn reseal(value: &mut Value, field: &str, label: &str) {
         value.as_object_mut().unwrap().remove(field);
         value[field] = json!(domain(label, value).unwrap());
     }
 
-    // Keep the real admission's cwd intact. Change the synthetic plan and
-    // rebuild its approval, receipt and allocation before linking the child.
-    fn set_approved_directory(row: &mut ResearchPreparation, directory: &str) {
-        let path = if cfg!(windows) {
+    pub(super) fn native_path(directory: &str) -> Value {
+        if cfg!(windows) {
             let wide: Vec<_> = directory
                 .encode_utf16()
                 .flat_map(u16::to_le_bytes)
@@ -764,7 +807,13 @@ mod tests {
             json!({"encoding":"windows-utf16le","base64":STANDARD.encode(wide)})
         } else {
             json!({"encoding":"unix-bytes","base64":STANDARD.encode(directory)})
-        };
+        }
+    }
+
+    // Keep the real admission's cwd intact. Change the synthetic plan and
+    // rebuild its approval, receipt and allocation before linking the child.
+    fn set_approved_directory(row: &mut ResearchPreparation, directory: &str) {
+        let path = native_path(directory);
         let tree = &mut row.allocation["allocatedWorktree"];
         tree["canonicalRoot"] = path.clone();
         reseal(

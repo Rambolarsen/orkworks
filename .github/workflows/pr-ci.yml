@@ -685,6 +685,15 @@ jobs:
             "session_application::tests::pty_delivery_replacement_lease_rejects_stale_finalization",
             "session_application::research_bridge::tests::research_admission_uses_the_child_id_frozen_before_creation",
             "session_application::research_bridge::tests::research_startup_uses_the_linked_child_under_the_parent_lease",
+            "session_application::research_bridge::tests::research_rejects_unapproved_inputs_before_scan_or_persistence",
+            "session_application::research_bridge::tests::research_requires_the_same_definition_before_and_after_the_scan",
+            "session_application::research_bridge::tests::a_changed_research_launch_cannot_bind_even_after_repair",
+            "session_application::research_bridge::tests::a_changed_catalog_or_live_model_refuses_research_binding",
+            "session_application::research_bridge::tests::bound_research_rechecks_the_reviewed_definition_without_rebinding",
+            "session_application::research_bridge::tests::restoring_the_pinned_model_cannot_revive_a_lost_generation",
+            "taskmaster::hierarchy_storage::connection::research::tests::research_binding_requires_the_original_prompt_and_configuration",
+            "taskmaster::hierarchy_storage::connection::research::command::tests::research_command_rejects_changed_settings_or_policy_even_when_resealed",
+            "taskmaster::hierarchy_storage::connection::research::command::tests::research_command_checks_the_digest_of_each_retained_input",
             "session_application::research_bridge::tests::research_admission_refuses_the_parent_and_foreign_or_unlinked_roots",
             "session_application::research_bridge::tests::directory_replacement_before_or_during_scan_refuses_admission",
             "session_application::research_bridge::tests::research_rejects_a_substitution_restored_before_the_scan_returns",
@@ -937,12 +946,21 @@ jobs:
           taskmaster::runtime::selection_tests
       - name: Test PTY working directory for Windows command shims
         run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd runtime::session_runtime::windows_cwd::tests
-      - name: Test reserved research admission and the approved launch directory on Windows
+      - name: Test reserved research admission, directory and command on Windows
         run: >-
           cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd
           -- --exact
           session_application::research_bridge::tests::research_admission_uses_the_child_id_frozen_before_creation
           session_application::research_bridge::tests::research_startup_uses_the_linked_child_under_the_parent_lease
+          session_application::research_bridge::tests::research_rejects_unapproved_inputs_before_scan_or_persistence
+          session_application::research_bridge::tests::research_requires_the_same_definition_before_and_after_the_scan
+          session_application::research_bridge::tests::a_changed_research_launch_cannot_bind_even_after_repair
+          session_application::research_bridge::tests::a_changed_catalog_or_live_model_refuses_research_binding
+          session_application::research_bridge::tests::bound_research_rechecks_the_reviewed_definition_without_rebinding
+          session_application::research_bridge::tests::restoring_the_pinned_model_cannot_revive_a_lost_generation
+          taskmaster::hierarchy_storage::connection::research::tests::research_binding_requires_the_original_prompt_and_configuration
+          taskmaster::hierarchy_storage::connection::research::command::tests::research_command_rejects_changed_settings_or_policy_even_when_resealed
+          taskmaster::hierarchy_storage::connection::research::command::tests::research_command_checks_the_digest_of_each_retained_input
           session_application::research_bridge::tests::research_admission_refuses_the_parent_and_foreign_or_unlinked_roots
           session_application::research_bridge::tests::directory_replacement_before_or_during_scan_refuses_admission
           session_application::research_bridge::tests::research_rejects_a_substitution_restored_before_the_scan_returns
