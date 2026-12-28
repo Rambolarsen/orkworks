@@ -134,3 +134,29 @@ unusable. Each inventory records the architecture, kernel and uncompressed
 initramfs digests. Build a second time in fresh directories and compare both
 files before review. These are unbooted inputs. The x64 pair still needs a
 reviewed Hyper-V boot path. See the [qualification record](../../specs/orklore-qualification.md#offline-controller-and-guest-builds).
+
+## Verify the archived offline build
+
+Use the checker from an independently trusted checkout on the original
+`orklore-4162-v2.zip`. It reads one local file, never extracts or runs its
+contents and makes no network requests. It rejects repacked ZIPs, including
+the earlier build with incorrect loader permissions.
+
+```sh
+python3 -I -B -S scripts/orklore/build_inventory.py /path/to/orklore-4162-v2.zip
+```
+
+The JSON report distinguishes two outcomes.
+
+- Exit **3** means the ZIP and all 16 pinned components match. Execution
+  remains blocked on both targets. The report lists the missing prerequisites
+  for each prototype separately from the results a later native run must supply.
+- Exit **1** means the file is unavailable, changed or inconsistent. Discard
+  the comparison. No target record is returned.
+
+The checker compares the entire ZIP before opening its directory. It ignores
+the bundle’s own checksum claims and reads identified components from the
+same bounded snapshot. A matching report describes the historical build
+and its recorded signing limitations. It cannot verify a current signing
+identity or authorize a VM, enrollment or upload. Treat a different build
+as new evidence requiring independent review.
