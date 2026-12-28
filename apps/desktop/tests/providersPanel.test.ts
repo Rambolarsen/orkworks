@@ -93,7 +93,7 @@ test("NewSessionDialog only offers detected coding tools and rechecks before sta
   assert.match(source, /detectedSelectableHarnesses/);
   assert.match(source, /const freshStatus = await getHarnessDetectionStatus\(selectedHarness\);/);
   assert.match(source, /const harnessesKey = useMemo/);
-  assert.match(source, /\}, \[harnessesKey\]\);/);
+  assert.match(source, /\}, \[harnessesKey, detectionAttempt, retryingList\]\);/);
   assert.match(source, /savedDraft && harnesses\.some\(\(harness\) => harness\.id === savedDraft\.harnessId/);
 });
 
