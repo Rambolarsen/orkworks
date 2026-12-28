@@ -4720,11 +4720,34 @@ mod tests {
         assert_eq!(snapshot.provider_model.as_deref(), Some("gemma4:latest"));
     }
 
+    async fn run_until_input_label_complete(
+        state: &Arc<AppState>,
+        id: &str,
+        call_counter: &AtomicUsize,
+    ) {
+        let (task, shutdown) = spawn_test_peon_loop(state.clone());
+        let completed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if call_counter.load(Ordering::SeqCst) > 0
+                    && !state.peon.in_flight.read().unwrap().contains(id)
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        stop_test_peon_loop(task, shutdown).await;
+        completed.expect("input label inference should complete");
+        assert_eq!(call_counter.load(Ordering::SeqCst), 1);
+    }
+
     #[tokio::test]
     async fn input_label_inference_only_updates_the_live_label() {
         let _lease_guard = diagnostic_test_guard();
         let dir = tempfile::tempdir().unwrap();
         let id = "label-only".to_string();
+        let call_counter = Arc::new(AtomicUsize::new(0));
         let state = Arc::new(crate::AppState {
             sessions: Default::default(),
             projection_lock: Mutex::new(()),
@@ -4783,6 +4806,7 @@ mod tests {
                     }],
                 },
                 vec![providers::FakeProvider::new("opencode")
+                    .with_counter(call_counter.clone())
                     .stdout(r#"{"status":"working","summary":"New label","confidence":0.85}"#)],
             ),
         });
@@ -4822,9 +4846,7 @@ mod tests {
         );
         state.peon.label_pending.write().unwrap().insert(id.clone());
 
-        let (task, shutdown) = spawn_test_peon_loop(state.clone());
-        tokio::time::sleep(std::time::Duration::from_millis(2300)).await;
-        stop_test_peon_loop(task, shutdown).await;
+        run_until_input_label_complete(&state, &id, &call_counter).await;
 
         assert_eq!(state.sessions.lock().unwrap()[&id].info.label, "New label");
         assert!(!state.peon.in_flight.read().unwrap().contains(&id));
@@ -4841,6 +4863,7 @@ mod tests {
         // never run for that session.
         let dir = tempfile::tempdir().unwrap();
         let id = "label-survives-in-flight".to_string();
+        let call_counter = Arc::new(AtomicUsize::new(0));
         let state = Arc::new(crate::AppState {
             sessions: Default::default(),
             projection_lock: Mutex::new(()),
@@ -4899,6 +4922,7 @@ mod tests {
                     }],
                 },
                 vec![providers::FakeProvider::new("opencode")
+                    .with_counter(call_counter.clone())
                     .stdout(r#"{"status":"working","summary":"New label","confidence":0.85}"#)],
             ),
         });
@@ -4941,8 +4965,13 @@ mod tests {
         // session at the moment the InputLabel request arrives.
         state.peon.in_flight.write().unwrap().insert(id.clone());
 
-        let (task, shutdown) = spawn_test_peon_loop(state.clone());
-        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            run_single_peon_pass_for_tests(state.clone(), |_, _| {}),
+        )
+        .await
+        .expect("blocked Peon pass should finish");
+        assert_eq!(call_counter.load(Ordering::SeqCst), 0);
 
         assert_eq!(
             state.sessions.lock().unwrap()[&id].info.label,
@@ -4957,8 +4986,7 @@ mod tests {
         // The other inference finishes; the re-queued request should now go
         // through on a subsequent tick.
         state.peon.in_flight.write().unwrap().remove(&id);
-        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
-        stop_test_peon_loop(task, shutdown).await;
+        run_until_input_label_complete(&state, &id, &call_counter).await;
 
         assert_eq!(state.sessions.lock().unwrap()[&id].info.label, "New label");
     }
@@ -4973,6 +5001,7 @@ mod tests {
         std::fs::create_dir_all(orkworks.join("sessions")).unwrap();
         std::fs::create_dir_all(orkworks.join("events")).unwrap();
         let id = "label-persist".to_string();
+        let call_counter = Arc::new(AtomicUsize::new(0));
         let state = Arc::new(crate::AppState {
             sessions: Default::default(),
             projection_lock: Mutex::new(()),
@@ -5044,9 +5073,11 @@ mod tests {
                         override_state: None,
                     }],
                 },
-                vec![providers::FakeProvider::new("opencode").stdout(
-                    r#"{"status":"waiting_for_input","summary":"Persisted topic","confidence":0.85}"#,
-                )],
+                vec![providers::FakeProvider::new("opencode")
+                    .with_counter(call_counter.clone())
+                    .stdout(
+                        r#"{"status":"waiting_for_input","summary":"Persisted topic","confidence":0.85}"#,
+                    )],
             ),
         });
         let (kill_tx, _) = tokio::sync::watch::channel(false);
@@ -5107,9 +5138,7 @@ mod tests {
         );
         state.peon.label_pending.write().unwrap().insert(id.clone());
 
-        let (task, shutdown) = spawn_test_peon_loop(state.clone());
-        tokio::time::sleep(std::time::Duration::from_millis(2300)).await;
-        stop_test_peon_loop(task, shutdown).await;
+        run_until_input_label_complete(&state, &id, &call_counter).await;
 
         let info = state.sessions.lock().unwrap()[&id].info.clone();
         assert_eq!(info.label, "Persisted topic");
@@ -5137,6 +5166,7 @@ mod tests {
         std::fs::create_dir_all(orkworks.join("sessions")).unwrap();
         std::fs::create_dir_all(orkworks.join("events")).unwrap();
         let id = "label-blank-rejected".to_string();
+        let call_counter = Arc::new(AtomicUsize::new(0));
         let state = Arc::new(crate::AppState {
             sessions: Default::default(),
             projection_lock: Mutex::new(()),
@@ -5208,6 +5238,7 @@ mod tests {
                     }],
                 },
                 vec![providers::FakeProvider::new("opencode")
+                    .with_counter(call_counter.clone())
                     .stdout(r#"{"status":"working","summary":"   ","confidence":0.85}"#)],
             ),
         });
@@ -5259,9 +5290,7 @@ mod tests {
         );
         state.peon.label_pending.write().unwrap().insert(id.clone());
 
-        let (task, shutdown) = spawn_test_peon_loop(state.clone());
-        tokio::time::sleep(std::time::Duration::from_millis(2300)).await;
-        stop_test_peon_loop(task, shutdown).await;
+        run_until_input_label_complete(&state, &id, &call_counter).await;
 
         assert_eq!(
             state.sessions.lock().unwrap()[&id].info.label,
@@ -5418,20 +5447,7 @@ mod tests {
         );
         state.peon.label_pending.write().unwrap().insert(id.clone());
 
-        let (task, shutdown) = spawn_test_peon_loop(state.clone());
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            loop {
-                if call_counter.load(Ordering::SeqCst) == 1
-                    && !state.peon.in_flight.read().unwrap().contains(&id)
-                {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("input label inference should complete");
-        stop_test_peon_loop(task, shutdown).await;
+        run_until_input_label_complete(&state, &id, &call_counter).await;
 
         assert_eq!(
             state.sessions.lock().unwrap()[&id].info.label,
