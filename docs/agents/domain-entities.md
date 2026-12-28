@@ -584,6 +584,22 @@ interactive activity (`last_interactive_at`) live in memory on `SessionHandle`.
 This is OrkWorks organization only; native archive synchronization is outside
 this increment.
 
+In `ActivatedSql` schema v4 workspaces (source-only behind `sqlite-activation`,
+off in packaged builds; [ADR 0103](../adr/0103-sqlite-session-storage.md#amendment--2026-12-28-ordinary-schema-4-worktree-transfer-fences)),
+durable manual worktree transfer fences live in `transfer_fences`
+(`predecessor` and `successor` roles with `ON DELETE RESTRICT`), are exempt
+from automatic retention and startup workspace GC, block resume, archive,
+delete, tombstoning, and worktree-binding agent patches on fenced sessions
+(allowing only `UpdateManagedWorktreeHooks` on a `'successor'` fence), and
+survive restart without auto-spawning. Shared `root-<sha256>.owner` claims in
+`claim_dir` are released when a SQLite managed worktree commits
+`ManagedWorktreeCleanupStatus::Removed` (explicit removal, clean archive or
+auto-archive, clean delete, fallback custody cleanup, or non-transfer startup
+rollback) or immediately after `begin_delete` commits for a bound-worktree
+successor with no protected managed worktree; dirty or failed cleanups
+(`RetainedDirty` / `RemovalFailed`) retain the root claim, and fenced
+predecessors remain fenced.
+
 ## Session image context
 
 [Image context](../../specs/session-image-context.md) is a private local bundle,

@@ -275,14 +275,45 @@ to ordinary Codex sessions. Automated orchestration stays disabled.
    requires the next continuation index. It rechecks workspace identity, Git
    common directory, branch, HEAD, session state, owner and competing sessions
    before admission. The closed token must still match.
-3. The workspace lock serializes admission against resume and cleanup. Exclusive
-   local files in session-state fence the predecessor, block the successor during
-   startup and identify the successor by a hash of the canonical root. The
-   owner value is a session ID. The root claim prevents conflicting bindings
-   and resume beneath the linked root. The old session remains fenced after
-   successful launch. Managed cleanup metadata follows the successor.
-4. Success removes only the successor startup fence. A partial claim, failed
-   launch or crash preserves the checkout and any written fences. Restart never
-   spawns a replacement. Recovery requires inspecting the recorded owner and
-   checking for writers. This protocol does not control external tools or prove
-   that the OS has no remaining background processes.
+3. Admission serializes against resume, cleanup, and worktree-binding patches
+   under a single storage authority per workspace:
+   - **`LegacyJson`:** the workspace lock serializes admission, and exclusive
+     local `session-state/<id>.handover` files fence the predecessor and block
+     the successor during startup.
+   - **`ActivatedSql` (schema v4, [ADR 0103](../adr/0103-sqlite-session-storage.md#amendment--2026-12-28-ordinary-schema-4-worktree-transfer-fences); `sqlite-activation` remains disabled in packaged builds):**
+     admission holds `org.reserve` and dual session lanes before final
+     re-inspection, revalidates runtime identity, live peers, and caller
+     liveness inside `ExecutionRequest`/`ExecutionGrant` without holding
+     application locks across `.await`, and commits the successor `sessions`
+     row, optional `organization` managed-worktree custody (omitted for
+     bound-only transfers), and both `predecessor` and `successor`
+     `transfer_fences` rows (`ON DELETE RESTRICT`) in one atomic SQLite
+     `IMMEDIATE` transaction with zero writes to `sessions/` or
+     `session-state/`. Concurrent live `AgentPatch` worktree-binding writes
+     revalidate root ownership at execution-grant `recheck`, and SQLite
+     transfer admission rejects competing active `worktreeBinding` rows in the
+     same transaction.
+   - **Shared root claim and sibling SQLite inspection:** both storage modes
+     record the successor session ID in `root-<sha256>.owner` inside shared
+     `claim_dir` (preventing conflicting bindings and resume beneath the linked
+     root) and acquire sibling `WorkspaceLease` locks during admission.
+     Sibling workspaces with SQLite cutover evidence are inspected strictly
+     read-only (`session-store/v1.sqlite`, resolving the expected workspace
+     from `format.json` when `origin.json` is absent) and fail closed on
+     competing active managed worktrees, corrupt or wrong-version stores,
+     unsettled sidecars, tombstones, or pending deletions, releasing the
+     tentative root claim on rejection.
+   The old session remains fenced after successful launch. Managed cleanup
+   metadata follows the successor.
+4. `worktree_transfer::start` keeps admission through detached startup handoff
+   cancellation-safe, and `StartupManagedRollback` stays `None` for transferred
+   checkouts. Confirmed launch removes only the successor startup fence (in
+   SQLite, deleting only the `'successor'` `transfer_fences` row). A partial
+   claim, failed launch, or crash preserves the checkout, root claim, and
+   written fences. Restart never spawns a replacement. Runtime SQLite openers
+   strictly require schema 4 and never auto-upgrade schema 3 at startup;
+   explicit closed-app v3 -> v4 upgrades run through `workspace-storage
+   upgrade` after verifying a schema-3 rollback backup. Recovery requires
+   inspecting the recorded owner and checking for writers. This protocol does
+   not control external tools or prove that the OS has no remaining background
+   processes.
