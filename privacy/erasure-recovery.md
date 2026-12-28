@@ -203,9 +203,10 @@ register and declaration check runs independently on every eligible PR event.
 Leave these helpers on those runners. For a local controller check with fake storage only, run
 `python3 -B scripts/qualification/erasure_native_test.py`.
 
-The controller creates two temporary synthetic file versions. Three random
-native entries hold a checkpoint (HMAC-SHA256 of the selected file), a
-separate fixture key and an unrelated control. Each exact lookup uses a new
+The controller creates two temporary synthetic file versions. Four randomly
+named native entries hold a checkpoint (HMAC-SHA256 of the selected file),
+a second copy for the loss drill, a separate fixture key and an unrelated
+control. Each exact lookup uses a new
 helper process. Values travel over standard input. The controller retains
 the test key in memory to check equality. This cannot demonstrate native
 key isolation or recovery of an actual encryption key.
@@ -215,7 +216,10 @@ key isolation or recovery of an actual encryption key.
    must reject this known stale file while the newer checkpoint survives.
 2. Rewrite the checkpoint to its earlier value. The old file now matches,
    demonstrating that local equality alone misses paired rollback.
-3. Delete only the fixture key. Two fresh checks must hold even with a
+3. Verify the second checkpoint matches, then delete only that entry.
+   Require two fresh checks to hold while the key, original checkpoint and
+   unrelated control remain readable. Do not recreate the missing entry.
+4. Delete only the fixture key. Two fresh checks must hold even with a
    matching checkpoint and file. Verify the unrelated entry remains intact,
    then remove the remaining fixtures and check absence.
 
@@ -225,7 +229,11 @@ key isolation or recovery of an actual encryption key.
 | `file-control` | Comparison with a separate temporary macOS file keychain. Success cannot qualify Data Protection Keychain. |
 | `windows` | Windows generic credential with local persistence containing a current-user DPAPI-protected value. |
 
-The expected summary is `stale-rejected, key-loss-held, rollback-undetectable`.
+A completed probe reports
+`stale-rejected, checkpoint-loss-held, key-loss-held, rollback-undetectable`.
+Older summaries without `checkpoint-loss-held` supply no evidence for that
+case. A `missing-entitlement` result leaves the entire affected backend
+unqualified even if the CI job succeeds.
 Only the controller makes these decisions. A mismatch outside this controlled
 fixture could also mean corruption or uncertain provenance. Keep uncertain
 copies isolated. No system backup or device restore is performed. A passing job can document

@@ -28,7 +28,7 @@ def exercise(call, allow_missing_entitlement=False):
 
 
 def exercise_files(call, allow_missing_entitlement, root):
-    first, second, key_name = (secrets.token_hex(16) for _ in range(3))
+    first, second, key_name, spare = (secrets.token_hex(16) for _ in range(4))
     control, key = secrets.token_bytes(32), secrets.token_bytes(32)
     candidate = root / "candidate"
     backup = root / "backup"
@@ -38,14 +38,16 @@ def exercise_files(call, allow_missing_entitlement, root):
     def checkpoint():
         return hmac.digest(key, candidate.read_bytes(), "sha256")
 
-    def review():
+    def review(entry=first):
         # The controller retains an oracle for the synthetic key. Never use
         # that copy as a fallback when the native entry is unavailable.
         status = call("read", key_name, key)
         if status == MISSING:
             return "key-loss-held"
         expect(status, 0, "verify fixture key")
-        status = call("read", first, checkpoint())
+        status = call("read", entry, checkpoint())
+        if status == MISSING:
+            return "checkpoint-loss-held"
         if status == DIFFERENT:
             return "stale-rejected"
         expect(status, 0, "verify fixture checkpoint")
@@ -56,7 +58,7 @@ def exercise_files(call, allow_missing_entitlement, root):
     new = checkpoint()
     owned = []
     try:
-        for name, value in ((first, old), (second, control), (key_name, key)):
+        for name, value in ((first, old), (second, control), (key_name, key), (spare, old)):
             status = call("read", name, value)
             if allow_missing_entitlement and not owned and status == NO_ENTITLEMENT:
                 return "missing-entitlement"
@@ -86,6 +88,16 @@ def exercise_files(call, allow_missing_entitlement, root):
         expect(review(), "match", "paired rollback")
         expect(call("read", first, new), DIFFERENT, "rolled back checkpoint")
 
+        # Lose a separate, matching checkpoint without recreating it or
+        # disturbing the original checkpoint used for the key-loss case.
+        expect(review(spare), "match", "verify spare checkpoint")
+        expect(call("delete", spare, old), 0, "simulate checkpoint loss")
+        for _ in range(2):
+            expect(review(spare), "checkpoint-loss-held", "missing fixture checkpoint")
+            expect(call("read", first, old), 0, "original checkpoint remains")
+            expect(call("read", second, control), 0, "unrelated fixture survives")
+        owned.remove((spare, old))
+
         # Keep matching files and checkpoint, remove only the fixture key.
         expect(call("delete", key_name, key), 0, "simulate key loss")
         for _ in range(2):
@@ -93,17 +105,17 @@ def exercise_files(call, allow_missing_entitlement, root):
             expect(review(), "key-loss-held", "missing fixture key")
             expect(call("read", second, control), 0, "unrelated fixture survives")
         owned.remove((key_name, key))  # Both readers confirmed absence.
-        return "stale-rejected, key-loss-held, rollback-undetectable"
+        return "stale-rejected, checkpoint-loss-held, key-loss-held, rollback-undetectable"
     finally:
         failed = False
         for name, value in reversed(owned):
             try:
-                if name == key_name:
-                    # A lost delete response can leave the key absent.
+                if name in (key_name, spare):
+                    # A lost delete response can leave the fixture absent.
                     status = call("read", name, value)
                     if status == MISSING:
                         continue
-                    expect(status, 0, "verify key ownership")
+                    expect(status, 0, "verify fixture ownership")
                 expect(call("delete", name, value), 0, "remove fixture")
                 expect(call("read", name, value), MISSING, "verify removal")
             except (RuntimeError, subprocess.SubprocessError, OSError):
