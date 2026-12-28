@@ -639,6 +639,9 @@ jobs:
             "session_application::tests::opening_a_workspace_normalizes_harnesses_once_and_reports_cleanup_keys",
             "session_application::tests::pty_delivery_same_workspace_reopen_preserves_finalization",
             "session_application::tests::pty_delivery_replacement_lease_rejects_stale_finalization",
+            "session_application::research_bridge::tests::research_admission_uses_the_child_id_frozen_before_creation",
+            "session_application::research_bridge::tests::reused_child_cannot_replace_a_saved_session_without_a_live_handle",
+            "session_application::research_bridge::tests::reused_child_preserves_unreadable_and_quarantined_records",
             "session_application::research_bridge::tests::launch_generation_is_fresh_and_fenced_by_the_original_owner",
             "session_application::research_bridge::tests::preparation_for_another_directory_cannot_bind_the_admitted_launch",
             "session_application::research_bridge::tests::the_command_and_admission_must_both_match_the_original",
@@ -881,10 +884,13 @@ jobs:
           taskmaster::runtime::selection_tests
       - name: Test PTY working directory for Windows command shims
         run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd runtime::session_runtime::windows_cwd::tests
-      - name: Test the approved research launch directory on Windows
+      - name: Test reserved research admission and the approved launch directory on Windows
         run: >-
           cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd
           -- --exact
+          session_application::research_bridge::tests::research_admission_uses_the_child_id_frozen_before_creation
+          session_application::research_bridge::tests::reused_child_cannot_replace_a_saved_session_without_a_live_handle
+          session_application::research_bridge::tests::reused_child_preserves_unreadable_and_quarantined_records
           session_application::research_bridge::tests::launch_generation_is_fresh_and_fenced_by_the_original_owner
           session_application::research_bridge::tests::preparation_for_another_directory_cannot_bind_the_admitted_launch
           session_application::research_bridge::tests::the_command_and_admission_must_both_match_the_original

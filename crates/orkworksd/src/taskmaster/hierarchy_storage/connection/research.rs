@@ -28,10 +28,47 @@ use serde_json::Value;
 use std::sync::Weak;
 
 #[cfg(test)]
-pub(crate) use tests::test_preparation;
+pub(crate) use tests::{test_reservation, TestReservation};
 
 /// The immutable ordinary member, including its full assignment and commit.
 pub(crate) struct VerifiedAssignment(Value);
+
+/// The original successful reservation, moved into admission exactly once.
+/// Only the qualified owner can pair its sidecar-generated UUID with the
+/// committed row. Neither ordinary creation nor recovery can mint one.
+pub(crate) struct ResearchReservation {
+    adoption: Weak<WorkspaceIdentity>,
+    lease: Weak<WorkspaceLease>,
+    child_id: uuid::Uuid,
+    row: Value,
+    commit: Value,
+}
+
+impl ResearchReservation {
+    pub(crate) fn child_id(
+        &self,
+        adoption: &Weak<WorkspaceIdentity>,
+        lease: &Weak<WorkspaceLease>,
+    ) -> Option<String> {
+        let id = self.child_id.to_string();
+        if !self.adoption.ptr_eq(adoption)
+            || !self.lease.ptr_eq(lease)
+            || self.adoption.upgrade().is_none()
+            || self.lease.upgrade().is_none()
+            || self.row["childSessionId"] != id
+            || commit(&self.commit).is_err()
+            || sealed(
+                &self.row,
+                "reservationDigest",
+                "orkworks.research-source-reservation.v1",
+            )
+            .is_err()
+        {
+            return None;
+        }
+        Some(id)
+    }
+}
 
 pub(crate) struct ResearchPreparation {
     adoption: Weak<WorkspaceIdentity>,
@@ -66,14 +103,15 @@ pub(crate) struct ResearchPreparation {
 impl ResearchPreparation {
     pub(crate) fn verify(
         self,
-        adoption: &Weak<WorkspaceIdentity>,
-        lease: &Weak<WorkspaceLease>,
+        original: &ResearchReservation,
         session_id: &str,
         created_at: &str,
         launch_cwd: &str,
     ) -> Option<VerifiedAssignment> {
-        if !self.adoption.ptr_eq(adoption)
-            || !self.lease.ptr_eq(lease)
+        if !self.adoption.ptr_eq(&original.adoption)
+            || !self.lease.ptr_eq(&original.lease)
+            || self.reservation != original.row
+            || self.reservation_commit != original.commit
             || !self.matches(session_id, created_at)
             || !self.matches_launch_directory(launch_cwd)
         {
@@ -359,6 +397,35 @@ mod tests {
     }
 
     #[test]
+    fn research_bridge_requires_the_original_child_and_reservation_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_str().unwrap();
+        let child = uuid::Uuid::new_v4();
+        let owner = std::sync::Arc::new(WorkspaceIdentity::resolve(dir.path()).unwrap());
+        let lease =
+            std::sync::Arc::new(WorkspaceLease::acquire(&dir.path().join(".lease")).unwrap());
+        let reserved = test_reservation(
+            child,
+            cwd,
+            std::sync::Arc::downgrade(&owner),
+            std::sync::Arc::downgrade(&lease),
+        );
+        let mut original = reserved.issue();
+        let id = child.to_string();
+        let supplied = |r: &ResearchReservation| r.child_id(&r.adoption, &r.lease);
+        assert_eq!(supplied(&original).as_ref(), Some(&id));
+        original.child_id = uuid::Uuid::new_v4();
+        assert!(supplied(&original).is_none());
+
+        let mut changed = reserved.issue();
+        changed.commit["changeDigest"] = json!("0".repeat(64));
+        assert!(commit(&changed.commit).is_ok());
+        let created = "2026-12-01T00:00:00Z";
+        let proof = reserved.attach(created);
+        assert!(proof.verify(&changed, &id, created, cwd).is_none());
+    }
+
+    #[test]
     fn research_bridge_rejects_substitution_at_each_join() {
         let creation = fixture().lineage["createdAt"].as_str().unwrap().to_owned();
         assert!(!fixture().matches("other", &creation));
@@ -462,15 +529,41 @@ mod tests {
         }
     }
 
-    // Re-key only the component fixture for the real session admitted in the
-    // bridge tests. This is never a store constructor or a persisted outcome.
-    pub(crate) fn test_preparation(
-        id: &str,
-        created: &str,
+    // The fixture fixes the child and reservation before ordinary creation.
+    // Only the resulting createdAt is supplied at attachment.
+    pub(crate) struct TestReservation {
+        id: uuid::Uuid,
+        row: ResearchPreparation,
+    }
+
+    impl TestReservation {
+        // Tests can replay the same reservation to exercise duplicate refusal.
+        pub(crate) fn issue(&self) -> ResearchReservation {
+            ResearchReservation {
+                adoption: self.row.adoption.clone(),
+                lease: self.row.lease.clone(),
+                child_id: self.id,
+                row: self.row.reservation.clone(),
+                commit: self.row.reservation_commit.clone(),
+            }
+        }
+
+        pub(crate) fn attach(mut self, created: &str) -> ResearchPreparation {
+            self.row.authorization["body"]["intent"]["ordinary"]["createdAt"] = json!(created);
+            refresh_links(&mut self.row);
+            super::ledger_tests::bind_controls(&mut self.row);
+            assert!(self.row.matches(&self.id.to_string(), created));
+            self.row
+        }
+    }
+
+    pub(crate) fn test_reservation(
+        child_id: uuid::Uuid,
         directory: &str,
         adoption: Weak<WorkspaceIdentity>,
         lease: Weak<WorkspaceLease>,
-    ) -> ResearchPreparation {
+    ) -> TestReservation {
+        let id = child_id.to_string();
         let mut row = fixture();
         set_approved_directory(&mut row, directory);
         row.adoption = adoption;
@@ -480,15 +573,13 @@ mod tests {
             item["assignmentIdentity"] = row.frozen.clone();
         }
         row.reservation["childSessionId"] = json!(id);
-        row.authorization["body"]["intent"]["ordinary"]["createdAt"] = json!(created);
         row.authorization["body"]["intent"]["assignmentIdentity"] = row.frozen.clone();
         row.authorization["body"]["intent"]["producerSource"]["key"]["identity"] =
             row.frozen.clone();
         row.authorization["body"]["intent"]["attachment"]["childSessionId"] = json!(id);
         refresh_links(&mut row);
         super::ledger_tests::bind_controls(&mut row);
-        assert!(row.matches(id, created));
-        row
+        TestReservation { id: child_id, row }
     }
 
     fn reseal(value: &mut Value, field: &str, label: &str) {

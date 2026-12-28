@@ -8056,6 +8056,7 @@ struct AdmittedCreatedSession {
 struct CreateAdmissionInputs<'a> {
     state: &'a Arc<AppState>,
     id: &'a str,
+    reservation: Option<research_bridge::ResearchReservation>,
     workspace_ctx: &'a CreateWorkspaceContext,
     cwd: String,
     session_harness: Option<&'a crate::harness::registry::ResolvedHarness>,
@@ -8755,6 +8756,7 @@ fn persist_created_session_records(
     ws: &WorkspaceState,
     inputs: &CreatedRecordInputs<'_>,
     image_bundle: &mut Option<crate::image_context::ImageBundle>,
+    reserved: bool,
 ) -> Result<(), &'static str> {
     if let Some(managed) = inputs.managed_record {
         ws.metadata
@@ -8765,10 +8767,13 @@ fn persist_created_session_records(
                 "Cannot save managed worktree state. Check storage access and retry."
             })?;
     }
-    if let Err(error) = ws
-        .metadata
-        .try_write_session(&created_session_record(ws, inputs))
-    {
+    let record = created_session_record(ws, inputs);
+    let saved = if reserved {
+        ws.metadata.try_create_session(&record)
+    } else {
+        ws.metadata.try_write_session(&record)
+    };
+    if let Err(error) = saved {
         tracing::error!(session_id = %inputs.id, %error, "new session persistence failed");
         if inputs.managed_record.is_some() {
             // Only discard the unpublished record. Transfer fences and the
@@ -8897,6 +8902,7 @@ where
     let CreateAdmissionInputs {
         state,
         id,
+        reservation,
         workspace_ctx,
         cwd,
         session_harness,
@@ -9038,9 +9044,19 @@ where
             runtime.bind_workspace_lease(ws.lease.as_ref());
             runtime.bind_output_recency_store(ws.metadata.session_reader());
         }
+        let reserved = reservation.is_some();
         original = creation_workspace.as_ref().and_then(|ws| {
-            research_bridge::OriginalSession::capture(workspace_ctx, ws, &info, &runtime)
+            research_bridge::OriginalSession::capture(
+                workspace_ctx,
+                ws,
+                &info,
+                &runtime,
+                reservation,
+            )
         });
+        if reserved && original.is_none() {
+            return Err(SessionError::Conflict);
+        }
         let record = CreatedRecordInputs {
             id,
             created_at: &info.created_at,
@@ -9063,7 +9079,11 @@ where
                     .ok_or(SessionError::Internal(CREATED_RECORD_NOT_SAVED))?,
             );
         }
-        state.sessions.lock().unwrap().insert(
+        let mut sessions = state.sessions.lock().unwrap();
+        if reserved && sessions.contains_key(id) {
+            return Err(SessionError::Conflict);
+        }
+        sessions.insert(
             id.to_string(),
             SessionHandle {
                 info: info.clone(),
@@ -9078,6 +9098,7 @@ where
                 capacity: crate::capacity_state::CapacityState::default(),
             },
         );
+        drop(sessions);
         #[cfg(test)]
         evaluation_close_tests::attach_creation(state, id);
 
@@ -9092,8 +9113,12 @@ where
                     writes,
                 });
             if pending.is_none() {
-                persist_result =
-                    persist_created_session_records(ws, &record, &mut staged_images.bundle);
+                persist_result = persist_created_session_records(
+                    ws,
+                    &record,
+                    &mut staged_images.bundle,
+                    reserved,
+                );
             }
         }
     }
@@ -9451,11 +9476,10 @@ async fn admit_new_session(
 
 async fn admit_with_transfer(
     state: Arc<AppState>,
-    mut req: CreateSessionCommand,
+    req: CreateSessionCommand,
     detect_git: impl Fn(&Path) -> git::GitContext + Send + Sync + 'static,
     transfer: Option<worktree_transfer::Request>,
 ) -> Result<AdmittedCreatedSession, crate::session_application::SessionError> {
-    let id = uuid::Uuid::new_v4().to_string();
     let workspace_ctx = if let Some(request) = transfer {
         let mut context = snapshot_create_workspace(&state, None).await?;
         let workspace = state.workspace.lock().unwrap();
@@ -9470,6 +9494,28 @@ async fn admit_with_transfer(
         context
     } else {
         snapshot_create_workspace(&state, req.continuation_lineage.as_ref()).await?
+    };
+    admit_in_workspace(state, req, detect_git, workspace_ctx, None).await
+}
+
+async fn admit_in_workspace(
+    state: Arc<AppState>,
+    mut req: CreateSessionCommand,
+    detect_git: impl Fn(&Path) -> git::GitContext + Send + Sync + 'static,
+    workspace_ctx: CreateWorkspaceContext,
+    reservation: Option<research_bridge::ResearchReservation>,
+) -> Result<AdmittedCreatedSession, SessionError> {
+    let id = match &reservation {
+        Some(original) => original
+            .child_id(
+                workspace_ctx
+                    .adoption
+                    .as_ref()
+                    .ok_or(SessionError::Conflict)?,
+                &Arc::downgrade(workspace_ctx.lease.as_ref().ok_or(SessionError::Conflict)?),
+            )
+            .ok_or(SessionError::Conflict)?,
+        None => uuid::Uuid::new_v4().to_string(),
     };
     let managed_worktree_base_ref = resolve_create_worktree_base_ref(&req, &workspace_ctx.cwd)?;
     let mut cwd = workspace_ctx.cwd.clone();
@@ -9544,6 +9590,7 @@ async fn admit_with_transfer(
         CreateAdmissionInputs {
             state: &state,
             id: &id,
+            reservation,
             workspace_ctx: &workspace_ctx,
             cwd,
             session_harness,
