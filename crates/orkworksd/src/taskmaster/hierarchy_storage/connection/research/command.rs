@@ -8,7 +8,9 @@ use crate::taskmaster::root_bootstrap::{
     wire::{canonical, digest, exact, hash, id, list, raw, sealed, text},
 };
 use serde_json::Value;
+use std::sync::Arc;
 
+mod executable;
 #[cfg(test)]
 pub(super) mod tests;
 
@@ -16,13 +18,23 @@ pub(super) struct CommandInputs {
     pub(super) config: Value,
     settings: Value,
     policy: Value,
+    executable: Arc<executable::Executable>,
 }
 
-// Retain the digest, never the approved prompt or the catalog, after binding.
-pub(crate) struct ReviewedDefinition(String);
+// Keep the two approved digests and original handles after binding, never
+// the approved prompt or the catalog.
+pub(crate) struct ReviewedHarness {
+    definition: String,
+    executable: Arc<executable::Executable>,
+    content_digest: String,
+}
 
-impl ReviewedDefinition {
-    pub(crate) fn matches(&self, catalog: &ResolvedHarnessRegistry) -> bool {
+impl ReviewedHarness {
+    pub(crate) fn verify_executable(&self) -> Option<()> {
+        self.executable.verify(&self.content_digest)
+    }
+
+    pub(crate) fn matches_definition(&self, catalog: &ResolvedHarnessRegistry) -> bool {
         let Some(harness) = catalog.get("codex") else {
             return false;
         };
@@ -32,15 +44,14 @@ impl ReviewedDefinition {
             && serde_json::to_value(definition)
                 .ok()
                 .and_then(|value| raw(&value).ok())
-                .is_some_and(|d| d == self.0)
+                .is_some_and(|d| d == self.definition)
     }
 }
 
 pub(crate) struct ApprovedCommand<'a> {
     pub(crate) prompt: &'a str,
     pub(crate) model: &'a str,
-    pub(crate) definition: ReviewedDefinition,
-    executable: &'a Value,
+    pub(crate) harness: ReviewedHarness,
 }
 
 impl ApprovedCommand<'_> {
@@ -56,7 +67,7 @@ impl ApprovedCommand<'_> {
             && model == Some(self.model)
             && initial == Some(self.prompt)
             && runtime_prompt == initial
-            && matches_native_path(self.executable, &command.program)
+            && self.harness.executable.program == command.program
             && command.args == ["--model", self.model]
     }
 }
@@ -108,8 +119,10 @@ impl CommandInputs {
         let evidence = &self.config["capabilityEvidence"];
         source::unverified_evidence_for_role(evidence, &self.config, "research").ok()?;
         exact(h, "harnessId definitionDigest adapterId adapterVersion executableIdentity toolVersion platform instructionMechanism effectiveSettingsDigest evidenceId evidenceDigest").ok()?;
+        let direct = &h["executableIdentity"]["executable"];
         if h["harnessId"] != "codex"
             || h["executableIdentity"]["kind"] != "direct"
+            || !matches_native_path(&direct["path"], &self.executable.program)
             || h.as_object()?.iter().any(|(k, v)| evidence[k] != *v)
         {
             return None;
@@ -119,8 +132,11 @@ impl CommandInputs {
         Some(ApprovedCommand {
             prompt: text(&task["initialPrompt"], 4096, 1).ok()?,
             model,
-            executable: &h["executableIdentity"]["executable"]["path"],
-            definition: ReviewedDefinition(digest(&h["definitionDigest"]).ok()?.to_owned()),
+            harness: ReviewedHarness {
+                definition: digest(&h["definitionDigest"]).ok()?.to_owned(),
+                executable: Arc::clone(&self.executable),
+                content_digest: digest(&direct["contentDigest"]).ok()?.to_owned(),
+            },
         })
     }
 

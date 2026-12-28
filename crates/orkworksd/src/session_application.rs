@@ -8970,7 +8970,8 @@ where
             &resolved_launch,
             initial_prompt.as_deref(),
             runtime_initial_prompt.as_deref(),
-        )?;
+        )
+        .await?;
     }
     let command = resolved_launch.command.clone();
     let initial_prompt_label = initial_prompt

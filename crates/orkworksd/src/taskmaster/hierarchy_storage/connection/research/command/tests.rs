@@ -6,20 +6,33 @@ use crate::harness::{
 use crate::taskmaster::root_bootstrap::wire::raw;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::json;
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
 // Never resolve a program on PATH or run a native harness in this fixture.
-pub(crate) const PROGRAM: &str = if cfg!(windows) {
-    r"C:\fixture\unverified\codex.exe"
-} else {
-    "/fixture/unverified/codex"
-};
+pub(crate) const PROGRAM_BYTES: &[u8] = b"unverified fixture v1";
 
-pub(crate) fn catalog() -> Arc<ResolvedHarnessRegistry> {
+pub(crate) fn program(root: &Path) -> String {
+    crate::session_location::canonical_git_path(root)
+        .unwrap()
+        .join("fixture tools å")
+        .join(if cfg!(windows) { "codex.exe" } else { "codex" })
+        .to_str()
+        .unwrap()
+        .to_owned()
+}
+
+pub(crate) fn install(root: &Path) -> String {
+    let path = program(root);
+    std::fs::create_dir_all(Path::new(&path).parent().unwrap()).unwrap();
+    std::fs::write(&path, PROGRAM_BYTES).unwrap();
+    path
+}
+
+pub(crate) fn catalog(program: &str) -> Arc<ResolvedHarnessRegistry> {
     let builtins = BuiltinDocument::parse(EMBEDDED_BUILTINS).unwrap();
     let mut doc = HarnessUserDocument::default();
     doc.overrides.entry("codex".into()).or_default().launch = Some(LaunchPatch {
-        command: Some(PROGRAM.into()),
+        command: Some(program.into()),
         ..Default::default()
     });
     Arc::new(resolve_document(&builtins, &doc).unwrap())
@@ -27,7 +40,7 @@ pub(crate) fn catalog() -> Arc<ResolvedHarnessRegistry> {
 
 // Adapt the synthetic v3 source before sealing the plan. The shared golden
 // vectors and their unverified status stay unchanged.
-pub(in super::super) fn inputs() -> CommandInputs {
+pub(in super::super) fn inputs(program: &str) -> CommandInputs {
     let prefix: Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../docs/validation/research-prefix-components.json"
@@ -47,16 +60,19 @@ pub(in super::super) fn inputs() -> CommandInputs {
     settings["configurationSources"] = json!([]);
     settings["harnessId"] = json!("codex");
     policy["harnessId"] = json!("codex");
-    let registry = catalog();
+    let registry = catalog(program);
     let definition = &registry.get("codex").unwrap().definition;
     config["harness"]["harnessId"] = json!("codex");
     config["harness"]["definitionDigest"] = json!(raw(&json!(definition)).unwrap());
-    config["harness"]["executableIdentity"]["executable"]["path"] =
-        super::super::tests::native_path(PROGRAM);
+    let executable = &mut config["harness"]["executableIdentity"]["executable"];
+    executable["path"] = super::super::tests::native_path(program);
+    // Pin the expected bytes independently of what now occupies this path.
+    executable["contentDigest"] = json!(hash(PROGRAM_BYTES));
     let mut inputs = CommandInputs {
         config,
         settings,
         policy,
+        executable: Arc::new(executable::Executable::hold(program).unwrap()),
     };
     seal_inputs(&mut inputs);
     inputs
@@ -91,6 +107,8 @@ fn seal_inputs(inputs: &mut CommandInputs) {
 
 #[test]
 fn research_command_rejects_changed_settings_or_policy_even_when_resealed() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = install(dir.path());
     let task = &super::super::tests::fixture().approved.plan["task"];
     let changes: &[fn(&mut CommandInputs)] = &[
         |i| i.settings["argv"] = json!(["--model", "other"]),
@@ -117,7 +135,7 @@ fn research_command_rejects_changed_settings_or_policy_even_when_resealed() {
         },
     ];
     for (index, change) in changes.iter().enumerate() {
-        let mut source = inputs();
+        let mut source = inputs(&program);
         assert!(source.command(task).is_some());
         change(&mut source);
         seal_inputs(&mut source);
@@ -126,19 +144,43 @@ fn research_command_rejects_changed_settings_or_policy_even_when_resealed() {
 }
 
 #[test]
+fn direct_executable_requires_the_reviewed_native_path_and_digest() {
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let task = &super::super::tests::fixture().approved.plan["task"];
+    let mut source = inputs(&install(first.path()));
+    let other = install(second.path());
+    let verify = |inputs: &CommandInputs| inputs.command(task)?.harness.verify_executable();
+    assert!(verify(&source).is_some());
+    // Keep the entire approval intact but supply the other directory's
+    // identical bytes. Do not derive the program path from the digest.
+    let held = source.executable;
+    source.executable = Arc::new(executable::Executable::hold(&other).unwrap());
+    assert!(source.command(task).is_none());
+    source.executable = held;
+    source.config["harness"]["executableIdentity"]["executable"]["contentDigest"] =
+        json!(hash(b"different approved build"));
+    seal_inputs(&mut source);
+    assert!(source.command(task).is_some());
+    assert!(verify(&source).is_none());
+}
+
+#[test]
 fn research_command_checks_the_digest_of_each_retained_input() {
     use super::super::test_reservation;
     let dir = tempfile::tempdir().unwrap();
+    let program = install(dir.path());
     let fixture = test_reservation(
         uuid::Uuid::new_v4(),
         dir.path().to_str().unwrap(),
+        &program,
         Default::default(),
         Default::default(),
     );
     let mut original = fixture.issue();
     assert!(original.approved_command().is_some());
     for i in 0..4 {
-        let mut replacement = inputs();
+        let mut replacement = inputs(&program);
         match i {
             0 => replacement.settings["deliveryOrder"] = json!([]),
             1 => replacement.policy["policyId"] = json!("changed"),

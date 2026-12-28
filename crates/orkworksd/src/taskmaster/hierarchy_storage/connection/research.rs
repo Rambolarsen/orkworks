@@ -30,17 +30,19 @@ use serde_json::Value;
 use std::sync::{Arc, Weak};
 
 #[cfg(test)]
-pub(crate) use command::tests::{catalog as test_catalog, PROGRAM as TEST_PROGRAM};
+pub(crate) use command::tests::{
+    catalog as test_catalog, install as install_program, program as test_program, PROGRAM_BYTES,
+};
 #[cfg(test)]
 pub(crate) use tests::{test_reservation, TestReservation};
 
 /// The immutable ordinary member, including its full assignment and commit.
 pub(crate) struct VerifiedAssignment(Value);
 
-pub(crate) use command::ReviewedDefinition;
+pub(crate) use command::ReviewedHarness;
 
-/// Only these handles survive successful binding. The preparation records
-/// and approved prompt do not have to live as long as the generation.
+/// Keep the allocation alongside the reviewed harness through binding.
+/// The preparation records and prompt do not survive the admission.
 pub(crate) struct ResearchDirectory {
     parent: Weak<WorkspaceIdentity>,
     child: Arc<WorkspaceIdentity>,
@@ -493,6 +495,7 @@ mod tests {
         let reserved = test_reservation(
             uuid::Uuid::new_v4(),
             cwd,
+            &install_program(dir.path()),
             Arc::downgrade(&parent),
             Weak::new(),
         );
@@ -533,8 +536,9 @@ mod tests {
         let cwd = dir.path().to_str().unwrap();
         let child = uuid::Uuid::new_v4();
         let created = "2026-12-01T00:00:00Z";
+        let program = install_program(dir.path());
         for field in ["initialPrompt", "configuration"] {
-            let reserved = test_reservation(child, cwd, Weak::new(), Weak::new());
+            let reserved = test_reservation(child, cwd, &program, Weak::new(), Weak::new());
             let mut original = reserved.issue();
             if field == "initialPrompt" {
                 original.plan["task"][field] = json!("a different question");
@@ -562,8 +566,9 @@ mod tests {
         let cwd = dir.path().to_str().unwrap();
         let child = uuid::Uuid::new_v4();
         let created = "2026-12-01T00:00:00Z";
+        let program = install_program(dir.path());
         for replace_commit in [true, false] {
-            let reserved = test_reservation(child, cwd, Weak::new(), Weak::new());
+            let reserved = test_reservation(child, cwd, &program, Weak::new(), Weak::new());
             let mut original = reserved.issue();
             if replace_commit {
                 original.allocation_commit["changeDigest"] = json!("0".repeat(64));
@@ -594,6 +599,7 @@ mod tests {
         let reserved = test_reservation(
             child,
             cwd,
+            &install_program(dir.path()),
             std::sync::Arc::downgrade(&owner),
             std::sync::Arc::downgrade(&lease),
         );
@@ -758,12 +764,13 @@ mod tests {
     pub(crate) fn test_reservation(
         child_id: uuid::Uuid,
         directory: &str,
+        program: &str,
         adoption: Weak<WorkspaceIdentity>,
         lease: Weak<WorkspaceLease>,
     ) -> TestReservation {
         let id = child_id.to_string();
         let mut row = fixture();
-        let inputs = Arc::new(command::tests::inputs());
+        let inputs = Arc::new(command::tests::inputs(program));
         let digest = &inputs.config["configurationDigest"];
         row.approved.plan["task"]["configuration"]["configurationDigest"] = digest.clone();
         row.reservation["configurationDigest"] = digest.clone();
