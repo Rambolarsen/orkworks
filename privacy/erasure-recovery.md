@@ -244,6 +244,20 @@ together. The local reader can see the forgotten target and recommendation
 again. With a separate current witness, that same restore must stay blocked
 through two restarts without changing the files or publishing results.
 
+The same suite interrupts Forget at 67 points and evidence retirement at
+83 points. Each case restores the earlier host files and local checkpoint
+together. The local-only control accepts the older backup. The independent
+witness must distinguish two outcomes across two restarts.
+
+| Simulated interruption | Cases | Required result |
+| --- | ---: | --- |
+| Before the witness reserves the operation | 52 | The original decision still applies. Both original workspace backups remain usable. |
+| Reservation pending or decision advanced | 98 | Hold access, including backup admission, reads, writes and publication. Keep files, checkpoint, effect count and witness record unchanged. |
+
+The suite also compares each uninterrupted trace with the expected sequence
+of interruption points. A new step needs an explicit recovery expectation.
+These cases exercise the in-memory witness and temporary files only.
+
 The tests interrupt both the intent and acknowledgment updates. A pending
 reservation with only its predecessor must wait indefinitely. An exact
 successor can finish finalization after inventory and owner verification.
