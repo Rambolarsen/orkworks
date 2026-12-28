@@ -20,7 +20,7 @@ status: stable
 The workspace retains hundreds of ordinary session records and roughly a GiB
 of event/replay files. The complete session projection feeds routine list and
 push refresh; indexed metadata queries and bounded pages are useful independently
-of the live-capacity scan fix in ADR 0102. The sidecar already bundles rusqlite.
+of the live-capacity scan fix in [ADR 0102](0102-terminal-projection-input-fence.md). The sidecar already bundles rusqlite.
 Existing agents can still write JSON directly, and organization state is stored
 separately; a database is not authoritative until those writers are migrated.
 

@@ -3,7 +3,7 @@ type: Architecture Decision
 title: Slow terminal projections compute outside the input fence
 description: Accepted capacity-analysis separation that preserves input ownership and rejects stale writes.
 tags: [orkworks, architecture, terminal, concurrency]
-status: draft
+status: stable
 ---
 
 # Slow terminal projections compute outside the input fence
