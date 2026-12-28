@@ -576,3 +576,66 @@ async fn a_worktree_is_removed_on_request_unless_another_session_uses_it() {
         Err(SessionError::ConflictWithMessage(CHANGED))
     ));
 }
+
+#[tokio::test]
+async fn fenced_successor_actions_and_worktree_removal_refuse_before_removing_clean_worktree() {
+    let test =
+        "fenced_successor_actions_and_worktree_removal_refuse_before_removing_clean_worktree";
+    let Some(_home) = private_home(test).await else {
+        return;
+    };
+    let _serial = diagnostic_test_guard();
+    let (world, root) = ended_with_worktree(false).await;
+    assert!(root.exists());
+
+    // Simulate an imported self-owned successor `.handover` fence.
+    database(world.sql.as_ref().unwrap())
+        .execute(
+            "INSERT INTO transfer_fences (session_id, owner_session_id, role, canonical_root, fenced_at)
+             VALUES (?1, ?1, 'successor', NULL, NULL)",
+            [ID],
+        )
+        .unwrap();
+
+    let token = world.token().await;
+    for action in [SessionAction::Archive, SessionAction::Delete] {
+        let refused = world.act_as(action, token.clone()).await;
+        assert!(
+            matches!(refused, Err(SessionError::ConflictWithMessage(_))),
+            "{action:?} must be refused when fenced, got {refused:?}"
+        );
+        assert!(
+            root.exists(),
+            "{action:?} must not remove managed worktree before fence rejection"
+        );
+    }
+
+    let forget_refused = world.app().forget_session(ID).await;
+    assert!(matches!(
+        forget_refused,
+        Err(SessionError::ConflictWithMessage(_))
+    ));
+    assert!(root.exists());
+
+    let remove_refused = world.app().remove_managed_worktree(ID, &token).await;
+    assert!(matches!(
+        remove_refused,
+        Err(SessionError::ConflictWithMessage(_))
+    ));
+    assert!(
+        root.exists(),
+        "remove_managed_worktree must not delete checkout when fenced"
+    );
+
+    // Direct CapturedOrganization calls (such as retention or internal actions) must also refuse
+    // before touching Git on disk.
+    let writes = world.app().sql_writes().unwrap();
+    let captured = writes.capture_organization(ID.into()).await.unwrap();
+    assert!(captured.is_busy());
+    assert!(captured.is_protected());
+    assert!(matches!(
+        captured.remove_worktree().await,
+        Err(crate::session_store::StoreError::Conflict)
+    ));
+    assert!(root.exists());
+}

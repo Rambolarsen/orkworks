@@ -902,3 +902,160 @@ fn backup_paths_may_go_through_a_parent_folder() {
     let refusal = fixture.run(request, "").0.unwrap_err();
     assert!(refusal.contains("inside the workspace"), "{refusal}");
 }
+
+#[test]
+fn upgrade_backs_up_schema_3_upgrades_to_schema_4_and_restores_back_to_schema_3() {
+    assert_eq!(
+        parsed(&["upgrade", "w", "--backup-dir", "b"]),
+        Ok(Request::Upgrade(PathBuf::from("w"), Some("b".into())))
+    );
+    assert_eq!(
+        parsed(&["upgrade", "w"]),
+        Ok(Request::Upgrade(PathBuf::from("w"), None))
+    );
+
+    let fixture = Fixture::new(&[("a", "ended")]);
+    let ws_str = fixture.path.to_str().unwrap();
+    // Build a realistic schema-3 Format-2 workspace (including retained v3 import-manifest.json).
+    let store_dir = fixture.root.join("session-store");
+    std::fs::create_dir_all(&store_dir).unwrap();
+    let db_path = store_dir.join("v1.sqlite");
+    super::super::org_parity::create_legacy_schema_v3_fixture(&db_path, ws_str);
+    let source_entry =
+        super::super::org_parity_staging::hash_regular_file_entry(&fixture.root, "sessions/a.json")
+            .unwrap();
+    let ext_entry = super::super::org_parity_staging::hash_regular_file_entry(
+        &fixture.root,
+        "events/a.terminal",
+    )
+    .unwrap();
+    let import_digest = super::super::org_parity_staging::compute_staging_import_digest(
+        ws_str,
+        std::slice::from_ref(&source_entry),
+        std::slice::from_ref(&ext_entry),
+    );
+    let epoch: String = {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute(
+            "UPDATE store_header SET import_digest = ?1 WHERE singleton = 1",
+            [&import_digest],
+        )
+        .unwrap();
+        conn.query_row(
+            "SELECT epoch FROM store_header WHERE singleton = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    let (db_bytes, db_sha256, prefix) =
+        super::super::org_parity_staging::hash_file_streaming_with_prefix(&db_path).unwrap();
+    let change_counter = u32::from_be_bytes([prefix[24], prefix[25], prefix[26], prefix[27]]);
+    let retained_v3 = RetainedImportRecord {
+        manifest: super::super::org_parity_staging::StagingImportManifest {
+            manifest_version: super::super::org_parity_staging::STAGING_MANIFEST_VERSION,
+            schema_version: 3,
+            workspace: ws_str.to_owned(),
+            epoch: epoch.clone(),
+            import_digest: import_digest.clone(),
+            imported_sessions: 0,
+            imported_organization_rows: 0,
+            imported_transfer_fences: 0,
+            proven_absent_sessions: 0,
+            source_files: vec![source_entry],
+            external_files: vec![ext_entry],
+            orphan_organization_records: Vec::new(),
+        },
+        initial_generation: 0,
+        initial_sqlite_change_counter: change_counter,
+        initial_database_bytes: db_bytes,
+        initial_database_sha256: db_sha256,
+    };
+    std::fs::write(
+        store_dir.join("import-manifest.json"),
+        serde_json::to_vec(&retained_v3).unwrap(),
+    )
+    .unwrap();
+    let marker_v3 = serde_json::json!({
+        "formatVersion": 2,
+        "schemaVersion": 3,
+        "workspace": ws_str,
+        "epoch": epoch,
+        "importDigest": import_digest,
+        "activatedAt": CREATED
+    });
+    std::fs::write(
+        fixture.root.join("format.json"),
+        serde_json::to_vec(&marker_v3).unwrap(),
+    )
+    .unwrap();
+
+    // inspect recognizes schema 3 as needing upgrade without mutating anything.
+    let (inspect_res, inspect_out) = fixture.run(Request::Inspect(fixture.path.clone()), "");
+    inspect_res.unwrap();
+    assert!(
+        inspect_out.contains("schema 3"),
+        "expected schema 3 mention in:\n{inspect_out}"
+    );
+
+    // upgrade requires both confirmations, captures a verified v3 backup, and upgrades to v4.
+    fixture.assert_needs_both_confirmations(
+        || Request::Upgrade(fixture.path.clone(), None),
+        "upgrade",
+    );
+    let (upgrade_res, upgrade_out) = fixture.run(
+        Request::Upgrade(fixture.path.clone(), None),
+        "agents stopped\nupgrade\n",
+    );
+    upgrade_res.unwrap();
+    assert!(upgrade_out.contains("schema 4"), "{upgrade_out}");
+    assert!(fixture.uses_sqlite());
+    let backups = fixture.backups();
+    assert_eq!(backups.len(), 1);
+    let pre_upgrade_backup = &backups[0];
+    let validated =
+        validate_workspace_backup(pre_upgrade_backup, fixture.path.to_str().unwrap()).unwrap();
+    assert!(matches!(
+        validated.manifest.format,
+        BackupFormatSummary::Format2Sqlite {
+            schema_version: 3,
+            transfer_fence_count: None,
+            transfer_fences_digest: None,
+            ..
+        }
+    ));
+
+    // Backing up the upgraded schema-4 workspace (which retains its schema-3 import-manifest.json) succeeds.
+    let (v4_backup_res, _) =
+        fixture.run(Request::Backup(fixture.path.clone(), None), CONFIRM_BACKUP);
+    v4_backup_res.unwrap();
+
+    // Rollback via `workspace-storage restore` cleanly restores the pre-upgrade schema-3 backup.
+    let (restore_res, _) = fixture.run(
+        Request::Restore(fixture.path.clone(), pre_upgrade_backup.clone(), None),
+        CONFIRM_RESTORE,
+    );
+    restore_res.unwrap();
+    assert!(matches!(
+        fixture.target().assess(),
+        MaintenanceRecoveryAssessment::NeedsSchemaUpgrade { .. }
+    ));
+
+    // Simulated mid-upgrade crash (v1.sqlite upgraded to v4 while format.json stays at v3)
+    // fails closed to RequiresBackupRestore and recovers via `workspace-storage restore`.
+    super::super::org_parity::SchemaV3ParityStore::upgrade_schema_v3_to_v4(&db_path, ws_str)
+        .unwrap();
+    assert!(matches!(
+        fixture.target().assess(),
+        MaintenanceRecoveryAssessment::RequiresBackupRestore { .. }
+    ));
+    let (recover_restore, _) = fixture.run(
+        Request::Restore(fixture.path.clone(), pre_upgrade_backup.clone(), None),
+        CONFIRM_RESTORE,
+    );
+    recover_restore.unwrap();
+    assert!(matches!(
+        fixture.target().assess(),
+        MaintenanceRecoveryAssessment::NeedsSchemaUpgrade { .. }
+    ));
+}

@@ -1182,6 +1182,7 @@ mod tests {
                 favorited_count: 1,
                 archived_count: 2,
                 protected_worktree_count: 1,
+                protected_transfer_fence_count: 0,
             }
         ));
 

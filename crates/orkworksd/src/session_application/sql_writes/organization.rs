@@ -296,7 +296,7 @@ impl CapturedOrganization {
     }
     /// Another action or a worktree transfer holds the session.
     pub(crate) fn is_busy(&self) -> bool {
-        self.memory.organization.pending(&self.id)
+        self.view.transfer_blocked || self.memory.organization.pending(&self.id)
     }
     pub(crate) fn permits(&self, action: SessionAction) -> bool {
         match (action, self.state()) {
@@ -375,6 +375,9 @@ impl CapturedOrganization {
     }
     /// Marks the session busy if the capture still holds.
     async fn reserve(&self) -> Result<Reservation, StoreError> {
+        if self.view.transfer_blocked {
+            return Err(StoreError::Conflict);
+        }
         let id = self.id.clone();
         self.owner
             .organization_access(
@@ -907,7 +910,13 @@ impl CapturedOrganization {
         worktree: &ManagedWorktreeRecord,
     ) -> Result<Option<PathBuf>, StoreError> {
         // SQL checks this again at admission, but Git removal cannot be undone.
-        if !self.current().await?.finalized()? {
+        if !self.current().await?.finalized()?
+            || self
+                .owner
+                .organization(&self.id, &self.created, false)
+                .await?
+                .transfer_blocked
+        {
             return Err(StoreError::Conflict);
         }
         let owner = self.owner.clone();

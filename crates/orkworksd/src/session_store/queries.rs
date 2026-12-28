@@ -532,6 +532,7 @@ impl Database {
                    AND (o.id IS NULL OR (o.favorited=0
                      AND (o.restored_at IS NULL OR (unixepoch(o.restored_at)+1)*1000000<=?1)))
                    AND s.favorited=COALESCE(o.favorited,0)
+                   AND NOT EXISTS (SELECT 1 FROM transfer_fences tf WHERE tf.session_id=s.id)
                  ORDER BY s.retention_at,s.id LIMIT ?4"
             }
             // A session that may still have its worktree is never deleted automatically.
@@ -543,6 +544,7 @@ impl Database {
                    AND (o.managed_worktree IS NULL
                      OR json_extract(o.managed_worktree,'$.cleanupStatus')='removed')
                    AND s.deleted=0 AND s.state='archived' AND s.favorited=0
+                   AND NOT EXISTS (SELECT 1 FROM transfer_fences tf WHERE tf.session_id=s.id)
                  ORDER BY o.id LIMIT ?4"
             }
         })?;
@@ -1319,5 +1321,46 @@ mod tests {
             let found = expired(&db, RetentionStage::Delete, before, limit);
             assert_eq!(found, ["gone", "plain"]);
         }
+    }
+
+    #[test]
+    fn retention_excludes_transfer_fenced_sessions_in_archive_and_delete_stages() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db =
+            Database::create(&dir.path().join("retention-fence.sqlite"), "/workspace").unwrap();
+        let created = "2026-01-01T00:00:00Z";
+        db.insert(closed_document("closed-free")).unwrap();
+        db.insert(closed_document("closed-fenced")).unwrap();
+        db.insert(closed_document("arch-free")).unwrap();
+        db.insert(closed_document("arch-fenced")).unwrap();
+        for id in ["arch-free", "arch-fenced"] {
+            db.apply_organization_mutation(org_parity::OrganizationMutation {
+                id: id.into(),
+                created_at: created.into(),
+                expected_revision: 0,
+                now: "2026-01-02T00:00:00Z".into(),
+                intent: org_parity::OrganizationMutationIntent::Archive { cleanup: None },
+            })
+            .unwrap();
+        }
+        db.conn
+            .execute_batch(
+                "INSERT INTO transfer_fences (session_id, owner_session_id, role, canonical_root, fenced_at)
+                 VALUES ('closed-fenced', 'succ-1', 'predecessor', NULL, NULL),
+                        ('arch-fenced', 'arch-fenced', 'successor', NULL, NULL);",
+            )
+            .unwrap();
+
+        let before = chrono::DateTime::parse_from_rfc3339("2026-01-10T00:00:00Z")
+            .unwrap()
+            .timestamp_micros();
+        assert_eq!(
+            expired(&db, RetentionStage::Archive, before, 100),
+            ["closed-free"]
+        );
+        assert_eq!(
+            expired(&db, RetentionStage::Delete, before, 100),
+            ["arch-free"]
+        );
     }
 }

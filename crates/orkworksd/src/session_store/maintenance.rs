@@ -9,8 +9,9 @@ use super::activation::{
     assess_maintenance_recovery, complete_interrupted_activation, detect_unexpected_legacy_writes,
     discard_failed_publication, discard_owned_staging, discard_unpublished_restore_fence,
     inspect_workspace_storage_format, publish_staged_activation_with_faults,
-    read_retained_import_record, ActivationError, MaintenanceRecoveryAssessment, PublishBoundary,
-    RetainedImportRecord, WorkspaceStorageInspection,
+    read_retained_import_record, upgrade_workspace_schema_v3_to_v4, ActivationError,
+    MaintenanceRecoveryAssessment, PublishBoundary, RetainedImportRecord,
+    WorkspaceStorageInspection,
 };
 use super::backup::{
     capture_workspace_backup_with_hook, read_restore_fence,
@@ -32,12 +33,13 @@ Usage: orkworksd workspace-storage <command> <workspace folder> [options]
 
   inspect <folder>                    Show how this workspace's sessions are stored. Changes nothing.
   switch  <folder>                    Back up, then move the sessions from JSON files to SQLite.
+  upgrade <folder>                    Back up, then upgrade a SQLite schema-3 workspace to schema 4.
   recover <folder> [--finish|--discard]
                                       Finish or undo a switch that was interrupted.
   backup  <folder>                    Make a complete backup.
   restore <folder> <backup folder>    Replace the saved data with a backup.
 
-  --backup-dir <folder>               Where switch, backup and restore write their backups.
+  --backup-dir <folder>               Where switch, upgrade, backup and restore write their backups.
 
 Close OrkWorks and stop all processes started by its sessions first.
 Commands that change something ask you to confirm in a terminal.
@@ -58,6 +60,7 @@ enum Request {
     Help,
     Inspect(PathBuf),
     Switch(PathBuf, Option<PathBuf>),
+    Upgrade(PathBuf, Option<PathBuf>),
     Recover(PathBuf, Option<Resolution>),
     Backup(PathBuf, Option<PathBuf>),
     Restore(PathBuf, PathBuf, Option<PathBuf>),
@@ -159,7 +162,10 @@ fn parse(args: impl Iterator<Item = std::ffi::OsString>) -> Outcome<Request> {
         }
     }
     let command = command.to_str().unwrap_or_default().to_owned();
-    let takes_backup_dir = matches!(command.as_str(), "switch" | "backup" | "restore");
+    let takes_backup_dir = matches!(
+        command.as_str(),
+        "switch" | "upgrade" | "backup" | "restore"
+    );
     if backup_dir.is_some() && !takes_backup_dir {
         return Err(format!("--backup-dir does not apply to {command:?}."));
     }
@@ -171,14 +177,15 @@ fn parse(args: impl Iterator<Item = std::ffi::OsString>) -> Outcome<Request> {
         ("" | "help" | "--help" | "-h", None, None) => Request::Help,
         ("inspect", Some(folder), None) => Request::Inspect(folder),
         ("switch", Some(folder), None) => Request::Switch(folder, backup_dir),
+        ("upgrade", Some(folder), None) => Request::Upgrade(folder, backup_dir),
         ("recover", Some(folder), None) => Request::Recover(folder, resolution),
         ("backup", Some(folder), None) => Request::Backup(folder, backup_dir),
         ("restore", Some(folder), Some(backup)) => Request::Restore(folder, backup, backup_dir),
         ("restore", Some(_), None) => return Err("restore also needs the backup folder.".into()),
-        ("inspect" | "switch" | "recover" | "backup" | "restore", None, _) => {
+        ("inspect" | "switch" | "upgrade" | "recover" | "backup" | "restore", None, _) => {
             return Err(format!("{command} needs the workspace folder."));
         }
-        ("inspect" | "switch" | "recover" | "backup", _, _) => {
+        ("inspect" | "switch" | "upgrade" | "recover" | "backup", _, _) => {
             return Err(format!("{command} was given too many folders."));
         }
         _ => return Err(format!("Unknown command: {command:?}")),
@@ -194,6 +201,7 @@ fn execute(host: &Host, console: &mut Console, request: Request) -> Outcome<()> 
         Request::Help => console.say(USAGE),
         Request::Inspect(folder) => inspect(host, console, &folder),
         Request::Switch(folder, backups) => switch(host, console, &folder, backups),
+        Request::Upgrade(folder, backups) => upgrade(host, console, &folder, backups),
         Request::Recover(folder, resolution) => recover(host, console, &folder, resolution),
         Request::Backup(folder, backups) => backup(host, console, &folder, backups),
         Request::Restore(folder, bundle, backups) => {
@@ -357,7 +365,8 @@ fn inspect(host: &Host, console: &mut Console, folder: &Path) -> Outcome<()> {
     let state = target.assess();
     console.say(format!("Storage:    {}", storage_name(&state)))?;
     match &state {
-        MaintenanceRecoveryAssessment::NoRecoveryNeededFormat2 { marker, .. } => {
+        MaintenanceRecoveryAssessment::NoRecoveryNeededFormat2 { marker, .. }
+        | MaintenanceRecoveryAssessment::NeedsSchemaUpgrade { marker, .. } => {
             console.say(format!("Switched:   {}", marker.activated_at))?;
             console.say(format!("Sessions:   {}", sql_sessions(&target)?))?;
             let changed = detect_unexpected_legacy_writes(&target.root, &target.workspace)
@@ -503,6 +512,113 @@ fn switch(
     }
 }
 
+fn upgrade(
+    host: &Host,
+    console: &mut Console,
+    folder: &Path,
+    backups: Option<PathBuf>,
+) -> Outcome<()> {
+    if !host.switch_supported {
+        return Err(UNSUPPORTED.into());
+    }
+    let target = Target::find(host, folder)?;
+    target.require_data()?;
+    let lease = target.lease()?;
+    let state = target.assess();
+    match state {
+        MaintenanceRecoveryAssessment::NeedsSchemaUpgrade { .. } => {}
+        MaintenanceRecoveryAssessment::NoRecoveryNeededFormat2 { .. } => {
+            return Err("This workspace already uses SQLite schema 4. Nothing was changed.".into());
+        }
+        _ => return Err(next_step(&target, &state)),
+    }
+    require_no_agents(host)?;
+    let unfinished = sql_unfinished(&target)?;
+    let expected_sessions = sql_sessions(&target)?;
+    let backups = target.backup_folder(backups, "backups")?;
+    let size = folder_size(&target.root)?;
+    require_space(host, &[(&backups, size), (&target.root, size)])?;
+
+    console.say(format!(
+        "Upgrade {} from SQLite schema 3 to schema 4.\n\n\
+         1. Copy all saved data ({}) to {}\n   and verify the schema-3 backup.\n\
+         2. Add the schema-4 transfer_fences table and update format.json.\n\n\
+         To roll back later, restore that backup with `workspace-storage restore`.",
+        target.path.display(),
+        bytes(size),
+        backups.display(),
+    ))?;
+    confirm_agents_stopped(console, &unfinished)?;
+    console.confirm("upgrade")?;
+    require_no_agents(host)?;
+
+    console.say("Making and verifying the pre-upgrade schema-3 backup...")?;
+    let saved = capture(host, &target, &lease, &backups)?;
+    let validated =
+        validate_workspace_backup(&saved.bundle_dir, &target.workspace).map_err(backup_failure)?;
+    if !matches!(
+        validated.manifest.format,
+        BackupFormatSummary::Format2Sqlite {
+            schema_version: 3,
+            ..
+        }
+    ) {
+        return Err(format!(
+            "Pre-upgrade backup at {} did not validate as SQLite schema 3. Nothing was changed.",
+            saved.bundle_dir.display()
+        ));
+    }
+    console.say(format!("Backup verified: {}", saved.bundle_dir.display()))?;
+    console.say("Upgrading database to schema 4...")?;
+
+    let upgraded = upgrade_workspace_schema_v3_to_v4(&lease, &target.root, &target.workspace)
+        .map_err(activation_failure)
+        .and_then(|_| {
+            console.say("Checking the upgraded workspace...")?;
+            verify_upgraded(&target, lease, expected_sessions)
+        });
+    match upgraded {
+        Ok(sessions) => console.say(format!(
+            "\nDone. {sessions} sessions now live in SQLite schema 4.\nKeep the pre-upgrade backup for rollback: {}",
+            saved.bundle_dir.display()
+        )),
+        Err(reason) => Err(format!(
+            "The upgrade did not finish: {reason}\n\n{}\nRestore the pre-upgrade backup from {}",
+            next_step(&target, &target.assess()),
+            saved.bundle_dir.display()
+        )),
+    }
+}
+
+fn verify_upgraded(
+    target: &Target,
+    lease: Arc<WorkspaceLease>,
+    expected_sessions: i64,
+) -> Outcome<u64> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?;
+    let counted: Result<u64, StoreError> = runtime.block_on(async {
+        let store = SessionStore::open_activated_workspace(
+            target.root.clone(),
+            target.workspace.clone(),
+            lease,
+        )
+        .await?;
+        let counts = store.workspace_inventory_counts().await;
+        store.close().await?;
+        Ok(counts?.total)
+    });
+    let counted = counted.map_err(|error| error.to_string())?;
+    if i64::try_from(counted).ok() != Some(expected_sessions) {
+        return Err(format!(
+            "{expected_sessions} sessions existed before upgrade but {counted} were found."
+        ));
+    }
+    Ok(counted)
+}
+
 fn publish(
     host: &Host,
     target: &Target,
@@ -613,6 +729,7 @@ fn recover(
     let failed = |error| activation_failure(error);
     match (&state, resolution) {
         (State::NoRecoveryNeededLegacy | State::NoRecoveryNeededFormat2 { .. }, _)
+        | (State::NeedsSchemaUpgrade { .. }, _)
         | (State::RecoverableByOpening { .. }, _) => {
             return console.say(next_step(&target, &state))
         }
@@ -686,7 +803,8 @@ fn backup(
         MaintenanceRecoveryAssessment::NoRecoveryNeededLegacy => {
             legacy_records(&target.root)?.unfinished
         }
-        MaintenanceRecoveryAssessment::NoRecoveryNeededFormat2 { .. } => sql_unfinished(&target)?,
+        MaintenanceRecoveryAssessment::NoRecoveryNeededFormat2 { .. }
+        | MaintenanceRecoveryAssessment::NeedsSchemaUpgrade { .. } => sql_unfinished(&target)?,
         _ => return Err(next_step(&target, &state)),
     };
     require_no_agents(host)?;
@@ -732,7 +850,8 @@ fn restore(
         MaintenanceRecoveryAssessment::NoRecoveryNeededLegacy => {
             legacy_records(&target.root)?.unfinished
         }
-        MaintenanceRecoveryAssessment::NoRecoveryNeededFormat2 { .. } => sql_unfinished(&target)?,
+        MaintenanceRecoveryAssessment::NoRecoveryNeededFormat2 { .. }
+        | MaintenanceRecoveryAssessment::NeedsSchemaUpgrade { .. } => sql_unfinished(&target)?,
         // Nothing here says how the last run ended.
         _ => vec!["(this workspace's records cannot be read)".into()],
     };
@@ -742,7 +861,8 @@ fn restore(
             "JSON files, {} sessions",
             legacy_records_ids(&target.root)?.len()
         ),
-        MaintenanceRecoveryAssessment::NoRecoveryNeededFormat2 { .. } => {
+        MaintenanceRecoveryAssessment::NoRecoveryNeededFormat2 { .. }
+        | MaintenanceRecoveryAssessment::NeedsSchemaUpgrade { .. } => {
             format!("SQLite, {} sessions", sql_sessions(&target)?)
         }
         other => storage_name(other).to_owned(),
@@ -981,10 +1101,13 @@ fn with_database<T>(
     read: impl FnOnce(&SchemaV3ParityStore) -> Result<T, StoreError>,
 ) -> Outcome<T> {
     let database = match inspect_workspace_storage_format(&target.root, &target.workspace) {
-        WorkspaceStorageInspection::Format2SqliteReady { database_path, .. } => database_path,
+        WorkspaceStorageInspection::Format2SqliteReady { database_path, .. }
+        | WorkspaceStorageInspection::Format2SqliteNeedsUpgrade { database_path, .. } => {
+            database_path
+        }
         _ => return Err("The database is no longer settled. Try again.".into()),
     };
-    SchemaV3ParityStore::open_read_only_immutable(&database, &target.workspace)
+    SchemaV3ParityStore::open_read_only_immutable_accepting_v3_or_v4(&database, &target.workspace)
         .and_then(|store| read(&store))
         .map_err(|error| error.to_string())
 }
@@ -1063,6 +1186,7 @@ fn storage_name(state: &MaintenanceRecoveryAssessment) -> &'static str {
     match state {
         State::NoRecoveryNeededLegacy => "JSON files",
         State::NoRecoveryNeededFormat2 { .. } => "SQLite",
+        State::NeedsSchemaUpgrade { .. } => "SQLite (schema 3, upgrade required)",
         State::RecoverableByOpening { .. } => "SQLite, last write interrupted",
         State::DiscardableOwnedStaging { .. } | State::ImportOnlyRecoverable { .. } => {
             "JSON files, switch interrupted"
@@ -1078,6 +1202,9 @@ fn next_step(target: &Target, state: &MaintenanceRecoveryAssessment) -> String {
         State::NoRecoveryNeededLegacy => "The workspace uses JSON files and needs no recovery.".into(),
         State::NoRecoveryNeededFormat2 { .. } => {
             "The workspace uses SQLite and needs no recovery.".into()
+        }
+        State::NeedsSchemaUpgrade { .. } => {
+            "The workspace uses SQLite schema 3 and needs a closed-app schema 4 upgrade. Run `workspace-storage upgrade`.".into()
         }
         State::RecoverableByOpening { .. } => {
             "OrkWorks stopped during a write. Open the workspace in OrkWorks once to repair it. Do not restore a backup for this: that would lose saved work.".into()

@@ -33,14 +33,17 @@ mod legacy_drift;
 pub(crate) mod maintenance;
 mod org_parity;
 mod org_parity_protection;
+#[allow(unused_imports)] // TransferFence types and sibling reader are consumed by Slice 2+.
 pub(crate) use org_parity::{
     EffectiveOrganizationLookup, EffectiveOrganizationView, OrganizationMutation,
-    OrganizationMutationIntent,
+    OrganizationMutationIntent, TransferFenceRecord, TransferFenceRole,
 };
+#[allow(unused_imports)] // Sibling SQLite inspection is wired into transfer_leases in Slice 2.
 pub(crate) use org_parity_protection::{
-    archive_age_origin, delete_age_origin, ManualDeleteRequest, ManualDeleteWorktreeOutcome,
-    DELETE_PROGRESS_ALL_REQUIRED, DELETE_PROGRESS_IMAGES, DELETE_PROGRESS_RECOMMENDATIONS,
-    DELETE_PROGRESS_REPLAY, DELETE_PROGRESS_SETTINGS, DELETE_PROGRESS_WORKFLOW,
+    archive_age_origin, delete_age_origin, inspect_sqlite_workspace_worktree_conflict,
+    ManualDeleteRequest, ManualDeleteWorktreeOutcome, DELETE_PROGRESS_ALL_REQUIRED,
+    DELETE_PROGRESS_IMAGES, DELETE_PROGRESS_RECOMMENDATIONS, DELETE_PROGRESS_REPLAY,
+    DELETE_PROGRESS_SETTINGS, DELETE_PROGRESS_WORKFLOW,
 };
 mod org_parity_qualification;
 mod org_parity_staging;
@@ -207,7 +210,7 @@ impl Database {
             let mut conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
             Self::configure(&conn)?;
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute_batch(org_parity::SCHEMA_V3)?;
+            tx.execute_batch(org_parity::SCHEMA_V4)?;
             tx.execute(
                 "INSERT INTO store_header VALUES (1, ?1, ?2, ?3, 0, NULL)",
                 rusqlite::params![
@@ -423,6 +426,9 @@ impl Database {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if org_parity::session_has_transfer_fence(&tx, id)? {
+            return Err(StoreError::Conflict);
+        }
         let state: Option<String> = tx
             .query_row(
                 "SELECT state FROM sessions WHERE id=?1 AND created_at=?2 AND deleted=0",

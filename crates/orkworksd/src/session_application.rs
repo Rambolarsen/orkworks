@@ -7129,7 +7129,9 @@ fn check_resume_lifecycle_state(
     meta: &metadata::SessionMetadata,
     saved: Option<&SavedSession>,
 ) -> Result<Option<crate::runtime::session_runtime::RuntimeGeneration>, SessionError> {
-    if ws.metadata.organization.transfer_blocked(id) {
+    if saved.is_some_and(|saved| saved.transfer_blocked)
+        || ws.metadata.organization.transfer_blocked(id)
+    {
         return Err(SessionError::ConflictWithMessage(
             "Worktree transferred or launch interrupted. Check the successor before recovery.",
         ));

@@ -15,11 +15,21 @@ use crate::session_archive::{
     OrganizationCodecError, OrganizationRecord, SessionState,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
 
-pub(crate) const ORDINARY_ORG_PARITY_SCHEMA_VERSION: i64 = 3;
+pub(super) const ORDINARY_ORG_PARITY_SCHEMA_V3: i64 = 3;
+pub(crate) const ORDINARY_ORG_PARITY_SCHEMA_VERSION: i64 = 4;
+
+const REQUIRED_TRANSFER_FENCES_COLUMNS: [&str; 5] = [
+    "canonical_root",
+    "fenced_at",
+    "owner_session_id",
+    "role",
+    "session_id",
+];
 
 const REQUIRED_ORGANIZATION_COLUMNS: [&str; 9] = [
     "archived_at",
@@ -97,6 +107,103 @@ CREATE TABLE deletion_jobs (
 ) STRICT;
 "#;
 
+pub(super) const SCHEMA_V4_TRANSFER_FENCES_DDL: &str = r#"
+CREATE TABLE transfer_fences (
+ session_id TEXT PRIMARY KEY,
+ owner_session_id TEXT NOT NULL,
+ role TEXT NOT NULL CHECK(role IN ('predecessor','successor')),
+ canonical_root TEXT CHECK(canonical_root IS NULL OR length(CAST(canonical_root AS BLOB)) BETWEEN 1 AND 4096),
+ fenced_at TEXT,
+ FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE RESTRICT
+) STRICT;
+CREATE INDEX transfer_fences_owner ON transfer_fences(owner_session_id);
+"#;
+
+pub(super) const SCHEMA_V4: &str = r#"
+CREATE TABLE store_header (
+ singleton INTEGER PRIMARY KEY CHECK(singleton=1), schema_version INTEGER NOT NULL,
+ workspace TEXT NOT NULL, epoch TEXT NOT NULL, generation INTEGER NOT NULL CHECK(generation>=0),
+ import_digest TEXT
+) STRICT;
+CREATE TABLE sessions (
+ id TEXT PRIMARY KEY, created_at TEXT NOT NULL, revision TEXT NOT NULL,
+ search_rowid INTEGER NOT NULL UNIQUE CHECK(search_rowid>0), retention_at INTEGER,
+ metadata TEXT NOT NULL CHECK(length(CAST(metadata AS BLOB))<=1048576 AND json_valid(metadata)),
+ state TEXT NOT NULL, harness TEXT NOT NULL, model TEXT NOT NULL,
+ repository TEXT, branch TEXT, native_id TEXT, outcome TEXT,
+ recency INTEGER NOT NULL, title TEXT NOT NULL, summary TEXT,
+ favorited INTEGER NOT NULL DEFAULT 0 CHECK(favorited IN (0,1)),
+ deleted INTEGER NOT NULL DEFAULT 0 CHECK(deleted IN (0,1)), UNIQUE(id,created_at)
+) STRICT;
+CREATE INDEX history_state ON sessions(deleted,state,recency DESC,id DESC,search_rowid);
+CREATE INDEX history_all ON sessions(deleted,recency DESC,id DESC,state,search_rowid);
+CREATE INDEX history_favorites ON sessions(deleted,favorited,recency DESC,id DESC);
+CREATE INDEX history_harness ON sessions(deleted,state,harness,recency DESC,id DESC,search_rowid);
+CREATE INDEX session_native ON sessions(harness,native_id);
+CREATE INDEX retention_candidates ON sessions(deleted,state,retention_at,id);
+CREATE TABLE organization (
+ id TEXT PRIMARY KEY,
+ created_at TEXT NOT NULL,
+ choice TEXT NOT NULL CHECK(choice IN ('closed','archived')),
+ revision TEXT NOT NULL,
+ changed_at TEXT NOT NULL,
+ favorited INTEGER NOT NULL CHECK(favorited IN (0,1)),
+ archived_at TEXT,
+ restored_at TEXT,
+ managed_worktree TEXT CHECK(managed_worktree IS NULL OR json_valid(managed_worktree)),
+ FOREIGN KEY(id,created_at) REFERENCES sessions(id,created_at) ON DELETE CASCADE
+) STRICT;
+CREATE VIRTUAL TABLE metadata_search USING fts5(id UNINDEXED,title,summary,repository,branch,native_id,tokenize='unicode61');
+-- Removes the words of a deleted row from the index at once.
+INSERT INTO metadata_search(metadata_search,rank) VALUES('secure-delete',1);
+CREATE TABLE deletion_jobs (
+ id TEXT PRIMARY KEY, created_at TEXT NOT NULL, progress INTEGER NOT NULL CHECK(progress BETWEEN 0 AND 255),
+ FOREIGN KEY(id,created_at) REFERENCES sessions(id,created_at) ON DELETE CASCADE
+) STRICT;
+CREATE TABLE transfer_fences (
+ session_id TEXT PRIMARY KEY,
+ owner_session_id TEXT NOT NULL,
+ role TEXT NOT NULL CHECK(role IN ('predecessor','successor')),
+ canonical_root TEXT CHECK(canonical_root IS NULL OR length(CAST(canonical_root AS BLOB)) BETWEEN 1 AND 4096),
+ fenced_at TEXT,
+ FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE RESTRICT
+) STRICT;
+CREATE INDEX transfer_fences_owner ON transfer_fences(owner_session_id);
+"#;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum TransferFenceRole {
+    Predecessor,
+    Successor,
+}
+
+impl TransferFenceRole {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Predecessor => "predecessor",
+            Self::Successor => "successor",
+        }
+    }
+
+    pub(crate) fn from_str(value: &str) -> Option<Self> {
+        match value {
+            "predecessor" => Some(Self::Predecessor),
+            "successor" => Some(Self::Successor),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TransferFenceRecord {
+    pub(crate) session_id: String,
+    pub(crate) owner_session_id: String,
+    pub(crate) role: TransferFenceRole,
+    pub(crate) canonical_root: Option<String>,
+    pub(crate) fenced_at: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct SchemaV3HeaderSnapshot {
     pub(super) schema_version: i64,
@@ -153,6 +260,7 @@ pub(crate) struct EffectiveOrganizationView {
     pub(crate) changed_at: Option<String>,
     pub(crate) managed_worktree_projection: Option<ManagedWorktreeProjection>,
     pub(crate) managed_worktree_custody: Option<ManagedWorktreeRecord>,
+    pub(crate) transfer_blocked: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -309,7 +417,10 @@ const FAVORITES_NEXT_PAGE_SQL: &str =
      ORDER BY s.recency DESC, s.id DESC
      LIMIT ?3";
 
-fn verify_organization_table_shape(conn: &Connection) -> Result<()> {
+fn verify_organization_table_shape_for_version(
+    conn: &Connection,
+    schema_version: i64,
+) -> Result<()> {
     let mut stmt = conn.prepare("PRAGMA table_info(organization)")?;
     let columns: BTreeSet<String> = stmt
         .query_map([], |row| row.get::<_, String>(1))?
@@ -339,12 +450,180 @@ fn verify_organization_table_shape(conn: &Connection) -> Result<()> {
     if !indexes.contains("history_favorites") {
         return Err(StoreError::Unsupported);
     }
+
+    let mut fence_stmt = conn.prepare("PRAGMA table_info(transfer_fences)")?;
+    let fence_columns: BTreeSet<String> = fence_stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<std::result::Result<BTreeSet<_>, _>>()?;
+    match schema_version {
+        ORDINARY_ORG_PARITY_SCHEMA_V3 => {
+            if !fence_columns.is_empty() {
+                return Err(StoreError::Unsupported);
+            }
+        }
+        ORDINARY_ORG_PARITY_SCHEMA_VERSION => {
+            let expected_fences: BTreeSet<String> = REQUIRED_TRANSFER_FENCES_COLUMNS
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect();
+            if fence_columns != expected_fences {
+                return Err(StoreError::Unsupported);
+            }
+            let mut fence_idx_stmt = conn.prepare("PRAGMA index_list(transfer_fences)")?;
+            let fence_indexes: BTreeSet<String> = fence_idx_stmt
+                .query_map([], |row| row.get::<_, String>(1))?
+                .collect::<std::result::Result<BTreeSet<_>, _>>()?;
+            if !fence_indexes.contains("transfer_fences_owner") {
+                return Err(StoreError::Unsupported);
+            }
+            let mut fk_stmt = conn.prepare("PRAGMA foreign_key_list(transfer_fences)")?;
+            let fks: Vec<(String, String, String, String)> = fk_stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, String>(6)?,
+                    ))
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            let valid_fk = fks.len() == 1
+                && fks[0].0 == "sessions"
+                && fks[0].1 == "session_id"
+                && fks[0].2 == "id"
+                && fks[0].3.eq_ignore_ascii_case("RESTRICT");
+            if !valid_fk {
+                return Err(StoreError::Unsupported);
+            }
+        }
+        _ => return Err(StoreError::Unsupported),
+    }
     Ok(())
+}
+
+pub(crate) fn validate_transfer_fence_record(record: &TransferFenceRecord) -> Result<()> {
+    if !is_valid_session_id(&record.session_id) || !is_valid_session_id(&record.owner_session_id) {
+        return Err(StoreError::Invalid(
+            "invalid session identity in transfer fence".into(),
+        ));
+    }
+    match record.role {
+        TransferFenceRole::Successor if record.owner_session_id != record.session_id => {
+            return Err(StoreError::Invalid(
+                "successor transfer fence must own itself".into(),
+            ));
+        }
+        TransferFenceRole::Predecessor if record.owner_session_id == record.session_id => {
+            return Err(StoreError::Invalid(
+                "predecessor transfer fence must name a distinct successor".into(),
+            ));
+        }
+        _ => {}
+    }
+    if record.canonical_root.is_some() != record.fenced_at.is_some() {
+        return Err(StoreError::Invalid(
+            "transfer fence canonical_root and fenced_at must both be set or both be null".into(),
+        ));
+    }
+    if let Some(root) = record.canonical_root.as_deref() {
+        if root.is_empty() || root.len() > 4096 || root.chars().any(char::is_control) {
+            return Err(StoreError::Invalid(
+                "invalid canonical_root in transfer fence".into(),
+            ));
+        }
+    }
+    if let Some(fenced_at) = record.fenced_at.as_deref() {
+        if !is_valid_rfc3339_timestamp(fenced_at) {
+            return Err(StoreError::Invalid(
+                "invalid fenced_at timestamp in transfer fence".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn decode_raw_transfer_fence_row(
+    session_id: String,
+    owner_session_id: String,
+    role_raw: String,
+    canonical_root: Option<String>,
+    fenced_at: Option<String>,
+) -> Result<TransferFenceRecord> {
+    let role = TransferFenceRole::from_str(&role_raw).ok_or(StoreError::Corrupt)?;
+    let record = TransferFenceRecord {
+        session_id,
+        owner_session_id,
+        role,
+        canonical_root,
+        fenced_at,
+    };
+    validate_transfer_fence_record(&record).map_err(|_| StoreError::Corrupt)?;
+    Ok(record)
+}
+
+pub(crate) fn export_all_transfer_fences_in_tx(
+    conn: &Connection,
+) -> Result<Vec<TransferFenceRecord>> {
+    let mut stmt = conn.prepare(
+        "SELECT tf.session_id, tf.owner_session_id, tf.role, tf.canonical_root, tf.fenced_at, s.id
+         FROM transfer_fences tf
+         LEFT JOIN sessions s ON s.id = tf.session_id
+         ORDER BY tf.session_id ASC",
+    )?;
+    let mut rows = stmt.query([])?;
+    let mut records = Vec::new();
+    while let Some(row) = rows.next()? {
+        let session_id: String = row.get(0)?;
+        let owner_session_id: String = row.get(1)?;
+        let role_raw: String = row.get(2)?;
+        let canonical_root: Option<String> = row.get(3)?;
+        let fenced_at: Option<String> = row.get(4)?;
+        let joined_session: Option<String> = row.get(5)?;
+        if joined_session.is_none() {
+            return Err(StoreError::Corrupt);
+        }
+        records.push(decode_raw_transfer_fence_row(
+            session_id,
+            owner_session_id,
+            role_raw,
+            canonical_root,
+            fenced_at,
+        )?);
+    }
+    Ok(records)
+}
+
+pub(crate) fn export_all_transfer_fences_on_conn(
+    conn: &Connection,
+) -> Result<Vec<TransferFenceRecord>> {
+    let tx = conn.unchecked_transaction()?;
+    let records = export_all_transfer_fences_in_tx(&tx)?;
+    tx.commit()?;
+    Ok(records)
+}
+
+pub(crate) fn compute_transfer_fences_digest(conn: &Connection) -> Result<(usize, String)> {
+    let records = export_all_transfer_fences_on_conn(conn)?;
+    let mut hasher = Sha256::new();
+    hasher.update(b"orkworks-schema-4-transfer-fences-digest-v1\n");
+    for record in &records {
+        let line = serde_json::to_vec(&(
+            &record.session_id,
+            &record.owner_session_id,
+            record.role.as_str(),
+            record.canonical_root.as_deref(),
+            record.fenced_at.as_deref(),
+        ))?;
+        hasher.update(&line);
+        hasher.update(b"\n");
+    }
+    Ok((records.len(), hex::encode(hasher.finalize())))
 }
 
 pub(crate) struct SchemaV3ParityStore {
     conn: Connection,
     workspace: String,
+    schema_version: i64,
     // History cursors expire on reopen even when the durable store epoch survives.
     history_cursor_instance: String,
 }
@@ -492,6 +771,7 @@ pub(super) fn project_effective_organization_on_conn(
     let managed_worktree_projection = managed_worktree_custody
         .clone()
         .map(ManagedWorktreeProjection::from);
+    let transfer_blocked = session_has_transfer_fence(conn, id)?;
     Ok(EffectiveOrganizationView {
         proven_absent,
         effective_state,
@@ -504,6 +784,7 @@ pub(super) fn project_effective_organization_on_conn(
         changed_at,
         managed_worktree_projection,
         managed_worktree_custody,
+        transfer_blocked,
     })
 }
 
@@ -521,7 +802,7 @@ fn parse_recorded_lifecycle(
 }
 
 impl SchemaV3ParityStore {
-    /// Creates a fresh private unlinked schema-3 store. Never overwrites an existing file.
+    /// Creates a fresh private unlinked schema-4 store. Never overwrites an existing file.
     pub(crate) fn create(path: &Path, workspace: &str) -> Result<Self> {
         let file = std::fs::OpenOptions::new()
             .write(true)
@@ -532,7 +813,7 @@ impl SchemaV3ParityStore {
             let mut conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
             Database::configure(&conn)?;
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute_batch(SCHEMA_V3)?;
+            tx.execute_batch(SCHEMA_V4)?;
             tx.execute(
                 "INSERT INTO store_header VALUES (1, ?1, ?2, ?3, 0, NULL)",
                 rusqlite::params![
@@ -550,6 +831,7 @@ impl SchemaV3ParityStore {
             Ok(conn) => Ok(Self {
                 conn,
                 workspace: workspace.to_owned(),
+                schema_version: ORDINARY_ORG_PARITY_SCHEMA_VERSION,
                 history_cursor_instance: uuid::Uuid::new_v4().to_string(),
             }),
             Err(err) => {
@@ -559,8 +841,9 @@ impl SchemaV3ParityStore {
         }
     }
 
-    /// Opens an existing schema-3 store. Never recreates missing files, and refuses v1,
-    /// reserved linked schema 2, unknown versions, mismatched headers, or missing parity columns.
+    /// Opens an existing schema-4 store. Never recreates missing files, and refuses v1,
+    /// reserved linked schema 2, legacy schema 3, unknown versions, mismatched headers,
+    /// or missing parity columns/indexes/FKs.
     pub(crate) fn open(path: &Path, workspace: &str) -> Result<Self> {
         let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         Self::validate_opened_connection(&conn, workspace)?;
@@ -569,12 +852,13 @@ impl SchemaV3ParityStore {
         Ok(Self {
             conn,
             workspace: workspace.to_owned(),
+            schema_version: ORDINARY_ORG_PARITY_SCHEMA_VERSION,
             history_cursor_instance: uuid::Uuid::new_v4().to_string(),
         })
     }
 
-    /// Opens an existing schema-3 store strictly read-only (for backup validation) without
-    /// modifying journal mode, file bytes, or creating WAL/SHM sidecars.
+    /// Opens an existing schema-4 store strictly read-only without modifying journal mode,
+    /// file bytes, or creating WAL/SHM sidecars.
     pub(super) fn open_read_only(path: &Path, workspace: &str) -> Result<Self> {
         let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         conn.pragma_update(None, "query_only", "ON")?;
@@ -583,14 +867,27 @@ impl SchemaV3ParityStore {
         Ok(Self {
             conn,
             workspace: workspace.to_owned(),
+            schema_version: ORDINARY_ORG_PARITY_SCHEMA_VERSION,
             history_cursor_instance: uuid::Uuid::new_v4().to_string(),
         })
     }
 
-    /// Opens a closed schema-3 store file via SQLite `immutable=1` URI mode so inert backup
-    /// validation never creates `-shm`/`-wal` sidecars or mutates the bundle directory, even
-    /// when the closed database header carries WAL journal mode `(2, 2)`.
-    pub(super) fn open_read_only_immutable(path: &Path, workspace: &str) -> Result<Self> {
+    /// Opens an existing schema-3 or schema-4 store strictly read-only for offline backup,
+    /// upgrade, and sibling worktree inspection without mutating bytes.
+    pub(super) fn open_read_only_accepting_v3_or_v4(path: &Path, workspace: &str) -> Result<Self> {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        conn.pragma_update(None, "query_only", "ON")?;
+        let schema_version = Self::validate_opened_connection_accepting_v3_or_v4(&conn, workspace)?;
+        conn.prepare("SELECT id FROM metadata_search WHERE metadata_search MATCH ?1 LIMIT 1")?;
+        Ok(Self {
+            conn,
+            workspace: workspace.to_owned(),
+            schema_version,
+            history_cursor_instance: uuid::Uuid::new_v4().to_string(),
+        })
+    }
+
+    fn open_immutable_connection(path: &Path) -> Result<Connection> {
         let raw = path
             .to_str()
             .ok_or_else(|| StoreError::Invalid("non-UTF-8 sqlite path".into()))?;
@@ -627,20 +924,60 @@ impl SchemaV3ParityStore {
                 | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         conn.pragma_update(None, "query_only", "ON")?;
+        Ok(conn)
+    }
+
+    /// Opens a closed schema-4 store file via SQLite `immutable=1` URI mode so inert backup
+    /// validation never creates `-shm`/`-wal` sidecars or mutates the bundle directory.
+    pub(super) fn open_read_only_immutable(path: &Path, workspace: &str) -> Result<Self> {
+        let conn = Self::open_immutable_connection(path)?;
         Self::validate_opened_connection(&conn, workspace)?;
         conn.prepare("SELECT id FROM metadata_search WHERE metadata_search MATCH ?1 LIMIT 1")?;
         Ok(Self {
             conn,
             workspace: workspace.to_owned(),
+            schema_version: ORDINARY_ORG_PARITY_SCHEMA_VERSION,
+            history_cursor_instance: uuid::Uuid::new_v4().to_string(),
+        })
+    }
+
+    /// Opens a closed schema-3 or schema-4 store file via SQLite `immutable=1` URI mode for
+    /// offline dual-version backup validation, restore verification, and inspection.
+    pub(super) fn open_read_only_immutable_accepting_v3_or_v4(
+        path: &Path,
+        workspace: &str,
+    ) -> Result<Self> {
+        let conn = Self::open_immutable_connection(path)?;
+        let schema_version = Self::validate_opened_connection_accepting_v3_or_v4(&conn, workspace)?;
+        conn.prepare("SELECT id FROM metadata_search WHERE metadata_search MATCH ?1 LIMIT 1")?;
+        Ok(Self {
+            conn,
+            workspace: workspace.to_owned(),
+            schema_version,
             history_cursor_instance: uuid::Uuid::new_v4().to_string(),
         })
     }
 
     pub(super) fn validate_opened_connection(conn: &Connection, workspace: &str) -> Result<()> {
+        let version = Self::validate_opened_connection_accepting_v3_or_v4(conn, workspace)?;
+        if version != ORDINARY_ORG_PARITY_SCHEMA_VERSION {
+            return Err(StoreError::Unsupported);
+        }
+        Ok(())
+    }
+
+    pub(super) fn validate_opened_connection_accepting_v3_or_v4(
+        conn: &Connection,
+        workspace: &str,
+    ) -> Result<i64> {
         conn.busy_timeout(Duration::from_millis(100))?;
         let app: i64 = conn.pragma_query_value(None, "application_id", |r| r.get(0))?;
         let user_version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if app != APP_ID || user_version != ORDINARY_ORG_PARITY_SCHEMA_VERSION {
+        let supported_version = matches!(
+            user_version,
+            ORDINARY_ORG_PARITY_SCHEMA_V3 | ORDINARY_ORG_PARITY_SCHEMA_VERSION
+        );
+        if app != APP_ID || !supported_version {
             return Err(StoreError::Unsupported);
         }
         let (schema_version, stored_workspace, epoch, generation): (i64, String, String, i64) =
@@ -649,7 +986,7 @@ impl SchemaV3ParityStore {
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )?;
-        if schema_version != ORDINARY_ORG_PARITY_SCHEMA_VERSION {
+        if schema_version != user_version {
             return Err(StoreError::Unsupported);
         }
         if stored_workspace != workspace {
@@ -667,8 +1004,8 @@ impl SchemaV3ParityStore {
         if integrity != "ok" {
             return Err(StoreError::Corrupt);
         }
-        verify_organization_table_shape(conn)?;
-        Ok(())
+        verify_organization_table_shape_for_version(conn, schema_version)?;
+        Ok(schema_version)
     }
 
     pub(super) fn conn(&self) -> &Connection {
@@ -695,7 +1032,7 @@ impl SchemaV3ParityStore {
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )?;
-        if schema_version != ORDINARY_ORG_PARITY_SCHEMA_VERSION {
+        if schema_version != self.schema_version {
             return Err(StoreError::Unsupported);
         }
         if workspace != self.workspace {
@@ -945,6 +1282,114 @@ impl SchemaV3ParityStore {
         Ok(records)
     }
 
+    pub(super) fn export_all_transfer_fences(&self) -> Result<Vec<TransferFenceRecord>> {
+        export_all_transfer_fences_on_conn(&self.conn)
+    }
+
+    /// Imports one legacy `session-state/<id>.handover` marker into schema-4 `transfer_fences`.
+    /// Legacy markers only recorded `owner_session_id`, so `canonical_root` and `fenced_at` are
+    /// stored as `NULL`. Bumps `store_header.generation` by 1 per imported fence.
+    pub(crate) fn import_legacy_transfer_fence(
+        &mut self,
+        session_id: &str,
+        owner_session_id: &str,
+    ) -> Result<TransferFenceRecord> {
+        let role = if owner_session_id == session_id {
+            TransferFenceRole::Successor
+        } else {
+            TransferFenceRole::Predecessor
+        };
+        let record = TransferFenceRecord {
+            session_id: session_id.to_owned(),
+            owner_session_id: owner_session_id.to_owned(),
+            role,
+            canonical_root: None,
+            fenced_at: None,
+        };
+        validate_transfer_fence_record(&record)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let session_exists = tx
+            .query_row(
+                "SELECT 1 FROM sessions WHERE id=?1 AND deleted=0",
+                [&record.session_id],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+            .is_some();
+        if !session_exists {
+            return Err(StoreError::Conflict);
+        }
+        let fence_exists = tx
+            .query_row(
+                "SELECT 1 FROM transfer_fences WHERE session_id=?1",
+                [&record.session_id],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+            .is_some();
+        if fence_exists {
+            return Err(StoreError::Conflict);
+        }
+        tx.execute(
+            "INSERT INTO transfer_fences (session_id, owner_session_id, role, canonical_root, fenced_at)
+             VALUES (?1, ?2, ?3, NULL, NULL)",
+            rusqlite::params![
+                record.session_id,
+                record.owner_session_id,
+                record.role.as_str()
+            ],
+        )?;
+        bump_generation(&tx)?;
+        tx.commit()?;
+        Ok(record)
+    }
+
+    /// Explicitly upgrades a closed, validated schema-3 store in-place to schema 4
+    /// inside a single `IMMEDIATE` transaction. Never invoked automatically on startup.
+    pub(super) fn upgrade_schema_v3_to_v4(
+        path: &Path,
+        workspace: &str,
+    ) -> Result<SchemaV3HeaderSnapshot> {
+        let mut conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        let version = Self::validate_opened_connection_accepting_v3_or_v4(&conn, workspace)?;
+        if version != ORDINARY_ORG_PARITY_SCHEMA_V3 {
+            return Err(StoreError::Unsupported);
+        }
+        Database::configure(&conn)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let user_version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        if user_version != ORDINARY_ORG_PARITY_SCHEMA_V3 {
+            return Err(StoreError::Unsupported);
+        }
+        tx.execute_batch(SCHEMA_V4_TRANSFER_FENCES_DDL)?;
+        let updated = tx.execute(
+            "UPDATE store_header
+             SET schema_version = ?1
+             WHERE singleton = 1 AND schema_version = ?2",
+            rusqlite::params![
+                ORDINARY_ORG_PARITY_SCHEMA_VERSION,
+                ORDINARY_ORG_PARITY_SCHEMA_V3
+            ],
+        )?;
+        if updated != 1 {
+            return Err(StoreError::Conflict);
+        }
+        bump_generation(&tx)?;
+        tx.pragma_update(None, "user_version", ORDINARY_ORG_PARITY_SCHEMA_VERSION)?;
+        tx.commit()?;
+
+        Self::validate_opened_connection(&conn, workspace)?;
+        let store = Self {
+            conn,
+            workspace: workspace.to_owned(),
+            schema_version: ORDINARY_ORG_PARITY_SCHEMA_VERSION,
+            history_cursor_instance: uuid::Uuid::new_v4().to_string(),
+        };
+        store.header_snapshot()
+    }
+
     pub(super) fn vacuum_snapshot_into(&self, dest: &Path) -> Result<()> {
         if dest.exists() {
             return Err(StoreError::Conflict);
@@ -952,7 +1397,21 @@ impl SchemaV3ParityStore {
         let dest_str = dest.to_str().ok_or_else(|| {
             StoreError::Invalid("backup snapshot path must be valid UTF-8".into())
         })?;
-        self.conn.execute("VACUUM INTO ?1", [dest_str])?;
+        let query_only: i64 = self
+            .conn
+            .pragma_query_value(None, "query_only", |r| r.get(0))?;
+        if query_only != 0 {
+            let source_path =
+                self.conn.path().filter(|p| !p.is_empty()).ok_or_else(|| {
+                    StoreError::Invalid("source database path unavailable".into())
+                })?;
+            let ro_conn =
+                Connection::open_with_flags(source_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            ro_conn.busy_timeout(Duration::from_millis(100))?;
+            ro_conn.execute("VACUUM INTO ?1", [dest_str])?;
+        } else {
+            self.conn.execute("VACUUM INTO ?1", [dest_str])?;
+        }
         Ok(())
     }
 
@@ -1378,11 +1837,25 @@ pub(super) fn apply_organization_mutation_on_conn(
     Ok(next_record)
 }
 
+pub(super) fn session_has_transfer_fence(conn: &Connection, session_id: &str) -> Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT 1 FROM transfer_fences WHERE session_id=?1",
+            [session_id],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?
+        .is_some())
+}
+
 /// The caller owns the transaction and the history generation.
 pub(super) fn apply_organization_mutation_in(
     tx: &rusqlite::Transaction<'_>,
     mutation: OrganizationMutation,
 ) -> Result<OrganizationRecord> {
+    if session_has_transfer_fence(tx, &mutation.id)? {
+        return Err(StoreError::Conflict);
+    }
     let metadata_json: Option<String> = tx
         .query_row(
             "SELECT metadata FROM sessions WHERE id=?1 AND created_at=?2 AND deleted=0",
@@ -1611,6 +2084,27 @@ pub(super) fn read_effective_organization_on_conn(
     )?;
     tx.commit()?;
     Ok(EffectiveOrganizationLookup::Known(view))
+}
+
+#[cfg(test)]
+pub(super) fn create_legacy_schema_v3_fixture(path: &Path, workspace: &str) {
+    let mut conn = Connection::open(path).unwrap();
+    Database::configure(&conn).unwrap();
+    let tx = conn.transaction().unwrap();
+    tx.execute_batch(SCHEMA_V3).unwrap();
+    tx.execute(
+        "INSERT INTO store_header VALUES (1, ?1, ?2, ?3, 0, NULL)",
+        rusqlite::params![
+            ORDINARY_ORG_PARITY_SCHEMA_V3,
+            workspace,
+            uuid::Uuid::new_v4().to_string()
+        ],
+    )
+    .unwrap();
+    tx.pragma_update(None, "application_id", APP_ID).unwrap();
+    tx.pragma_update(None, "user_version", ORDINARY_ORG_PARITY_SCHEMA_V3)
+        .unwrap();
+    tx.commit().unwrap();
 }
 
 #[cfg(test)]
@@ -3196,6 +3690,140 @@ mod tests {
         assert!(matches!(
             store.list_favorites(10, None),
             Err(StoreError::Corrupt)
+        ));
+    }
+
+    #[test]
+    fn schema_4_transfer_fences_ddl_shape_checks_and_strict_v3_refusal_without_byte_mutation() {
+        assert_eq!(ORDINARY_ORG_PARITY_SCHEMA_VERSION, 4);
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1. Fresh v4 store creates transfer_fences with ON DELETE RESTRICT on session_id
+        //    and no FK on owner_session_id.
+        let v4_path = dir.path().join("v4.sqlite");
+        let mut store = SchemaV3ParityStore::create(&v4_path, WORKSPACE).unwrap();
+        store
+            .insert_session(session_doc("pred-1", CREATED, "ended"))
+            .unwrap();
+        // owner_session_id does NOT need to exist in sessions.
+        let pred_fence = store
+            .import_legacy_transfer_fence("pred-1", "deleted-succ-1")
+            .unwrap();
+        assert_eq!(
+            pred_fence,
+            TransferFenceRecord {
+                session_id: "pred-1".into(),
+                owner_session_id: "deleted-succ-1".into(),
+                role: TransferFenceRole::Predecessor,
+                canonical_root: None,
+                fenced_at: None,
+            }
+        );
+        // Deleting a fenced session directly must be blocked by ON DELETE RESTRICT.
+        assert!(store
+            .conn
+            .execute("DELETE FROM sessions WHERE id='pred-1'", [])
+            .is_err());
+
+        // Successor fence when owner == session_id.
+        store
+            .insert_session(session_doc("succ-1", CREATED, "ended"))
+            .unwrap();
+        let succ_fence = store
+            .import_legacy_transfer_fence("succ-1", "succ-1")
+            .unwrap();
+        assert_eq!(succ_fence.role, TransferFenceRole::Successor);
+
+        let (count, digest1) = compute_transfer_fences_digest(store.conn()).unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(digest1.len(), 64);
+        let exported = store.export_all_transfer_fences().unwrap();
+        assert_eq!(exported, vec![pred_fence, succ_fence]);
+
+        // Digest changes deterministically when a fence row changes.
+        store
+            .conn
+            .execute(
+                "UPDATE transfer_fences SET canonical_root='/wt/a', fenced_at=?1 WHERE session_id='succ-1'",
+                [CHANGED],
+            )
+            .unwrap();
+        let (count2, digest2) = compute_transfer_fences_digest(store.conn()).unwrap();
+        assert_eq!(count2, 2);
+        assert_ne!(digest1, digest2);
+        drop(store);
+
+        // 2. Runtime openers refuse schema 3 without mutating a single byte, while dual-version
+        //    read-only openers accept both schema 3 and schema 4 without sidecars.
+        let v3_path = dir.path().join("v3.sqlite");
+        create_legacy_schema_v3_fixture(&v3_path, WORKSPACE);
+        let v3_bytes_before = std::fs::read(&v3_path).unwrap();
+
+        assert!(matches!(
+            SchemaV3ParityStore::open(&v3_path, WORKSPACE),
+            Err(StoreError::Unsupported)
+        ));
+        assert!(matches!(
+            Database::open(&v3_path, WORKSPACE),
+            Err(StoreError::Unsupported)
+        ));
+        assert!(matches!(
+            SchemaV3ParityStore::open_read_only(&v3_path, WORKSPACE),
+            Err(StoreError::Unsupported)
+        ));
+        assert_eq!(std::fs::read(&v3_path).unwrap(), v3_bytes_before);
+
+        let ro_v3 =
+            SchemaV3ParityStore::open_read_only_accepting_v3_or_v4(&v3_path, WORKSPACE).unwrap();
+        assert_eq!(ro_v3.header_snapshot().unwrap().schema_version, 3);
+        drop(ro_v3);
+        let imm_v3 =
+            SchemaV3ParityStore::open_read_only_immutable_accepting_v3_or_v4(&v3_path, WORKSPACE)
+                .unwrap();
+        assert_eq!(imm_v3.header_snapshot().unwrap().schema_version, 3);
+        drop(imm_v3);
+        assert_eq!(std::fs::read(&v3_path).unwrap(), v3_bytes_before);
+
+        let imm_v4 =
+            SchemaV3ParityStore::open_read_only_immutable_accepting_v3_or_v4(&v4_path, WORKSPACE)
+                .unwrap();
+        assert_eq!(imm_v4.header_snapshot().unwrap().schema_version, 4);
+        drop(imm_v4);
+
+        // 3. Dropping transfer_fences_owner index or replacing ON DELETE RESTRICT with CASCADE fails open.
+        let no_owner_idx = dir.path().join("no-owner-idx.sqlite");
+        drop(SchemaV3ParityStore::create(&no_owner_idx, WORKSPACE).unwrap());
+        {
+            let conn = Connection::open(&no_owner_idx).unwrap();
+            conn.execute("DROP INDEX transfer_fences_owner", [])
+                .unwrap();
+        }
+        assert!(matches!(
+            SchemaV3ParityStore::open(&no_owner_idx, WORKSPACE),
+            Err(StoreError::Unsupported)
+        ));
+
+        let cascade_fk = dir.path().join("cascade-fk.sqlite");
+        drop(SchemaV3ParityStore::create(&cascade_fk, WORKSPACE).unwrap());
+        {
+            let conn = Connection::open(&cascade_fk).unwrap();
+            conn.execute_batch(
+                "DROP TABLE transfer_fences;
+                 CREATE TABLE transfer_fences (
+                   session_id TEXT PRIMARY KEY,
+                   owner_session_id TEXT NOT NULL,
+                   role TEXT NOT NULL CHECK(role IN ('predecessor','successor')),
+                   canonical_root TEXT CHECK(canonical_root IS NULL OR length(CAST(canonical_root AS BLOB)) BETWEEN 1 AND 4096),
+                   fenced_at TEXT,
+                   FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
+                 ) STRICT;
+                 CREATE INDEX transfer_fences_owner ON transfer_fences(owner_session_id);",
+            )
+            .unwrap();
+        }
+        assert!(matches!(
+            SchemaV3ParityStore::open(&cascade_fk, WORKSPACE),
+            Err(StoreError::Unsupported)
         ));
     }
 }

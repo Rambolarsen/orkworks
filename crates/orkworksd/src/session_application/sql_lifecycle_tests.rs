@@ -473,3 +473,80 @@ async fn ordinary_continuation_reads_its_predecessor_from_sql() {
     let lineage = info.continuation_lineage.unwrap();
     assert_eq!(lineage.predecessor_session_id, f.id);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fenced_successor_cannot_be_resumed_at_admission_or_sql_mutation() {
+    let f = ended("sql-fenced-resume").await;
+    let (before, generation) = (f.revision().await, f.run());
+    // Capture a pre-fence resume plan before inserting the transfer fence so
+    // admit_resume is exercised against a pre-planned resume race.
+    let (saved, prepared, handle) = f.plan().await;
+
+    let db_path = f
+        .state
+        .workspace
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .metadata
+        .root_path()
+        .join("session-store")
+        .join("v1.sqlite");
+    rusqlite::Connection::open(&db_path)
+        .unwrap()
+        .execute(
+            "INSERT INTO transfer_fences (session_id, owner_session_id, role, canonical_root, fenced_at)
+             VALUES (?1, ?1, 'successor', NULL, NULL)",
+            [f.id],
+        )
+        .unwrap();
+
+    let writes = f.application.sql_writes().unwrap();
+    let saved_after_fence = SavedSession::read(&writes, f.id).await.unwrap();
+    assert!(saved_after_fence.transfer_blocked);
+
+    let resume_res = f
+        .application
+        .resume_session(f.id, Some(harness::ResumeStrategy::LatestCwd), None)
+        .await;
+    assert!(
+        matches!(
+            resume_res,
+            Err(SessionError::ConflictWithMessage(msg))
+                if msg == "Worktree transferred or launch interrupted. Check the successor before recovery."
+        ),
+        "expected transfer-blocked conflict on resume_session, got {resume_res:?}"
+    );
+
+    // Direct admit_resume must also reject a pre-planned resume once fenced.
+    let admit_res =
+        admit_resume(&f.state, &saved, "now", &prepared, handle, Some(generation)).await;
+    assert!(
+        matches!(
+            admit_res.map(drop),
+            Err(SessionError::ConflictWithMessage(msg))
+                if msg == "Worktree transferred or launch interrupted. Check the successor before recovery."
+        ),
+        "expected transfer-blocked conflict on admit_resume"
+    );
+
+    // Transaction-time defense in depth: direct SQL LifecycleMutation::Resume must fail Conflict.
+    let mutation_res = f
+        .store
+        .mutate_internal(
+            f.id.into(),
+            saved.record.metadata.created_at.clone(),
+            None,
+            InternalMutation::Lifecycle(LifecycleMutation::Resume {
+                exact: false,
+                resume: prepared.meta.resume.clone(),
+                resume_options: prepared.meta.resume_options.clone(),
+                resumed_from: prepared.meta.resumed_from.clone(),
+                timestamp: "2026-01-04T00:00:00Z".into(),
+            }),
+        )
+        .await;
+    assert!(matches!(mutation_res, Err(StoreError::Conflict)));
+    assert_eq!((f.run(), f.revision().await), (generation, before));
+}

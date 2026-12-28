@@ -61,6 +61,15 @@ impl Database {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if matches!(
+            intent,
+            InternalMutation::Lifecycle(
+                crate::metadata::lifecycle_mutations::LifecycleMutation::Resume { .. }
+            )
+        ) && org_parity::session_has_transfer_fence(&tx, id)?
+        {
+            return Err(StoreError::Conflict);
+        }
         let original = read_document(&tx, id, false)?.ok_or(StoreError::Missing)?;
         let mut record: crate::metadata::session_transactions::RevisionedSession =
             serde_json::from_value(original.clone())?;
