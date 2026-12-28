@@ -419,7 +419,7 @@ async function startDesktopApp(): Promise<void> {
   const workspaceNavigationMemory = createWorkspaceNavigationMemory(app.getPath("userData"));
 
   let appliedPeonState: PeonAppliedState | null = null;
-  let peonRestore: { signal: AbortSignal; done: Promise<void> } | undefined;
+  let peonRestore: { signal: AbortSignal; done: Promise<void>; pending: boolean } | undefined;
   const knowledgeResources = app.isPackaged
     ? path.join(process.resourcesPath, "knowledge")
     : path.join(__dirname, "../resources/knowledge");
@@ -507,7 +507,9 @@ async function startDesktopApp(): Promise<void> {
     },
     onProviderSettingsRestored: ({ port, signal, isCurrent }) => {
       // Keep workspace readiness independent of provider verification.
-      peonRestore = { signal, done: restorePersistedPeonSelection(port, signal, isCurrent) };
+      const restore = { signal, done: restorePersistedPeonSelection(port, signal, isCurrent), pending: true };
+      peonRestore = restore;
+      void restore.done.then(() => { restore.pending = false; });
     },
     clearProviderModelsCache: () => {
       providerModels.clear();
@@ -567,7 +569,11 @@ async function startDesktopApp(): Promise<void> {
   }
 
   function projectSettings(settings: AppSettings): RendererSettings {
-    return rendererSettings(settings, settingsOwner.pending(), runtime.getProviderSettingsRestorePending());
+    const projected = rendererSettings(settings, settingsOwner.pending(), runtime.getProviderSettingsRestorePending());
+    if (peonRestore?.pending && !peonRestore.signal.aborted && settings.providers.peonSelection) {
+      projected.peonSelectionRestoring = true;
+    }
+    return projected;
   }
 
   let knowledgeSync: Promise<void> | null = null;

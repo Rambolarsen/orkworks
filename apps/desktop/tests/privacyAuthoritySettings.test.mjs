@@ -195,7 +195,7 @@ async function fixture(t, view=stored, fail=false, pending=null, previewOpts={},
  t.after(()=>{cleanup?.();globalThis.window=prev;});
  const hooks={...React,useState(initial){const i=index++;if(!(i in values))values[i]=initial;return [values[i],v=>{values[i]=v;}];},useRef(initial){return hooks.useState({current:initial})[0];},useEffect(fn){if(!effect)effect=fn;}};
  const mod={exports:{}};new Function("require","module","exports",compiled.outputFiles[0].text)(id=>id==="react"?hooks:require(id),mod,mod.exports);
- const render=()=>{index=0;return mod.exports.default({taskmasterHistory:tmPreviewOpts.history,sessions:previewOpts.sessions,appliedPeon:previewOpts.appliedPeon,settingsRecoveryRequired: reviewOpts.settingsRecoveryRequired ?? false});};render();cleanup=effect();await new Promise(setImmediate);
+ const render=()=>{index=0;return mod.exports.default({taskmasterHistory:tmPreviewOpts.history,sessions:previewOpts.sessions,appliedPeon:previewOpts.appliedPeon,peonRestoring:previewOpts.peonRestoring,settingsRecoveryRequired: reviewOpts.settingsRecoveryRequired ?? false});};render();cleanup=effect();await new Promise(setImmediate);
  const click=async label=>{const btn=nodes(render()).find(x=>x.type==="button"&&text(x)===label);assert.ok(btn,label);assert.equal(!!btn.props.disabled,false);btn.props.onClick();await new Promise(setImmediate);};
  return {
   render,click,calls,previewCalls,reviewCalls,tmPreviewCalls,tmReviewCalls,
@@ -959,4 +959,28 @@ test("a previous Claude verification failure gives way to fresh Taskmaster updat
   assert.doesNotMatch(refreshed, /previously failed/);
   assert.match(refreshed, /Verified Claude Code updates enabled/);
   assert.match(refreshed, /Current Claude Code path only/);
+});
+
+test("Peon distinguishes restoration and missing configuration from inference failures", async t => {
+  const opts = { peonRestoring:true, error:Error("503"), sessions:[
+    livePeon("failed", {reason:"provider_not_applied",errorSummary:"PRIVATE_DETAIL"}),
+  ]};
+  const f = await fixture(t, stored, false, null, opts);
+  const card = () => text(nodes(f.render()).find(n => n.props["aria-labelledby"] === "peon-consent-review-heading"));
+  assert.match(card(), /Restoring Peon configuration/);
+  assert.doesNotMatch(card(), /failed|Cannot verify|No provider|PRIVATE_DETAIL/i);
+
+  opts.peonRestoring = false;
+  opts.appliedPeon = {provider:null, model:null};
+  assert.match(card(), /No provider applied/);
+  assert.match(card(), /Apply/);
+  assert.doesNotMatch(card(), /failed|Cannot verify|No qualified|PRIVATE_DETAIL/i);
+
+  opts.appliedPeon = {provider:"codex",model:"model"};
+  opts.sessions.push(livePeon("failed", {reason:"provider_exhausted"}));
+  opts.sessions.push(livePeon("blocked", {reason:"privacy_awaiting_acknowledgement"}));
+  assert.match(card(), /1 failed.*1 blocked/);
+  assert.match(card(), /provider request failed/i);
+  assert.match(card(), /workspace approval/i);
+  assert.doesNotMatch(card(), /No provider applied|Restoring Peon|PRIVATE_DETAIL/i);
 });

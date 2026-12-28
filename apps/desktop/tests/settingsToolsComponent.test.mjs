@@ -49,7 +49,7 @@ function text(tree) {
 // Exercise the real modal's handlers, state and effects; native IPC and its
 // parent-owned save callback are the external dependencies. Child components
 // remain React elements, so detection is supplied through their real callback.
-async function fixture(t, { active = ["copilot"], detection, save, groupedStatus, section = "tools", settings = {}, saveRetention, verifyPeon, saveNotifications } = {}) {
+async function fixture(t, { active = ["copilot"], detection, save, groupedStatus, section = "tools", settings = {}, saveRetention, verifyPeon, getAppliedPeonProvider, saveNotifications } = {}) {
   const tools = [harness("codex", "Codex"), harness("copilot", "Copilot"), harness("plain", "Plain", null)];
   const calls = [];
   const savedSettings = [];
@@ -71,7 +71,7 @@ async function fixture(t, { active = ["copilot"], detection, save, groupedStatus
       calls.push(["hotkeys", draft]);
       return { ok: true, settings: { ...props.initialSettings, hotkeys: structuredClone(draft) } };
     },
-    getAppliedPeonProvider: async () => ({ provider: null, model: null, reasoningEffort: null, ollamaBaseUrl: null, appliedAt: null, connectionRevision: 0 }),
+    getAppliedPeonProvider: getAppliedPeonProvider ?? (async () => ({ provider: null, model: null, reasoningEffort: null, ollamaBaseUrl: null, appliedAt: null, connectionRevision: 0 })),
     verifyPeonProvider: async (provider, url) => {
       verifications.push([provider, url]);
       if (verifyPeon) return verifyPeon(provider, url);
@@ -910,4 +910,19 @@ test("Peon health withholds retained sessions until the current source is ready"
   assert.deepEqual(visible(), []);
   view.props.workspaceGeneration = null;
   assert.equal(visible(), null);
+});
+
+test("Settings clears the Peon restoration indicator when the applied selection arrives", async t => {
+  const applied = Promise.withResolvers();
+  const view = await fixture(t, {
+    section: "providers",
+    settings: { peonSelectionRestoring: true },
+    getAppliedPeonProvider: () => applied.promise,
+  });
+  const card = () => nodes(view.render()).find(node => node.type?.name === "PrivacyAuthoritySettings").props;
+  assert.equal(card().peonRestoring, true);
+  applied.resolve({ provider: "codex", model: "saved-model" });
+  await view.settle();
+  assert.equal(card().peonRestoring, false);
+  assert.equal(card().appliedPeon.model, "saved-model");
 });

@@ -59,3 +59,14 @@ test("only a real in-flight attempt can trigger a delay alert, even without anot
   assert.equal(observe([attempt(now,"idle")], now + 600_000).message, null);
   assert.equal(observe([attempt(now,"candidate")], now + 600_000).message, null);
 });
+
+test("missing Peon configuration never contributes to repeated inference failures", () => {
+  const observe = createPeonHealthMonitor();
+  for (const time of [now - 2000, now - 1000]) {
+    const session = attempt(time);
+    session.peonDiagnostics!.reason = "provider_not_applied";
+    assert.equal(observe([session], time).message, null);
+  }
+  assert.equal(observe([attempt(now)], now).message, null);
+  assert.match(observe([attempt(now + 1)], now + 1).message!, /failed twice/i);
+});

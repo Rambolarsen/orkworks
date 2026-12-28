@@ -1293,11 +1293,17 @@ fn spawn_prepared_peon_attempt(
             if !attempt_context.is_current() {
                 return;
             }
-            attempt_context.fail(
-                "provider_exhausted",
-                &provider_error_summary(provider_result),
-                Some(&provider_failure_context(provider_result)),
-            );
+            // Use the selection captured at dispatch. Restoration can finish
+            // while this attempt runs, and an applied provider can also skip work.
+            if provider_failure.provider_id.is_none() {
+                attempt_context.fail("provider_not_applied", "No Peon provider applied", None);
+            } else {
+                attempt_context.fail(
+                    "provider_exhausted",
+                    &provider_error_summary(provider_result),
+                    Some(&provider_failure_context(provider_result)),
+                );
+            }
         }
 
         // The blocking post-processing task may outlive this JoinSet task
@@ -5948,7 +5954,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn peon_loop_records_failed_inference_attempt() {
+    async fn peon_loop_records_unapplied_provider() {
         let _lease_guard = diagnostic_test_guard();
         let dir = tempfile::tempdir().unwrap();
 
@@ -6055,9 +6061,12 @@ mod tests {
         );
         assert_eq!(
             diagnostic.snapshot.reason.as_deref(),
-            Some("provider_exhausted")
+            Some("provider_not_applied")
         );
-        assert!(diagnostic.snapshot.error_summary.is_some());
+        assert_eq!(
+            diagnostic.snapshot.error_summary.as_deref(),
+            Some("No Peon provider applied")
+        );
         assert_eq!(diagnostic.snapshot.attempt_count, Some(1));
     }
 
