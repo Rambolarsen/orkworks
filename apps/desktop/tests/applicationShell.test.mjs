@@ -1652,8 +1652,10 @@ if (process.versions.electron) {
         assert.match(context.location, /Reported task worktree/);
         assert.match(context.location, /\/tmp\/reported-task-worktree/);
         assert.match(context.location, /Worktree changes: 3 files.*\+11.*−4/);
-        assert.match(context.activity, /Last output/);
-        assert.match(context.menuActivity, /Last output/);
+        assert.match(context.activity, /Last activity/);
+        assert.equal(await evaluate('document.querySelector(".detail-terminal-output time")?.dateTime'),
+          "2026-10-10T10:01:00Z", "Session info keeps the latest raw output separate from activity");
+        assert.match(context.menuActivity, /Last activity/);
         assert.equal(context.summaryBeforeFacts && context.locationBeforeFacts && context.fits, true);
         await evaluate('fixture.setSessionOverrides({...fixture.contextOverrides,coding:{...fixture.contextOverrides.coding,enrichment:{state:"stale",checkedAt:1}}})');
         assert.match(await evaluate('document.querySelector(".detail-git-context").textContent'), /Recorded worktree changes: 3 files/);
