@@ -1,0 +1,8 @@
+defusedxml==0.7.1
+dissect.cstruct==4.7
+dissect.extfs==3.15
+dissect.hypervisor==3.21
+dissect.util==3.24
+dissect.volume==3.18
+pyelftools==0.33
+zstandard==0.26.0

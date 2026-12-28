@@ -161,6 +161,66 @@ A complete manifest still needs a signed controller with source and binary
 pins, tested privileges, native peer checks, final guest and suite builds
 and shutdown evidence. Windows also needs its own host and VM build record.
 
+## Offline controller and guest builds
+
+[#4162](https://github.com/Rambolarsen/orkworks/issues/4162) adds offline
+build evidence. Both targets remain blocked for execution. The controller
+and the two guest images have never communicated. These hashes identify
+one local build. A new signature or different toolchain requires fresh pins.
+
+### Host components
+
+The [Rust executable](https://github.com/Rambolarsen/orkworks/blob/main/scripts/orklore/offline_controller.rs)
+uses bounded in-process channels with an explicit end marker. It starts
+the clock before sending the fixed request, rejects a sixth reply byte
+and requires completion before the original deadline. A disconnected
+channel yields unknown. Its self-test uses a preloaded reply and checks
+the outgoing bytes. It cannot establish guest identity or real transport
+completion. The assertion source pin above still applies.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Controller source | `d42f69ea7be97239b8ebc1e38e36e6b275b5705ed45168e77f1789f01e72e2ee` |
+| macOS arm64, ad hoc signature | `a82d73ab613a4039cfad6c6c9c9e5287f2f7ca010df1fdbfa60402dbd0f2db1d` |
+| Windows x64 GNU cross-build, unsigned | `002b41953c6339c0b6a55b6e7b046495bcdcac7db7f04bcc179cc5ada3f1ac3a` |
+
+Both use rustc 1.96.0 and optimization level 2. The macOS executable passed
+strict local signature verification as `org.orkworks.orklore.offline` and
+ran its self-test. Its ad hoc signature has no Team ID. The Windows build
+used Zig 0.14.1 as the MinGW linker with libc and pthread linkage. Only its
+PE architecture was inspected locally. Native CI builds from source exercise
+the same tests and do not attest to either binary.
+
+### Guest components
+
+The [offline builder](https://github.com/Rambolarsen/orkworks/tree/main/scripts/orklore#prepare-the-two-linux-images)
+uses the signed source inventory above. It decompresses the arm64 kernel,
+keeps the amd64 bzImage and replaces the upstream initial RAM disk with a
+deterministic newc archive. Each contains 163 files selected for the
+interpreter, libraries, driver loading, three matching transport modules,
+the endpoint and the pinned addition case. No ordinary Ubuntu service
+manager, SSH daemon, cloud provisioning or shell is included.
+
+| Target | Kernel SHA-256 | Initramfs SHA-256 |
+| --- | --- | --- |
+| arm64 | `1245bde3616020288f7ed6a823640c3207c58c67212287c139665141f95558aa` | `d7837a86f7f36626c2dd42a37c88bd5d7d24315f0582e286e757e008f3a28198` |
+| amd64 | `83c9ad01c3198d234cdf451e416bb10f969c369b04855be1b5bcf9133b0c13cd` | `3e683ad94218385daa208abbf6109e804a617efc1fc86a589b9f2ad58765b3ce` |
+
+The intended guest init loads the transport drivers, drops supplementary
+groups and switches to UID and GID 65534 before importing the fixed case.
+A single guest socket on port 4162 accepts one request. The host must
+finish sending before reading a response. The guest expects exactly eight
+bytes through EOF, returns a tagged integer when representable and waits
+for external disposal. The guest never receives the expected answer.
+
+Static checks cover ELF architecture, loader and library presence, archive
+contents and the addition case digest. They do not prove Linux startup,
+driver loading, privilege changes, transport isolation or termination.
+Before any boot, review native signing and peer verification, boot media
+and configuration, device restrictions and guest disposal under the
+existing build gates. The Windows target still needs a compatible boot
+medium and VM-specific service binding. No study authority is present.
+
 ## Storage and recovery design
 
 Use one dedicated, account-private study root on a local APFS or NTFS volume.
