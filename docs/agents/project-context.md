@@ -308,15 +308,27 @@ GitHub Actions separates validation, releases, documentation and audits into wor
   Linux, Windows and macOS require exact discovery and run the test.
   No Electron install is needed for that fixture.
   Existing Linux job names and branch-protection requirements are unchanged.
+- `.github/workflows/privacy-review.yml` checks the register and declaration on
+  every eligible PR event. Only the disposable macOS and Windows credential
+  probes use path routing. They cover erasure, privacy, authority and probe
+  changes. Title and body edits leave existing probes alone. A retarget or an
+  edit without change details runs the probes.
 - `.github/workflows/codex-listener-proof.yml` runs the dormant connected-stream
   proof, SDK decoder, ordinary observation file-compatibility and real
-  desktop recovery/authority tests on a macOS arm64 runner for Rust and
-  recovery fixture/input changes on PRs and `main`, plus manual dispatch.
+  desktop recovery/authority tests on a macOS arm64 runner. Both PRs and
+  pushes to `main` check the inputs to those tests, including process probes,
+  private capture export, Ollama policy, desktop fixtures and build settings.
+  Manual dispatch always runs the proof. Each push has its own comparison so
+  a later unrelated push cannot cancel a relevant proof.
   The proof omits debug symbols and keeps debug assertions enabled.
   It requires supported-platform test discovery
   before execution; this does not qualify an installed Codex binary or enable
   native startup. [GitHub's runner reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
   documents the `macos-15` arm64 label.
+  Both native workflows use `scripts/native-ci-routing.mjs`
+  on Ubuntu. It compares the full PR diff or both push commits, including the
+  old and new names of renamed files. A failed or incomplete comparison runs
+  the native checks. Update the script and its routing tests when adding an input.
 - `.github/workflows/session-storage-qualification.yml` gathers evidence for the
   [SQLite activation plan](../superpowers/plans/2026-12-22-sqlite-activation.md) in builds
   with the `sqlite-activation` feature: the full suite and

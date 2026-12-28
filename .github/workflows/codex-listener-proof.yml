@@ -3,53 +3,39 @@ name: Codex listener proof
 "on":
   pull_request:
     branches: [main]
-    paths:
-      - 'crates/orkworksd/**'
-      - 'scripts/check-ollama-route-policy.sh'
-      - 'scripts/test-ollama-write-admission.sh'
-      - '.nvmrc'
-      - 'apps/desktop/electron/settingsMemory.ts'
-      - 'apps/desktop/electron/privacyAuthority.ts'
-      - 'apps/desktop/electron/sidecarClient.ts'
-      - 'apps/desktop/electron/peonSelectionTransaction.ts'
-      - 'apps/desktop/electron/privateCaptureExport.ts'
-      - 'apps/desktop/tests/fixtures/privateCaptureExportNative.ts'
-      - 'apps/desktop/electron/providerTypes.ts'
-      - 'apps/desktop/electron/appearance.ts'
-      - 'apps/desktop/tests/fixtures/peonSettingsRecovery.ts'
-      - 'apps/desktop/package.json'
-      - 'rust-toolchain.toml'
-      - '.github/workflows/codex-listener-proof.yml'
   push:
     branches: [main]
-    paths:
-      - 'crates/orkworksd/**'
-      - 'scripts/check-ollama-route-policy.sh'
-      - 'scripts/test-ollama-write-admission.sh'
-      - '.nvmrc'
-      - 'apps/desktop/electron/settingsMemory.ts'
-      - 'apps/desktop/electron/privacyAuthority.ts'
-      - 'apps/desktop/electron/sidecarClient.ts'
-      - 'apps/desktop/electron/peonSelectionTransaction.ts'
-      - 'apps/desktop/electron/privateCaptureExport.ts'
-      - 'apps/desktop/tests/fixtures/privateCaptureExportNative.ts'
-      - 'apps/desktop/electron/providerTypes.ts'
-      - 'apps/desktop/electron/appearance.ts'
-      - 'apps/desktop/tests/fixtures/peonSettingsRecovery.ts'
-      - 'apps/desktop/package.json'
-      - 'rust-toolchain.toml'
-      - '.github/workflows/codex-listener-proof.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: codex-listener-proof-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+  group: codex-listener-proof-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  route:
+    name: Select native listener checks
+    runs-on: ubuntu-latest
+    outputs:
+      listener: ${{ steps.select.outputs.listener }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - id: select
+        run: node scripts/native-ci-routing.mjs
+
   macos-listener-proof:
+    needs: route
+    if: >-
+      needs.route.result != 'skipped' && !cancelled() &&
+      (needs.route.result != 'success' || needs.route.outputs.listener != 'false')
     name: macOS arm64 listener proof
     runs-on: macos-15
     timeout-minutes: 15

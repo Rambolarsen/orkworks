@@ -29,9 +29,29 @@ jobs:
       - run: /usr/bin/python3 -B scripts/erasure_witness_test.py
       - run: python3 -B scripts/privacy_review.py --pr
 
-  native-checkpoint:
+  route:
     # Skip only known text edits. Retargets and missing change details still run.
     if: github.event.action != 'edited' || github.event.changes.base || !(github.event.changes.body || github.event.changes.title)
+    name: Select native checkpoint checks
+    runs-on: ubuntu-latest
+    outputs:
+      checkpoint: ${{ steps.select.outputs.checkpoint }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - id: select
+        run: node scripts/native-ci-routing.mjs
+
+  native-checkpoint:
+    needs: route
+    if: >-
+      needs.route.result != 'skipped' && !cancelled() &&
+      (needs.route.result != 'success' || needs.route.outputs.checkpoint != 'false')
     concurrency:
       group: privacy-native-${{ github.event.pull_request.number }}-${{ matrix.os }}
       cancel-in-progress: true
