@@ -4,6 +4,9 @@
 This proposal authorizes no collection, upload, hosted service or experiment.
 Use synthetic fixtures until the pilot gates below are met.
 
+The [local measurement and consent design](orklore-local.md) works through
+the first study with synthetic inputs. It leaves live sources and transport closed.
+
 ## Research question
 
 Does changing a repository help coding agents complete comparable work correctly?
