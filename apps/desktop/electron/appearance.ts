@@ -25,6 +25,7 @@ export interface ResolvedAppearance extends AppearanceSettings {
 export interface WindowChromeColors {
   backgroundColor: string;
   titleBarColor: string;
+  borderColor: string;
   symbolColor: string;
 }
 
@@ -52,36 +53,36 @@ const VALID_PALETTES = new Set<string>(APPEARANCE_PALETTES);
 
 const CHROME_COLORS: Record<AppearancePaletteId, Record<ResolvedTheme, WindowChromeColors>> = {
   phosphor: {
-    dark: { backgroundColor: "#0c0d10", titleBarColor: "#0c0d10", symbolColor: "#eceef1" },
-    light: { backgroundColor: "#ffffff", titleBarColor: "#f1f3f5", symbolColor: "#15181c" },
+    dark: { backgroundColor: "#0c0d10", titleBarColor: "#0c0d10", borderColor: "#2e333d", symbolColor: "#eceef1" },
+    light: { backgroundColor: "#ffffff", titleBarColor: "#f1f3f5", borderColor: "#cfd5dd", symbolColor: "#15181c" },
   },
   primer: {
-    dark: { backgroundColor: "#0d1117", titleBarColor: "#010409", symbolColor: "#e6edf3" },
-    light: { backgroundColor: "#ffffff", titleBarColor: "#f6f8fa", symbolColor: "#1f2328" },
+    dark: { backgroundColor: "#0d1117", titleBarColor: "#010409", borderColor: "#30363d", symbolColor: "#e6edf3" },
+    light: { backgroundColor: "#ffffff", titleBarColor: "#f6f8fa", borderColor: "#d0d7de", symbolColor: "#1f2328" },
   },
   "tokyo-night": {
-    dark: { backgroundColor: "#16161e", titleBarColor: "#13131a", symbolColor: "#c0caf5" },
-    light: { backgroundColor: "#e1e2e7", titleBarColor: "#d5d6db", symbolColor: "#343b58" },
+    dark: { backgroundColor: "#16161e", titleBarColor: "#13131a", borderColor: "#3b4261", symbolColor: "#c0caf5" },
+    light: { backgroundColor: "#e1e2e7", titleBarColor: "#d5d6db", borderColor: "#b4b6c2", symbolColor: "#343b58" },
   },
   nord: {
-    dark: { backgroundColor: "#242933", titleBarColor: "#1f242d", symbolColor: "#eceff4" },
-    light: { backgroundColor: "#eceff4", titleBarColor: "#e5e9f0", symbolColor: "#2e3440" },
+    dark: { backgroundColor: "#242933", titleBarColor: "#1f242d", borderColor: "#4c566a", symbolColor: "#eceff4" },
+    light: { backgroundColor: "#eceff4", titleBarColor: "#e5e9f0", borderColor: "#c2cbd9", symbolColor: "#2e3440" },
   },
   gruvbox: {
-    dark: { backgroundColor: "#1d2021", titleBarColor: "#17191a", symbolColor: "#ebdbb2" },
-    light: { backgroundColor: "#fbf1c7", titleBarColor: "#ebdbb2", symbolColor: "#3c3836" },
+    dark: { backgroundColor: "#1d2021", titleBarColor: "#17191a", borderColor: "#504945", symbolColor: "#ebdbb2" },
+    light: { backgroundColor: "#fbf1c7", titleBarColor: "#ebdbb2", borderColor: "#cbb994", symbolColor: "#3c3836" },
   },
   catppuccin: {
-    dark: { backgroundColor: "#11111b", titleBarColor: "#11111b", symbolColor: "#cdd6f4" },
-    light: { backgroundColor: "#eff1f5", titleBarColor: "#dce0e8", symbolColor: "#4c4f69" },
+    dark: { backgroundColor: "#11111b", titleBarColor: "#11111b", borderColor: "#45475a", symbolColor: "#cdd6f4" },
+    light: { backgroundColor: "#eff1f5", titleBarColor: "#dce0e8", borderColor: "#bcc0cc", symbolColor: "#4c4f69" },
   },
   dracula: {
-    dark: { backgroundColor: "#1e1f29", titleBarColor: "#191a21", symbolColor: "#f8f8f2" },
-    light: { backgroundColor: "#f8f8f2", titleBarColor: "#ecebe3", symbolColor: "#282a36" },
+    dark: { backgroundColor: "#1e1f29", titleBarColor: "#191a21", borderColor: "#44475a", symbolColor: "#f8f8f2" },
+    light: { backgroundColor: "#f8f8f2", titleBarColor: "#ecebe3", borderColor: "#c8c6ba", symbolColor: "#282a36" },
   },
   "high-contrast": {
-    dark: { backgroundColor: "#000000", titleBarColor: "#000000", symbolColor: "#ffffff" },
-    light: { backgroundColor: "#ffffff", titleBarColor: "#f3f4f6", symbolColor: "#000000" },
+    dark: { backgroundColor: "#000000", titleBarColor: "#000000", borderColor: "#7a828e", symbolColor: "#ffffff" },
+    light: { backgroundColor: "#ffffff", titleBarColor: "#f3f4f6", borderColor: "#374151", symbolColor: "#000000" },
   },
 };
 

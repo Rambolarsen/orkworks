@@ -132,6 +132,7 @@ test("Electron window chrome colors match tokens.css across every palette and mo
       const chrome = getWindowChromeColors(mode, palette);
       assert.equal(chrome.backgroundColor, resolveCssVar(env, "--surface-0"), `${palette} ${mode} background`);
       assert.equal(chrome.titleBarColor, resolveCssVar(env, "--surface-titlebar"), `${palette} ${mode} titlebar`);
+      assert.equal(chrome.borderColor, resolveCssVar(env, "--border-default"), `${palette} ${mode} border`);
       assert.equal(chrome.symbolColor, resolveCssVar(env, "--text-primary"), `${palette} ${mode} symbol`);
     }
   }
@@ -154,6 +155,24 @@ test("Electron window chrome colors match tokens.css across every palette and mo
   );
   assert.equal(calls.bg, "#ffffff");
   assert.deepEqual(calls.overlay, { color: "#f6f8fa", symbolColor: "#1f2328", height: 37 });
+});
+
+test("only Windows uses the theme border on startup and live appearance changes", () => {
+  const dark = getWindowChromeColors("dark", "phosphor");
+  const light = getWindowChromeColors("light", "primer");
+  for (const platform of ["win32", "darwin", "linux"] as const) {
+    const options = getWindowChromeOptions(platform, dark);
+    assert.equal(options.accentColor, platform === "win32" ? "#2e333d" : undefined);
+
+    const accents: string[] = [];
+    applyWindowChrome(
+      { setBackgroundColor() {}, setIcon() {}, setAccentColor: (color) => accents.push(color) },
+      platform,
+      light,
+      "/assets/icon.ico",
+    );
+    assert.deepEqual(accents, platform === "win32" ? ["#d0d7de"] : []);
+  }
 });
 
 test("live window appearance updates the Linux window icon", () => {

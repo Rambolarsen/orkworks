@@ -13,6 +13,7 @@ export function getWindowChromeOptions(
   if (platform === "win32") {
     return {
       ...background,
+      accentColor: colors?.borderColor,
       titleBarStyle: "hidden",
       autoHideMenuBar: true,
       // The renderer uses the final pixel of the header for its full-width divider.
@@ -27,6 +28,7 @@ export function getWindowChromeOptions(
 export interface WindowChromeTarget {
   setBackgroundColor(backgroundColor: string): void;
   setIcon(iconPath: string): void;
+  setAccentColor?(color: string): void;
   setTitleBarOverlay?(options: { color: string; symbolColor: string; height: number }): void;
 }
 
@@ -40,8 +42,9 @@ export function applyWindowChrome(
   if (platform === "win32" || platform === "linux") {
     target.setIcon(iconPath);
   }
-  if (platform === "win32" && typeof target.setTitleBarOverlay === "function") {
-    target.setTitleBarOverlay({
+  if (platform === "win32") {
+    target.setAccentColor?.(colors.borderColor);
+    target.setTitleBarOverlay?.({
       color: colors.titleBarColor,
       symbolColor: colors.symbolColor,
       height: DEFAULT_TITLEBAR_OVERLAY.height,
