@@ -13,7 +13,12 @@ session, follow its progress, and see when it needs you.
 OrkWorks is in early alpha. These guides follow current source; an older
 installer may not include every feature described here.
 
-The source desktop app starts in the workspace picker. On first use, choose
+The source desktop app starts in the workspace picker. If you need a coding
+tool, select **Install a coding tool** in **Getting Started** to open the
+[setup guide](./coding-tools.md#before-your-first-session) in your browser.
+Sign in to the tool and check that it starts in your terminal.
+
+To open your first project, choose
 **Open workspace…** under **Getting Started** and select your project folder.
 If you cancel or the folder fails to open, you can try again. Once a workspace
 opens, clearing workspace history won’t bring the guide back.

@@ -4193,6 +4193,14 @@ button.settings-config-item {
   margin: var(--space-1) 0 var(--space-4);
 }
 
+.getting-started a {
+  color: var(--accent);
+}
+
+.getting-started a:hover {
+  color: var(--accent-strong);
+}
+
 .getting-started ol {
   margin: 0;
   padding-inline-start: var(--space-5);
@@ -4226,6 +4234,10 @@ button.settings-config-item {
 }
 
 @media (max-height: 360px) {
+  .getting-started li + li {
+    margin-top: var(--space-1);
+  }
+
   .workspace-picker-card:has(.getting-started) {
     padding: var(--space-3);
     max-height: calc(100vh - var(--titlebar-height) - var(--space-4));
