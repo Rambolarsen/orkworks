@@ -471,7 +471,11 @@ jobs:
         run: pnpm build
 
   rust:
-    name: Linux Rust suite
+    name: Linux Rust suite (${{ matrix.group }})
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [runtime, remaining]
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
@@ -506,16 +510,20 @@ jobs:
           workspaces: crates/orkworksd
 
       - name: Check Rust formatting
+        if: matrix.group == 'runtime'
         run: cargo fmt --manifest-path crates/orkworksd/Cargo.toml --check
 
       - name: Check Ollama route policy dependency graph
+        if: matrix.group == 'runtime'
         run: bash scripts/check-ollama-route-policy.sh
 
       # Off in packaged builds, so nothing else compiles the non-test path.
       - name: Compile the SQLite workspace opener
+        if: matrix.group == 'runtime'
         run: cargo check --locked --features sqlite-activation --manifest-path crates/orkworksd/Cargo.toml
 
       - name: Test isolated harness integration fixtures on Linux
+        if: matrix.group == 'remaining'
         shell: bash
         run: |
           tests=(
@@ -569,26 +577,31 @@ jobs:
           cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- --exact "${tests[@]}"
 
       - name: Run Rust tests
-        run: bash scripts/test-rust.sh
+        run: bash scripts/test-rust.sh "${{ matrix.group }}"
 
       - name: Qualify synthetic live paste transport (Unix PTY)
+        if: matrix.group == 'remaining'
         run: |
           python3 --version
           cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --test live_paste_transport -- --include-ignored --test-threads=1 --nocapture
 
       - name: Require and run native Ollama write admission proof on Linux
+        if: matrix.group == 'remaining'
         run: bash scripts/test-ollama-write-admission.sh
 
       - name: Require and run native desktop recovery proof on Linux
+        if: matrix.group == 'remaining'
         run: |
           test_name=privacy_authority::tests::native_recovery::real_desktop_recovery_revokes_before_native_settings_publication
           cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- --list --exact "$test_name" | grep -Fqx "$test_name: test"
           cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- --exact "$test_name" --include-ignored
 
       - name: Test OpenCode session reporter
+        if: matrix.group == 'runtime'
         run: node --test crates/orkworksd/scripts/opencode-session-reporter.test.mjs
 
       - name: Test POSIX harness reporter diagnostics
+        if: matrix.group == 'runtime'
         run: bash crates/orkworksd/scripts/report-harness-event.test.sh
 
   scanner:
@@ -1214,16 +1227,21 @@ jobs:
           path: ${{ runner.temp }}/packaged-privacy-qualification-${{ matrix.target }}-${{ matrix.arch }}.json
           if-no-files-found: error
 
+      # Match package-release.mjs so Cargo reuses the static CRT dependencies.
+      # The ordinary sidecar was staged separately and is already in the app.
       - name: Build unpublished Windows Brain lifecycle sidecar
         if: matrix.target == 'win' && needs.changes.outputs.windows_brain_lifecycle_changed == 'true'
-        run: cargo build --locked --release --features windows-brain-qualification --manifest-path crates/orkworksd/Cargo.toml
+        run: >-
+          cargo build --locked --release --features windows-brain-qualification
+          --manifest-path crates/orkworksd/Cargo.toml --target x86_64-pc-windows-msvc
+          --config "target.x86_64-pc-windows-msvc.rustflags=['-C', 'target-feature=+crt-static']"
 
       - name: Qualify Brain lifecycle using packaged Windows Electron
         if: matrix.target == 'win' && needs.changes.outputs.windows_brain_lifecycle_changed == 'true'
         working-directory: apps/desktop
         run: >-
           node scripts/qualifyPackagedBrainLifecycle.mjs release/win-unpacked
-          ../../crates/orkworksd/target/release/orkworksd.exe
+          ../../crates/orkworksd/target/x86_64-pc-windows-msvc/release/orkworksd.exe
           "$env:RUNNER_TEMP/packaged-brain-lifecycle-win-x64.json"
 
       - name: Upload Brain lifecycle qualification receipt

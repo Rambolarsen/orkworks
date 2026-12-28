@@ -197,9 +197,10 @@ start of the Compose smoke job and the native Desktop/Rust CI jobs:
 bash scripts/toolchain-versions.sh
 ```
 
-On POSIX, local verification and the hosted Rust jobs run the 12-publisher
-completion test before the bulk Rust suite. The test uses the real publisher and
-file syncs, with the rest of the unit fixtures scheduled separately.
+On POSIX, local verification and Main CI run the 12-publisher completion
+test before the bulk Rust suite. PR CI runs it alone before the runtime group.
+The test uses the real publisher and file syncs, with the rest of the unit
+fixtures scheduled separately.
 
 The PR documentation job runs the verifier's isolated prerequisite and ordering
 fixtures on Linux. The Windows workspace reporting job runs the same fixtures
@@ -260,14 +261,20 @@ GitHub Actions separates validation, releases, documentation and audits into wor
   Bash diagnostics test. The PR and main Rust jobs have a bounded 15-minute
   budget for setup, compilation, the full suite and reporter diagnostics.
   Both omit debug symbols in development and test builds. On PRs the required
-  Rust check waits for the Linux suite and a parallel Git scanner comparison.
-  Both must pass when Rust changes.
+  Rust check waits for both Linux test groups and the Git scanner comparison.
+  The runtime group matches test names containing `runtime::`, `session_store::`
+  or `workflow_observations::`. The remaining group skips those same filters
+  and runs the isolated Electron bridge. Both groups use the full Cargo target
+  set. Local and Main CI runs keep the single suite.
   Its local-analysis helper keeps Python 3.9 compatibility coverage on
   Ubuntu 24.04 and Windows; the Linux pin avoids unsupported Python artifacts
   on newer `ubuntu-latest` images.
-  The Windows dependency cache workflow builds the test targets on main when
-  build inputs change and checks daily for a missing cache. Windows inference
-  uses the same cache key and debug settings. PRs can still build from scratch.
+  The Windows cache workflow prepares inference test and ordinary release
+  dependencies separately on main after input changes and checks daily for
+  missing caches. PRs can still build from scratch. The private lifecycle build
+  reuses the release target and static C runtime settings after packaging.
+  The packaged sidecar stays unchanged. Only the qualification receipts are
+  uploaded.
   Its focused Windows custom-inference job runs native fixture transport,
   approval-gated activation, and trust tests when Rust files, `rust-toolchain.toml`
   or the PR workflow change. It requires the targeted tests to be discoverable

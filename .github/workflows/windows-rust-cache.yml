@@ -40,3 +40,22 @@ jobs:
       - name: Compile test dependencies for Windows inference
         if: steps.cache.outputs.cache-hit != 'true'
         run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --no-run
+
+  # Match the PR job's cache namespace. Only ordinary release dependencies
+  # are needed here. The private lifecycle binary stays on the PR runner.
+  packaged-privacy-qualification:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        id: cache
+        with:
+          workspaces: crates/orkworksd
+      - name: Prepare Windows package dependencies
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: >-
+          cargo build --locked --release --manifest-path crates/orkworksd/Cargo.toml
+          --target x86_64-pc-windows-msvc
+          --config "target.x86_64-pc-windows-msvc.rustflags=['-C', 'target-feature=+crt-static']"
