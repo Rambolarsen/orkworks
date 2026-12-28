@@ -111,16 +111,19 @@ jobs:
 
   measure:
     name: Measurements, ${{ matrix.format }} run ${{ matrix.run }} (${{ matrix.system || 'macOS arm64' }})
-    runs-on: ${{ matrix.os || 'macos-15' }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
+        # One full-size PR sample. Dispatch on the candidate ref for all
+        # three independent macOS measurements required for rollout evidence.
+        os: [macos-15]
+        format: [sqlite]
+        records: ["724,10000,100000"]
+        run: ${{ fromJSON(github.event_name == 'pull_request' && '[1]' || '[1,2,3]') }}
         include:
-          - { format: sqlite, records: "724,10000,100000", run: 1 }
-          - { format: sqlite, records: "724,10000,100000", run: 2 }
-          - { format: sqlite, records: "724,10000,100000", run: 3 }
-          - { format: json, records: "724,10000", run: 1 }
+          - { format: json, records: "724,10000", run: 1, os: macos-15 }
           - { format: sqlite, records: "724,10000", run: 1, os: windows-2022, system: Windows }
           - { format: json, records: "724,10000", run: 1, os: windows-2022, system: Windows }
     steps:
