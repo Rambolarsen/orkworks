@@ -34,6 +34,7 @@ enum Command {
         intent: Box<InternalMutation>,
     },
     Get(String),
+    SessionIdOccupied(String),
     OpeningIdentity,
     ValidateObservationSource(ObservationSource),
     ValidateObservationEnding {
@@ -130,6 +131,7 @@ impl Command {
             | Self::CaptureAssessmentSources(_)
             | Self::ValidateAssessmentSources { .. }
             | Self::Get(_)
+            | Self::SessionIdOccupied(_)
             | Self::OrganizationState(_)
             | Self::EffectiveOrganization { .. }
             | Self::PendingDeletions(..)
@@ -187,6 +189,7 @@ impl Command {
     fn result_bound(&self) -> usize {
         match self {
             Self::Get(_) => MAX_RECORD,
+            Self::SessionIdOccupied(_) => std::mem::size_of::<bool>(),
             #[cfg(test)]
             Self::Patch { .. } => MAX_RECORD,
             Self::OrganizationState(_) | Self::DeletionRecord(..) => MAX_RECORD + 4096,
@@ -251,6 +254,12 @@ impl Command {
                 Ok(Reply::Unit)
             }
             Self::Get(id) => Ok(Reply::Detail(db.get(&id)?)),
+            Self::SessionIdOccupied(id) => {
+                let _budget = queries::ReadBudget::new(&db.conn);
+                Ok(Reply::SessionIdOccupied(session_id_occupied(
+                    &db.conn, &id,
+                )?))
+            }
             Self::OpeningIdentity => Ok(Reply::OpeningIdentity(db.opening_identity()?)),
             Self::ValidateObservationSource(source) => {
                 db.validate_observation_source(&source)?;
@@ -380,6 +389,7 @@ enum Reply {
     Internal(InternalMutationResult),
     OwnedAttention(Option<(serde_json::Value, super::AttentionProof)>),
     Detail(Option<serde_json::Value>),
+    SessionIdOccupied(bool),
     OrganizationState(Option<super::OrganizationRecord>),
     OrganizationRecordV2(crate::session_archive::OrganizationRecord),
     EffectiveOrganization(super::org_parity::EffectiveOrganizationLookup),
@@ -1223,6 +1233,16 @@ impl SessionStore {
     pub(crate) async fn get(&self, id: String) -> Result<Option<serde_json::Value>> {
         match self.request(Command::Get(id)).await? {
             Reply::Detail(value) => Ok(value),
+            _ => Err(StoreError::Unavailable),
+        }
+    }
+    /// For classifying refused creation only. Insertion still checks in its transaction.
+    pub(crate) async fn session_id_occupied(&self, id: &str) -> Result<bool> {
+        match self
+            .request(Command::SessionIdOccupied(id.to_owned()))
+            .await?
+        {
+            Reply::SessionIdOccupied(occupied) => Ok(occupied),
             _ => Err(StoreError::Unavailable),
         }
     }

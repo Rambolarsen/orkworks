@@ -1664,6 +1664,45 @@ impl MetadataStore {
         self.with_session_write_lock(&meta.id, || self.write_session_file(meta))
     }
 
+    /// A preassigned child ID must never replace a prior session, including
+    /// an unreadable record or one moved aside by quarantine.
+    pub(crate) fn try_create_session(
+        &self,
+        meta: &SessionMetadata,
+    ) -> Result<(), session_transactions::SessionTransactionError> {
+        use session_transactions::{MetadataRevision, RevisionedSession, SessionTransactionError};
+        use std::io::{Error, ErrorKind};
+
+        self.with_session_write_lock(&meta.id, || {
+            fs::create_dir_all(self.session_records_dir()?)?;
+            let path = self.session_record_path(&meta.id)?;
+            match fs::symlink_metadata(corrupt_session_path(&path)) {
+                Ok(_) => return Err(SessionTransactionError::Conflict),
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+            let json = serde_json::to_vec_pretty(&RevisionedSession {
+                metadata: meta.clone(),
+                revision: MetadataRevision::default().next()?,
+            })
+            .map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
+            let staged = atomic_write::stage(&path, &json)?;
+            // Only an occupied final name is an ID conflict. For example,
+            // creating a blocked records directory can also return AlreadyExists.
+            match crate::durable_file::publish_new(&staged, &path) {
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                    return Err(SessionTransactionError::Conflict)
+                }
+                result => result?,
+            }
+            drop(staged);
+            let _ = self.accept_session_write(&meta.id);
+            self.accept_summary_write(&meta.id);
+            atomic_write::sync_parent(&path)?;
+            Ok(())
+        })
+    }
+
     /// Native observations arbitrate and publish inside the shared session
     /// lane; the returned token proves ownership of that exact attention
     /// replacement until another accepted attention write.

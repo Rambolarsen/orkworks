@@ -51,7 +51,7 @@ pub(crate) fn sync_directory(path: &Path) -> io::Result<()> {
     }
     #[cfg(windows)]
     {
-        // The write-through move in replace provides the Windows
+        // The write-through move provides the Windows
         // publication barrier; directory handles do not use Unix fsync.
         let _ = path;
         Ok(())
@@ -67,9 +67,23 @@ pub(crate) fn sync_directory(path: &Path) -> io::Result<()> {
 }
 
 pub(crate) fn replace(source: &Path, target: &Path) -> io::Result<()> {
+    publish(source, target, true)
+}
+
+/// Install a staged sibling only if the target name is unoccupied. The
+/// caller drops the temporary path before syncing the directory.
+pub(crate) fn publish_new(source: &Path, target: &Path) -> io::Result<()> {
+    publish(source, target, false)
+}
+
+fn publish(source: &Path, target: &Path, replace_existing: bool) -> io::Result<()> {
     #[cfg(not(windows))]
     {
-        fs::rename(source, target)
+        if replace_existing {
+            fs::rename(source, target)
+        } else {
+            fs::hard_link(source, target)
+        }
     }
     #[cfg(windows)]
     {
@@ -93,16 +107,15 @@ pub(crate) fn replace(source: &Path, target: &Path) -> io::Result<()> {
                 "Invalid session state path",
             ));
         }
+        let flags = if replace_existing {
+            MOVEFILE_WRITE_THROUGH | MOVEFILE_REPLACE_EXISTING
+        } else {
+            MOVEFILE_WRITE_THROUGH
+        };
         // SAFETY: both paths are validated, nul-terminated UTF-16 buffers,
         // retained for the complete API call. Same-directory staging avoids a
         // cross-volume copy. WRITE_THROUGH waits for publication on disk.
-        let result = unsafe {
-            MoveFileExW(
-                source.as_ptr(),
-                target.as_ptr(),
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-            )
-        };
+        let result = unsafe { MoveFileExW(source.as_ptr(), target.as_ptr(), flags) };
         if result == 0 {
             Err(io::Error::last_os_error())
         } else {

@@ -306,15 +306,7 @@ impl Database {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if tx
-            .query_row(
-                "SELECT 1 FROM sessions WHERE id=?1",
-                [&record.metadata.id],
-                |r| r.get::<_, i64>(0),
-            )
-            .optional()?
-            .is_some()
-        {
+        if session_id_occupied(&tx, &record.metadata.id)? {
             return Err(StoreError::Conflict);
         }
         persist(&tx, &document, &record)?;
@@ -673,6 +665,14 @@ fn merge_member(
         (_, _, new) => new,
     }
 }
+// A deletion hides the session from readers but keeps its ID until cleanup.
+fn session_id_occupied(conn: &Connection, id: &str) -> Result<bool> {
+    Ok(conn
+        .query_row("SELECT 1 FROM sessions WHERE id=?1", [id], |_| Ok(()))
+        .optional()?
+        .is_some())
+}
+
 pub(super) fn read_document(
     conn: &Connection,
     id: &str,

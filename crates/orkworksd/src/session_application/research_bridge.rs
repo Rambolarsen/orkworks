@@ -5,12 +5,33 @@ use super::{
     WorkspaceLease, WorkspaceState,
 };
 use crate::runtime::session_runtime::{RuntimeIdentity, SessionRuntime};
+pub(super) use crate::taskmaster::hierarchy_storage::connection::research::ResearchReservation;
 use crate::taskmaster::hierarchy_storage::connection::research::{
     ResearchPreparation, VerifiedAssignment,
 };
 use std::sync::{Arc, Weak};
 
+// The allocation owner supplies the reservation. Admission never provisions
+// another worktree, transfers a predecessor, or stages files under this ID.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) async fn admit_research(
+    state: Arc<AppState>,
+    req: super::CreateSessionCommand,
+    detect_git: impl Fn(&std::path::Path) -> crate::git::GitContext + Send + Sync + 'static,
+    reservation: ResearchReservation,
+) -> Result<AdmittedCreatedSession, super::SessionError> {
+    if req.worktree_mode == Some(super::WorktreeMode::New)
+        || req.continuation_lineage.is_some()
+        || !req.initial_images.is_empty()
+    {
+        return Err(super::SessionError::Conflict);
+    }
+    let workspace = super::snapshot_create_workspace(&state, None).await?;
+    super::admit_in_workspace(state, req, detect_git, workspace, Some(reservation)).await
+}
+
 pub(super) struct OriginalSession {
+    reservation: Option<ResearchReservation>,
     adoption: Weak<WorkspaceIdentity>,
     lease: Weak<WorkspaceLease>,
     id: String,
@@ -27,8 +48,10 @@ impl OriginalSession {
         workspace: &WorkspaceState,
         info: &SessionInfo,
         runtime: &SessionRuntime,
+        reservation: Option<ResearchReservation>,
     ) -> Option<Self> {
         let original = Self {
+            reservation,
             adoption: initial.adoption.clone()?,
             lease: Arc::downgrade(initial.lease.as_ref()?),
             id: info.id.clone(),
@@ -107,7 +130,8 @@ impl AdmittedCreatedSession {
     ) -> Option<BoundLaunch> {
         // Take the one original admission even on refusal. A later worktree
         // report cannot change the command that is about to start.
-        let original = self.original.take()?;
+        let mut original = self.original.take()?;
+        let reservation = original.reservation.take()?;
         if !original.matches_session(&self.info)
             || self.startup.id != original.id
             || self.startup.command.cwd != original.cwd
@@ -115,8 +139,7 @@ impl AdmittedCreatedSession {
             return None;
         }
         let assignment = proof?.verify(
-            &original.adoption,
-            &original.lease,
+            &reservation,
             &original.id,
             &original.created_at,
             &original.cwd,
@@ -138,9 +161,12 @@ impl AdmittedCreatedSession {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{admit_new_session, tests::git_creation_request};
-    use super::{AdmittedCreatedSession, ResearchPreparation};
-    use crate::taskmaster::hierarchy_storage::connection::research::test_preparation;
+    use super::super::sql_attention::tests::{Fixture as SqlFixture, CREATED};
+    use super::super::{admit_new_session, tests::git_creation_request, SessionError};
+    use super::{admit_research, AdmittedCreatedSession, ResearchPreparation};
+    use crate::taskmaster::hierarchy_storage::connection::research::{
+        test_reservation, TestReservation,
+    };
     use crate::{
         git,
         test_support::test_app_state_with_workspace,
@@ -149,15 +175,35 @@ mod tests {
     };
     use std::sync::Arc;
 
-    fn preparation(admitted: &AdmittedCreatedSession, directory: &str) -> ResearchPreparation {
-        let original = admitted.original.as_ref().unwrap();
-        test_preparation(
-            &original.id,
-            &original.created_at,
-            directory,
-            original.adoption.clone(),
-            original.lease.clone(),
+    fn reserve(state: &AppState, id: uuid::Uuid, directory: Option<&str>) -> TestReservation {
+        let workspace = state.workspace.lock().unwrap();
+        let ws = workspace.as_ref().unwrap();
+        test_reservation(
+            id,
+            directory.unwrap_or_else(|| ws.path.to_str().unwrap()),
+            Arc::downgrade(ws.adopted_identity.as_ref().unwrap()),
+            Arc::downgrade(ws.lease.as_ref().unwrap()),
         )
+    }
+
+    async fn admit(
+        state: &Arc<AppState>,
+        reserved: &TestReservation,
+    ) -> Result<AdmittedCreatedSession, SessionError> {
+        admit_research(
+            state.clone(),
+            git_creation_request(state),
+            git::detect,
+            reserved.issue(),
+        )
+        .await
+    }
+
+    async fn prepared(state: &Arc<AppState>) -> (AdmittedCreatedSession, ResearchPreparation) {
+        let reserved = reserve(state, uuid::Uuid::new_v4(), None);
+        let admitted = admit(state, &reserved).await.unwrap();
+        let proof = reserved.attach(&admitted.info.created_at);
+        (admitted, proof)
     }
 
     fn adopted(root: &std::path::Path) -> Arc<AppState> {
@@ -299,14 +345,318 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn changing_the_launch_directory_invalidates_the_original_session() {
+    async fn research_admission_uses_the_child_id_frozen_before_creation() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = adopted(dir.path());
+        let child = uuid::Uuid::new_v4();
+        let reservation = reserve(&state, child, None);
+        let reserved = child.to_string();
+        let mut admitted = admit(&state, &reservation).await.unwrap();
+        assert_eq!(admitted.info.id, reserved);
+        assert_eq!(admitted.startup.id, reserved);
+        let saved = state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .read_session(&reserved)
+            .unwrap();
+        assert_eq!(saved.id, reserved);
+        assert_eq!(saved.created_at, admitted.info.created_at);
+        let proof = reservation.attach(&admitted.info.created_at);
+        let launch = admitted.bind_research(Some(proof)).unwrap();
+        assert!(launch.current(&state).is_some());
+    }
+
+    #[tokio::test]
+    async fn reserved_child_requires_the_same_adoption_before_and_after_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = adopted(dir.path());
+        let id = uuid::Uuid::new_v4();
+        let reservation = reserve(&state, id, None);
+        let owner = state.clone();
+        let result = admit_research(
+            state.clone(),
+            git_creation_request(&state),
+            move |path| {
+                let replacement = WorkspaceIdentity::resolve(path).unwrap();
+                owner
+                    .workspace
+                    .lock()
+                    .unwrap()
+                    .as_mut()
+                    .unwrap()
+                    .adopted_identity = Some(Arc::new(replacement));
+                git::detect(path)
+            },
+            reservation.issue(),
+        )
+        .await;
+        assert!(matches!(result, Err(SessionError::Conflict)));
+        // The original reservation also fails at entry under the replacement.
+        let retry = admit_research(
+            state.clone(),
+            git_creation_request(&state),
+            |_| panic!("stale reservation reached the scan"),
+            reservation.issue(),
+        )
+        .await;
+        assert!(matches!(retry, Err(SessionError::Conflict)));
+        assert!(state.sessions.lock().unwrap().is_empty());
+        assert!(!state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .session_file_exists(&id.to_string())
+            .unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_different_reserved_child_cannot_bind_or_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = adopted(dir.path());
+        let other = reserve(&state, uuid::Uuid::new_v4(), None);
+        let (mut admitted, correct) = prepared(&state).await;
+        let wrong = other.attach(&admitted.info.created_at);
+        assert!(admitted.bind_research(Some(wrong)).is_none());
+        assert!(admitted.bind_research(Some(correct)).is_none());
+    }
+
+    #[tokio::test]
+    async fn reused_child_cannot_replace_a_live_session_even_without_a_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = adopted(dir.path());
+        let reservation = reserve(&state, uuid::Uuid::new_v4(), None);
+        let first = admit(&state, &reservation).await.unwrap();
+        state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .delete_session(&first.info.id)
+            .unwrap();
+        assert!(matches!(
+            admit(&state, &reservation).await,
+            Err(SessionError::Conflict)
+        ));
+        assert!(first.original.unwrap().is_current(&state));
+        assert_eq!(state.sessions.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn reused_child_cannot_replace_a_saved_session_without_a_live_handle() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = adopted(dir.path());
+        let reservation = reserve(&state, uuid::Uuid::new_v4(), None);
+        let first = admit(&state, &reservation).await.unwrap();
+        state
+            .sessions
+            .lock()
+            .unwrap()
+            .remove(&first.info.id)
+            .unwrap();
+        assert!(matches!(
+            admit(&state, &reservation).await,
+            Err(SessionError::Conflict)
+        ));
+        assert!(state.sessions.lock().unwrap().is_empty());
+        let saved = state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .read_session(&first.info.id)
+            .unwrap();
+        assert_eq!(saved.created_at, first.info.created_at);
+    }
+
+    #[tokio::test]
+    async fn reused_child_preserves_unreadable_and_quarantined_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = adopted(dir.path());
+        let reader = state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .session_reader();
+        for quarantine in [false, true] {
+            let id = uuid::Uuid::new_v4();
+            let reservation = reserve(&state, id, None);
+            let path = reader.record_path(&id.to_string()).unwrap();
+            let occupied = if quarantine {
+                path.with_extension("json.corrupt")
+            } else {
+                path.clone()
+            };
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&occupied, b"broken").unwrap();
+            assert!(matches!(
+                admit(&state, &reservation).await,
+                Err(SessionError::Conflict)
+            ));
+            assert!(state.sessions.lock().unwrap().is_empty());
+            assert_eq!(std::fs::read(&occupied).unwrap(), b"broken");
+            assert_eq!(path.exists(), !quarantine);
+        }
+    }
+
+    async fn adopted_sql() -> SqlFixture {
+        let fixture = SqlFixture::new("host", "codex", None).await;
+        {
+            let mut workspace = fixture.state.workspace.lock().unwrap();
+            let ws = workspace.as_mut().unwrap();
+            ws.adopted_identity = Some(Arc::new(WorkspaceIdentity::resolve(&ws.path).unwrap()));
+        }
+        fixture
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn reused_child_cannot_replace_an_existing_sql_record() {
+        let fixture = adopted_sql().await;
+        let state = &fixture.state;
+        let child = uuid::Uuid::new_v4();
+        let reservation = reserve(state, child, None);
+        let id = child.to_string();
+        // A busy lane alone does not prove the ID has been used.
+        let busy = fixture.store.session_lane(&id).unwrap().lock_owned().await;
+        assert!(matches!(
+            admit(state, &reservation).await,
+            Err(SessionError::Internal(_))
+        ));
+        assert!(!state.sessions.lock().unwrap().contains_key(&id));
+        assert!(fixture.store.get(id.clone()).await.unwrap().is_none());
+        drop(busy);
+        let first = admit(state, &reservation).await.unwrap();
+        assert_eq!(first.info.id, id);
+        let saved = fixture.store.get(id.clone()).await.unwrap().unwrap();
+        // A concurrent winner can still own the SQL lane when the losing
+        // scan reaches registration. It must not invite a storage retry.
+        let busy = fixture.store.session_lane(&id).unwrap().lock_owned().await;
+        let competing = admit(state, &reservation).await;
+        drop(busy);
+        assert!(matches!(competing, Err(SessionError::Conflict)));
+        assert!(first.original.unwrap().is_current(state));
+        state.sessions.lock().unwrap().remove(&id).unwrap();
+        // A reader can hold the saved record with no live handle.
+        let held = super::super::SavedRecord::hold(state, &id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            admit(state, &reservation).await,
+            Err(SessionError::Conflict)
+        ));
+        assert!(!state.sessions.lock().unwrap().contains_key(&id));
+        assert_eq!(fixture.store.get(id.clone()).await.unwrap().unwrap(), saved);
+        drop(held);
+        assert!(matches!(
+            admit(state, &reservation).await,
+            Err(SessionError::Conflict)
+        ));
+        assert!(!state.sessions.lock().unwrap().contains_key(&id));
+        assert_eq!(fixture.store.get(id).await.unwrap().unwrap(), saved);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pending_sql_deletion_keeps_the_child_id_occupied() {
+        let fixture = adopted_sql().await;
+        let store = &fixture.store;
+        let child = uuid::Uuid::new_v4();
+        let id = child.to_string();
+        let reservation = reserve(&fixture.state, child, None);
+        let closed = crate::test_support::test_session_metadata(
+            &id,
+            "closed",
+            fixture.record().await.workspace,
+            "ended",
+            CREATED,
+            CREATED,
+        );
+        store
+            .create(serde_json::to_value(closed).unwrap())
+            .await
+            .unwrap();
+        store
+            .begin_delete(id.clone(), CREATED.into(), "1".into(), "0".into())
+            .await
+            .unwrap();
+        assert!(store.exists(vec![id.clone()]).await.unwrap().is_empty());
+        let deletion = || store.deletion_record(id.clone(), CREATED.into());
+        let before = serde_json::to_value(deletion().await.unwrap().unwrap()).unwrap();
+        for held in [false, true] {
+            let _lane = if held {
+                Some(store.session_lane(&id).unwrap().lock_owned().await)
+            } else {
+                None
+            };
+            assert!(
+                matches!(
+                    admit(&fixture.state, &reservation).await,
+                    Err(SessionError::Conflict)
+                ),
+                "held = {held}"
+            );
+            assert!(!fixture.state.sessions.lock().unwrap().contains_key(&id));
+            assert_eq!(
+                serde_json::to_value(deletion().await.unwrap().unwrap()).unwrap(),
+                before
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn reserved_child_reports_a_storage_failure_when_the_directory_is_blocked() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = adopted(dir.path());
+        let reservation = reserve(&state, uuid::Uuid::new_v4(), None);
+        let records = state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .sessions_dir();
+        std::fs::create_dir_all(records.parent().unwrap()).unwrap();
+        std::fs::write(&records, b"blocked").unwrap();
+        assert!(matches!(
+            admit(&state, &reservation).await,
+            Err(SessionError::Internal(_))
+        ));
+        assert!(state.sessions.lock().unwrap().is_empty());
+        assert_eq!(std::fs::read(records).unwrap(), b"blocked");
+    }
+
+    #[tokio::test]
+    async fn ordinary_admission_cannot_be_promoted_by_a_later_reservation() {
         let dir = tempfile::tempdir().unwrap();
         let state = adopted(dir.path());
         let mut admitted =
             admit_new_session(state.clone(), git_creation_request(&state), git::detect)
                 .await
                 .unwrap();
-        let proof = preparation(&admitted, &admitted.info.cwd);
+        let forged = reserve(&state, admitted.info.id.parse().unwrap(), None);
+        let proof = forged.attach(&admitted.info.created_at);
+        assert!(admitted.bind_research(Some(proof)).is_none());
+    }
+
+    #[tokio::test]
+    async fn changing_the_launch_directory_invalidates_the_original_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = adopted(dir.path());
+        let (mut admitted, proof) = prepared(&state).await;
         let launch = admitted.bind_research(Some(proof)).unwrap();
         assert!(launch.current(&state).is_some());
         state
@@ -326,16 +676,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let other = tempfile::tempdir().unwrap();
         let state = adopted(dir.path());
-        let mut admitted =
-            admit_new_session(state.clone(), git_creation_request(&state), git::detect)
-                .await
-                .unwrap();
+        let elsewhere = other.path().to_str().unwrap();
+        let child = uuid::Uuid::new_v4();
+        let reservation = reserve(&state, child, Some(elsewhere));
+        let mut admitted = admit(&state, &reservation).await.unwrap();
         assert!(admitted.original.as_ref().unwrap().is_current(&state));
         assert_eq!(admitted.info.cwd, admitted.startup.command.cwd);
-        let elsewhere = other.path().to_str().unwrap();
         assert_ne!(admitted.info.cwd, elsewhere);
-        let proof = preparation(&admitted, elsewhere);
-        let corrected = preparation(&admitted, &admitted.info.cwd);
+        let proof = reservation.attach(&admitted.info.created_at);
+        let corrected = reserve(&state, child, None).attach(&admitted.info.created_at);
         // Moving the reported task worktree cannot repair a wrong launch.
         {
             let mut sessions = state.sessions.lock().unwrap();
@@ -364,11 +713,7 @@ mod tests {
             |a| a.startup.id.push('x'),
         ];
         for change in changes {
-            let mut admitted =
-                admit_new_session(state.clone(), git_creation_request(&state), git::detect)
-                    .await
-                    .unwrap();
-            let proof = preparation(&admitted, &admitted.info.cwd);
+            let (mut admitted, proof) = prepared(&state).await;
             change(&mut admitted);
             assert!(admitted.bind_research(Some(proof)).is_none());
             assert!(admitted.original.is_none());
@@ -381,28 +726,23 @@ mod tests {
         let state = adopted(dir.path());
         let mut previous = None;
         for _ in 0..2 {
-            let mut admitted =
-                admit_new_session(state.clone(), git_creation_request(&state), git::detect)
-                    .await
-                    .unwrap();
+            let (mut admitted, proof) = prepared(&state).await;
             let original = admitted.original.as_ref().unwrap();
-            let foreign = test_preparation(
-                &original.id,
-                &original.created_at,
+            let foreign = test_reservation(
+                original.id.parse().unwrap(),
                 &admitted.info.cwd,
                 std::sync::Weak::new(),
                 original.lease.clone(),
-            );
+            )
+            .attach(&original.created_at);
             assert!(foreign
                 .verify(
-                    &original.adoption,
-                    &original.lease,
+                    original.reservation.as_ref().unwrap(),
                     &original.id,
                     &original.created_at,
                     &original.cwd,
                 )
                 .is_none());
-            let proof = preparation(&admitted, &admitted.info.cwd);
             let launch = admitted.bind_research(Some(proof)).unwrap();
             assert!(admitted.original.is_none());
             let (_, generation) = launch.current(&state).unwrap();
@@ -427,10 +767,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = adopted(dir.path());
         for stale in [false, true] {
-            let mut admitted =
-                admit_new_session(state.clone(), git_creation_request(&state), git::detect)
-                    .await
-                    .unwrap();
+            let (mut admitted, proof) = prepared(&state).await;
             let proof = stale.then(|| {
                 state
                     .sessions
@@ -441,7 +778,7 @@ mod tests {
                     .runtime
                     .runtime_instance_id
                     .push('x');
-                preparation(&admitted, &admitted.info.cwd)
+                proof
             });
             assert!(admitted.bind_research(proof).is_none());
         }
