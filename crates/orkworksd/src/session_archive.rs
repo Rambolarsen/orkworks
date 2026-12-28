@@ -1222,17 +1222,31 @@ impl OrganizationStore {
         // Reserve first: a new workspace hash can appear during enumeration.
         // Its first admission must already see the claim. Existing writers
         // hold a lease and force rejection before either session is fenced.
+        let claim_path = self.root_claim(root)?;
         let mut file = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(self.root_claim(root)?)?;
-        file.write_all(to.as_bytes())?;
-        file.sync_all()?;
-        sync_directory(&self.claim_dir)?;
+            .open(&claim_path)?;
+        let write_result = (|| -> io::Result<()> {
+            file.write_all(to.as_bytes())?;
+            file.sync_all()?;
+            drop(file);
+            sync_directory(&self.claim_dir)
+        })();
+        if let Err(error) = write_result {
+            let _ = fs::remove_file(&claim_path);
+            let _ = sync_directory(&self.claim_dir);
+            return Err(error);
+        }
         match acquire() {
             Ok(leases) => Ok(leases),
             Err(error) => {
-                self.release_root(root, to)?;
+                if let Err(cleanup_error) = self.release_root(root, to) {
+                    tracing::warn!(
+                        ?cleanup_error,
+                        "failed to release tentative worktree transfer root claim"
+                    );
+                }
                 Err(error)
             }
         }
@@ -2621,7 +2635,7 @@ fn transfer_rejects_another_manager_even_during_cleanup() {
 #[tokio::test]
 async fn activated_sql_organization_store_acquires_transfer_root_and_inspects_sibling_sqlite_workspaces(
 ) {
-    use crate::workspace_runtime::workspace_hash;
+    use crate::workspace_runtime::{workspace_hash, WorkspaceLease};
 
     let dir = tempfile::tempdir().unwrap();
     let linked_root = dir.path().join("linked-wt");
@@ -2629,16 +2643,15 @@ async fn activated_sql_organization_store_acquires_transfer_root_and_inspects_si
     let linked_root = crate::session_location::canonical_git_path(&linked_root).unwrap();
     let root_str = linked_root.to_str().unwrap();
 
-    let ws_a_dir = dir.path().join("0123456789abcdef");
+    // Workspace A: actual activated schema-4 SQLite workspace holding its own
+    // WorkspaceLease AND an active managed worktree at `root_str`, proving
+    // `transfer_leases` skips `self.root_dir` instead of self-deadlocking or
+    // self-conflicting.
+    let ws_a_path = dir.path().join("workspace-a");
+    fs::create_dir(&ws_a_path).unwrap();
+    let ws_a_str = ws_a_path.to_str().unwrap();
+    let ws_a_dir = dir.path().join(workspace_hash(&ws_a_path));
     fs::create_dir(&ws_a_dir).unwrap();
-    let store_a = OrganizationStore::with_storage(&ws_a_dir, SessionStorage::ActivatedSql);
-
-    // Sibling workspace B: activated schema-4 SQLite store WITHOUT origin.json.
-    let sibling_ws_path = dir.path().join("sibling-repo");
-    fs::create_dir(&sibling_ws_path).unwrap();
-    let sibling_ws_str = sibling_ws_path.to_str().unwrap();
-    let ws_b_dir = dir.path().join(workspace_hash(&sibling_ws_path));
-    fs::create_dir(&ws_b_dir).unwrap();
     let wt_record = ManagedWorktreeRecord {
         root: root_str.into(),
         common_dir: "common".into(),
@@ -2649,6 +2662,35 @@ async fn activated_sql_organization_store_acquires_transfer_root_and_inspects_si
         hook_note: None,
         managed_hook_files: vec![],
     };
+    let store_a_db =
+        crate::session_store::SessionStore::initialize(ws_a_dir.clone(), ws_a_str.to_owned())
+            .await
+            .unwrap();
+    let mut a_meta = crate::test_support::test_session_metadata(
+        "ws-a-pred",
+        "Pred",
+        ws_a_str.to_owned(),
+        "ended",
+        "2026-01-01T00:00:00Z",
+        "2026-01-02T00:00:00Z",
+    );
+    a_meta.lifecycle = "dead".into();
+    a_meta.lifecycle_phase = "ended".into();
+    store_a_db
+        .create_with_worktree(serde_json::to_value(&a_meta).unwrap(), wt_record.clone())
+        .await
+        .unwrap();
+    store_a_db.close().await.unwrap();
+    crate::session_store::activate_store_fixture(&ws_a_dir, ws_a_str);
+    let _lease_a = WorkspaceLease::acquire(&ws_a_dir).unwrap();
+    let store_a = OrganizationStore::with_storage(&ws_a_dir, SessionStorage::ActivatedSql);
+
+    // Sibling workspace B: activated schema-4 SQLite store WITHOUT origin.json.
+    let sibling_ws_path = dir.path().join("sibling-repo");
+    fs::create_dir(&sibling_ws_path).unwrap();
+    let sibling_ws_str = sibling_ws_path.to_str().unwrap();
+    let ws_b_dir = dir.path().join(workspace_hash(&sibling_ws_path));
+    fs::create_dir(&ws_b_dir).unwrap();
 
     let sibling_store =
         crate::session_store::SessionStore::initialize(ws_b_dir.clone(), sibling_ws_str.to_owned())
@@ -2671,6 +2713,49 @@ async fn activated_sql_organization_store_acquires_transfer_root_and_inspects_si
     sibling_store.close().await.unwrap();
     crate::session_store::activate_store_fixture(&ws_b_dir, sibling_ws_str);
     assert!(!ws_b_dir.join("origin.json").exists());
+
+    // Sibling workspace C: healthy schema-3 SQLite workspace (with origin.json)
+    // and no competing worktree, proving read-only v3 acceptance.
+    let sibling_v3_path = dir.path().join("sibling-v3");
+    fs::create_dir(&sibling_v3_path).unwrap();
+    let sibling_v3_str = sibling_v3_path.to_str().unwrap();
+    let ws_c_dir = dir.path().join(workspace_hash(&sibling_v3_path));
+    fs::create_dir(&ws_c_dir).unwrap();
+    crate::workspace_runtime::write_origin_file_if_absent(&ws_c_dir, &sibling_v3_path);
+    let v3_store =
+        crate::session_store::SessionStore::initialize(ws_c_dir.clone(), sibling_v3_str.to_owned())
+            .await
+            .unwrap();
+    v3_store.close().await.unwrap();
+    let v3_db_path = ws_c_dir.join("session-store").join("v1.sqlite");
+    let v3_epoch: String = {
+        let conn = rusqlite::Connection::open(&v3_db_path).unwrap();
+        conn.execute_batch(
+            "DROP TABLE transfer_fences;
+             UPDATE store_header SET schema_version = 3, import_digest = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' WHERE singleton = 1;
+             PRAGMA user_version = 3;",
+        )
+        .unwrap();
+        conn.query_row(
+            "SELECT epoch FROM store_header WHERE singleton = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    fs::write(
+        ws_c_dir.join("format.json"),
+        serde_json::json!({
+            "formatVersion": 2,
+            "schemaVersion": 3,
+            "workspace": sibling_v3_str,
+            "epoch": v3_epoch,
+            "importDigest": "a".repeat(64),
+            "activatedAt": "2026-12-01T00:00:00Z",
+        })
+        .to_string(),
+    )
+    .unwrap();
 
     // Active managed worktree in sibling SQLite workspace blocks transfer and cleans up tentative root claim.
     let err = store_a

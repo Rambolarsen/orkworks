@@ -1270,6 +1270,58 @@ async fn sql_writes_worktree_transfer_lifecycle_and_hook_reconciliation() {
     successor.lifecycle = "creating".into();
     successor.lifecycle_phase = "creating".into();
 
+    // Rejected authorize callback must leave SQLite untouched AND release all
+    // lanes/reservations before returning control to the caller.
+    {
+        let from_lane = writes.turn(ID).await.unwrap();
+        let to_lane = writes.turn("transfer-successor").await.unwrap();
+        let (reservation, lease) = {
+            let workspace = state.workspace.lock().unwrap();
+            let ws = workspace.as_ref().unwrap();
+            (
+                ws.metadata.organization.reserve(ID).unwrap(),
+                ws.lease.clone(),
+            )
+        };
+        let resources = RuntimeWriteResources::new(from_lane, lease)
+            .with_secondary_lane(to_lane)
+            .with_organization(reservation);
+        let rejected = writes
+            .admit_worktree_transfer(
+                crate::session_store::SqlWorktreeTransferAdmission {
+                    predecessor_id: ID.into(),
+                    predecessor_created_at: CREATED.into(),
+                    expected_predecessor_organization_revision: 1,
+                    expected_predecessor_managed_worktree: Some(wt.clone()),
+                    canonical_root: "/wt/sql-writes-transfer".into(),
+                    successor_document: serde_json::to_value(&successor).unwrap(),
+                    successor_managed_worktree: Some(wt.clone()),
+                    fenced_at: "2026-01-04T00:00:00Z".into(),
+                },
+                resources,
+                |_request| Err(StoreError::Conflict),
+            )
+            .await;
+        assert!(matches!(rejected, Err(StoreError::Conflict)));
+        assert!(store
+            .get("transfer-successor".into())
+            .await
+            .unwrap()
+            .is_none());
+        assert!(writes.try_turn(ID).is_some());
+        assert!(writes.try_turn("transfer-successor").is_some());
+        let reserve_after = state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .organization
+            .reserve(ID);
+        assert!(reserve_after.is_some());
+    }
+
     let from_lane = writes.turn(ID).await.unwrap();
     let to_lane = writes.turn("transfer-successor").await.unwrap();
     let (reservation, lease) = {

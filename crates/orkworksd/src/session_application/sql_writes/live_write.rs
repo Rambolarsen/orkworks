@@ -582,14 +582,36 @@ impl SessionWrites {
             completion = &mut finished => return completion,
             request = ready => request.map_err(|_| StoreError::Unavailable)?,
         };
-        let mut granting = Box::pin(tokio::task::spawn_blocking(move || authorize(request)));
-        let grant = tokio::select! {
+        // Execute the grant immediately inside the same blocking closure once
+        // `authorize` returns (after dropping all local lock guards) so there
+        // is no `.await` cancellation window between `grant()` and `execute()`.
+        let mut granting = Box::pin(tokio::task::spawn_blocking(move || {
+            let grant = authorize(request)?;
+            grant.execute()
+        }));
+        let executed = tokio::select! {
             biased;
-            completion = &mut finished => return completion,
-            granted = &mut granting => granted.map_err(|_| StoreError::Unavailable)??,
+            completion = &mut finished => {
+                let _ = granting.await;
+                return completion;
+            }
+            granted = &mut granting => match granted {
+                Ok(result) => result,
+                Err(_) => {
+                    let _ = finished.await;
+                    return Err(StoreError::Unavailable);
+                }
+            },
         };
-        grant.execute()?;
-        finished.await
+        match executed {
+            Ok(()) => finished.await,
+            Err(err) => {
+                // Wait for the worker to process the rejection and release
+                // `RuntimeWriteResources` before returning control to the caller.
+                let _ = finished.await;
+                Err(err)
+            }
+        }
     }
 
     /// Removes only the successor's startup fence after confirmed PTY launch.

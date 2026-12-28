@@ -860,9 +860,6 @@ impl PreparedWorktreeTransfer {
             state: self.prepared.ticket.state.clone(),
         }
     }
-    pub(crate) fn deadline(&self) -> Instant {
-        self.prepared.ticket.deadline
-    }
     pub(crate) fn enqueue(
         mut self,
         resources: RuntimeWriteResources,

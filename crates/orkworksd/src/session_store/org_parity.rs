@@ -1970,16 +1970,17 @@ impl Database {
         }
 
         let normalized_target_root = normalized_worktree_path(Path::new(&params.canonical_root));
-        if let Some(expected_wt) = &params.expected_predecessor_managed_worktree {
+        if let (Some(expected_wt), Some(succ_wt)) = (
+            &params.expected_predecessor_managed_worktree,
+            &params.successor_managed_worktree,
+        ) {
             if expected_wt.cleanup_status != ManagedWorktreeCleanupStatus::Active
+                || succ_wt.cleanup_status != ManagedWorktreeCleanupStatus::Active
                 || normalized_worktree_path(Path::new(&expected_wt.root)) != normalized_target_root
-            {
-                return Err(StoreError::Conflict);
-            }
-        }
-        if let Some(succ_wt) = &params.successor_managed_worktree {
-            if succ_wt.cleanup_status != ManagedWorktreeCleanupStatus::Active
                 || normalized_worktree_path(Path::new(&succ_wt.root)) != normalized_target_root
+                || expected_wt.common_dir != succ_wt.common_dir
+                || expected_wt.branch != succ_wt.branch
+                || expected_wt.base_ref != succ_wt.base_ref
             {
                 return Err(StoreError::Conflict);
             }
@@ -2004,6 +2005,7 @@ impl Database {
         };
         let pred_record: RevisionedSession = serde_json::from_value(pred_doc)?;
         if pred_record.metadata.created_at != params.predecessor_created_at
+            || pred_record.metadata.workspace != self.workspace
             || pred_record.metadata.workspace != record.metadata.workspace
             || recorded_state(&pred_record.metadata) != "closed"
         {
@@ -4133,7 +4135,7 @@ mod tests {
     fn admit_worktree_transfer_commits_managed_and_bound_atomically_and_enforces_fences() {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("v1.sqlite");
-        let mut db = Database::create(&db_path, WORKSPACE).unwrap();
+        let mut db = Database::create(&db_path, "/workspace").unwrap();
 
         let wt = ManagedWorktreeRecord {
             root: "/wt/managed".into(),
@@ -4246,6 +4248,20 @@ mod tests {
             }),
             Err(StoreError::Conflict)
         ));
+        let mut tampered_status = reconciled.clone();
+        tampered_status.cleanup_status = ManagedWorktreeCleanupStatus::Removed;
+        assert!(matches!(
+            db.apply_organization_mutation(OrganizationMutation {
+                id: "succ-m".into(),
+                created_at: CREATED.into(),
+                expected_revision: 2,
+                now: CHANGED.into(),
+                intent: OrganizationMutationIntent::UpdateManagedWorktreeHooks {
+                    worktree: tampered_status,
+                },
+            }),
+            Err(StoreError::Conflict)
+        ));
 
         // UpdateManagedWorktreeHooks on fenced predecessor is rejected.
         assert!(matches!(
@@ -4321,7 +4337,23 @@ mod tests {
         assert!(succ_b_view.transfer_blocked);
         assert!(succ_b_view.managed_worktree_custody.is_none());
 
-        // 3. Rejections leave DB completely untouched (already-fenced, archived, competing manager, occupied ID).
+        // UpdateManagedWorktreeHooks on a bound session with no managed_worktree returns Missing.
+        assert!(matches!(
+            db.apply_organization_mutation(OrganizationMutation {
+                id: "succ-b".into(),
+                created_at: CREATED.into(),
+                expected_revision: 0,
+                now: CHANGED.into(),
+                intent: OrganizationMutationIntent::UpdateManagedWorktreeHooks {
+                    worktree: wt.clone(),
+                },
+            }),
+            Err(StoreError::Missing)
+        ));
+
+        // 3. Rejections leave DB completely untouched:
+        //    already-fenced, active (non-closed), pending deletion_jobs, archived,
+        //    mismatched org revision / managed_worktree, occupied successor ID, competing manager.
         assert!(matches!(
             db.admit_worktree_transfer(SqlWorktreeTransferAdmission {
                 predecessor_id: "pred-b".into(),
@@ -4336,6 +4368,128 @@ mod tests {
             Err(StoreError::Conflict)
         ));
         assert!(db.get("succ-b2").unwrap().is_none());
+
+        // Active (non-closed) predecessor cannot transfer.
+        db.insert(super::super::tests::document("pred-active"))
+            .unwrap();
+        assert!(matches!(
+            db.admit_worktree_transfer(SqlWorktreeTransferAdmission {
+                predecessor_id: "pred-active".into(),
+                predecessor_created_at: CREATED.into(),
+                expected_predecessor_organization_revision: 0,
+                expected_predecessor_managed_worktree: None,
+                canonical_root: "/wt/active".into(),
+                successor_document: super::super::tests::document("succ-active"),
+                successor_managed_worktree: None,
+                fenced_at: CHANGED.into(),
+            }),
+            Err(StoreError::Conflict)
+        ));
+        assert!(db.get("succ-active").unwrap().is_none());
+
+        // Predecessor with pending deletion_jobs cannot transfer.
+        db.insert(super::super::tests::closed_document("pred-del"))
+            .unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO deletion_jobs (id, created_at, progress) VALUES ('pred-del', ?1, 0)",
+                [CREATED],
+            )
+            .unwrap();
+        assert!(matches!(
+            db.admit_worktree_transfer(SqlWorktreeTransferAdmission {
+                predecessor_id: "pred-del".into(),
+                predecessor_created_at: CREATED.into(),
+                expected_predecessor_organization_revision: 0,
+                expected_predecessor_managed_worktree: None,
+                canonical_root: "/wt/del".into(),
+                successor_document: super::super::tests::document("succ-del"),
+                successor_managed_worktree: None,
+                fenced_at: CHANGED.into(),
+            }),
+            Err(StoreError::Conflict)
+        ));
+        assert!(db.get("succ-del").unwrap().is_none());
+
+        // Mismatched expected org revision and mismatched managed_worktree fail Conflict.
+        let wt_mismatch = ManagedWorktreeRecord {
+            root: "/wt/mismatch".into(),
+            ..wt.clone()
+        };
+        db.insert_with_worktree(
+            super::super::tests::closed_document("pred-rev"),
+            Some(wt_mismatch.clone()),
+        )
+        .unwrap();
+        assert!(matches!(
+            db.admit_worktree_transfer(SqlWorktreeTransferAdmission {
+                predecessor_id: "pred-rev".into(),
+                predecessor_created_at: CREATED.into(),
+                expected_predecessor_organization_revision: 0,
+                expected_predecessor_managed_worktree: Some(wt_mismatch.clone()),
+                canonical_root: "/wt/mismatch".into(),
+                successor_document: super::super::tests::document("succ-rev"),
+                successor_managed_worktree: Some(wt_mismatch.clone()),
+                fenced_at: CHANGED.into(),
+            }),
+            Err(StoreError::Conflict)
+        ));
+        assert!(matches!(
+            db.admit_worktree_transfer(SqlWorktreeTransferAdmission {
+                predecessor_id: "pred-rev".into(),
+                predecessor_created_at: CREATED.into(),
+                expected_predecessor_organization_revision: 1,
+                expected_predecessor_managed_worktree: None,
+                canonical_root: "/wt/mismatch".into(),
+                successor_document: super::super::tests::document("succ-rev"),
+                successor_managed_worktree: None,
+                fenced_at: CHANGED.into(),
+            }),
+            Err(StoreError::Conflict)
+        ));
+        assert!(db.get("succ-rev").unwrap().is_none());
+
+        // Occupied successor ID (existing session or tombstoned session) fails Conflict without fencing predecessor.
+        db.insert(super::super::tests::closed_document("pred-occ"))
+            .unwrap();
+        assert!(matches!(
+            db.admit_worktree_transfer(SqlWorktreeTransferAdmission {
+                predecessor_id: "pred-occ".into(),
+                predecessor_created_at: CREATED.into(),
+                expected_predecessor_organization_revision: 0,
+                expected_predecessor_managed_worktree: None,
+                canonical_root: "/wt/occ".into(),
+                successor_document: super::super::tests::document("succ-m"),
+                successor_managed_worktree: None,
+                fenced_at: CHANGED.into(),
+            }),
+            Err(StoreError::Conflict)
+        ));
+        assert!(!session_has_transfer_fence(&db.conn, "pred-occ").unwrap());
+
+        db.insert(super::super::tests::closed_document("tomb-succ"))
+            .unwrap();
+        db.begin_delete(super::super::testing_delete_request(
+            "tomb-succ",
+            CREATED,
+            "0",
+            "0",
+        ))
+        .unwrap();
+        assert!(matches!(
+            db.admit_worktree_transfer(SqlWorktreeTransferAdmission {
+                predecessor_id: "pred-occ".into(),
+                predecessor_created_at: CREATED.into(),
+                expected_predecessor_organization_revision: 0,
+                expected_predecessor_managed_worktree: None,
+                canonical_root: "/wt/occ".into(),
+                successor_document: super::super::tests::document("tomb-succ"),
+                successor_managed_worktree: None,
+                fenced_at: CHANGED.into(),
+            }),
+            Err(StoreError::Conflict)
+        ));
+        assert!(!session_has_transfer_fence(&db.conn, "pred-occ").unwrap());
 
         // Archived predecessor cannot transfer.
         db.insert(super::super::tests::closed_document("pred-arch"))
