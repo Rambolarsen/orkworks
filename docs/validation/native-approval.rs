@@ -1,9 +1,22 @@
 // Run only as an appended test in Codex's disposable failure_policy_tests.rs.
 #[tokio::test]
 async fn native_approval_probe() {
-    let temp = tempdir().unwrap();
-    let deny = "echo denied >&2; exit 2";
     use HookRunStatus::{Blocked, Completed, Failed};
+    use std::fs;
+
+    // The shell records the reporter's actual exit even when the mailbox is absent.
+    let reporter = format!(
+        r#"env -i PATH=/usr/bin:/bin HOME="$PWD" ORKWORKS_SESSION_ID=session \
+            ORKWORKS_REPORT_TOKEN=fixture ORKWORKS_CODEX_NATIVE_APPROVAL=1 \
+            ORKWORKS_CODEX_SESSION_REPORT_DIR="$PWD/mailbox" \
+            /bin/bash reporter.sh --marker orkworks:harness-integration:v2:codex \
+            --event PreToolUse --hook-fingerprint {}
+        result=$?
+        printf '%s' "$result" > reporter.status
+        exit "$result""#,
+        "a".repeat(64)
+    );
+    let deny = "echo denied >&2; exit 2";
     const FLAT: &str = "collaborationspawn_agent";
     #[rustfmt::skip]
     let cases = [
@@ -13,23 +26,47 @@ async fn native_approval_probe() {
         ("timeout", "spawn_agent", "exec sleep 10", "continue", Some(Failed)),
         ("strict_timeout", "spawn_agent", "exec sleep 10", "block", Some(Blocked)),
         ("flat_exact", FLAT, deny, "block", Some(Blocked)),
+        ("flat_writable", FLAT, reporter.as_str(), "block", Some(Completed)),
+        ("flat_missing", FLAT, reporter.as_str(), "block", Some(Completed)),
+        ("flat_full", FLAT, reporter.as_str(), "block", Some(Completed)),
         ("flat_bare", "spawn_agent", deny, "block", None),
         ("flat_alias", "Agent", deny, "block", None),
         ("other", FLAT, deny, "block", None),
         ("absent", "", deny, "block", None),
     ];
     for (case, matcher, command, policy, expected_status) in cases {
+        let temp = tempdir().unwrap();
+        let mailbox = temp.path().join("mailbox");
+        let session_id = ThreadId::new();
+        let slot = |index: usize| mailbox.join(format!("approval-{index:02}.json"));
+        let is_reporter = command == reporter;
+        if is_reporter {
+            fs::copy(
+                std::env::var_os("PROBE_REPORTER").expect("set PROBE_REPORTER"),
+                temp.path().join("reporter.sh"),
+            )
+            .unwrap();
+            if case != "flat_missing" {
+                fs::create_dir(&mailbox).unwrap();
+            }
+            if case == "flat_full" {
+                for index in 0..64 {
+                    fs::write(slot(index), "occupied").unwrap();
+                }
+            }
+        }
         let blocked = expected_status == Some(Blocked);
         let (tool, aliases) = if case.starts_with("flat_") {
             (FLAT, vec![])
         } else {
             ("spawn_agent", vec!["Agent".into()])
         };
+        let timeout = if is_reporter { 10 } else { 1 };
         let groups = if matcher.is_empty() {
             json!([])
         } else {
             json!([{"matcher":matcher, "hooks":[{
-                "type":"command", "command":command, "timeout":1, "onFailure":policy,
+                "type":"command", "command":command, "timeout":timeout, "onFailure":policy,
             }]}])
         };
         let hooks = serde_json::from_value(json!({"PreToolUse": groups})).unwrap();
@@ -57,7 +94,7 @@ async fn native_approval_probe() {
         assert_eq!(hooks.handlers.len(), usize::from(!matcher.is_empty()));
         let outcome = hooks
             .run_pre_tool_use(PreToolUseRequest {
-                session_id: ThreadId::new(),
+                session_id,
                 turn_id: "turn".into(),
                 subagent: None,
                 cwd: AbsolutePathBuf::try_from(temp.path()).unwrap(),
@@ -95,6 +132,38 @@ async fn native_approval_probe() {
         assert_eq!(outcome.should_block, blocked, "{case}");
         assert_eq!(outcome.block_reason.is_some(), blocked, "{case}");
         assert!(outcome.updated_input.is_none());
+        if is_reporter {
+            assert_eq!(
+                fs::read_to_string(temp.path().join("reporter.status")).unwrap(),
+                "0",
+                "{case}"
+            );
+            match case {
+                "flat_writable" => {
+                    assert_eq!(fs::read_dir(&mailbox).unwrap().count(), 1);
+                    let report: Value =
+                        serde_json::from_slice(&fs::read(slot(0)).unwrap()).unwrap();
+                    let observed = report["approval"]["observedAt"].as_str().unwrap();
+                    assert!(observed.ends_with('Z'));
+                    assert_eq!(
+                        report,
+                        json!({"approval":{
+                            "event":"PreToolUse", "rootId":session_id.to_string(),
+                            "turnId":"turn", "toolUseId":"call", "observedAt":observed,
+                            "hookFingerprint":"a".repeat(64)
+                        }})
+                    );
+                }
+                "flat_missing" => assert!(!mailbox.try_exists().unwrap()),
+                "flat_full" => {
+                    assert_eq!(fs::read_dir(&mailbox).unwrap().count(), 64);
+                    for index in 0..64 {
+                        assert_eq!(fs::read_to_string(slot(index)).unwrap(), "occupied");
+                    }
+                }
+                _ => unreachable!(),
+            }
+        }
         println!(
             "{case} events={} blocked={blocked}",
             outcome.hook_events.len()
