@@ -6,6 +6,9 @@ from unittest.mock import patch
 from erasure_native import MISSING, DIFFERENT, NO_ENTITLEMENT, exercise, hosted
 
 
+SUMMARY = "stale-rejected, checkpoint-loss-held, key-loss-held, rollback-undetectable"
+
+
 class Fake:
     def __init__(self):
         self.saved = {}
@@ -37,7 +40,7 @@ class ControllerTest(TestCase):
 
     def test_round_trip_and_cleanup(self):
         fake = Fake()
-        self.assertEqual(exercise(fake), "stale-rejected, key-loss-held, rollback-undetectable")
+        self.assertEqual(exercise(fake), SUMMARY)
         self.assertEqual(len(fake.saved), 0)
 
     def test_missing_key_checked_twice_without_reenrollment(self):
@@ -52,10 +55,66 @@ class ControllerTest(TestCase):
                 lost_reads.append(name)
             return status
 
-        self.assertEqual(exercise(observed), "stale-rejected, key-loss-held, rollback-undetectable")
-        self.assertEqual(len(set(created)), 3)
+        self.assertEqual(exercise(observed), SUMMARY)
+        self.assertEqual(len(set(created)), 4)
         self.assertEqual(lost_reads, [created[2], created[2]])
         self.assertEqual(len(fake.saved), 0)
+
+    def test_missing_checkpoint_checked_twice_with_key_and_controls_intact(self):
+        fake = Fake()
+        created, reads = [], []
+
+        def observed(op, name, value):
+            if op == "create":
+                created.append(name)
+            status = fake(op, name, value)
+            if len(created) == 4 and len(fake.saved) == 3 and op == "read":
+                reads.append((created.index(name), status))
+            return status
+
+        exercise(observed)
+        self.assertEqual(len(created), 4)
+        self.assertEqual(len(set(created)), 4)
+        self.assertEqual(reads, [(2, 0), (3, MISSING), (0, 0), (1, 0)] * 2)
+        self.assertFalse(fake.saved)
+
+    def test_checkpoint_loss_must_be_real_and_persist_across_both_reads(self):
+        for reappear in (False, True):
+            with self.subTest(reappear=reappear):
+                fake = Fake()
+                lost, missing_reads = None, 0
+
+                def fault(op, name, value):
+                    nonlocal lost, missing_reads
+                    if op == "delete" and lost is None:
+                        lost = name
+                        if not reappear:
+                            return 0  # The helper reported success but retained the item.
+                    if op == "read" and name == lost and name not in fake.saved:
+                        missing_reads += 1
+                        if reappear and missing_reads == 2:
+                            fake.saved[name] = value
+                    return fake(op, name, value)
+
+                with self.assertRaisesRegex(RuntimeError, "missing fixture checkpoint"):
+                    exercise(fault)
+                self.assertFalse(fake.saved)
+
+    def test_failed_checkpoint_delete_preserves_a_foreign_replacement(self):
+        fake = Fake()
+        foreign = None
+
+        def replaced(op, name, value):
+            nonlocal foreign
+            if op == "delete" and foreign is None:
+                foreign = name
+                fake.saved[name] = b"foreign"
+                raise TimeoutExpired("delete", 1)
+            return fake(op, name, value)
+
+        with self.assertRaisesRegex(RuntimeError, "disposable credential cleanup failed"):
+            exercise(replaced)
+        self.assertEqual(fake.saved, {foreign: b"foreign"})
 
     def test_key_reappearing_on_second_read_fails_and_cleans_remaining_entries(self):
         fake = Fake()
@@ -84,7 +143,7 @@ class ControllerTest(TestCase):
 
         def missed_delete(op, name, value):
             nonlocal skipped
-            if op == "delete" and not skipped:
+            if op == "delete" and len(fake.saved) == 3 and not skipped:
                 skipped = True
                 return 0
             return fake(op, name, value)

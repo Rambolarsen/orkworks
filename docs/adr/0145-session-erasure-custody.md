@@ -205,8 +205,14 @@ another valid backup, open a preserved copy normally or rewrite a sealed set.
 
 ### 2026-12-28 — Access after loss of checkpoint evidence
 
-This amendment clarifies the proposal. ADR acceptance, implementation and
-release approval remain separate. The [restore decision](../superpowers/specs/2026-12-19-erasure-checkpoint-freshness.md#restore-decision-before-touching-a-destination)
+The owner approved the local-first recovery trade-off for qualification.
+An ordinary installation may lose access to old data when its only trusted
+authority is lost. Starting unrelated work is conditional on independently
+verified isolation. Keep independent-device protection optional and gated.
+This records the scope of the decision. The physical storage design, ADR
+acceptance, implementation and release approval remain open.
+
+The [restore decision](../superpowers/specs/2026-12-19-erasure-checkpoint-freshness.md#restore-decision-before-touching-a-destination)
 applies even when the destination has disappeared.
 
 Keep the default local. The protected OS entry has to survive every
