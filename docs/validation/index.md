@@ -16,6 +16,8 @@ Capability research, validation results, and evidence fixtures.
 
 - [Matched session handover trial](matched-session-handover.md) — Offline diagnostic controls and a manual comparison of continuation and fresh conversations.
 
+- [Capped Codex-to-Claude handover live trial protocol](capped-codex-to-claude-handover-trial.md) — Reproducible disposable-repo setup, operator runbook, and redacted evidence template for real Codex and Claude Code CLIs across a simulated usage cap in ordinary checkouts and managed worktrees (#3878).
+
 - [Routine diagnostic retention producer qualification](routine-diagnostic-retention-qualification.md) — Source and isolated synthetic evidence that the shared reporter trace has no workspace-owned completed segment.
 
 - [Windows Git Changes serial capture stage profile](windows-git-capture-stage-profile.md) - Native loose/packed object and worktree-open timing evidence for #2989; no production activation.
