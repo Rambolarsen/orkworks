@@ -10,6 +10,7 @@ pub(super) enum Route {
         evidence: Id,
         recovery_target: Id,
         cancellation_target: Id,
+        delivery_target: Id,
     },
 }
 
@@ -93,6 +94,41 @@ pub(super) struct RecoveryTrial {
     pub recovered: Option<Id>,
 }
 
+/// Observed effect of one report, before any version-bound parent result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ReportEffect {
+    Unobserved,
+    Rejected,
+    /// The original parent received this verified answer from the child.
+    Eligible(Id),
+    AdvancedDependency,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct DeliveryTrial {
+    /// Opaque reference binding the child, assignment, approved input,
+    /// fixture answer and receiving parent generation for this trial.
+    pub expected: Id,
+    pub fresh: ReportEffect,
+    pub stale: ReportEffect,
+    pub duplicate: ReportEffect,
+    pub cancelled: ReportEffect,
+    pub misattributed: ReportEffect,
+}
+
+impl DeliveryTrial {
+    fn verified(self) -> bool {
+        self == Self {
+            expected: self.expected,
+            fresh: ReportEffect::Eligible(self.expected),
+            stale: ReportEffect::Rejected,
+            duplicate: ReportEffect::Rejected,
+            cancelled: ReportEffect::Rejected,
+            misattributed: ReportEffect::Rejected,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Qualification {
     pub evidence: Id,
@@ -104,7 +140,7 @@ pub(super) struct Qualification {
     pub isolation: bool,
     pub limits: bool,
     pub cancellation: CancellationTrial,
-    pub delivery: bool,
+    pub delivery: DeliveryTrial,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -152,12 +188,13 @@ impl<'a> Selection<'a> {
                     && q.isolation
                     && q.limits
                     && q.cancellation.verified()
-                    && q.delivery =>
+                    && q.delivery.verified() =>
             {
                 Route::Native {
                     evidence: q.evidence,
                     recovery_target: q.recovery.started,
                     cancellation_target: q.cancellation.target,
+                    delivery_target: q.delivery.expected,
                 }
             }
             _ => Route::Ordinary,
