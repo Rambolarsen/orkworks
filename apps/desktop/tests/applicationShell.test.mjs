@@ -5002,7 +5002,13 @@ if (process.versions.electron) {
         await waitFor(setup + '?.innerText.includes("No enabled coding tool")');
         assert.equal(await evaluate(status), '', 'an unsuccessful retry must not confirm availability');
         await evaluate('window.orkworks.getHarnessIntegrationStatus=async()=>({ok:true,status:{toolDetected:true}});(' + retry + ').click()');
-        await waitFor(status + '==="2 coding tools are now available."');
+        await waitFor(status + '?.includes("now available")');
+        assert.equal(await evaluate(status), 'Codex and GitHub Copilot are now available.');
+        assert.equal(await evaluate('document.querySelector("#nsd-harness").value'), 'generic-shell');
+        await win.setContentSize(450, 580);
+        await waitFor('innerWidth === 450');
+        await captureReplay('tools-available');
+        assert.ok(await evaluate('document.querySelector("#nsd-tool-status").scrollWidth <= document.querySelector("#nsd-tool-status").clientWidth'));
         await evaluate('const picker=document.querySelector("#nsd-harness");picker.value="codex";picker.dispatchEvent(new Event("change",{bubbles:true}))');
         await waitFor(status + '===""');
         assert.equal(await evaluate('fixture.posts'), 0);
