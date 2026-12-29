@@ -20,6 +20,7 @@ if (process.versions.electron) {
       const read = code => win.webContents.executeJavaScript(code);
       const click = id => read(`document.getElementById("${id}").click()`);
       const off = async () => {
+        assert.equal(await read('document.querySelector("#scope").textContent'), "");
         assert.equal(await read('document.querySelector("#state").textContent'), "Sharing off");
         assert.equal(await read('document.querySelector("input:checked")'), null);
         assert.equal(await read('document.querySelector("#active").hidden'), true);
@@ -76,13 +77,26 @@ if (process.versions.electron) {
       const second = await payload();
       assert.notEqual(first, second);
       assert.doesNotMatch(first + second, /atlas-cli|studio-api/);
+      const confirmation = () => read('document.querySelector("#confirmStop:modal")?.innerText');
       await click("stop");
+      assert.match(await confirmation(), /studio-api/);
+      assert.doesNotMatch(await confirmation(), /atlas-cli/);
+      assert.equal(await read("document.activeElement.id"), "keep");
+      await click("keep");
+      assert.equal(await confirmation(), undefined);
+      assert.deepEqual(await selected(), ["atlas-cli", "studio-api"]);
+      assert.equal(await payload(), second);
+      await click("stop");
+      await click("confirm");
       assert.deepEqual(await selected(), ["atlas-cli"]);
       assert.equal(await payload(), first);
-      await click("stop");
+      assert.equal(await read('document.querySelector("#stop").hidden'), true);
+      await click("withdraw");
+      assert.match(await confirmation(), /atlas-cli/);
+      await click("confirm");
       await off();
       await click("restart");
-      for (const action of ["withdraw", "erase", "reload"]) {
+      for (const action of ["withdraw", "reload"]) {
         await click("choose");
         await click("fern");
         await click("shared");
@@ -95,7 +109,20 @@ if (process.versions.electron) {
         assert.equal(await read('document.querySelector("#active").hidden'), false);
         assert.equal(await read("document.documentElement.scrollWidth > innerWidth"), false);
         if (action === "reload") await win.loadURL(page.href);
-        else await click(action);
+        else {
+          await click("withdraw");
+          const text = await confirmation();
+          assert.match(text, /all selected workspaces.*fern-notes, studio-api/i);
+          assert.match(text, /local data/i);
+          assert.match(text, /request deletion/i);
+          assert.match(text, /irreversibly anonymized/i);
+          assert.match(text, /nothing was sent/i);
+          await read('document.querySelector("#confirmStop").requestClose()');
+          assert.equal(await confirmation(), undefined);
+          assert.deepEqual(await selected(), ["fern-notes", "studio-api"]);
+          await click("withdraw");
+          await click("confirm");
+        }
         await off();
         assert.equal(await read('document.querySelector("#selection").textContent'), "");
         if (action !== "reload") await click("restart");
