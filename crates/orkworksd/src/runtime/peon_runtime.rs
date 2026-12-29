@@ -7418,6 +7418,8 @@ mod tests {
     async fn peon_loop_retries_when_persist_skipped_despite_terminal_inference() {
         let _lease_guard = diagnostic_test_guard();
         let dir = tempfile::tempdir().unwrap();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let output = "some terminal output";
 
         let state = Arc::new(crate::AppState {
             sessions: Default::default(),
@@ -7478,6 +7480,7 @@ mod tests {
                     }],
                 },
                 vec![providers::FakeProvider::new("opencode")
+                    .with_invocations(calls.clone())
                     .stdout(r#"{"status":"idle","confidence":0.85}"#)],
             ),
         });
@@ -7510,7 +7513,7 @@ mod tests {
                 capacity: crate::capacity_state::CapacityState::default(),
                 active_work_hook: false,
             };
-            handle.output_buffer.push("some terminal output".into());
+            handle.output_buffer.push(output.into());
             state
                 .sessions
                 .lock()
@@ -7526,20 +7529,34 @@ mod tests {
             before_test - std::time::Duration::from_secs(5),
         );
 
-        let (task, shutdown) = spawn_test_peon_loop(state.clone());
-        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-        stop_test_peon_loop(task, shutdown).await;
-
-        let lo = state.peon.last_output.read().unwrap();
-        let updated_at = lo
+        run_single_peon_pass_for_tests(state.clone(), |_, _| {}).await;
+        {
+            let calls = calls.lock().unwrap();
+            assert_eq!(calls.len(), 1);
+            assert!(calls[0].1.contains(output));
+        }
+        let updated_at = state
+            .peon
+            .last_output
+            .read()
+            .unwrap()
             .get(&session_id)
             .copied()
             .expect("last_output entry removed");
         assert!(
             updated_at >= before_test,
-            "last_output should be refreshed even when persist is skipped and inference was terminal; \
-             session must remain eligible for retry, not silently exit the candidate pool"
+            "skipped write must restart the retry delay"
         );
+
+        // No new PTY output arrives between the two scheduler passes.
+        tokio::time::sleep_until(
+            updated_at + std::time::Duration::from_secs(state.peon.config.interval_secs),
+        )
+        .await;
+        run_single_peon_pass_for_tests(state, |_, _| {}).await;
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 2, "skipped write must retry the same output");
+        assert!(calls[1].1.contains(output));
     }
 
     #[tokio::test]
