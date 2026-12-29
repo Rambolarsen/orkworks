@@ -1576,6 +1576,18 @@ child before one read and checks the same file again before accepting the
 first report. Tests supply the identities and authority. Neither component
 has a production caller, issues grants, opens session storage or launches a child.
 
+The private [ordinary research bridge](https://github.com/Rambolarsen/orkworks/blob/main/crates/orkworksd/src/session_application/research_bridge.rs)
+uses a test owner's reservation, linked worktree and disposable program.
+It checks the reviewed Codex definition, prompt, pinned model, arguments
+and direct executable path. Before saving the session and each time it
+checks the launch generation, the bridge verifies the file's SHA-256
+against the approval. It rejects empty files and files over 1 GiB and
+checks the directory and file identities around the read. After waiting
+for the workspace and session locks, it checks the name and file stamp
+again before registering the child in either store. A failed binding
+consumes the admission. These checks cannot establish which image
+a future process loads or qualify a tool build for launch.
+
 The private `taskmaster/orchestration/strategy.rs` model implements
 [ADR 0163](../adr/0163-native-delegation.md) for offline planning. It selects
 an ordinary session or a native subagent from supplied research requirements

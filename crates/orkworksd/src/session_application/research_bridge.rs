@@ -9,7 +9,7 @@ use crate::harness::registry::ResolvedHarnessRegistry;
 use crate::runtime::session_runtime::{RuntimeIdentity, SessionRuntime};
 pub(super) use crate::taskmaster::hierarchy_storage::connection::research::ResearchReservation;
 use crate::taskmaster::hierarchy_storage::connection::research::{
-    ResearchDirectory, ResearchPreparation, ReviewedDefinition, VerifiedAssignment,
+    ResearchDirectory, ResearchPreparation, ReviewedHarness, VerifiedAssignment,
 };
 use std::sync::{Arc, Weak};
 
@@ -51,39 +51,55 @@ pub(super) fn check_request(
         || req.terminal_color.is_some()
         || req.continuation_lineage.is_some()
         || !req.initial_images.is_empty()
-        || !approved.definition.matches(&registry)
+        || !approved.harness.matches_definition(&registry)
     {
         return Err(SessionError::Conflict);
     }
     Ok(registry)
 }
 
-pub(super) fn check_prepared(
+// Never read an executable on the async worker or under a catalog, session
+// or workspace guard. Reacquire current state after the file check.
+async fn check_executable(harness: ReviewedHarness) -> Option<ReviewedHarness> {
+    tokio::task::spawn_blocking(move || {
+        harness.verify_executable()?;
+        Some(harness)
+    })
+    .await
+    .ok()?
+}
+
+pub(super) async fn check_prepared(
     reservation: &ResearchReservation,
     state: &AppState,
     launch: &ResolvedSessionLaunch,
     initial: Option<&str>,
     runtime_prompt: Option<&str>,
-) -> Result<(), SessionError> {
+) -> Result<ReviewedHarness, SessionError> {
     let approved = reservation
         .approved_command()
         .ok_or(SessionError::Conflict)?;
-    let catalog = state
-        .harness_catalog
-        .try_read()
-        .map_err(|_| SessionError::Conflict)?
-        .clone();
     if !approved.matches_startup(
         launch.session_harness_id.as_deref(),
         launch.model.as_deref(),
         initial,
         runtime_prompt,
         &launch.command,
-    ) || !approved.definition.matches(&catalog)
-    {
+    ) {
         return Err(SessionError::Conflict);
     }
-    Ok(())
+    let harness = check_executable(approved.harness)
+        .await
+        .ok_or(SessionError::Conflict)?;
+    let catalog = state
+        .harness_catalog
+        .try_read()
+        .map_err(|_| SessionError::Conflict)?
+        .clone();
+    if !harness.matches_definition(&catalog) || !reservation.directory_is_current() {
+        return Err(SessionError::Conflict);
+    }
+    Ok(harness)
 }
 
 pub(super) async fn select_child(
@@ -197,24 +213,29 @@ impl OriginalSession {
 #[cfg_attr(not(test), allow(dead_code))]
 pub(super) struct BoundLaunch {
     original: OriginalSession,
-    checks: Option<(ResearchDirectory, ReviewedDefinition)>,
+    checks: Option<(ResearchDirectory, ReviewedHarness)>,
     assignment: VerifiedAssignment,
     generation: String,
 }
 
 impl BoundLaunch {
     #[cfg_attr(not(test), allow(dead_code))]
-    pub(super) fn current(&mut self, state: &AppState) -> Option<(&VerifiedAssignment, &str)> {
-        // An observed change of directory, definition or original session
-        // retires the launch. A busy lock only denies this attempt.
-        let (directory, definition) = self.checks.as_ref()?;
+    pub(super) async fn current(
+        &mut self,
+        state: &AppState,
+    ) -> Option<(&VerifiedAssignment, &str)> {
+        // Cancellation or an observed file change retires the launch.
+        // Restore the checks before trying locks so contention is transient.
+        let (directory, harness) = self.checks.take()?;
+        let harness = check_executable(harness).await?;
         if !directory.is_current() {
-            self.checks = None;
             return None;
         }
+        self.checks = Some((directory, harness));
+        let (_, harness) = self.checks.as_ref()?;
         // Hash only after releasing the catalog lock.
         let catalog = state.harness_catalog.try_read().ok()?.clone();
-        if !definition.matches(&catalog) || !self.original.is_current(state)? {
+        if !harness.matches_definition(&catalog) || !self.original.is_current(state)? {
             self.checks = None;
             return None;
         }
@@ -226,7 +247,7 @@ impl AdmittedCreatedSession {
     // The production store cannot yet supply this proof. Never source it from
     // ordinary metadata or synthesize it on resume.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub(super) fn bind_research(
+    pub(super) async fn bind_research(
         &mut self,
         proof: Option<ResearchPreparation>,
     ) -> Option<BoundLaunch> {
@@ -258,25 +279,27 @@ impl AdmittedCreatedSession {
         let mut bytes = [0u8; 32];
         getrandom::fill(&mut bytes).ok()?;
         let generation = hex::encode(bytes);
-        let definition = approved.definition;
+        let harness = approved.harness;
         let mut launch = BoundLaunch {
             original,
-            checks: Some((reservation.into_directory(), definition)),
+            checks: Some((reservation.into_directory(), harness)),
             assignment,
             generation,
         };
-        launch.current(&self.startup.state)?;
+        launch.current(&self.startup.state).await?;
         Some(launch)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    mod executable;
+
     use super::super::sql_attention::tests::{Fixture as SqlFixture, CREATED};
     use super::super::{admit_new_session, tests::git_creation_request, SessionError};
     use super::{admit_research, AdmittedCreatedSession, ResearchPreparation};
     use crate::taskmaster::hierarchy_storage::connection::research::{
-        test_catalog, test_reservation, TestReservation, TEST_PROGRAM,
+        install_program, test_catalog, test_program, test_reservation, TestReservation,
     };
     use crate::{
         git,
@@ -325,6 +348,7 @@ mod tests {
         test_reservation(
             id,
             directory.unwrap_or_else(|| child.to_str().unwrap()),
+            &test_program(&parent),
             adoption,
             lease,
         )
@@ -340,6 +364,7 @@ mod tests {
     }
 
     fn change_codex(state: &AppState) {
+        let program = test_program(&state.workspace.lock().unwrap().as_ref().unwrap().path);
         state
             .harness_store
             .mutate(&state.harness_catalog, |document| {
@@ -347,7 +372,7 @@ mod tests {
                 // A changed definition alone must invalidate the reviewed snapshot.
                 let patch = document.overrides.entry("codex".into()).or_default();
                 patch.launch = Some(crate::harness::definition::LaunchPatch {
-                    command: Some(TEST_PROGRAM.into()),
+                    command: Some(program),
                     ..Default::default()
                 });
                 patch.default_model = Some(Some("different-default".into()));
@@ -378,7 +403,7 @@ mod tests {
 
     fn adopted(root: &std::path::Path) -> Arc<AppState> {
         let state = test_app_state_with_workspace(root);
-        *state.harness_catalog.write().unwrap() = test_catalog();
+        *state.harness_catalog.write().unwrap() = test_catalog(&install_program(root));
         let adoption = Arc::new(WorkspaceIdentity::resolve(root).unwrap());
         let lease = Arc::new(WorkspaceLease::acquire(&root.join(".orkworks-test")).unwrap());
         {
@@ -604,9 +629,9 @@ mod tests {
         let proof = reserved.attach(created);
         let repaired = reserve(&state, id, None).attach(created);
         let actual = admitted.startup.runtime_initial_prompt.take();
-        assert!(admitted.bind_research(Some(proof)).is_none());
+        assert!(admitted.bind_research(Some(proof)).await.is_none());
         admitted.startup.runtime_initial_prompt = actual;
-        assert!(admitted.bind_research(Some(repaired)).is_none());
+        assert!(admitted.bind_research(Some(repaired)).await.is_none());
     }
 
     #[tokio::test]
@@ -627,9 +652,52 @@ mod tests {
                     .info
                     .model_id = None;
             }
-            assert!(admitted.bind_research(Some(proof)).is_none());
+            assert!(admitted.bind_research(Some(proof)).await.is_none());
             assert!(admitted.original.is_none());
         }
+    }
+
+    enum Busy {
+        Catalog,
+        Sessions,
+    }
+
+    async fn assert_temporarily_busy(
+        state: &Arc<AppState>,
+        launch: &mut super::BoundLaunch,
+        busy: Busy,
+    ) {
+        // A separate owner holds the lock while the async check runs.
+        let owner = state.clone();
+        let (held, ready) = tokio::sync::oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let pause = || {
+                held.send(()).unwrap();
+                // If a regression takes a blocking lock, release it so the
+                // test fails instead of waiting for its own completion.
+                let _ = wait.recv_timeout(std::time::Duration::from_secs(15));
+            };
+            match busy {
+                Busy::Catalog => {
+                    let _guard = owner.harness_catalog.write().unwrap();
+                    pause();
+                }
+                Busy::Sessions => {
+                    let _guard = owner.sessions.lock().unwrap();
+                    pause();
+                }
+            }
+        });
+        ready.await.unwrap();
+        let denied = launch.current(state).await.is_none();
+        release.send(()).unwrap();
+        thread.join().unwrap();
+        assert!(denied);
+        assert!(
+            launch.current(state).await.is_some(),
+            "contention retired the launch"
+        );
     }
 
     #[tokio::test]
@@ -637,17 +705,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = adopted(dir.path());
         let (mut admitted, proof) = prepared(&state).await;
-        let mut launch = admitted.bind_research(Some(proof)).unwrap();
-        assert!(launch.current(&state).is_some());
-        {
-            let _busy = state.harness_catalog.write().unwrap();
-            assert!(launch.current(&state).is_none());
-        }
-        assert!(launch.current(&state).is_some());
+        let mut launch = admitted.bind_research(Some(proof)).await.unwrap();
+        assert!(launch.current(&state).await.is_some());
+        assert_temporarily_busy(&state, &mut launch, Busy::Catalog).await;
         change_codex(&state);
-        assert!(launch.current(&state).is_none());
-        *state.harness_catalog.write().unwrap() = test_catalog();
-        assert!(launch.current(&state).is_none(), "restored a lost binding");
+        assert!(launch.current(&state).await.is_none());
+        *state.harness_catalog.write().unwrap() = test_catalog(&test_program(dir.path()));
+        assert!(
+            launch.current(&state).await.is_none(),
+            "restored a lost binding"
+        );
     }
 
     #[tokio::test]
@@ -655,7 +722,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = adopted(dir.path());
         let (mut admitted, proof) = prepared(&state).await;
-        let mut launch = admitted.bind_research(Some(proof)).unwrap();
+        let mut launch = admitted.bind_research(Some(proof)).await.unwrap();
         let set_model = |id: &str| {
             let mut sessions = state.sessions.lock().unwrap();
             let info = &mut sessions.get_mut(&admitted.info.id).unwrap().info;
@@ -663,10 +730,10 @@ mod tests {
             info.model = info.model_id.clone();
         };
         set_model("different-model");
-        assert!(launch.current(&state).is_none());
+        assert!(launch.current(&state).await.is_none());
         set_model("fixture-model");
         assert!(
-            launch.current(&state).is_none(),
+            launch.current(&state).await.is_none(),
             "revived a stale generation"
         );
     }
@@ -699,7 +766,7 @@ mod tests {
         assert_eq!(admitted.info.harness_id.as_deref(), Some("codex"));
         assert_eq!(admitted.startup.harness_id.as_deref(), Some("codex"));
         assert_eq!(admitted.startup.command.args, ["--model", "fixture-model"]);
-        assert_eq!(admitted.startup.command.program, TEST_PROGRAM);
+        assert_eq!(admitted.startup.command.program, test_program(&parent));
         assert_eq!(
             admitted.startup.runtime_initial_prompt,
             approved_request().initial_prompt
@@ -727,21 +794,17 @@ mod tests {
             assert!(live.runtime.matches_workspace_lease(&lease));
         }
         let proof = reservation.attach(&admitted.info.created_at);
-        let mut launch = admitted.bind_research(Some(proof)).unwrap();
-        assert!(launch.current(&state).is_some());
-        {
-            let _busy = state.sessions.lock().unwrap();
-            assert!(launch.current(&state).is_none());
-        }
-        assert!(
-            launch.current(&state).is_some(),
-            "contention lost the held directory"
-        );
+        let mut launch = admitted.bind_research(Some(proof)).await.unwrap();
+        assert!(launch.current(&state).await.is_some());
+        assert_temporarily_busy(&state, &mut launch, Busy::Sessions).await;
         replace_child(&child);
-        assert!(launch.current(&state).is_none());
+        assert!(launch.current(&state).await.is_none());
         std::fs::rename(&child, root.join("replacement")).unwrap();
         std::fs::rename(root.join("original"), &child).unwrap();
-        assert!(launch.current(&state).is_none(), "restored a lost launch");
+        assert!(
+            launch.current(&state).await.is_none(),
+            "restored a lost launch"
+        );
         assert!(state.sessions.lock().unwrap().contains_key(&id.to_string()));
     }
 
@@ -933,7 +996,7 @@ mod tests {
             Some(true)
         );
         replace_child(&child);
-        assert!(admitted.bind_research(Some(proof)).is_none());
+        assert!(admitted.bind_research(Some(proof)).await.is_none());
         assert!(admitted.original.is_none());
     }
 
@@ -959,8 +1022,8 @@ mod tests {
         assert_eq!(saved.id, reserved);
         assert_eq!(saved.created_at, admitted.info.created_at);
         let proof = reservation.attach(&admitted.info.created_at);
-        let mut launch = admitted.bind_research(Some(proof)).unwrap();
-        assert!(launch.current(&state).is_some());
+        let mut launch = admitted.bind_research(Some(proof)).await.unwrap();
+        assert!(launch.current(&state).await.is_some());
     }
 
     #[tokio::test]
@@ -1016,8 +1079,8 @@ mod tests {
         let other = reserve(&state, uuid::Uuid::new_v4(), None);
         let (mut admitted, correct) = prepared(&state).await;
         let wrong = other.attach(&admitted.info.created_at);
-        assert!(admitted.bind_research(Some(wrong)).is_none());
-        assert!(admitted.bind_research(Some(correct)).is_none());
+        assert!(admitted.bind_research(Some(wrong)).await.is_none());
+        assert!(admitted.bind_research(Some(correct)).await.is_none());
     }
 
     #[tokio::test]
@@ -1107,12 +1170,13 @@ mod tests {
 
     async fn adopted_sql() -> SqlFixture {
         let fixture = SqlFixture::new("host", "codex", None).await;
-        *fixture.state.harness_catalog.write().unwrap() = test_catalog();
-        {
+        let program = {
             let mut workspace = fixture.state.workspace.lock().unwrap();
             let ws = workspace.as_mut().unwrap();
             ws.adopted_identity = Some(Arc::new(WorkspaceIdentity::resolve(&ws.path).unwrap()));
-        }
+            install_program(&ws.path)
+        };
+        *fixture.state.harness_catalog.write().unwrap() = test_catalog(&program);
         fixture
     }
 
@@ -1249,7 +1313,7 @@ mod tests {
                 .unwrap();
         let forged = reserve(&state, admitted.info.id.parse().unwrap(), None);
         let proof = forged.attach(&admitted.info.created_at);
-        assert!(admitted.bind_research(Some(proof)).is_none());
+        assert!(admitted.bind_research(Some(proof)).await.is_none());
     }
 
     #[tokio::test]
@@ -1257,8 +1321,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = adopted(dir.path());
         let (mut admitted, proof) = prepared(&state).await;
-        let mut launch = admitted.bind_research(Some(proof)).unwrap();
-        assert!(launch.current(&state).is_some());
+        let mut launch = admitted.bind_research(Some(proof)).await.unwrap();
+        assert!(launch.current(&state).await.is_some());
         state
             .sessions
             .lock()
@@ -1268,7 +1332,7 @@ mod tests {
             .info
             .cwd
             .push_str("/.");
-        assert!(launch.current(&state).is_none());
+        assert!(launch.current(&state).await.is_none());
     }
 
     #[tokio::test]
@@ -1297,8 +1361,8 @@ mod tests {
                 common_dir: other.path().join(".git").to_str().unwrap().into(),
             });
         }
-        assert!(admitted.bind_research(Some(proof)).is_none());
-        assert!(admitted.bind_research(Some(corrected)).is_none());
+        assert!(admitted.bind_research(Some(proof)).await.is_none());
+        assert!(admitted.bind_research(Some(corrected)).await.is_none());
         assert!(state
             .sessions
             .lock()
@@ -1328,7 +1392,7 @@ mod tests {
         for change in changes {
             let (mut admitted, proof) = prepared(&state).await;
             change(&mut admitted);
-            assert!(admitted.bind_research(Some(proof)).is_none());
+            assert!(admitted.bind_research(Some(proof)).await.is_none());
             assert!(admitted.original.is_none());
         }
     }
@@ -1344,6 +1408,7 @@ mod tests {
             let foreign = test_reservation(
                 original.id.parse().unwrap(),
                 &admitted.info.cwd,
+                &admitted.startup.command.program,
                 std::sync::Weak::new(),
                 original.lease.clone(),
             )
@@ -1356,22 +1421,23 @@ mod tests {
                     &original.cwd,
                 )
                 .is_none());
-            let mut launch = admitted.bind_research(Some(proof)).unwrap();
+            let mut launch = admitted.bind_research(Some(proof)).await.unwrap();
             assert!(admitted.original.is_none());
-            let (_, generation) = launch.current(&state).unwrap();
+            let (_, generation) = launch.current(&state).await.unwrap();
             assert_eq!(generation.len(), 64);
             assert!(generation
                 .bytes()
                 .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)));
             assert_ne!(previous.as_deref(), Some(generation));
             previous = Some(generation.to_owned());
-            let mut sessions = state.sessions.lock().unwrap();
-            sessions
+            state
+                .sessions
+                .lock()
+                .unwrap()
                 .get_mut(&admitted.info.id)
                 .unwrap()
                 .resume_in_progress = true;
-            drop(sessions);
-            assert!(launch.current(&state).is_none());
+            assert!(launch.current(&state).await.is_none());
         }
     }
 
@@ -1393,7 +1459,7 @@ mod tests {
                     .push('x');
                 proof
             });
-            assert!(admitted.bind_research(proof).is_none());
+            assert!(admitted.bind_research(proof).await.is_none());
         }
     }
 }

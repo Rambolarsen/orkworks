@@ -694,6 +694,17 @@ jobs:
             "taskmaster::hierarchy_storage::connection::research::tests::research_binding_requires_the_original_prompt_and_configuration",
             "taskmaster::hierarchy_storage::connection::research::command::tests::research_command_rejects_changed_settings_or_policy_even_when_resealed",
             "taskmaster::hierarchy_storage::connection::research::command::tests::research_command_checks_the_digest_of_each_retained_input",
+            "session_application::research_bridge::tests::executable::correct_path_and_stable_file_with_wrong_bytes_cannot_enter_admission",
+            "session_application::research_bridge::tests::executable::executable_change_during_git_scan_prevents_session_writes",
+            "session_application::research_bridge::tests::executable::executable_drift_preserves_the_existing_sql_workspace",
+            "session_application::research_bridge::tests::executable::replacement_while_registration_is_blocked_cannot_create_a_child",
+            "session_application::research_bridge::tests::executable::replacing_the_executable_with_equal_bytes_spends_the_admission",
+            "session_application::research_bridge::tests::executable::a_missing_executable_retires_a_bound_generation_permanently",
+            "session_application::research_bridge::tests::executable::a_replaced_program_directory_cannot_redirect_an_admitted_child",
+            "session_application::research_bridge::tests::executable::an_aliased_program_cannot_back_a_generation",
+            "session_application::research_bridge::tests::executable::cancelling_a_pending_file_check_retires_the_generation",
+            "taskmaster::hierarchy_storage::connection::research::command::tests::direct_executable_requires_the_reviewed_native_path_and_digest",
+            "taskmaster::hierarchy_storage::connection::research::command::executable::tests::executable_read_is_bounded_and_requires_exact_length",
             "session_application::research_bridge::tests::research_admission_refuses_the_parent_and_foreign_or_unlinked_roots",
             "session_application::research_bridge::tests::directory_replacement_before_or_during_scan_refuses_admission",
             "session_application::research_bridge::tests::research_rejects_a_substitution_restored_before_the_scan_returns",
@@ -961,6 +972,17 @@ jobs:
           taskmaster::hierarchy_storage::connection::research::tests::research_binding_requires_the_original_prompt_and_configuration
           taskmaster::hierarchy_storage::connection::research::command::tests::research_command_rejects_changed_settings_or_policy_even_when_resealed
           taskmaster::hierarchy_storage::connection::research::command::tests::research_command_checks_the_digest_of_each_retained_input
+          session_application::research_bridge::tests::executable::correct_path_and_stable_file_with_wrong_bytes_cannot_enter_admission
+          session_application::research_bridge::tests::executable::executable_change_during_git_scan_prevents_session_writes
+          session_application::research_bridge::tests::executable::executable_drift_preserves_the_existing_sql_workspace
+          session_application::research_bridge::tests::executable::replacement_while_registration_is_blocked_cannot_create_a_child
+          session_application::research_bridge::tests::executable::replacing_the_executable_with_equal_bytes_spends_the_admission
+          session_application::research_bridge::tests::executable::a_missing_executable_retires_a_bound_generation_permanently
+          session_application::research_bridge::tests::executable::a_replaced_program_directory_cannot_redirect_an_admitted_child
+          session_application::research_bridge::tests::executable::an_aliased_program_cannot_back_a_generation
+          session_application::research_bridge::tests::executable::cancelling_a_pending_file_check_retires_the_generation
+          taskmaster::hierarchy_storage::connection::research::command::tests::direct_executable_requires_the_reviewed_native_path_and_digest
+          taskmaster::hierarchy_storage::connection::research::command::executable::tests::executable_read_is_bounded_and_requires_exact_length
           session_application::research_bridge::tests::research_admission_refuses_the_parent_and_foreign_or_unlinked_roots
           session_application::research_bridge::tests::directory_replacement_before_or_during_scan_refuses_admission
           session_application::research_bridge::tests::research_rejects_a_substitution_restored_before_the_scan_returns
