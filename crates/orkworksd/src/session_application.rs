@@ -2093,7 +2093,9 @@ impl SessionApplication {
         let Some(handle) = sessions.get_mut(id) else {
             return;
         };
-        handle.capacity.accepted_input();
+        handle
+            .capacity
+            .accepted_input(handle.output_buffer.revision());
     }
 
     /// Records accepted, non-sensitive user input and seeds the session topic
@@ -6407,7 +6409,9 @@ fn admit_attention_signal(
                     .zip(handle.runtime.usage_limit_latched_at)
                     .is_some_and(|(observed, capped)| observed > capped)
             {
-                handle.capacity.arm_recheck();
+                handle
+                    .capacity
+                    .arm_recheck_at(handle.output_buffer.revision());
             }
             if terminal_status_active_for(
                 Some(handle),

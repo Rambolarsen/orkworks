@@ -69,9 +69,12 @@ impl ClaudeBackground {
         else {
             return;
         };
-        if !["completed", "failed", "stopped"]
-            .iter()
-            .any(|word| result.trim_start().starts_with(word))
+        let finished_agent = message.starts_with("Agent \"")
+            && matches!(result.split_whitespace().next(), Some("finished"));
+        if !finished_agent
+            && !["completed", "failed", "stopped"]
+                .iter()
+                .any(|word| result.trim_start().starts_with(word))
         {
             return;
         }
@@ -143,6 +146,15 @@ mod tests {
         work.observe_chunk(footer, redraw, now);
         assert!(!work.active(now));
         work.observe_chunk(footer, "\x1b[1G", now);
+        assert!(!work.active(now));
+    }
+
+    #[test]
+    fn stale_badge_agent_finished_releases_background_hold() {
+        let now = Instant::now();
+        let mut work = ClaudeBackground::default();
+        work.observe("1 agent · ↓ to manage", now);
+        work.observe("⏺ Agent \"Compute\" finished · 2s", now);
         assert!(!work.active(now));
     }
 

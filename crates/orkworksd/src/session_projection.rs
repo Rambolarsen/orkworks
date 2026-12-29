@@ -4779,7 +4779,9 @@ mod tests {
                 if hook_clear {
                     handle.capacity.clear_latch_and_rearm();
                 } else {
-                    handle.capacity.accepted_input();
+                    handle
+                        .capacity
+                        .accepted_input(handle.output_buffer.revision());
                 }
                 handle.output_buffer.push("ordinary fresh output".into());
                 handle.capacity.record_output(1, 20);
@@ -4832,7 +4834,7 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_redraw_cannot_recover_a_cleared_quota_from_scrollback() {
+    fn stale_badge_antigravity_redraw_cannot_recover_a_cleared_quota_from_scrollback() {
         let dir = tempfile::tempdir().unwrap();
         let state = crate::test_support::test_app_state_with_workspace(dir.path());
         let _receiver = insert_live_session(&state, dir.path(), "agy", "antigravity");
@@ -4854,7 +4856,7 @@ mod tests {
         append(quota);
         assert_eq!(projection.list().unwrap()[0].at_usage_limit, Some(true));
         crate::runtime::terminal_runtime::record_terminal_input(&state, "agy", "retry\r");
-        append("working again");
+        append("\n\nworking again");
         assert_eq!(projection.list().unwrap()[0].at_usage_limit, Some(false));
 
         crate::runtime::terminal_runtime::record_terminal_input(&state, "agy", "\x1b[I");
@@ -5007,7 +5009,9 @@ mod tests {
         {
             let mut sessions = state.sessions.lock().unwrap();
             let source = sessions.get_mut("lag-test").unwrap();
-            source.capacity.accepted_input();
+            source
+                .capacity
+                .accepted_input(source.output_buffer.revision());
             source.output_buffer.push("ordinary new output".into());
             source.capacity.record_output(1, 19);
         }
@@ -5037,7 +5041,9 @@ mod tests {
         {
             let mut sessions = state.sessions.lock().unwrap();
             let source = sessions.get_mut("lag-test").unwrap();
-            source.capacity.accepted_input();
+            source
+                .capacity
+                .accepted_input(source.output_buffer.revision());
             source.output_buffer.push(go_banner.into());
             source.capacity.record_output(1, go_banner.len() as u64);
         }
@@ -5257,7 +5263,9 @@ mod tests {
         {
             let mut sessions = state.sessions.lock().unwrap();
             let handle = sessions.get_mut("lag-test").unwrap();
-            handle.capacity.accepted_input();
+            handle
+                .capacity
+                .accepted_input(handle.output_buffer.revision());
             handle.info.last_output_at = Some("2026-11-04T20:05:00Z".into());
             handle.output_buffer.push("usage limit reached".into());
             handle.capacity.record_output(1, 20);
@@ -5296,7 +5304,9 @@ mod tests {
         {
             let mut sessions = state.sessions.lock().unwrap();
             let handle = sessions.get_mut("lag-test").unwrap();
-            handle.capacity.accepted_input();
+            handle
+                .capacity
+                .accepted_input(handle.output_buffer.revision());
             handle.output_buffer.push("ordinary fresh output".into());
             handle.capacity.record_output(1, 20);
         }
@@ -5536,7 +5546,9 @@ mod tests {
         {
             let mut sessions = state.sessions.lock().unwrap();
             let handle = sessions.get_mut("lag-test").unwrap();
-            handle.capacity.accepted_input();
+            handle
+                .capacity
+                .accepted_input(handle.output_buffer.revision());
             handle.info.last_output_at = Some("2026-11-04T20:10:00Z".into());
             let raw_chunk = "\x1b[2;1H│ OpenCode Go weekly usage limit reached · resets 4pm";
             handle.scan_buf.push_str(raw_chunk);
@@ -5561,7 +5573,9 @@ mod tests {
         {
             let mut sessions = state.sessions.lock().unwrap();
             let handle = sessions.get_mut("lag-test").unwrap();
-            handle.capacity.accepted_input();
+            handle
+                .capacity
+                .accepted_input(handle.output_buffer.revision());
             handle.output_buffer.push("fresh normal output".into());
             handle.capacity.record_output(1, 0);
         }
@@ -5661,7 +5675,9 @@ mod tests {
                                 let mut sessions = mutation.sessions.lock().unwrap();
                                 let handle = sessions.get_mut("lag-test").unwrap();
                                 match change {
-                                    "input" => handle.capacity.accepted_input(),
+                                    "input" => handle
+                                        .capacity
+                                        .accepted_input(handle.output_buffer.revision()),
                                     "clear" => handle.capacity.clear_latch_and_rearm(),
                                     "runtime" => handle.runtime =
                                         crate::runtime::session_runtime::SessionRuntime::detached(

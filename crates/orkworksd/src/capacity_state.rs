@@ -39,7 +39,7 @@ pub(crate) struct CapacityState {
     /// recheck window was armed.
     pub(crate) resume_scan_origin: Option<(u64, u64)>,
     pub(crate) pending_capacity_visible_once: bool,
-    /// Last native AGY command completion or clean quota recheck, in logical ring revisions and raw bytes.
+    /// Antigravity scan boundary after progress or a quota recheck, in logical ring revisions and raw bytes.
     pub(crate) antigravity_progress: Option<(u64, u64)>,
 }
 
@@ -97,9 +97,17 @@ impl CapacityState {
         }
     }
 
-    pub(crate) fn accepted_input(&mut self) {
+    pub(crate) fn accepted_input(&mut self, revision: u64) {
         self.invalidate_analysis();
-        self.arm_recheck();
+        self.arm_recheck_at(revision);
+    }
+
+    /// A physical row delta can include blank or wrapped rows. Fence the
+    /// Antigravity line scan at the actual ring revision on the first signal.
+    pub(crate) fn arm_recheck_at(&mut self, revision: u64) {
+        if self.arm_recheck() && self.session_only_latch {
+            self.antigravity_progress = Some((revision, self.scan_bytes_seen));
+        }
     }
 
     /// Constructor for session creation, mirroring the pre-refactor inline
@@ -374,7 +382,7 @@ mod tests {
         let initial = state.control_revision();
         state.record_output(1, 20);
         assert_eq!(state.control_revision(), initial);
-        state.accepted_input();
+        state.accepted_input(0);
         assert_ne!(
             state.control_revision(),
             initial,
