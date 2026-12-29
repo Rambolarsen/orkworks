@@ -22,6 +22,10 @@ Explain that the demo sends nothing. Distinguish clearing local study data
 from requesting erasure of linkable reports and retaining irreversibly
 anonymous totals. The demo cannot prove that any aggregation is anonymous.
 
+In the desktop development server, **Settings → Privacy** shows this same
+page in a sandbox without access to the desktop bridge or real workspaces.
+Leaving Privacy discards the simulation. Exclude this entry from builds.
+
 No workspace name goes in a report. A real workspace label cannot establish
 repository identity or transfer consent to another checkout.
 
