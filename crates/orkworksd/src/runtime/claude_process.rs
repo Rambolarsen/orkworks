@@ -133,32 +133,99 @@ impl Owner {
         use crate::privacy_authority::InventoryImage;
         static SHARED: tokio::sync::Mutex<Weak<InventoryImage>> =
             tokio::sync::Mutex::const_new(Weak::new());
-        if !InventoryImage::supports(pid) {
-            return;
-        }
         let slot = Arc::downgrade(&self.image);
         tokio::spawn(async move {
-            let mut shared = SHARED.lock().await;
-            if slot.strong_count() == 0 {
-                return;
-            }
-            let image = if let Some(image) = shared.upgrade().filter(|i| i.current()) {
-                image
-            } else {
-                let Ok(Some(image)) = tokio::task::spawn_blocking(move || {
+            prepare_image(slot.clone(), || async {
+                let mut shared = SHARED.lock().await;
+                if slot.strong_count() == 0 || !InventoryImage::supports(pid) {
+                    return None;
+                }
+                if let Some(image) = shared.upgrade().filter(|i| i.current()) {
+                    return Some(image);
+                }
+                let store = store.clone();
+                let image = tokio::task::spawn_blocking(move || {
                     tokio::runtime::Handle::current().block_on(InventoryImage::prepare(&store))
                 })
                 .await
-                else {
-                    return;
-                };
+                .ok()??;
                 let image = Arc::new(image);
                 *shared = Arc::downgrade(&image);
-                image
-            };
+                Some(image)
+            })
+            .await;
+        });
+    }
+}
+
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
+async fn prepare_image<T, F: std::future::Future<Output = Option<Arc<T>>>>(
+    slot: Weak<std::sync::OnceLock<Arc<T>>>,
+    mut load: impl FnMut() -> F,
+) {
+    // A transient launch or catalog miss must not disable every later
+    // comparison. Back off outside the shared lock and never retain a waiter.
+    for attempt in 0..2 {
+        if attempt == 1 {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+        if slot.strong_count() == 0 {
+            return;
+        }
+        if let Some(image) = load().await {
             if let Some(slot) = slot.upgrade() {
                 let _ = slot.set(image);
             }
-        });
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{future::ready, sync::OnceLock};
+
+    #[tokio::test(start_paused = true)]
+    async fn claude_preparation_recovers_a_missed_launch_check_once() {
+        let slot = Arc::new(OnceLock::new());
+        let mut attempts = 0;
+        let started = tokio::time::Instant::now();
+        prepare_image(Arc::downgrade(&slot), || {
+            attempts += 1;
+            assert_eq!(Arc::strong_count(&slot), 1);
+            ready((attempts == 2).then(|| Arc::new(42)))
+        })
+        .await;
+        assert_eq!(slot.get().map(Arc::as_ref), Some(&42));
+        assert_eq!(attempts, 2);
+        assert!(started.elapsed() >= std::time::Duration::from_secs(1));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn claude_preparation_stops_on_success_or_persistent_failure() {
+        for success in [true, false] {
+            let slot = Arc::new(OnceLock::new());
+            let mut attempts = 0;
+            prepare_image(Arc::downgrade(&slot), || {
+                attempts += 1;
+                ready(success.then(|| Arc::new(42)))
+            })
+            .await;
+            assert_eq!(attempts, if success { 1 } else { 2 });
+            assert_eq!(slot.get().is_some(), success);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn claude_preparation_does_not_retry_for_a_departed_waiter() {
+        let mut owner = Some(Arc::new(OnceLock::new()));
+        let slot = Arc::downgrade(owner.as_ref().unwrap());
+        prepare_image(slot, || {
+            drop(owner.take().expect("only the first attempt has a waiter"));
+            ready(None::<Arc<u8>>)
+        })
+        .await;
+        assert!(owner.is_none());
     }
 }
