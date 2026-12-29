@@ -1060,7 +1060,7 @@ export default function SettingsModal({ sessions, sessionsSourceStatus, initialS
             {previewUrl && activeSection === "privacy" && (
               <iframe
                 title="OrkLore development preview"
-                src={previewUrl}
+                src={`${previewUrl}#${appearance.resolvedTheme}/${appearance.palette}`}
                 sandbox="allow-scripts"
                 referrerPolicy="no-referrer"
                 style={{ display: "block", width: "100%", height: "100%", border: 0 }}

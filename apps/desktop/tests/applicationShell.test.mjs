@@ -147,7 +147,7 @@ if (process.versions.electron) {
             const onLoad = (_event, main, processId, routingId) => {
               if (main) return;
               const frame = win.webContents.mainFrame.frames.find(f => f.processId === processId && f.routingId === routingId);
-              if (!frame?.url.endsWith('/orklorePreview.html')) return;
+              if (!frame?.url.split('#')[0].endsWith('/orklorePreview.html')) return;
               win.webContents.off('did-frame-finish-load', onLoad);
               resolve(frame);
             };
@@ -160,9 +160,27 @@ if (process.versions.electron) {
         assert.equal(await preview.executeJavaScript('typeof window.orkworks'), 'undefined');
         assert.equal(await preview.executeJavaScript('window.origin'), 'null');
         assert.equal(await preview.executeJavaScript('document.querySelector("#state").textContent'), 'Sharing off');
-        await preview.executeJavaScript('for (const id of ["choose", "atlas", "join"]) document.getElementById(id).click()');
+        assert.equal(await preview.executeJavaScript('getComputedStyle(document.body).backgroundColor'),
+          await evaluate('getComputedStyle(document.querySelector(".settings-modal")).backgroundColor'));
+        assert.equal(await preview.executeJavaScript('getComputedStyle(document.body).fontSize'),
+          await evaluate('getComputedStyle(document.querySelector(".settings-modal")).fontSize'));
+        assert.equal(await preview.executeJavaScript('document.documentElement.dataset.theme'),
+          await evaluate('document.documentElement.dataset.theme'));
+        await captureReplay('settings-privacy-invite');
+        await evaluate('fixture.appearance("light", "primer")');
+        await waitFor('document.querySelector("iframe").src.endsWith("#light/primer")');
+        await preview.executeJavaScript(`if (document.documentElement.dataset.theme !== 'light') {
+          new Promise(resolve => addEventListener('hashchange', resolve, { once: true }));
+        }`);
+        assert.equal(await preview.executeJavaScript('getComputedStyle(document.body).backgroundColor'),
+          await evaluate('getComputedStyle(document.querySelector(".settings-modal")).backgroundColor'));
+        await captureReplay('settings-privacy-light');
+        await preview.executeJavaScript('document.getElementById("choose").click()');
+        await captureReplay('settings-privacy-picker');
+        await preview.executeJavaScript('for (const id of ["atlas", "join"]) document.getElementById(id).click()');
         assert.equal(await preview.executeJavaScript('document.querySelector("#selection").value'), 'atlas-cli');
         await captureReplay('settings-privacy');
+        await evaluate('fixture.appearance("dark", "phosphor", false)');
         await evaluate('Array.from(document.querySelectorAll(".settings-nav-button")).find(button=>button.textContent==="Coding tools").click()');
         await waitFor('!document.querySelector("iframe")');
         const reopened = await openPrivacy();
@@ -7823,6 +7841,10 @@ if (process.versions.electron) {
         : undefined;
     if (replayArtifacts) mkdirSync(replayArtifacts, { recursive: true });
     try {
+      if (settingsUsage) {
+        const { renderOrklorePreview } = await import('../vite.config.mjs');
+        writeFileSync(join(directory, 'orklorePreview.html'), renderOrklorePreview());
+      }
       const bundle = await build({
         stdin: { contents: `
           import React, {useCallback, useMemo, useRef, useState} from 'react';
@@ -8714,7 +8736,7 @@ if (process.versions.electron) {
         define: {
           'process.env.NODE_ENV': '"development"',
           __ORKLORE_PREVIEW_URL__: settingsUsage
-            ? JSON.stringify(new URL('./fixtures/orklorePreview.html', import.meta.url).href)
+            ? JSON.stringify('./orklorePreview.html')
             : 'false',
         },
         plugins: [{ name: 'lifecycle-fixture', setup(builder) {
