@@ -23,6 +23,30 @@ impl Observation<'_> {
 
 pub(in crate::session_application) struct PendingStart(BoundLaunch);
 
+/// Only a confirmed start can supply a current runtime observation.
+pub(in crate::session_application) struct RunningLaunch(BoundLaunch);
+
+/// Consumed by one synchronous decision, including a receipt lookup.
+/// This checks runtime ownership only. It grants no report authority.
+pub(crate) struct ReportObservation<'a>(&'a BoundLaunch);
+
+impl<'a> ReportObservation<'a> {
+    pub(crate) fn parts(self) -> (&'a VerifiedAssignment, &'a str) {
+        (&self.0.assignment, &self.0.generation)
+    }
+}
+
+impl RunningLaunch {
+    pub(in crate::session_application) async fn observe_report(
+        &mut self,
+        state: &AppState,
+        accept: impl FnOnce(ReportObservation<'_>) -> Option<()>,
+    ) -> Option<()> {
+        self.0.revalidate(state, Some(true)).await?;
+        accept(ReportObservation(&self.0))
+    }
+}
+
 /// No production source until the runtime owner is qualified. In particular,
 /// a status poll, a generation number or a delivery reply cannot construct it.
 pub(in crate::session_application) struct Spawned {
@@ -54,7 +78,7 @@ impl PendingStart {
         state: &AppState,
         spawned: Spawned,
         accept: impl FnOnce(&Observation<'_>) -> Option<()>,
-    ) -> Option<BoundLaunch> {
+    ) -> Option<RunningLaunch> {
         let mut launch = self.0;
         if spawned.child != launch.original.id
             || spawned.runtime != launch.original.runtime
@@ -67,7 +91,7 @@ impl PendingStart {
             launch: &launch,
             stage: Stage::Started,
         })?;
-        Some(launch)
+        Some(RunningLaunch(launch))
     }
 }
 
@@ -87,12 +111,37 @@ impl PendingStart {
 }
 
 #[cfg(test)]
-pub(crate) async fn simulate(mut apply: impl FnMut(&Observation<'_>) -> Option<()>) -> Option<()> {
+pub(crate) struct SimulatedRun {
+    launch: RunningLaunch,
+    _admitted: super::AdmittedCreatedSession,
+    state: std::sync::Arc<AppState>,
+    _root: tempfile::TempDir,
+}
+
+#[cfg(test)]
+impl SimulatedRun {
+    pub(crate) async fn observe_report(
+        &mut self,
+        apply: impl FnOnce(ReportObservation<'_>) -> Option<()>,
+    ) -> Option<()> {
+        self.launch.observe_report(&self.state, apply).await
+    }
+}
+
+#[cfg(test)]
+pub(crate) async fn simulate(
+    mut apply: impl FnMut(&Observation<'_>) -> Option<()>,
+) -> Option<SimulatedRun> {
     let (_root, state, _admitted, launch) = super::tests::delivered().await;
     let pending = launch.record_intent(&state, &mut apply).await?;
     let spawned = pending.simulate_spawn(&state);
-    pending.confirm(&state, spawned, apply).await?;
-    Some(())
+    let launch = pending.confirm(&state, spawned, apply).await?;
+    Some(SimulatedRun {
+        launch,
+        _admitted,
+        state,
+        _root,
+    })
 }
 
 #[cfg(test)]

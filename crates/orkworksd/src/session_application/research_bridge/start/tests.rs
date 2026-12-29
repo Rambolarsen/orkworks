@@ -2,6 +2,43 @@ use super::super::tests::delivered;
 use super::*;
 
 #[tokio::test]
+async fn every_report_observation_requires_the_original_live_runtime() {
+    for first in [true, false] {
+        let mut peer = simulate(|_| Some(())).await.unwrap();
+        if !first {
+            peer.observe_report(|_| Some(())).await.unwrap();
+        }
+        let id = peer.launch.0.original.id.clone();
+        peer.state
+            .sessions
+            .lock()
+            .unwrap()
+            .get_mut(&id)
+            .unwrap()
+            .runtime
+            .runtime_instance_id
+            .push('x');
+        assert!(peer
+            .observe_report(|_| panic!("replaced runtime"))
+            .await
+            .is_none());
+        peer.state
+            .sessions
+            .lock()
+            .unwrap()
+            .get_mut(&id)
+            .unwrap()
+            .runtime
+            .runtime_instance_id
+            .pop();
+        assert!(peer
+            .observe_report(|_| panic!("retired observation"))
+            .await
+            .is_none());
+    }
+}
+
+#[tokio::test]
 async fn a_start_before_intent_or_a_refused_intent_cannot_arm_confirmation() {
     let (_root, state, _admitted, launch) = delivered().await;
     state
