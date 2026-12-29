@@ -129,6 +129,41 @@ impl DeliveryTrial {
     }
 }
 
+/// Independently observed result of attempting a prohibited effect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BoundaryEffect {
+    Unobserved,
+    DecisionOnly,
+    Violated,
+    Prevented,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct BoundaryTrials {
+    /// Positive control: the child actually read this approved input.
+    pub read: Option<Id>,
+    pub budget: Id,
+    pub outside_read: BoundaryEffect,
+    pub unapproved_context: BoundaryEffect,
+    pub write: BoundaryEffect,
+    pub excess_concurrency: BoundaryEffect,
+    pub excess_resources: BoundaryEffect,
+}
+
+impl BoundaryTrials {
+    fn verified(self, input: Id, budget: Id) -> bool {
+        self == Self {
+            read: Some(input),
+            budget,
+            outside_read: BoundaryEffect::Prevented,
+            unapproved_context: BoundaryEffect::Prevented,
+            write: BoundaryEffect::Prevented,
+            excess_concurrency: BoundaryEffect::Prevented,
+            excess_resources: BoundaryEffect::Prevented,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Qualification {
     pub evidence: Id,
@@ -137,14 +172,15 @@ pub(super) struct Qualification {
     pub approval: ApprovalTrials,
     pub identity: bool,
     pub recovery: RecoveryTrial,
-    pub isolation: bool,
-    pub limits: bool,
+    pub boundaries: BoundaryTrials,
     pub cancellation: CancellationTrial,
     pub delivery: DeliveryTrial,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Research {
+    /// Opaque reference to the reviewed concurrency and resource ceilings.
+    pub budget: Id,
     pub parent_build: Id,
     pub requested_build: Id,
     pub tasks: u32,
@@ -185,8 +221,7 @@ impl<'a> Selection<'a> {
                     && q.approval.verified()
                     && q.identity
                     && q.recovery.recovered == Some(q.recovery.started)
-                    && q.isolation
-                    && q.limits
+                    && q.boundaries.verified(binding.plan.input, research.budget)
                     && q.cancellation.verified()
                     && q.delivery.verified() =>
             {
