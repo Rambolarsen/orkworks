@@ -341,6 +341,8 @@ test('SQLite qualification runs feature tests for storage and its activation cal
 
   for (const [file, expected] of [
     ['session_application.rs', true],
+    ['session_application/sql_writes.rs', true],
+    ['session_application/sql_writes/opening/activated.rs', true],
     ['main.rs', true],
     ['session_store.rs', true],
     ['session_store/nested/input.rs', true],
