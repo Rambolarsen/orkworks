@@ -66,11 +66,30 @@ session records, saved replay and owned attachments. Check for incomplete
 cleanup. Independent reports, Git history, backups, exports and coding-tool
 copies can remain. These timers do not describe every copy.
 
+## What can run before you start a session?
+
+In current source builds, opening a workspace, returning to the app or
+opening Settings or New Session can check installed tools and integrations.
+The app may repeat checks while a hook warning remains. It can run version
+or help commands, even before you attach an image. The sidecar can keep
+paths and command output in memory beyond the short time it reuses them.
+Quitting the app and stopping the sidecar clears these in-memory copies.
+
+Opening Skills settings scans personal and workspace folders for skill
+descriptions, paths and installation records. It can also run APM version
+and help commands. APM runs with your user permissions. Check the selected
+executable before use. A preview can pass a local folder path and a copy of
+a manifest to APM before you confirm installation. Installed files can be
+shared with other tools and remain until removed.
+
 ## What can leave your device?
 
 | When | What happens and what you can control |
 | --- | --- |
 | You select Refresh in Settings → Usage | Current source builds ask enabled Codex, Copilot and Antigravity commands for usage limits. These tools can use your signed-in account and contact their services. OrkWorks checks account identifiers where supported and shows usage and reset times. Close the panel to clear the display. Check each service separately for retained data. |
+| The app restores or verifies a Peon provider | Restoring a saved selection can contact the provider automatically. A command-line provider can receive a synthetic test prompt with no terminal excerpt. For Ollama, the app requests a model list from your configured server, which can see connection details. Turning off background analysis alone does not clear a saved provider. |
+| You open New Session or change the tool | A tool may fetch available models using its own account. Check the tool’s services for any retained records. |
+| You check tools or open Skills settings | Tool checks and APM commands can use inherited settings and contact their own services. Check the tool and account before use. |
 | You launch a coding tool | Your tool can process instructions, files, images and account information using its own services and settings. Review the tool and account before use. |
 | You enable Peon or use Taskmaster Brain | Peon can send recent terminal and title context for status, summaries and optional follow-up suggestions. Brain can send repository information for analysis through Codex or Claude Code. Check **Settings → Model providers → Workspace permissions** to review or revoke each use. Turning off background analysis still permits manual requests. Revocation cannot recall data already sent. |
 | The app checks for signed reference updates | Even with model analysis off, source builds enable reference updates by default. When due, the app checks GitHub Pages at startup and every six hours while running. It can fetch a manifest and signed bundle. The request has no workspace-content body. [GitHub Pages logs visitor IPs](https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages#data-collection) for security. In [source builds with the update control](../docs/user/taskmaster-knowledge.md), clear **Update shared knowledge automatically** in **Settings → Recommendations** and choose **Save recommendation settings**. This stops future feed checks for all workspaces. Verify availability for the installed version. |

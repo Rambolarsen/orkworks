@@ -135,8 +135,19 @@ class VendorReviewTest(unittest.TestCase):
             provider = "copilot-cli" if tool["id"] == "copilot" else tool["id"]
             with self.subTest(provider=provider):
                 self.assertIn("native-tools", REQUIRED_VENDOR_LINKS[f"native-{provider}"])
+                self.assertIn("tool-discovery", REQUIRED_VENDOR_LINKS[f"native-{provider}"])
+                if (tool.get("models") or {}).get("kind") in ("command", "codex-app-server"):
+                    self.assertIn("session-catalog", REQUIRED_VENDOR_LINKS[f"native-{provider}"])
                 if tool.get("peon") is not None:
+                    self.assertIn("provider-check", REQUIRED_VENDOR_LINKS[f"inference-{provider}"])
                     self.assertIn("peon", REQUIRED_VENDOR_LINKS[f"inference-{provider}"])
+
+    def test_skill_scan_is_local_and_separate_from_apm_execution(self):
+        activities = load_register()["activities"]
+        self.assertEqual(activities["skill-scan"]["recipient"], "local")
+        for name in ("apm-check", "apm-preview", "apm-install"):
+            with self.subTest(activity=name):
+                self.assertEqual(activities[name]["recipient"], "apm")
 
     def test_each_supported_vendor_link_is_required(self):
         from privacy_vendors import vendor_report
