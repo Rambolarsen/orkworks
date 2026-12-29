@@ -322,11 +322,6 @@ os.rename('receipt.tmp', 'receipt')
 
 #[tokio::test]
 async fn capped_codex_to_claude_managed_worktree_pty_handover() {
-    use crate::runtime::session_runtime::{send_runtime_command, RuntimeCommand};
-    use sha2::{Digest, Sha256};
-    use std::path::{Path, PathBuf};
-    use std::time::Duration;
-
     let Some(home) = crate::test_support::isolated_git_fixture::home(
         "http::session_handlers::tests::capped_codex_to_claude_managed_worktree_pty_handover",
         "orkworks-capped-managed-wt-",
@@ -336,6 +331,29 @@ async fn capped_codex_to_claude_managed_worktree_pty_handover() {
     else {
         return;
     };
+    exercise_managed_worktree_pty_handover(home, false).await;
+}
+
+#[tokio::test]
+async fn capped_codex_to_claude_managed_worktree_pty_handover_sql() {
+    let Some(home) = crate::test_support::isolated_git_fixture::home(
+        "http::session_handlers::tests::capped_codex_to_claude_managed_worktree_pty_handover_sql",
+        "orkworks-capped-managed-wt-sql-",
+        "capped_handover_tests.rs",
+    )
+    .await
+    else {
+        return;
+    };
+    exercise_managed_worktree_pty_handover(home, true).await;
+}
+
+async fn exercise_managed_worktree_pty_handover(home: std::path::PathBuf, use_activated_sql: bool) {
+    use crate::runtime::session_runtime::{send_runtime_command, RuntimeCommand};
+    use sha2::{Digest, Sha256};
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
+
     crate::test_support::isolated_git_fixture::bind_installation_home(&home);
     assert_eq!(
         crate::workspace_runtime::orkworks_worktrees_root(),
@@ -592,6 +610,24 @@ os.rename(ctrl / 'receipt.tmp', ctrl / 'receipt')
         .expect("Codex managed-worktree PTY output must trigger usage-limit transition")
     }
 
+    async fn listed_sessions_for(
+        state: Arc<AppState>,
+        selected: Option<&str>,
+    ) -> Vec<serde_json::Value> {
+        let query = ListSessionsQuery {
+            selected: selected.map(str::to_owned),
+            ..Default::default()
+        };
+        let response = list_sessions(State(state), Query(query))
+            .await
+            .into_response();
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
     async fn wait_for_closed_session(
         state: &Arc<AppState>,
         session_id: &str,
@@ -599,7 +635,7 @@ os.rename(ctrl / 'receipt.tmp', ctrl / 'receipt')
     ) -> serde_json::Value {
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
-                let sessions = listed_sessions(state.clone()).await;
+                let sessions = listed_sessions_for(state.clone(), Some(session_id)).await;
                 if let Some(row) = sessions.into_iter().find(|r| r["id"] == session_id) {
                     let token = row["sessionActionToken"].as_str().unwrap_or_default();
                     if row["lifecycle"] == "dead"
@@ -622,6 +658,75 @@ os.rename(ctrl / 'receipt.tmp', ctrl / 'receipt')
     let workspace = std::fs::canonicalize(&raw_workspace).unwrap();
     let workspace_str = workspace.to_string_lossy().into_owned();
     let state = test_app_state_with_workspace(&workspace);
+    let meta_root = state
+        .workspace
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .metadata
+        .root_path();
+    let sql_store = if use_activated_sql {
+        let store = Arc::new(
+            crate::session_store::SessionStore::initialize(
+                meta_root.clone(),
+                workspace_str.clone(),
+            )
+            .await
+            .unwrap(),
+        );
+        crate::session_store::activate_store_fixture(&meta_root, &workspace_str);
+        {
+            let mut workspace_guard = state.workspace.lock().unwrap();
+            let ws = workspace_guard.as_mut().unwrap();
+            ws.lease = Some(Arc::new(
+                crate::workspace_runtime::WorkspaceLease::acquire(&meta_root).unwrap(),
+            ));
+            ws.metadata = crate::metadata::MetadataStore::with_storage(
+                &meta_root,
+                crate::metadata::session_storage::SessionStorage::ActivatedSql,
+            );
+            ws.metadata.attach_sql_store(store.clone());
+        }
+        Some(store)
+    } else {
+        None
+    };
+
+    fn assert_no_legacy_files(meta_root: &Path, ids: &[&str]) {
+        for id in ids {
+            assert!(!meta_root
+                .join("sessions")
+                .join(format!("{id}.json"))
+                .exists());
+            assert!(!meta_root
+                .join("session-state")
+                .join(format!("{id}.json"))
+                .exists());
+            assert!(!meta_root
+                .join("session-state")
+                .join(format!("{id}.handover"))
+                .exists());
+        }
+    }
+
+    async fn sql_transfer_blocked(
+        store: &crate::session_store::SessionStore,
+        id: &str,
+        created_at: &str,
+        runtime_active: bool,
+    ) -> bool {
+        match store
+            .effective_organization(id.to_owned(), created_at.to_owned(), runtime_active)
+            .await
+            .unwrap()
+        {
+            crate::session_store::EffectiveOrganizationLookup::Known(view) => view.transfer_blocked,
+            crate::session_store::EffectiveOrganizationLookup::SessionMissing => {
+                panic!("missing SQLite session {id}")
+            }
+        }
+    }
 
     // Scenario A: Successful managed-worktree handover, pre/post-close guardrails, and permanent fencing.
     let ctrl_a = home.join("ctrl-success");
@@ -855,7 +960,7 @@ os.rename(ctrl / 'receipt.tmp', ctrl / 'receipt')
         "original\n"
     );
 
-    let projected_after_a = listed_sessions(state.clone()).await;
+    let projected_after_a = listed_sessions_for(state.clone(), Some(&succ_a)).await;
     let succ_row_a = projected_after_a
         .iter()
         .find(|r| r["id"] == succ_a)
@@ -894,15 +999,36 @@ os.rename(ctrl / 'receipt.tmp', ctrl / 'receipt')
         "fenced Codex predecessor resume must be rejected: {}",
         String::from_utf8_lossy(&resume_bytes)
     );
-    assert!(state
-        .workspace
-        .lock()
-        .unwrap()
-        .as_ref()
-        .unwrap()
-        .metadata
-        .organization
-        .pending(&pred_a));
+    if let Some(store) = &sql_store {
+        assert_no_legacy_files(&meta_root, &[&pred_a, &succ_a]);
+        let pred_created = created_a["created_at"].as_str().unwrap();
+        let succ_created = transferred_a["created_at"].as_str().unwrap();
+        assert!(
+            sql_transfer_blocked(store, &pred_a, pred_created, false).await,
+            "ActivatedSql predecessor must remain fenced in transfer_fences"
+        );
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while sql_transfer_blocked(store, &succ_a, succ_created, true).await {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("ActivatedSql successor startup fence must clear after confirmed PTY launch");
+        let workspace_guard = state.workspace.lock().unwrap();
+        let org = &workspace_guard.as_ref().unwrap().metadata.organization;
+        assert!(org.permits_root(&managed_root_a, &succ_a));
+        assert!(!org.permits_root(&managed_root_a, "other-session"));
+    } else {
+        assert!(state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .organization
+            .pending(&pred_a));
+    }
     assert_eq!(
         std::fs::read_to_string(ctrl_a.join("launches")).unwrap(),
         "launch\n"
@@ -1033,7 +1159,7 @@ os.rename(ctrl / 'receipt.tmp', ctrl / 'receipt')
     // Managed worktree and all staged/unstaged/untracked edits stay intact after failed delivery.
     assert_preserved_worktree_edits(&managed_path_b, &managed_branch_b, expected_head_b);
 
-    let projected_after_b = listed_sessions(state.clone()).await;
+    let projected_after_b = listed_sessions_for(state.clone(), Some(&failed_b)).await;
     let failed_row_b = projected_after_b
         .iter()
         .find(|r| r["id"] == failed_b)
@@ -1062,17 +1188,42 @@ os.rename(ctrl / 'receipt.tmp', ctrl / 'receipt')
         "fenced Codex predecessor resume after failed delivery must be rejected: {}",
         String::from_utf8_lossy(&resume_b_bytes)
     );
-    assert!(state
-        .workspace
-        .lock()
-        .unwrap()
-        .as_ref()
-        .unwrap()
-        .metadata
-        .organization
-        .pending(&pred_b));
+    if let Some(store) = &sql_store {
+        assert_no_legacy_files(&meta_root, &[&pred_b, &failed_b]);
+        let pred_b_created = created_b["created_at"].as_str().unwrap();
+        let failed_b_created = failed_created["created_at"].as_str().unwrap();
+        assert!(
+            sql_transfer_blocked(store, &pred_b, pred_b_created, false).await,
+            "ActivatedSql predecessor must remain fenced after partial delivery"
+        );
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while sql_transfer_blocked(store, &failed_b, failed_b_created, false).await {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("ActivatedSql successor startup fence must clear once PTY spawned before mid-paste exit");
+        let workspace_guard = state.workspace.lock().unwrap();
+        let org = &workspace_guard.as_ref().unwrap().metadata.organization;
+        assert!(org.permits_root(&managed_root_b, &failed_b));
+        assert!(!org.permits_root(&managed_root_b, "other-session"));
+    } else {
+        assert!(state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .organization
+            .pending(&pred_b));
+    }
     assert_eq!(
         std::fs::read_to_string(ctrl_b.join("launches")).unwrap(),
         "launch\n"
     );
+    drop(state);
+    if let Some(store) = sql_store {
+        store.close().await.unwrap();
+    }
 }
