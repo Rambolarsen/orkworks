@@ -52,10 +52,10 @@ footer { font-size:14px; margin:20px 4px }
 <main>
   <header><div class="brand">OrkWorks <span> / Privacy</span></div><span class="tag">Development preview</span></header>
   <section>
-    <div class="row"><small>OrkLore</small><strong id="state" role="status">Sharing off</strong></div>
+    <div class="row"><small>Optional sharing</small><strong id="state" role="status">Sharing off</strong></div>
     <div id="invite">
       <h1>Help improve OrkWorks?</h1>
-      <p>Share usage statistics with OrkLore to help us understand what makes repositories work better with AI coding agents.</p>
+      <p>OrkWorks would send usage statistics to OrkLore, a research project studying which repository changes help AI coding agents.</p>
       <p>Your code, prompts and repository names are never shared. You can turn sharing off at any time.</p>
       <button id="example" aria-controls="report" aria-expanded="false">Learn more</button>
       <div class="actions"><button id="decline">No thanks</button><button id="choose">Choose workspaces</button></div>
@@ -64,11 +64,10 @@ footer { font-size:14px; margin:20px 4px }
       <h1 id="activeTitle"></h1>
       <div class="row">
         <label>View report <select id="selection"></select></label>
-        <button id="stop">Remove from demo</button>
+        <button id="stop">Stop for this workspace…</button>
       </div>
       <p>We skipped ahead to day 70 to show the sample report. In the proposed study you would have 24 hours to review it before automatic submission. This demo never submits anything.</p>
-      <div class="actions"><button id="withdraw">Withdraw from all</button><button id="erase">Delete all demo data</button></div>
-      <p>Either action ends the simulation and clears your choices. The fictional example stays available.</p>
+      <div class="actions"><button id="withdraw">Stop sharing and delete local data…</button></div>
     </div>
     <div id="ended" hidden>
       <h1 id="outcome"></h1>
@@ -78,7 +77,7 @@ footer { font-size:14px; margin:20px 4px }
   </section>
   <section id="report" hidden aria-label="Sample report">
     <small>Invented results · Two 28-day windows</small>
-    <h2>What would OrkLore learn?</h2>
+    <h2>What would we learn?</h2>
     <p>Do coding agents pass more checks on the first try when instructions sit closer to the code? For each repository you choose, OrkWorks would compare tasks before and after you move those instructions.</p>
     <p>Only share statistics from projects where you have permission to do so. OrkWorks would count only your own agent tasks on this device. Other contributors’ activity stays out of the report.</p>
     <p>Sharing is optional. You keep every feature if you decline. You could review the summary for 24 hours before automatic submission and stop sharing in Settings → Privacy.</p>
@@ -90,11 +89,11 @@ footer { font-size:14px; margin:20px 4px }
       <p>OrkLore would receive the study name and three counts per window. Unknown outcomes count toward eligibility only. No repository names, paths, code, prompts or commands are included.</p>
       <pre></pre>
     </details>
-    <p>Unusual combinations of counts could still identify someone. This demo saves no choices. Withdrawing or deleting clears your selection. The operator, retention period, privacy contact and process for requesting access or deletion must be confirmed before real participation.</p>
+    <p>Unusual combinations of counts could still identify someone. This demo saves no choices. Stopping sharing clears the selected demo data. The operator, retention period, privacy contact and process for requesting access or deletion must be confirmed before real participation.</p>
   </section>
   <footer><span>Demo only · Nothing is collected or sent</span><span>Reload to reset this preview</span></footer>
 </main>
-<dialog aria-labelledby="title">
+<dialog id="picker" aria-labelledby="title">
   <small>Simulation only</small>
   <h2 id="title">Choose example workspaces</h2>
   <p>Select one or more. Each workspace represents one repository with a separate report. Only your own agent tasks would count.</p>
@@ -106,9 +105,19 @@ footer { font-size:14px; margin:20px 4px }
   <p>OrkLore would receive counts of eligible tasks, known results and first-try passes before and after an instruction change. You’d have 24 hours to review them before automatic sharing. This demo sends nothing.</p>
   <div class="actions"><button id="cancel">Cancel</button><button id="join" disabled>Simulate opt-in</button></div>
 </dialog>
+<dialog id="confirmStop" aria-labelledby="stopTitle" aria-describedby="scope localEffect aggregates">
+  <small>Simulation only</small>
+  <h2 id="stopTitle">Stop sharing and delete local data?</h2>
+  <p id="scope"></p>
+  <p id="localEffect">This would stop collection, cancel pending uploads and delete OrkLore data on this device. Your repositories, sessions and settings would stay intact.</p>
+  <p id="aggregates">OrkWorks would request deletion of any reports OrkLore can still link to you. Irreversibly anonymized statistics would stay in the totals.</p>
+  <p><strong>Nothing was sent.</strong> This demo only clears your choices.</p>
+  <div class="actions"><button id="keep" autofocus>Cancel</button><button id="confirm">Stop sharing and delete</button></div>
+</dialog>
 <script>
 const byId = id => document.getElementById(id);
-const dialog = document.querySelector("dialog");
+const dialog = byId("picker");
+const confirmation = byId("confirmStop");
 const form = document.querySelector("form");
 const selection = byId("selection");
 const example = {
@@ -134,6 +143,8 @@ const samples = {
 function renderReport() {
   const sample = samples[selection.value] ?? example;
   const count = selection.length;
+  byId("stop").hidden = count < 2;
+  byId("withdraw").textContent = count > 1 ? "Stop sharing and delete local data for all workspaces…" : "Stop sharing and delete local data…";
   byId("activeTitle").textContent = count === 1 ? "1 workspace in the demo" : `${count} workspaces in the demo`;
   byId("metrics").replaceChildren();
   document.querySelector("pre").textContent = JSON.stringify(sample, null, 2);
@@ -188,15 +199,30 @@ byId("join").onclick = () => {
   show("active");
 };
 selection.onchange = renderReport;
-byId("stop").onclick = () => {
-  selection.remove(selection.selectedIndex);
-  if (!selection.length) return show("ended", "You stopped the last workspace.");
-  renderReport();
-  selection.focus();
-};
+function clearConfirmation() {
+  byId("scope").textContent = "";
+  byId("confirm").onclick = null;
+}
+function confirmStop(target) {
+  const names = Array.from(selection.options, option => option.value);
+  byId("scope").textContent = target
+    ? `Only ${target.value} will be removed. Other workspaces will stay in the demo.`
+    : `This applies to ${names.length > 1 ? "all selected workspaces" : "the selected workspace"} (${names.join(", ")}).`;
+  byId("confirm").onclick = () => {
+    clearConfirmation();
+    confirmation.close();
+    if (!target) return show("ended", "Sharing stopped and demo choices cleared.");
+    target.remove();
+    renderReport();
+    selection.focus();
+  };
+  confirmation.showModal();
+}
+confirmation.oncancel = clearConfirmation;
+byId("keep").onclick = () => { clearConfirmation(); confirmation.close(); };
+byId("stop").onclick = () => confirmStop(selection.selectedOptions[0]);
+byId("withdraw").onclick = () => confirmStop();
 byId("decline").onclick = () => show("ended", "You declined the invitation.");
-byId("withdraw").onclick = () => show("ended", "You withdrew from the demo.");
-byId("erase").onclick = () => show("ended", "Demo choices deleted.");
 byId("restart").onclick = () => show("invite");
 </script>
 </body>

@@ -15,9 +15,15 @@ Use invented projects and counts only. Keep the initial selection empty.
 Let users choose one or more fictional workspaces, each representing a
 distinct repository, without an ownership check. Confirm the exact selection
 before showing separate reports. Stopping one leaves the others intact.
-Withdrawal and deletion clear all selections. No workspace name goes in a
-report. A real workspace label cannot establish repository identity or
-transfer consent to another checkout.
+Combine withdrawal and local deletion in one action. List the affected
+workspaces before confirmation. Cancel and Escape leave
+the selection unchanged. Confirming for all clears the full selection.
+Explain that the demo sends nothing. Distinguish clearing local study data
+from requesting erasure of linkable reports and retaining irreversibly
+anonymous totals. The demo cannot prove that any aggregation is anonymous.
+
+No workspace name goes in a report. A real workspace label cannot establish
+repository identity or transfer consent to another checkout.
 
 Under **Learn more**, remind users to share only with permission. Never
 infer organizational policy from a
