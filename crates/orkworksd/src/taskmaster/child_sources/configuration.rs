@@ -177,6 +177,31 @@ fn lookup<'a>(c: &'a Value, kind: &Value, identity: &Value) -> ByteResult<&'a Va
         .find(|x| x["id"] == *identity)
         .ok_or(ByteError("automatic snapshot"))
 }
+pub(in crate::taskmaster) fn automatic_instructions<'a>(
+    c: &'a Value,
+    x: &Value,
+) -> ByteResult<Vec<&'a str>> {
+    let discovered = list(&x["discoveredInstructions"], 32, 0)?;
+    let mut automatic = Vec::with_capacity(discovered.len());
+    let mut seen = BTreeSet::new();
+    for (i, d) in discovered.iter().enumerate() {
+        exact(d, "snapshotKind snapshotId contentDigest precedence")?;
+        ensure(
+            number(&d["precedence"], 0, 31)? as usize == i,
+            "discovery precedence",
+        )?;
+        id(&d["snapshotId"])?;
+        digest(&d["contentDigest"])?;
+        let v = lookup(c, &d["snapshotKind"], &d["snapshotId"])?;
+        same(&v["contentDigest"], &d["contentDigest"], "discovery digest")?;
+        ensure(
+            seen.insert((s(&d["snapshotKind"])?, s(&d["snapshotId"])?)),
+            "duplicate discovery",
+        )?;
+        automatic.push(s(v.get("content").unwrap_or(&v["instructions"]))?);
+    }
+    Ok(automatic)
+}
 fn settings(
     x: &Value,
     c: &Value,
@@ -235,23 +260,7 @@ fn settings(
         source::bindings(&p["bindings"])?;
         size(&p, 65536, "projection size")?;
     }
-    let discovered = list(&x["discoveredInstructions"], 32, 0)?;
-    let mut seen = BTreeSet::new();
-    for (i, d) in discovered.iter().enumerate() {
-        exact(d, "snapshotKind snapshotId contentDigest precedence")?;
-        ensure(
-            number(&d["precedence"], 0, 31)? as usize == i,
-            "discovery precedence",
-        )?;
-        id(&d["snapshotId"])?;
-        digest(&d["contentDigest"])?;
-        let v = lookup(c, &d["snapshotKind"], &d["snapshotId"])?;
-        same(&v["contentDigest"], &d["contentDigest"], "discovery digest")?;
-        ensure(
-            seen.insert((s(&d["snapshotKind"])?, s(&d["snapshotId"])?)),
-            "duplicate discovery",
-        )?;
-    }
+    let discovered = automatic_instructions(c, x)?;
     let entries = list(
         &x["deliveryOrder"],
         if snapshot.is_some() { 34 } else { 33 },
@@ -292,10 +301,7 @@ fn settings(
     )?;
     same(
         &json!(automatic),
-        &json!(discovered
-            .iter()
-            .map(|d| d["precedence"].clone())
-            .collect::<Vec<_>>()),
+        &json!((0..discovered.len()).collect::<Vec<_>>()),
         "automatic order",
     )?;
     size(x, 65536, "settings size")
@@ -353,6 +359,15 @@ fn render(c: &Value) -> ByteResult<String> {
             .map_err(|_| ByteError("rendering"))?;
     }
     Ok(rendered)
+}
+pub(in crate::taskmaster) fn supplied_instructions(c: &Value) -> ByteResult<&str> {
+    let supplied = s(&c["renderedInstructions"])?;
+    ensure(supplied == render(c)?, "rendered child bytes")?;
+    ensure(
+        hash(supplied) == digest(&c["renderedInstructionsDigest"])?,
+        "rendered digest",
+    )?;
+    Ok(supplied)
 }
 fn startup(c: &Value, settings: &Value, snapshot: Option<&Value>) -> ByteResult<()> {
     let mut total = 0;
@@ -546,14 +561,7 @@ pub(super) fn validate(
     for k in ["harnessId", "adapterId", "adapterVersion"] {
         same(&p[k], &h[k], "policy adapter")?;
     }
-    ensure(
-        s(&c["renderedInstructions"])? == render(c)?,
-        "rendered child bytes",
-    )?;
-    ensure(
-        hash(s(&c["renderedInstructions"])?) == digest(&c["renderedInstructionsDigest"])?,
-        "rendered digest",
-    )?;
+    supplied_instructions(c)?;
     startup(c, &settings_value, snapshot)?;
     sealed(
         c,

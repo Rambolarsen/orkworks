@@ -1,5 +1,6 @@
 //! Process-local admission and original assignment binding. Report authority
 //! and the report cutoff are separate and remain unavailable.
+mod delivery;
 use super::{
     AdmittedCreatedSession, AppState, CreateSessionCommand, CreateWorkspaceContext,
     ResolvedSessionLaunch, SessionError, SessionInfo, WorkspaceIdentity, WorkspaceLease,
@@ -11,6 +12,7 @@ pub(super) use crate::taskmaster::hierarchy_storage::connection::research::Resea
 use crate::taskmaster::hierarchy_storage::connection::research::{
     ResearchDirectory, ResearchPreparation, ReviewedHarness, VerifiedAssignment,
 };
+use delivery::Delivery;
 use std::sync::{Arc, Weak};
 
 // The allocation owner supplies the reservation. Admission never provisions
@@ -224,6 +226,11 @@ impl BoundLaunch {
         &mut self,
         state: &AppState,
     ) -> Option<(&VerifiedAssignment, &str)> {
+        self.revalidate(state).await?;
+        Some((&self.assignment, self.generation.as_str()))
+    }
+
+    async fn revalidate(&mut self, state: &AppState) -> Option<()> {
         // Cancellation or an observed file change retires the launch.
         // Restore the checks before trying locks so contention is transient.
         let (directory, harness) = self.checks.take()?;
@@ -239,7 +246,7 @@ impl BoundLaunch {
             self.checks = None;
             return None;
         }
-        Some((&self.assignment, self.generation.as_str()))
+        Some(())
     }
 }
 
@@ -250,6 +257,7 @@ impl AdmittedCreatedSession {
     pub(super) async fn bind_research(
         &mut self,
         proof: Option<ResearchPreparation>,
+        delivery: Delivery,
     ) -> Option<BoundLaunch> {
         // Take the one original admission even on refusal. A later worktree
         // report cannot change the command that is about to start.
@@ -258,6 +266,7 @@ impl AdmittedCreatedSession {
         let approved = reservation.approved_command()?;
         if !original.matches_session(&self.info)
             || self.startup.id != original.id
+            || self.startup.run_generation != original.runtime.run_generation
             || self.startup.command.cwd != original.cwd
             || !approved.matches_startup(
                 self.startup.harness_id.as_deref(),
@@ -280,19 +289,25 @@ impl AdmittedCreatedSession {
         getrandom::fill(&mut bytes).ok()?;
         let generation = hex::encode(bytes);
         let harness = approved.harness;
+        let startup = approved.startup;
         let mut launch = BoundLaunch {
             original,
             checks: Some((reservation.into_directory(), harness)),
             assignment,
             generation,
         };
-        launch.current(&self.startup.state).await?;
+        // Check ownership on both sides of the handoff. No state lock
+        // crosses the wait, and the launch stays private until it succeeds.
+        launch.revalidate(&self.startup.state).await?;
+        delivery.confirm(&launch.original, startup).await?;
+        launch.revalidate(&self.startup.state).await?;
         Some(launch)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    mod delivery;
     mod executable;
 
     use super::super::sql_attention::tests::{Fixture as SqlFixture, CREATED};
@@ -629,9 +644,9 @@ mod tests {
         let proof = reserved.attach(created);
         let repaired = reserve(&state, id, None).attach(created);
         let actual = admitted.startup.runtime_initial_prompt.take();
-        assert!(admitted.bind_research(Some(proof)).await.is_none());
+        assert!(admitted.bind_with_peer(Some(proof)).await.is_none());
         admitted.startup.runtime_initial_prompt = actual;
-        assert!(admitted.bind_research(Some(repaired)).await.is_none());
+        assert!(admitted.bind_with_peer(Some(repaired)).await.is_none());
     }
 
     #[tokio::test]
@@ -652,7 +667,7 @@ mod tests {
                     .info
                     .model_id = None;
             }
-            assert!(admitted.bind_research(Some(proof)).await.is_none());
+            assert!(admitted.bind_with_peer(Some(proof)).await.is_none());
             assert!(admitted.original.is_none());
         }
     }
@@ -705,7 +720,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = adopted(dir.path());
         let (mut admitted, proof) = prepared(&state).await;
-        let mut launch = admitted.bind_research(Some(proof)).await.unwrap();
+        let mut launch = admitted.bind_with_peer(Some(proof)).await.unwrap();
         assert!(launch.current(&state).await.is_some());
         assert_temporarily_busy(&state, &mut launch, Busy::Catalog).await;
         change_codex(&state);
@@ -722,7 +737,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = adopted(dir.path());
         let (mut admitted, proof) = prepared(&state).await;
-        let mut launch = admitted.bind_research(Some(proof)).await.unwrap();
+        let mut launch = admitted.bind_with_peer(Some(proof)).await.unwrap();
         let set_model = |id: &str| {
             let mut sessions = state.sessions.lock().unwrap();
             let info = &mut sessions.get_mut(&admitted.info.id).unwrap().info;
@@ -794,7 +809,7 @@ mod tests {
             assert!(live.runtime.matches_workspace_lease(&lease));
         }
         let proof = reservation.attach(&admitted.info.created_at);
-        let mut launch = admitted.bind_research(Some(proof)).await.unwrap();
+        let mut launch = admitted.bind_with_peer(Some(proof)).await.unwrap();
         assert!(launch.current(&state).await.is_some());
         assert_temporarily_busy(&state, &mut launch, Busy::Sessions).await;
         replace_child(&child);
@@ -996,7 +1011,7 @@ mod tests {
             Some(true)
         );
         replace_child(&child);
-        assert!(admitted.bind_research(Some(proof)).await.is_none());
+        assert!(admitted.bind_with_peer(Some(proof)).await.is_none());
         assert!(admitted.original.is_none());
     }
 
@@ -1022,7 +1037,7 @@ mod tests {
         assert_eq!(saved.id, reserved);
         assert_eq!(saved.created_at, admitted.info.created_at);
         let proof = reservation.attach(&admitted.info.created_at);
-        let mut launch = admitted.bind_research(Some(proof)).await.unwrap();
+        let mut launch = admitted.bind_with_peer(Some(proof)).await.unwrap();
         assert!(launch.current(&state).await.is_some());
     }
 
@@ -1079,8 +1094,8 @@ mod tests {
         let other = reserve(&state, uuid::Uuid::new_v4(), None);
         let (mut admitted, correct) = prepared(&state).await;
         let wrong = other.attach(&admitted.info.created_at);
-        assert!(admitted.bind_research(Some(wrong)).await.is_none());
-        assert!(admitted.bind_research(Some(correct)).await.is_none());
+        assert!(admitted.bind_with_peer(Some(wrong)).await.is_none());
+        assert!(admitted.bind_with_peer(Some(correct)).await.is_none());
     }
 
     #[tokio::test]
@@ -1313,7 +1328,7 @@ mod tests {
                 .unwrap();
         let forged = reserve(&state, admitted.info.id.parse().unwrap(), None);
         let proof = forged.attach(&admitted.info.created_at);
-        assert!(admitted.bind_research(Some(proof)).await.is_none());
+        assert!(admitted.bind_with_peer(Some(proof)).await.is_none());
     }
 
     #[tokio::test]
@@ -1321,7 +1336,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = adopted(dir.path());
         let (mut admitted, proof) = prepared(&state).await;
-        let mut launch = admitted.bind_research(Some(proof)).await.unwrap();
+        let mut launch = admitted.bind_with_peer(Some(proof)).await.unwrap();
         assert!(launch.current(&state).await.is_some());
         state
             .sessions
@@ -1361,8 +1376,8 @@ mod tests {
                 common_dir: other.path().join(".git").to_str().unwrap().into(),
             });
         }
-        assert!(admitted.bind_research(Some(proof)).await.is_none());
-        assert!(admitted.bind_research(Some(corrected)).await.is_none());
+        assert!(admitted.bind_with_peer(Some(proof)).await.is_none());
+        assert!(admitted.bind_with_peer(Some(corrected)).await.is_none());
         assert!(state
             .sessions
             .lock()
@@ -1378,6 +1393,7 @@ mod tests {
             |a| a.startup.command.cwd.push_str("/."),
             |a| a.info.cwd.push_str("/."),
             |a| a.startup.id.push('x'),
+            |a| a.startup.run_generation += 1,
             |a| a.startup.command.program.push('x'),
             |a| a.startup.command.args.reverse(),
             |a| a.startup.command.args.push("--extra".into()),
@@ -1392,7 +1408,7 @@ mod tests {
         for change in changes {
             let (mut admitted, proof) = prepared(&state).await;
             change(&mut admitted);
-            assert!(admitted.bind_research(Some(proof)).await.is_none());
+            assert!(admitted.bind_with_peer(Some(proof)).await.is_none());
             assert!(admitted.original.is_none());
         }
     }
@@ -1421,7 +1437,7 @@ mod tests {
                     &original.cwd,
                 )
                 .is_none());
-            let mut launch = admitted.bind_research(Some(proof)).await.unwrap();
+            let mut launch = admitted.bind_with_peer(Some(proof)).await.unwrap();
             assert!(admitted.original.is_none());
             let (_, generation) = launch.current(&state).await.unwrap();
             assert_eq!(generation.len(), 64);
@@ -1459,7 +1475,7 @@ mod tests {
                     .push('x');
                 proof
             });
-            assert!(admitted.bind_research(proof).await.is_none());
+            assert!(admitted.bind_with_peer(proof).await.is_none());
         }
     }
 }

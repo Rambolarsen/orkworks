@@ -694,6 +694,17 @@ jobs:
             "taskmaster::hierarchy_storage::connection::research::tests::research_binding_requires_the_original_prompt_and_configuration",
             "taskmaster::hierarchy_storage::connection::research::command::tests::research_command_rejects_changed_settings_or_policy_even_when_resealed",
             "taskmaster::hierarchy_storage::connection::research::command::tests::research_command_checks_the_digest_of_each_retained_input",
+            "session_application::research_bridge::tests::delivery::startup_requires_a_receiving_peer",
+            "session_application::research_bridge::tests::delivery::receiving_peer_observes_the_complete_independent_startup",
+            "session_application::research_bridge::tests::delivery::missing_truncated_or_changed_observations_spend_the_admission",
+            "session_application::research_bridge::tests::delivery::foreign_destinations_and_stale_owners_receive_no_bytes",
+            "session_application::research_bridge::tests::delivery::the_owner_must_survive_the_receivers_observation",
+            "session_application::research_bridge::tests::delivery::a_cancelled_observation_cannot_confirm_an_identical_later_startup",
+            "session_application::research_bridge::tests::delivery::a_silent_peer_times_out_and_cannot_reply_later",
+            "taskmaster::hierarchy_storage::connection::research::command::tests::startup_rejects_substituted_instructions_even_when_resealed",
+            "taskmaster::hierarchy_storage::connection::research::command::tests::automatic_instructions_can_follow_the_complete_research_pair",
+            "taskmaster::hierarchy_storage::connection::research::command::tests::startup_rejects_changed_capture_bytes_and_broken_scope_links",
+            "taskmaster::hierarchy_storage::connection::research::command::tests::full_startup_limit_counts_escaped_captures_and_framing_bytes",
             "session_application::research_bridge::tests::executable::correct_path_and_stable_file_with_wrong_bytes_cannot_enter_admission",
             "session_application::research_bridge::tests::executable::executable_change_during_git_scan_prevents_session_writes",
             "session_application::research_bridge::tests::executable::executable_drift_preserves_the_existing_sql_workspace",
@@ -972,6 +983,17 @@ jobs:
           taskmaster::hierarchy_storage::connection::research::tests::research_binding_requires_the_original_prompt_and_configuration
           taskmaster::hierarchy_storage::connection::research::command::tests::research_command_rejects_changed_settings_or_policy_even_when_resealed
           taskmaster::hierarchy_storage::connection::research::command::tests::research_command_checks_the_digest_of_each_retained_input
+          session_application::research_bridge::tests::delivery::startup_requires_a_receiving_peer
+          session_application::research_bridge::tests::delivery::receiving_peer_observes_the_complete_independent_startup
+          session_application::research_bridge::tests::delivery::missing_truncated_or_changed_observations_spend_the_admission
+          session_application::research_bridge::tests::delivery::foreign_destinations_and_stale_owners_receive_no_bytes
+          session_application::research_bridge::tests::delivery::the_owner_must_survive_the_receivers_observation
+          session_application::research_bridge::tests::delivery::a_cancelled_observation_cannot_confirm_an_identical_later_startup
+          session_application::research_bridge::tests::delivery::a_silent_peer_times_out_and_cannot_reply_later
+          taskmaster::hierarchy_storage::connection::research::command::tests::startup_rejects_substituted_instructions_even_when_resealed
+          taskmaster::hierarchy_storage::connection::research::command::tests::automatic_instructions_can_follow_the_complete_research_pair
+          taskmaster::hierarchy_storage::connection::research::command::tests::startup_rejects_changed_capture_bytes_and_broken_scope_links
+          taskmaster::hierarchy_storage::connection::research::command::tests::full_startup_limit_counts_escaped_captures_and_framing_bytes
           session_application::research_bridge::tests::executable::correct_path_and_stable_file_with_wrong_bytes_cannot_enter_admission
           session_application::research_bridge::tests::executable::executable_change_during_git_scan_prevents_session_writes
           session_application::research_bridge::tests::executable::executable_drift_preserves_the_existing_sql_workspace
