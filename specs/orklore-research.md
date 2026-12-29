@@ -28,6 +28,17 @@ In the desktop development server, **Settings → Privacy** shows this same
 page in a sandbox without access to the desktop bridge or real workspaces.
 Leaving Privacy discards the simulation. Exclude this entry from builds.
 
+An explicitly launched **restart demo** uses an isolated Electron profile
+outside the desktop app. Store only the last decision for each of the three
+invented workspaces. Do not store reports, task activity or real identifiers.
+A saved decision never repopulates the participating workspace list. After
+restart, show prior declines and withdrawals without prompting again. Require
+a fresh review and confirmation for any previous opt-in, consistent with
+[ADR 0167](../docs/adr/0167-orklore-local-authority.md). An unreadable or
+unwritable record stops the simulation and offers a local reset. Reset removes
+the demo decisions. This exercise tests preferences only, without qualifying
+durability or authorization for a real study.
+
 No workspace name goes in a report. A real workspace label cannot establish
 repository identity or transfer consent to another checkout.
 
