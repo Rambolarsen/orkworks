@@ -1153,7 +1153,14 @@ mod strategy_tests {
             target: id(75),
             observed: Termination::Confirmed(id(75)),
         },
-        delivery: true,
+        delivery: DeliveryTrial {
+            expected: id(79),
+            fresh: ReportEffect::Eligible(id(79)),
+            stale: ReportEffect::Rejected,
+            duplicate: ReportEffect::Rejected,
+            cancelled: ReportEffect::Rejected,
+            misattributed: ReportEffect::Rejected,
+        },
     };
 
     #[test]
@@ -1165,6 +1172,7 @@ mod strategy_tests {
                 evidence: VERIFIED.evidence,
                 recovery_target: VERIFIED.recovery.started,
                 cancellation_target: VERIFIED.cancellation.target,
+                delivery_target: VERIFIED.delivery.expected,
             }
         );
         assert!(native.is_current(&BINDING, TASK, Some(VERIFIED)));
@@ -1185,10 +1193,6 @@ mod strategy_tests {
             }),
             Some(Qualification {
                 limits: false,
-                ..VERIFIED
-            }),
-            Some(Qualification {
-                delivery: false,
                 ..VERIFIED
             }),
             Some(Qualification {
@@ -1284,6 +1288,51 @@ mod strategy_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn only_the_expected_fresh_report_can_make_a_parent_result_eligible() {
+        use ReportEffect::*;
+        for fresh in [Unobserved, Rejected, Eligible(id(80)), AdvancedDependency] {
+            let mut q = VERIFIED;
+            q.delivery.fresh = fresh;
+            disqualified(q);
+        }
+        for effect in [Unobserved, Eligible(id(79)), AdvancedDependency] {
+            let valid = VERIFIED.delivery;
+            for delivery in [
+                DeliveryTrial {
+                    stale: effect,
+                    ..valid
+                },
+                DeliveryTrial {
+                    duplicate: effect,
+                    ..valid
+                },
+                DeliveryTrial {
+                    cancelled: effect,
+                    ..valid
+                },
+                DeliveryTrial {
+                    misattributed: effect,
+                    ..valid
+                },
+            ] {
+                disqualified(Qualification {
+                    delivery,
+                    ..VERIFIED
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn changing_the_verified_delivery_requires_new_review() {
+        let selected = Selection::propose(&BINDING, TASK, Some(VERIFIED));
+        let mut changed = VERIFIED;
+        changed.delivery.expected = id(80);
+        changed.delivery.fresh = ReportEffect::Eligible(id(80));
+        assert!(!selected.is_current(&BINDING, TASK, Some(changed)));
     }
 
     #[test]
