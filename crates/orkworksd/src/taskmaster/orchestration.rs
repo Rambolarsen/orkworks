@@ -4,6 +4,8 @@
 //! Neither component grants authority, persists intent or launches a child.
 #![allow(dead_code)] // Deliberately private until the runtime gates are met.
 
+use std::{collections::VecDeque, time::Duration};
+
 mod challenge;
 mod ordinary;
 mod strategy;
@@ -89,7 +91,8 @@ enum Evidence<'a> {
     Parent(Runtime),
     Main(&'a Binding, Review),
     Grant { approved: &'a Binding, approval: Id },
-    Child(Child),
+    // The owner supplies elapsed monotonic time, never a report field.
+    Child(Child, Duration),
     CodexStop(Child),
 }
 
@@ -243,12 +246,45 @@ enum Refusal {
     Unauthorized,
     OutOfOrder,
     Capacity,
+    RateLimited,
     Conflict,
     Exhausted,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+// The original attempt is the only child this owner can admit. Its live
+// request window must not be cloned or rolled back with a staged decision.
 struct ResearchRun {
+    state: RunState,
+    report_requests: ReportRequests,
+}
+
+#[derive(Default)]
+struct ReportRequests {
+    admitted: VecDeque<Duration>,
+}
+
+impl ReportRequests {
+    fn admit(&mut self, now: Duration) -> Result<(), Refusal> {
+        if self.admitted.back().is_some_and(|&last| now < last) {
+            return Err(Refusal::Stale);
+        }
+        while self
+            .admitted
+            .front()
+            .is_some_and(|&first| now - first >= Duration::from_secs(60))
+        {
+            self.admitted.pop_front();
+        }
+        if self.admitted.len() >= 10 {
+            return Err(Refusal::RateLimited);
+        }
+        self.admitted.push_back(now);
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RunState {
     binding: Binding,
     workspace_lost: bool,
     versions: Versions,
@@ -264,7 +300,7 @@ struct ResearchRun {
     closure: Option<Recorded<Review>>,
 }
 
-impl ResearchRun {
+impl RunState {
     fn new(binding: Binding) -> Result<Self, Refusal> {
         if !(1..=64).contains(&binding.plan.revision) || binding.initial_input == binding.plan.input
         {
@@ -303,8 +339,17 @@ impl ResearchRun {
         self.grant_eligible()
             && self.approval.map(|a| a.request.target) == Some(Target::Approve(approval))
     }
+}
 
-    // Publish a complete transition or leave even the counters untouched.
+impl ResearchRun {
+    fn new(binding: Binding) -> Result<Self, Refusal> {
+        Ok(Self {
+            state: RunState::new(binding)?,
+            report_requests: ReportRequests::default(),
+        })
+    }
+
+    // Refusals never advance the run, plan, task or receipt.
     fn apply(&mut self, event: Event<'_>) -> Result<Decision, Refusal> {
         self.apply_observed(event, None)
     }
@@ -314,24 +359,35 @@ impl ResearchRun {
         event: Event<'_>,
         report: Option<ordinary::ReportObservation<'_>>,
     ) -> Result<Decision, Refusal> {
-        if *event.current != self.binding {
+        if *event.current != self.state.binding {
             return Err(Refusal::Stale);
         }
-        self.check_observation(event, report)?;
+        self.state.check_observation(event, report)?;
         let (next, decision) = self.staged(event.evidence, event.action)?;
-        *self = next;
+        self.state = next;
         Ok(decision)
     }
 
     // Both entry points check their own current binding and startup evidence.
     // The one-file trial must also pin its file before installing this decision.
-    fn staged(&self, evidence: Evidence<'_>, action: Action) -> Result<(Self, Decision), Refusal> {
-        let mut next = self.clone();
-        let decision = next.transition(evidence, action)?;
+    fn staged(
+        &mut self,
+        evidence: Evidence<'_>,
+        action: Action,
+    ) -> Result<(RunState, Decision), Refusal> {
+        let mut next = self.state.clone();
+        let decision = next.transition(evidence, action, &mut self.report_requests)?;
         Ok((next, decision))
     }
+}
 
-    fn transition(&mut self, evidence: Evidence<'_>, action: Action) -> Result<Decision, Refusal> {
+impl RunState {
+    fn transition(
+        &mut self,
+        evidence: Evidence<'_>,
+        action: Action,
+        report_requests: &mut ReportRequests,
+    ) -> Result<Decision, Refusal> {
         if self.workspace_lost {
             return Err(Refusal::Unauthorized);
         }
@@ -350,9 +406,15 @@ impl ResearchRun {
             {
                 self.admit(action)
             }
-            (Evidence::Child(child), Action::Publish(report))
-                if self.launch == Launch::Running(child) && report.child == child =>
+            (Evidence::Child(child, now), Action::Publish(report))
+                if self.launch == Launch::Running(child) =>
             {
+                // Charge the authenticated child before inspecting the
+                // claimed identity, looking up a receipt or validating a file.
+                report_requests.admit(now)?;
+                if report.child != child {
+                    return Err(Refusal::Unauthorized);
+                }
                 self.publish(report)
             }
             (Evidence::CodexStop(child), Action::Ready)

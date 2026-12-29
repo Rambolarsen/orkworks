@@ -2,6 +2,7 @@ use super::*;
 
 #[path = "tests/ordinary.rs"]
 mod ordinary_tests;
+mod report_requests;
 
 const fn id(byte: u8) -> Id {
     Id([byte; 32])
@@ -121,7 +122,10 @@ fn sequence() -> [Event<'static>; 14] {
         event(GRANT, Action::Launch(ATTEMPT, Step::Prepare(ASSIGNMENT))),
         launch(Step::Spawn(CHILD)),
         launch(Step::Running(CHILD)),
-        event(Evidence::Child(CHILD), Action::Publish(REPORT)),
+        event(
+            Evidence::Child(CHILD, Duration::ZERO),
+            Action::Publish(REPORT),
+        ),
         event(Evidence::CodexStop(CHILD), Action::Ready),
         event(parent, Action::Coordinate(RESULT)),
         event(
@@ -141,7 +145,7 @@ fn sequence() -> [Event<'static>; 14] {
 fn one_original_child_from_parent_attachment_to_research_only_finish() {
     let mut run = ResearchRun::new(BINDING).unwrap();
     assert_eq!(
-        run.versions,
+        run.state.versions,
         Versions {
             run: 1,
             plan: None,
@@ -174,16 +178,19 @@ fn one_original_child_from_parent_attachment_to_research_only_finish() {
                 task
             }
         );
-        assert_eq!(decision.versions, run.versions);
-        assert_eq!(phase, run.phase);
-        assert_eq!(run.occupied(), i >= 3);
-        assert_eq!(run.attempt, (i >= 3).then_some(ATTEMPT));
-        assert_eq!(run.grant_eligible(), (2..11).contains(&i));
+        assert_eq!(decision.versions, run.state.versions);
+        assert_eq!(phase, run.state.phase);
+        assert_eq!(run.state.occupied(), i >= 3);
+        assert_eq!(run.state.attempt, (i >= 3).then_some(ATTEMPT));
+        assert_eq!(run.state.grant_eligible(), (2..11).contains(&i));
     }
-    assert_eq!(run.launch, Launch::Running(CHILD));
-    assert_eq!(run.readiness.unwrap().request, Readiness::CodexStop(CHILD));
-    assert_eq!(run.result.unwrap().request, RESULT);
-    assert_eq!(run.summary.unwrap().request, id(27));
+    assert_eq!(run.state.launch, Launch::Running(CHILD));
+    assert_eq!(
+        run.state.readiness.unwrap().request,
+        Readiness::CodexStop(CHILD)
+    );
+    assert_eq!(run.state.result.unwrap().request, RESULT);
+    assert_eq!(run.state.summary.unwrap().request, id(27));
 }
 
 fn after(steps: usize) -> ResearchRun {
@@ -195,16 +202,16 @@ fn after(steps: usize) -> ResearchRun {
 }
 
 fn refused(run: &mut ResearchRun, event: Event<'_>) -> Refusal {
-    let before = run.clone();
+    let before = run.state.clone();
     let refusal = run.apply(event).unwrap_err();
-    assert_eq!(run, &before, "refusal mutated the run");
+    assert_eq!(run.state, before, "refusal mutated the run");
     refusal
 }
 
 fn replay(run: &mut ResearchRun, event: Event<'_>, original: Decision) {
-    let before = run.clone();
+    let before = run.state.clone();
     assert_eq!(run.apply(event), Ok(original));
-    assert_eq!(run, &before);
+    assert_eq!(run.state, before);
 }
 
 fn parent(action: Action) -> Event<'static> {
@@ -248,8 +255,8 @@ fn proposal_and_ui_do_not_confer_launch_rights() {
         &mut run,
         event(Evidence::Main(&BINDING, APPROVAL), Action::Ui(unshown)),
     );
-    assert!(!run.occupied());
-    assert!(!run.grant_eligible());
+    assert!(!run.state.occupied());
+    assert!(!run.state.grant_eligible());
     run.apply(approve).unwrap();
     refused(&mut run, parent(reserve.action));
     refused(
@@ -278,7 +285,7 @@ fn proposal_and_ui_do_not_confer_launch_rights() {
         },
     );
     assert_eq!(refused(&mut run, full), Refusal::Capacity);
-    assert!(!run.occupied());
+    assert!(!run.state.occupied());
     run.apply(reserve).unwrap();
     refused(
         &mut run,
@@ -292,7 +299,7 @@ fn proposal_and_ui_do_not_confer_launch_rights() {
             },
         ),
     );
-    assert!(run.occupied());
+    assert!(run.state.occupied());
 }
 
 #[test]
@@ -429,9 +436,9 @@ fn reserving_the_parent_as_child_cannot_consume_the_slot() {
         refused(&mut run, event(GRANT, reserve_parent)),
         Refusal::Conflict
     );
-    assert!(!run.occupied());
+    assert!(!run.state.occupied());
     run.apply(sequence()[3]).unwrap();
-    assert_eq!(run.attempt, Some(ATTEMPT));
+    assert_eq!(run.state.attempt, Some(ATTEMPT));
 }
 
 #[test]
@@ -457,14 +464,14 @@ fn preparation_must_use_the_original_reserved_session() {
 fn an_exact_grant_and_child_identity_cannot_attest_delivery_or_start() {
     for (index, step) in [(7, Step::Spawn(CHILD)), (8, Step::Running(CHILD))] {
         let mut run = after(index);
-        let before = run.clone();
+        let before = run.state.clone();
         assert_eq!(
             run.apply(event(GRANT, Action::Launch(ATTEMPT, step))),
             Err(Refusal::Unauthorized),
             "step {index}"
         );
-        assert_eq!(run, before);
-        assert!(run.occupied());
+        assert_eq!(run.state, before);
+        assert!(run.state.occupied());
         refused(&mut run, sequence()[9]);
     }
 }
@@ -488,8 +495,8 @@ fn only_the_proposed_generation_can_confirm_a_pending_spawn() {
     for (proposed, other) in [(CHILD, OTHER_CHILD), (OTHER_CHILD, CHILD)] {
         let mut run = after(7);
         run.apply(launch(Step::Spawn(proposed))).unwrap();
-        assert_eq!(run.launch, Launch::Spawning(proposed));
-        assert_eq!(run.launch.attached_child(), None);
+        assert_eq!(run.state.launch, Launch::Spawning(proposed));
+        assert_eq!(run.state.launch.attached_child(), None);
         refused(&mut run, launch(Step::Running(other)));
         refused(&mut run, owner(Action::Ended(proposed)));
         refused(
@@ -498,18 +505,21 @@ fn only_the_proposed_generation_can_confirm_a_pending_spawn() {
         );
         let report = Report {
             child: proposed,
-            expected_task: run.versions.task.unwrap(),
+            expected_task: run.state.versions.task.unwrap(),
             ..REPORT
         };
         assert_eq!(
             refused(
                 &mut run,
-                event(Evidence::Child(proposed), Action::Publish(report))
+                event(
+                    Evidence::Child(proposed, Duration::ZERO),
+                    Action::Publish(report)
+                )
             ),
             Refusal::Unauthorized
         );
         run.apply(launch(Step::Running(proposed))).unwrap();
-        assert_eq!(run.launch.attached_child(), Some(proposed));
+        assert_eq!(run.state.launch.attached_child(), Some(proposed));
     }
 }
 
@@ -626,7 +636,10 @@ fn first_report_and_result_require_current_authority_even_on_identical_retries()
     replay(&mut run, steps[11], result);
     refused(
         &mut run,
-        event(Evidence::Child(OTHER_CHILD), steps[9].action),
+        event(
+            Evidence::Child(OTHER_CHILD, Duration::ZERO),
+            steps[9].action,
+        ),
     );
     refused(
         &mut run,
@@ -640,7 +653,10 @@ fn first_report_and_result_require_current_authority_even_on_identical_retries()
     assert_eq!(
         refused(
             &mut run,
-            event(Evidence::Child(CHILD), Action::Publish(conflict))
+            event(
+                Evidence::Child(CHILD, Duration::ZERO),
+                Action::Publish(conflict)
+            )
         ),
         Refusal::Conflict
     );
@@ -669,7 +685,10 @@ fn first_report_and_result_require_current_authority_even_on_identical_retries()
 #[test]
 fn readiness_can_precede_the_report_but_cannot_replace_it() {
     let mut run = after(9);
-    refused(&mut run, event(Evidence::Child(CHILD), Action::Ready));
+    refused(
+        &mut run,
+        event(Evidence::Child(CHILD, Duration::ZERO), Action::Ready),
+    );
     refused(
         &mut run,
         event(Evidence::CodexStop(OTHER_CHILD), Action::Ready),
@@ -706,9 +725,9 @@ fn readiness_can_precede_the_report_but_cannot_replace_it() {
     let ready = run.apply(ui(shown)).unwrap();
     replay(&mut run, sequence()[10], ready);
     replay(&mut run, ui(shown), ready);
-    assert_eq!(run.readiness.unwrap().request, Readiness::Ui(shown));
+    assert_eq!(run.state.readiness.unwrap().request, Readiness::Ui(shown));
     refused(&mut run, parent(Action::Coordinate(RESULT)));
-    let child = Evidence::Child(CHILD);
+    let child = Evidence::Child(CHILD, Duration::ZERO);
     for expected_task in [1, ATTEMPT.frozen_task, 7] {
         refused(
             &mut run,
@@ -729,16 +748,19 @@ fn readiness_can_precede_the_report_but_cannot_replace_it() {
         }),
     ))
     .unwrap();
-    assert_eq!(run.versions.task, Some(8));
+    assert_eq!(run.state.versions.task, Some(8));
     run.apply(parent(Action::Coordinate(RESULT))).unwrap();
-    assert_eq!(run.phase, Phase::Synthesizing);
+    assert_eq!(run.state.phase, Phase::Synthesizing);
 }
 
 #[test]
 fn a_report_alone_and_a_different_answer_cannot_complete_research() {
     let mut run = after(9);
     let action = sequence()[9].action;
-    refused(&mut run, event(Evidence::Child(OTHER_CHILD), action));
+    refused(
+        &mut run,
+        event(Evidence::Child(OTHER_CHILD, Duration::ZERO), action),
+    );
     refused(&mut run, event(Evidence::CodexStop(CHILD), action));
     run.apply(sequence()[9]).unwrap();
     let unready = Coordination {
@@ -746,7 +768,7 @@ fn a_report_alone_and_a_different_answer_cannot_complete_research() {
         ..RESULT
     };
     refused(&mut run, parent(Action::Coordinate(unready)));
-    assert_eq!(run.phase, Phase::Researching);
+    assert_eq!(run.state.phase, Phase::Researching);
     run.apply(sequence()[10]).unwrap();
     for request in [
         unready,
@@ -771,15 +793,15 @@ fn a_report_alone_and_a_different_answer_cannot_complete_research() {
     ] {
         refused(&mut run, parent(Action::Coordinate(request)));
     }
-    assert!(run.result.is_none());
-    assert!(run.occupied());
+    assert!(run.state.result.is_none());
+    assert!(run.state.occupied());
 }
 
 fn cancel(run: &ResearchRun) -> Event<'static> {
     ui(Review {
         context: id(31),
-        expected_run: run.versions.run,
-        input: run.input,
+        expected_run: run.state.versions.run,
+        input: run.state.input,
         target: Target::Cancel(id(32)),
     })
 }
@@ -805,28 +827,28 @@ fn interrupted_allocation_or_spawn_holds_capacity_even_after_cancellation() {
         );
         refused(&mut run, parent(interruption.action));
         run.apply(interruption).unwrap();
-        assert_eq!(run.launch, unknown);
-        assert_eq!(run.launch.attached_child(), None);
+        assert_eq!(run.state.launch, unknown);
+        assert_eq!(run.state.launch.attached_child(), None);
         refused(&mut run, sequence()[9]);
         refused(&mut run, sequence()[10]);
-        assert_eq!(run.phase, Phase::Blocked);
-        assert!(run.occupied());
-        assert!(!run.grant_eligible());
+        assert_eq!(run.state.phase, Phase::Blocked);
+        assert!(run.state.occupied());
+        assert!(!run.state.grant_eligible());
         refused(&mut run, interruption);
         refused(&mut run, sequence()[steps]);
         refused(&mut run, sequence()[steps - 1]);
         refused(&mut run, owner(Action::Ended(CHILD)));
         let finish = Review {
-            expected_run: run.versions.run,
-            input: run.input,
+            expected_run: run.state.versions.run,
+            input: run.state.input,
             ..FINISH
         };
         refused(&mut run, ui(finish));
         run.apply(cancel(&run)).unwrap();
-        assert_eq!(run.phase, Phase::Cancelled);
-        assert_eq!(run.attempt, Some(ATTEMPT));
-        assert_eq!(run.launch, unknown);
-        assert!(run.occupied());
+        assert_eq!(run.state.phase, Phase::Cancelled);
+        assert_eq!(run.state.attempt, Some(ATTEMPT));
+        assert_eq!(run.state.launch, unknown);
+        assert!(run.state.occupied());
         refused(&mut run, sequence()[steps]);
     }
 }
@@ -836,13 +858,19 @@ fn terminal_reconciliation_releases_capacity_and_opens_only_the_result_gate() {
     let mut run = after(9);
     let ended = owner(Action::Ended(CHILD));
     refused(&mut run, owner(Action::Ended(OTHER_CHILD)));
-    refused(&mut run, event(Evidence::Child(CHILD), ended.action));
+    refused(
+        &mut run,
+        event(Evidence::Child(CHILD, Duration::ZERO), ended.action),
+    );
     run.apply(ended).unwrap();
-    assert_eq!(run.versions.task, Some(8));
-    assert_eq!(run.readiness.unwrap().request, Readiness::Terminal(CHILD));
-    assert_eq!(run.phase, Phase::Researching);
-    assert!(!run.occupied());
-    assert!(run.result.is_none());
+    assert_eq!(run.state.versions.task, Some(8));
+    assert_eq!(
+        run.state.readiness.unwrap().request,
+        Readiness::Terminal(CHILD)
+    );
+    assert_eq!(run.state.phase, Phase::Researching);
+    assert!(!run.state.occupied());
+    assert!(run.state.result.is_none());
     refused(&mut run, ended);
     refused(&mut run, sequence()[9]);
     refused(&mut run, sequence()[10]);
@@ -864,16 +892,16 @@ fn terminal_reconciliation_releases_capacity_and_opens_only_the_result_gate() {
         ..RESULT
     })))
     .unwrap();
-    assert_eq!(run.phase, Phase::Blocked);
+    assert_eq!(run.state.phase, Phase::Blocked);
 }
 
 #[test]
 fn exit_does_not_replace_readiness_or_erase_an_accepted_report() {
     let mut run = after(11);
-    let first = run.readiness;
+    let first = run.state.readiness;
     run.apply(owner(Action::Ended(CHILD))).unwrap();
-    assert_eq!(run.readiness, first);
-    assert_eq!(run.versions.task, Some(9));
+    assert_eq!(run.state.readiness, first);
+    assert_eq!(run.state.versions.task, Some(9));
     refused(&mut run, sequence()[9]);
     refused(&mut run, sequence()[10]);
     refused(&mut run, sequence()[11]);
@@ -882,8 +910,8 @@ fn exit_does_not_replace_readiness_or_erase_an_accepted_report() {
         ..RESULT
     })))
     .unwrap();
-    assert_eq!(run.phase, Phase::Synthesizing);
-    assert!(!run.occupied());
+    assert_eq!(run.state.phase, Phase::Synthesizing);
+    assert!(!run.state.occupied());
 }
 
 #[test]
@@ -894,16 +922,16 @@ fn blocked_or_failed_results_fence_admission_but_do_not_end_the_child() {
         let result = parent(Action::Coordinate(Coordination { outcome, ..RESULT }));
         let receipt = run.apply(result).unwrap();
         replay(&mut run, result, receipt);
-        assert_eq!(run.phase, Phase::Blocked);
-        assert_eq!(run.versions.plan, Some(2));
-        assert!(!run.grant_eligible());
-        assert!(run.occupied());
+        assert_eq!(run.state.phase, Phase::Blocked);
+        assert_eq!(run.state.versions.plan, Some(2));
+        assert!(!run.state.grant_eligible());
+        assert!(run.state.occupied());
         refused(&mut run, sequence()[11]);
         refused(&mut run, sequence()[12]);
         refused(&mut run, sequence()[3]);
         run.apply(owner(Action::Ended(CHILD))).unwrap();
-        assert_eq!(run.phase, Phase::Blocked);
-        assert!(!run.occupied());
+        assert_eq!(run.state.phase, Phase::Blocked);
+        assert!(!run.state.occupied());
     }
 }
 
@@ -912,21 +940,21 @@ fn cancellation_is_version_bound_at_every_stage_and_never_kills_a_child() {
     for i in 0..14 {
         let mut run = after(i);
         let request = cancel(&run);
-        let before = run.launch;
-        let occupied = run.occupied();
+        let before = run.state.launch;
+        let occupied = run.state.occupied();
         let stale = Review {
-            expected_run: run.versions.run + 1,
+            expected_run: run.state.versions.run + 1,
             target: Target::Cancel(id(32)),
-            input: run.input,
+            input: run.state.input,
             ..FINISH
         };
         refused(&mut run, ui(stale));
         refused(&mut run, parent(request.action));
         let cancelled = run.apply(request).unwrap();
-        assert_eq!(run.phase, Phase::Cancelled);
-        assert_eq!(run.launch, before);
-        assert_eq!(run.occupied(), occupied);
-        assert!(!run.grant_eligible());
+        assert_eq!(run.state.phase, Phase::Cancelled);
+        assert_eq!(run.state.launch, before);
+        assert_eq!(run.state.occupied(), occupied);
+        assert!(!run.state.grant_eligible());
         for step in sequence() {
             if !matches!(step.action, Action::Ui(APPROVAL)) {
                 refused(&mut run, step);
@@ -934,8 +962,8 @@ fn cancellation_is_version_bound_at_every_stage_and_never_kills_a_child() {
         }
         if i >= 9 {
             run.apply(owner(Action::Ended(CHILD))).unwrap();
-            assert_eq!(run.phase, Phase::Cancelled);
-            assert!(!run.occupied());
+            assert_eq!(run.state.phase, Phase::Cancelled);
+            assert!(!run.state.occupied());
         }
         replay(&mut run, request, cancelled);
     }
@@ -993,14 +1021,14 @@ fn only_a_current_summary_and_exact_review_can_finish_the_run() {
         event(Evidence::Main(&BINDING, APPROVAL), Action::Ui(FINISH)),
     );
     run.apply(ui(FINISH)).unwrap();
-    assert!(run.occupied());
+    assert!(run.state.occupied());
     let cancellation = cancel(&run);
     refused(&mut run, cancellation);
     run.apply(owner(Action::Ended(CHILD))).unwrap();
-    assert_eq!(run.phase, Phase::Complete);
-    assert!(!run.occupied());
-    assert_eq!(run.result.unwrap().request, RESULT);
-    assert_eq!(run.summary.unwrap().request, id(27));
+    assert_eq!(run.state.phase, Phase::Complete);
+    assert!(!run.state.occupied());
+    assert_eq!(run.state.result.unwrap().request, RESULT);
+    assert_eq!(run.state.summary.unwrap().request, id(27));
 }
 
 #[test]
@@ -1009,8 +1037,8 @@ fn parent_loss_pauses_without_restoring_authority_or_losing_live_reports() {
         let mut run = after(i);
         refused(&mut run, owner(Action::ParentLost(OTHER)));
         run.apply(owner(Action::ParentLost(PARENT))).unwrap();
-        assert!(!run.grant_eligible());
-        assert_eq!(run.occupied(), i >= 4);
+        assert!(!run.state.grant_eligible());
+        assert_eq!(run.state.occupied(), i >= 4);
         for step in sequence() {
             if matches!(
                 step.evidence,
@@ -1023,10 +1051,10 @@ fn parent_loss_pauses_without_restoring_authority_or_losing_live_reports() {
             run.apply(sequence()[9]).unwrap();
             run.apply(sequence()[10]).unwrap();
             refused(&mut run, sequence()[11]);
-            assert_eq!(run.phase, Phase::Paused);
+            assert_eq!(run.state.phase, Phase::Paused);
         }
         run.apply(cancel(&run)).unwrap();
-        assert_eq!(run.phase, Phase::Cancelled);
+        assert_eq!(run.state.phase, Phase::Cancelled);
     }
 }
 
@@ -1035,9 +1063,9 @@ fn a_lost_workspace_revokes_even_replay_and_never_frees_a_slot() {
     for i in 0..14 {
         let mut run = after(i);
         run.apply(owner(Action::WorkspaceLost)).unwrap();
-        assert_eq!(run.phase, Phase::Paused);
-        assert!(!run.grant_eligible());
-        assert_eq!(run.occupied(), i >= 4);
+        assert_eq!(run.state.phase, Phase::Paused);
+        assert!(!run.state.grant_eligible());
+        assert_eq!(run.state.occupied(), i >= 4);
         for step in sequence() {
             refused(&mut run, step);
         }
@@ -1061,13 +1089,13 @@ fn revision_and_live_counters_are_bounded_and_never_partially_advance() {
     }
     let limit = i32::MAX as u32;
     let mut run = after(9);
-    run.versions.run = limit;
+    run.state.versions.run = limit;
     assert_eq!(refused(&mut run, sequence()[9]), Refusal::Exhausted);
     let mut run = after(11);
-    run.versions.plan = Some(limit);
+    run.state.versions.plan = Some(limit);
     assert_eq!(refused(&mut run, sequence()[11]), Refusal::Exhausted);
     let mut run = after(11);
-    run.versions.task = Some(limit);
+    run.state.versions.task = Some(limit);
     let request = Coordination {
         expected_task: limit,
         ..RESULT
@@ -1103,7 +1131,10 @@ fn the_first_report_must_select_a_fresh_input() {
         let request = Report { input, ..REPORT };
         refused(
             &mut run,
-            event(Evidence::Child(CHILD), Action::Publish(request)),
+            event(
+                Evidence::Child(CHILD, Duration::ZERO),
+                Action::Publish(request),
+            ),
         );
     }
 }
@@ -1142,9 +1173,12 @@ fn a_current_caller_cannot_reuse_another_review_grant_or_assignment() {
     };
     refused(
         &mut run,
-        event(Evidence::Child(CHILD), Action::Publish(stale)),
+        event(
+            Evidence::Child(CHILD, Duration::ZERO),
+            Action::Publish(stale),
+        ),
     );
-    assert!(run.report.is_none());
+    assert!(run.state.report.is_none());
 }
 
 #[test]
@@ -1157,10 +1191,10 @@ fn closure_retries_still_require_the_original_workspace_and_review() {
         event(Evidence::Main(&BINDING, APPROVAL), Action::Ui(FINISH)),
     );
     run.apply(owner(Action::WorkspaceLost)).unwrap();
-    assert_eq!(run.phase, Phase::Complete);
+    assert_eq!(run.state.phase, Phase::Complete);
     refused(&mut run, ui(FINISH));
     refused(&mut run, ui(APPROVAL));
-    assert!(run.occupied());
+    assert!(run.state.occupied());
 }
 
 mod strategy_tests {

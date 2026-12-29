@@ -55,7 +55,7 @@ impl Trial {
     ) -> Result<Decision, Refusal> {
         // A changed host observation ends custody even though the ordinary
         // transition rejects it without changing any counters.
-        if *event.current != self.run.binding {
+        if *event.current != self.run.state.binding {
             self.source = Source::Closed;
             return Err(Refusal::Stale);
         }
@@ -67,7 +67,7 @@ impl Trial {
         let (next, decision) = self.run.staged(event.evidence, event.action)?;
         match event.action {
             Action::Launch(_, Step::Spawn(_)) => self.pin(root)?,
-            Action::Publish(report) if self.run.report.is_none() => {
+            Action::Publish(report) if self.run.state.report.is_none() => {
                 self.check_report(report, root.as_ref())?;
             }
             _ => {}
@@ -77,7 +77,7 @@ impl Trial {
         {
             self.source = Source::Closed;
         }
-        self.run = next;
+        self.run.state = next;
         Ok(decision)
     }
 
@@ -92,13 +92,13 @@ impl Trial {
     }
 
     pub(super) fn read(&mut self, admission: ReadAdmission<'_>) -> Result<[u8; 32], Refusal> {
-        let Launch::Running(child) = self.run.launch else {
+        let Launch::Running(child) = self.run.state.launch else {
             return Err(Refusal::Unauthorized);
         };
         // The host supplies all three observations. A mismatch cannot be
         // repaired by presenting the original identifiers a second time.
-        if self.run.binding != *admission.current
-            || !self.run.has_grant(admission.approval)
+        if self.run.state.binding != *admission.current
+            || !self.run.state.has_grant(admission.approval)
             || child != admission.child
         {
             self.source = Source::Closed;

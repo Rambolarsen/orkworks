@@ -173,7 +173,10 @@ impl Fixture {
     }
 
     fn publish(&self, report: Report) -> Event<'_> {
-        self.event(Evidence::Child(self.child), Action::Publish(report))
+        self.event(
+            Evidence::Child(self.child, Duration::ZERO),
+            Action::Publish(report),
+        )
     }
 
     fn ready(&self) -> Event<'_> {
@@ -204,10 +207,10 @@ fn two_fresh_reads_reach_the_same_parents_result_in_either_order() {
     assert!(first.line != second.line);
     for (f, ready_first) in [(&first, false), (&second, true)] {
         let mut trial = f.after(9);
-        let before = trial.run.clone();
+        let before = trial.run.state.clone();
         let digits = trial.read(f.admission(&f.open())).unwrap();
         assert!(digits == f.line[..32]);
-        assert_eq!(trial.run, before);
+        assert_eq!(trial.run.state, before);
         let report = f.report(if ready_first { 8 } else { 7 });
         assert_eq!(report.value, digest(&digits));
         assert_ne!(report.value, digest(&f.line));
@@ -216,7 +219,7 @@ fn two_fresh_reads_reach_the_same_parents_result_in_either_order() {
         }
         let published = trial.apply(f.publish(report), Some(f.open())).unwrap();
         assert_eq!(published.versions.task, Some(report.expected_task));
-        assert!(trial.run.occupied());
+        assert!(trial.run.state.occupied());
         if !ready_first {
             trial.apply(f.ready(), None).unwrap();
         }
@@ -247,24 +250,24 @@ fn two_fresh_reads_reach_the_same_parents_result_in_either_order() {
             target: Target::FinishResearch(id(26)),
         });
         assert_eq!(trial.apply(finish, None).unwrap().phase, Phase::Complete);
-        assert!(trial.run.occupied());
+        assert!(trial.run.state.occupied());
         assert!(fs::read(f.file()).unwrap() == f.line);
     }
 }
 
 fn deny_read(trial: &mut Trial, admission: ReadAdmission<'_>) -> Refusal {
-    let before = trial.run.clone();
+    let before = trial.run.state.clone();
     let Err(reason) = trial.read(admission) else {
         panic!("unexpected disclosure");
     };
-    assert_eq!(trial.run, before);
+    assert_eq!(trial.run.state, before);
     reason
 }
 
 fn deny_step(trial: &mut Trial, event: Event<'_>, root: Option<HeldDir>) -> Refusal {
-    let before = trial.run.clone();
+    let before = trial.run.state.clone();
     let reason = trial.apply(event, root).unwrap_err();
-    assert_eq!(trial.run, before);
+    assert_eq!(trial.run.state, before);
     reason
 }
 
@@ -295,7 +298,7 @@ fn only_the_granted_spawn_pins_and_only_its_confirmed_child_reads() {
     deny_step(&mut trial, events[3], None);
     deny_step(&mut trial, events[7], Some(f.open()));
     deny_read(&mut trial, f.admission(&dir));
-    assert!(!trial.run.occupied());
+    assert!(!trial.run.state.occupied());
 
     let mut trial = f.after(7);
     let wrong = Evidence::Grant {
@@ -312,8 +315,8 @@ fn only_the_granted_spawn_pins_and_only_its_confirmed_child_reads() {
     );
     trial.apply(interrupted, None).unwrap();
     assert!(matches!(trial.source, Source::Closed));
-    assert_eq!(trial.run.launch, Launch::SpawnUnknown(f.child));
-    assert!(trial.run.occupied());
+    assert_eq!(trial.run.state.launch, Launch::SpawnUnknown(f.child));
+    assert!(trial.run.state.occupied());
     deny_read(&mut trial, f.admission(&dir));
     deny_step(&mut trial, events[8], None);
 }
@@ -329,7 +332,7 @@ fn loss_of_the_independently_observed_identity_closes_the_read() {
         assert_eq!(deny_read(&mut trial, admission), Refusal::Unauthorized);
         assert!(matches!(trial.source, Source::Closed));
         deny_read(&mut trial, adm());
-        assert!(trial.run.occupied());
+        assert!(trial.run.state.occupied());
     };
     let binding_changes: &[fn(&mut Binding)] = &[
         |b| b.run = id(99),
@@ -416,7 +419,7 @@ fn failed_pin_never_retries_or_advances_spawn() {
         fs::write(f.file(), f.line).unwrap();
         assert!(matches!(trial.source, Source::Closed));
         deny_step(&mut trial, spawn, Some(f.open()));
-        assert!(trial.run.occupied());
+        assert!(trial.run.state.occupied());
     }
 }
 
@@ -510,8 +513,8 @@ fn losing_the_original_before_read_or_first_report_is_permanent() {
             assert_eq!(reason, Refusal::Stale);
             assert_eq!(format!("{reason:?}"), "Stale");
             assert!(matches!(trial.source, Source::Closed));
-            assert!(trial.run.occupied());
-            assert!(trial.run.report.is_none());
+            assert!(trial.run.state.occupied());
+            assert!(trial.run.state.report.is_none());
             if !matches!(change, Change::Rewrite) {
                 let path = if original.is_dir() {
                     original.join("challenge.txt")
@@ -525,7 +528,7 @@ fn losing_the_original_before_read_or_first_report_is_permanent() {
             trial
                 .apply(f.event(Evidence::Owner, Action::Ended(f.child)), None)
                 .unwrap();
-            assert!(!trial.run.occupied());
+            assert!(!trial.run.state.occupied());
         }
     }
 }
@@ -546,6 +549,45 @@ fn a_missing_directory_observation_never_falls_back_to_the_held_directory() {
         assert!(matches!(trial.source, Source::Closed));
         deny_step(&mut trial, action, Some(f.open()));
     }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_report_rejected_by_the_file_check_still_uses_one_request() {
+    let f = Fixture::fresh();
+    let mut trial = f.after(9);
+    let report = f.publish(f.report(7));
+    for _ in 0..10 {
+        assert_eq!(
+            deny_step(&mut trial, report, Some(f.open())),
+            Refusal::OutOfOrder
+        );
+    }
+    trial.read(f.admission(&f.open())).unwrap();
+    assert_eq!(
+        deny_step(&mut trial, report, Some(f.open())),
+        Refusal::RateLimited
+    );
+
+    // A second child in the same workspace has its own allowance.
+    let other = Fixture::fresh();
+    let mut independent = other.after(9);
+    independent.read(other.admission(&other.open())).unwrap();
+    independent
+        .apply(other.publish(other.report(7)), Some(other.open()))
+        .unwrap();
+    assert_eq!(
+        deny_step(&mut trial, report, Some(f.open())),
+        Refusal::RateLimited
+    );
+
+    let later = Event {
+        evidence: Evidence::Child(f.child, Duration::from_secs(60)),
+        ..report
+    };
+    let receipt = trial.apply(later, Some(f.open())).unwrap();
+    assert_eq!(receipt.versions.run, 11);
+    assert_eq!(trial.apply(later, None), Ok(receipt));
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -584,20 +626,23 @@ fn the_report_needs_the_read_and_the_parent_still_needs_readiness() {
     // An exact replay is a receipt lookup after authority checks. The entry
     // no longer exists, and the live task version has advanced.
     fs::remove_file(f.file()).unwrap();
-    let accepted = trial.run.clone();
+    let accepted = trial.run.state.clone();
     assert_eq!(trial.apply(f.publish(report), None), Ok(receipt));
-    assert_eq!(trial.run, accepted);
+    assert_eq!(trial.run.state, accepted);
     assert_eq!(
         deny_step(&mut trial, f.publish(wrong), None),
         Refusal::Conflict
     );
-    let stale_child = f.event(Evidence::Child(other.child), Action::Publish(report));
+    let stale_child = f.event(
+        Evidence::Child(other.child, Duration::ZERO),
+        Action::Publish(report),
+    );
     assert_eq!(
         deny_step(&mut trial, stale_child, None),
         Refusal::Unauthorized
     );
     trial.apply(f.result(report), None).unwrap();
-    assert!(trial.run.occupied());
+    assert!(trial.run.state.occupied());
     trial
         .apply(f.event(Evidence::Owner, Action::Ended(f.child)), None)
         .unwrap();
@@ -621,7 +666,7 @@ fn the_first_admitted_answer_cannot_be_corrected_after_a_mismatch() {
     );
     assert!(matches!(trial.source, Source::Closed));
     deny_step(&mut trial, f.publish(report), Some(f.open()));
-    assert!(trial.run.occupied());
+    assert!(trial.run.state.occupied());
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -637,9 +682,9 @@ fn readiness_alone_and_a_report_from_another_trial_cannot_finish() {
     trial.read(f.admission(&f.open())).unwrap();
     let replay = other.publish(other.report(8));
     deny_step(&mut trial, replay, Some(other.open()));
-    assert!(trial.run.report.is_none());
-    assert!(trial.run.result.is_none());
-    assert!(trial.run.occupied());
+    assert!(trial.run.state.report.is_none());
+    assert!(trial.run.state.result.is_none());
+    assert!(trial.run.state.occupied());
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -667,7 +712,7 @@ fn loss_closes_both_unread_and_read_files_without_releasing_a_live_slot() {
             trial.apply(event, None).unwrap();
             assert!(matches!(trial.source, Source::Closed));
             assert_eq!(
-                trial.run.occupied(),
+                trial.run.state.occupied(),
                 !matches!(event.action, Action::Ended(_))
             );
             deny_read(&mut trial, f.admission(&f.open()));
@@ -707,7 +752,7 @@ fn a_blocked_result_closes_the_file_and_keeps_cancellation_available() {
         target: Target::Cancel(id(31)),
     });
     assert_eq!(trial.apply(cancel, None).unwrap().phase, Phase::Cancelled);
-    assert!(trial.run.occupied());
+    assert!(trial.run.state.occupied());
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -746,6 +791,6 @@ fn dropping_a_trial_cannot_restore_the_read_from_a_report_or_file() {
     deny_read(&mut fresh, f.admission(&f.open()));
     deny_step(&mut fresh, f.launch()[8], None);
     deny_step(&mut fresh, f.publish(f.report(7)), Some(f.open()));
-    assert!(fresh.run.report.is_none());
+    assert!(fresh.run.state.report.is_none());
     assert!(fs::read(f.file()).unwrap() == f.line);
 }
