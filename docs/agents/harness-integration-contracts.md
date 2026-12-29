@@ -249,8 +249,10 @@ Source version/help probes, Codex isolation help and the OpenCode exact-resume
 path selector use one private native process owner. Unix probes have a fresh
 process group, signaled before direct-child reaping; Windows children enter an
 unnamed kill-on-close Job while suspended, before configured code runs. Cleanup
-also follows successful output. Existing argv/cwd/environment policies, cache
-identity, output limits and exit requirements remain caller-owned.
+also follows successful output. Argument, working directory, cache, output
+and exit policies remain caller-owned. Common version and image probes use
+the [approved environment allowlist](../superpowers/specs/2026-11-07-probe-process-ownership-design.md#common-detection-environment).
+Keep separate login and path-selection environments scoped to their callers.
 
 The operation budget stays three seconds, with at most one second of cleanup
 settlement inside its remaining time. Sixty-four active or pending-reap owners

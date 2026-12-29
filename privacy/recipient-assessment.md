@@ -116,8 +116,14 @@ Never publish login identifiers, environment values or captured banners.
   independently of the active tool list. Eligible routes include Codex and
   Antigravity on Windows x64 and macOS arm64, plus Claude Code and OpenCode
   on macOS arm64. Version and help probes return capability information.
-  The live-only query skips those probes. The [probe environment](../crates/orkworksd/src/probe_process.rs)
-  excludes OrkWorks-prefixed variables and inherits other process settings.
+  The live-only query skips those probes.
+
+Current source restricts both [common version and image probes](../crates/orkworksd/src/harness/detect.rs)
+to [listed environment variables](../docs/superpowers/specs/2026-11-07-probe-process-ownership-design.md#common-detection-environment).
+Launch, profile, temporary directory and locale settings can identify the
+device user. A failed check never retries with the full environment. Tools
+can still use files and account services available to the user. Assess
+provider, quota, native launch and APM commands separately.
 
 ### Skills and APM
 

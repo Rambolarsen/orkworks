@@ -33,7 +33,7 @@ short piped discovery probes, not a new universal command-execution API.
 Interactive app-server/model discovery, PTYs, reporters, native approval servers,
 background inference and user commands retain their separate owners.
 
-Keep exact argv, cwd, environment selection, output interpretation, cache identity,
+Keep exact argv, cwd, caller-specific environment policy, output interpretation, cache identity,
 generation revalidation, resume identity and safe startup diagnostics. Do not
 stop an existing coding-tool daemon, enumerate processes by executable name,
 read user conversation content, change global settings or supply launcher tokens.
@@ -162,10 +162,33 @@ Windows final Job-handle close retains its native kill-on-close behavior.
 Keep existing environment filtering independently per caller. Codex isolation
 and OpenCode path selection retain the terminal filter and removal of every
 case-insensitive `ORKWORKS_` key; OpenCode still keeps its path selectors.
-The common detect probes retain their current ambient environment policy;
-changing that policy is a separate compatibility decision, not an incidental
-consequence of extracting the runner. Never copy a session/approval token into
-new request fields, logs or diagnostic records.
+Never copy a session or approval token into new request fields, logs or
+diagnostic records.
+
+### Common detection environment
+
+On 2026-12-29 the owner approved a narrower environment for version and
+image capability commands in `harness/detect.rs`. This supersedes the earlier
+decision to inherit the ambient environment for these commands. Apply the
+same rule to callers such as startup diagnostics and worktree instruction
+qualification.
+
+Clear the child environment. Copy only present values, preserving native
+path encoding. On all platforms copy `PATH`, `HOME`, `TMPDIR`, `TMP`, `TEMP`,
+`LANG`, `LC_ALL` and `LC_CTYPE`. Windows also needs `SystemRoot`, `WINDIR`,
+`SystemDrive`, `ComSpec`, `PATHEXT`, `USERPROFILE`, `HOMEDRIVE`, `HOMEPATH`,
+`APPDATA` and `LOCALAPPDATA`. Match names case-insensitively on Windows.
+
+Keep executable lookup, working directory, arguments, timeouts, output
+handling and cache behavior unchanged. Never retry with the parent
+environment. A wrapper that needs other variables can lose compatibility
+or image support. Reproduce failures with synthetic inputs and review any
+new key separately. Revert through a reviewed change if necessary.
+
+This change does not isolate the filesystem, network or OS credentials.
+Interactive launches, provider verification, model discovery, quota reads,
+APM, native Codex qualification and OpenCode path selection keep their
+existing policies.
 
 Map private runner failures back to existing APIs: common detect returns None;
 OpenCode returns its existing unverifiable diagnostic; Codex keeps the existing
