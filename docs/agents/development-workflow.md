@@ -712,6 +712,11 @@ Use the read-only helper when interpreting the state of a concrete PR:
 python3 scripts/pr-check-evidence.py "$repo" "$pr"
 ```
 
+Add `--summary` for a text report showing the head SHA, the state and bucket
+counts for each inventory, and the names of pending, failed or cancelled
+checks. Missing counts appear as unavailable. Omit the flag for JSON.
+Both formats use the same exit codes.
+
 Apply the runtime's required command wrapper. The helper captures the PR head
 and base ref, both required and full check inventories, then confirms that the
 head and base ref did not change. Each inventory retains the reported buckets,

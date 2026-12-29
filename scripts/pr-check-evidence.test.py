@@ -108,6 +108,53 @@ class EvidenceTests(unittest.TestCase):
                     module.collect(repo, pr)
             read.assert_not_called()
 
+    def run_cli(self, required, all_checks, *args, after=PR):
+        output, errors = io.StringIO(), io.StringIO()
+        with patch.object(module.sys, "argv", [str(SCRIPT), "owner/repo", "12", *args]), \
+                patch.object(module, "pr_metadata", side_effect=[PR, after]), \
+                patch.object(module.subprocess, "run", side_effect=[required, all_checks]), \
+                redirect_stdout(output), redirect_stderr(errors):
+            code = module.main()
+        return code, output.getvalue(), errors.getvalue()
+
+    def test_summary_keeps_pending_work_visible_beside_required_results(self):
+        queries = result([PASS]), result([PASS, SKIP, PENDING], code=8)
+        code, text, _ = self.run_cli(*queries, "--summary")
+        self.assertEqual(code, 0)
+        self.assertIn("owner/repo#12 @ abc", text)
+        self.assertIn("Required: reported-terminal  pass=1 fail=0 pending=0", text)
+        self.assertIn("All: pending  pass=1 fail=0 pending=1 skipping=1 cancel=0 unknown=0", text)
+        self.assertIn('pending: "Rust"', text)
+        default_code, raw, _ = self.run_cli(*queries)
+        self.assertEqual(default_code, code)
+        self.assertEqual(json.loads(raw)["all"]["checks"], [PASS, SKIP, PENDING])
+
+    def test_summary_names_failures_and_cancellations_without_injecting_lines(self):
+        cancel = {"name": "Tests\nAll: pass", "bucket": "cancel", "state": "CANCELLED"}
+        code, text, _ = self.run_cli(result([PASS]), result([FAIL, cancel], code=1), "--summary")
+        self.assertEqual(code, 0)
+        self.assertIn("All: failed-or-cancelled", text)
+        self.assertIn('fail: "Rust"', text)
+        self.assertIn(r'cancel: "Tests\nAll: pass"', text)
+
+    def test_summary_preserves_missing_evidence_and_available_rows(self):
+        for query, state in [(result([]), "unreported"), (result(code=1), "unavailable"),
+                             (result([{**PASS, "bucket": "new"}]), "unknown")]:
+            with self.subTest(state=state):
+                code, text, _ = self.run_cli(query, result([PENDING]), "--summary")
+                self.assertEqual(code, 2)
+                self.assertIn("Required: " + state, text)
+                if state != "unknown":
+                    self.assertIn("counts unavailable", text)
+                self.assertIn('pending: "Rust"', text)
+                self.assertNotIn("passed", text.lower())
+
+    def test_summary_discards_changed_head(self):
+        code, text, error = self.run_cli(result([PASS]), result([PASS]), "--summary",
+                                         after={**PR, "head": {"sha": "def"}})
+        self.assertEqual((code, text), (1, ""))
+        self.assertIn("changed", error)
+
     def test_cli_incomplete_is_not_a_successful_inventory(self):
         output = io.StringIO()
         with patch.object(module.sys, "argv", [str(SCRIPT), "owner/repo", "12"]), \
