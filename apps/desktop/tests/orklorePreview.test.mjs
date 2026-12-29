@@ -1,0 +1,86 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+
+if (process.versions.electron) {
+  const { app, BrowserWindow } = await import("electron");
+  app.disableHardwareAcceleration();
+  app.whenReady().then(async () => {
+    try {
+      const win = new BrowserWindow({ show: false, width: 390, height: 810,
+        webPreferences: { partition: "orklore-test", sandbox: true } });
+      const page = new URL("./fixtures/orklorePreview.html", import.meta.url);
+      const unexpected = [];
+      win.webContents.session.webRequest.onBeforeRequest((request, callback) => {
+        const cancel = request.url !== page.href;
+        if (cancel) unexpected.push(request.url);
+        callback({ cancel });
+      });
+      const read = code => win.webContents.executeJavaScript(code);
+      const click = id => read(`document.getElementById("${id}").click()`);
+      const off = async () => {
+        assert.equal(await read('document.querySelector("#state").textContent'), "Sharing off");
+        assert.equal(await read('document.querySelector("input:checked")'), null);
+        assert.equal(await read('document.querySelector("#active").hidden'), true);
+      };
+      await win.loadURL(page.href);
+      await off();
+      await click("example");
+      assert.deepEqual(await read('JSON.parse(document.querySelector("pre").textContent)'), {
+        study: "instruction-scoping-v1",
+        before: { eligible: 42, known: 40, passed_first: 24 },
+        after: { eligible: 44, known: 40, passed_first: 30 },
+      });
+      assert.match(await read("document.body.innerText"), /15 percentage points/);
+      await off();
+      await click("decline");
+      await off();
+      await click("restart");
+      await click("choose");
+      assert.equal(await read('document.querySelector("#join").disabled'), true);
+      assert.equal(await read('document.querySelector("#shared").disabled'), true);
+      await click("atlas");
+      await click("personal");
+      assert.equal(await read('document.querySelector("#join").disabled'), false);
+      assert.equal(await read('document.querySelector("dialog").scrollWidth > document.querySelector("dialog").clientWidth'), false);
+      await click("cancel");
+      await off();
+      for (const action of ["withdraw", "erase", "reload"]) {
+        await click("choose");
+        await click("fern");
+        assert.equal(await read('document.querySelector("#join").disabled'), true);
+        await click("personal");
+        await click("join");
+        assert.match(await read("document.body.innerText"), /fern-notes/);
+        assert.equal(await read('document.querySelector("#active").hidden'), false);
+        assert.equal(await read("document.documentElement.scrollWidth > innerWidth"), false);
+        if (action === "reload") await win.loadURL(page.href);
+        else await click(action);
+        await off();
+        assert.equal(await read('document.querySelector("#selection").textContent'), "");
+        if (action !== "reload") await click("restart");
+      }
+      assert.equal(await read("localStorage.length + sessionStorage.length"), 0);
+      assert.deepEqual(unexpected, []);
+      app.exit(0);
+    } catch (error) {
+      console.error(error);
+      app.exit(1);
+    }
+  });
+} else {
+  const { test } = await import("node:test");
+  test("OrkLore sample requires an explicit choice and clears simulated participation", () => {
+    const electron = createRequire(import.meta.url)("electron");
+    const env = { ...process.env };
+    delete env.ELECTRON_RUN_AS_NODE;
+    const args = [fileURLToPath(import.meta.url)];
+    if (process.platform === "linux") args.unshift("--no-sandbox");
+    const headless = process.platform === "linux" && !env.DISPLAY;
+    if (headless) args.unshift("-a", electron);
+    const child = spawnSync(headless ? "xvfb-run" : electron, args, { env, encoding: "utf8", timeout: 60000 });
+    assert.ifError(child.error);
+    assert.equal(child.status, 0, child.stdout + child.stderr);
+  });
+}

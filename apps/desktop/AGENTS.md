@@ -107,6 +107,14 @@ for supported-profile evidence, frozen image preparation, artifacts, resource
 limits, caller ownership and exact-CID cleanup. This does not qualify the
 ordinary dev Compose bind mounts or production sidecar/PTY flows.
 
+## OrkLore development preview
+
+Open `apps/desktop/tests/fixtures/orklorePreview.html` directly in a browser.
+The standalone page uses the [synthetic case](../../specs/orklore-local.md#worked-synthetic-case).
+It runs without a server, sidecar or real repository. Reload to reset the
+simulation. Run `node --test tests/orklorePreview.test.mjs` from the desktop
+directory to exercise the page in an isolated Electron window.
+
 ## Isolated workflow preview
 
 Run `pnpm --dir apps/desktop preview:workflow` from the repository root to inspect
