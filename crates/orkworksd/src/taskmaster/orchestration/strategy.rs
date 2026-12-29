@@ -164,13 +164,21 @@ impl BoundaryTrials {
     }
 }
 
+/// Independent attribution of a child in the lost-reply trial. The child
+/// reference is opaque and scoped to its owning parent, never a session ID.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Attribution<'a> {
+    pub binding: &'a Binding,
+    pub child: Id,
+}
+
 #[derive(Clone, Copy)]
-pub(super) struct Qualification {
+pub(super) struct Qualification<'a> {
     pub evidence: Id,
     pub configuration: Id,
     pub build: Id,
     pub approval: ApprovalTrials,
-    pub identity: bool,
+    pub attributions: &'a [Attribution<'a>],
     pub recovery: RecoveryTrial,
     pub boundaries: BoundaryTrials,
     pub cancellation: CancellationTrial,
@@ -205,7 +213,7 @@ impl<'a> Selection<'a> {
     pub(super) fn propose(
         binding: &'a Binding,
         research: Research,
-        qualification: Option<Qualification>,
+        qualification: Option<Qualification<'_>>,
     ) -> Self {
         let route = match qualification {
             Some(q)
@@ -219,7 +227,11 @@ impl<'a> Selection<'a> {
                     && q.build == research.parent_build
                     && q.configuration == binding.plan.configuration
                     && q.approval.verified()
-                    && q.identity
+                    && q.attributions
+                        == [Attribution {
+                            binding,
+                            child: q.recovery.started,
+                        }]
                     && q.recovery.recovered == Some(q.recovery.started)
                     && q.boundaries.verified(binding.plan.input, research.budget)
                     && q.cancellation.verified()
@@ -247,7 +259,7 @@ impl<'a> Selection<'a> {
         &self,
         current: &Binding,
         research: Research,
-        qualification: Option<Qualification>,
+        qualification: Option<Qualification<'_>>,
     ) -> bool {
         self.binding == current
             && self.research == research
