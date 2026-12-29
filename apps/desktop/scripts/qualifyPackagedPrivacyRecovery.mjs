@@ -328,17 +328,19 @@ async function spawnPackagedSidecar(sidecarBinary, { cwd, env, openPlanToken, re
     port,
     stderr: () => stderr,
     stop: async () => {
-      if (child.exitCode !== null || child.killed) return;
-      child.kill();
-      await new Promise((resolveExit) => {
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      // A replacement must never race the previous process for the workspace.
+      await new Promise((resolveExit, rejectExit) => {
         const killTimer = setTimeout(() => {
           try { child.kill("SIGKILL"); } catch {}
-          resolveExit();
         }, 5_000);
+        const deadline = setTimeout(() => rejectExit(new Error("Packaged sidecar did not exit")), 10_000);
         child.once("exit", () => {
           clearTimeout(killTimer);
+          clearTimeout(deadline);
           resolveExit();
         });
+        child.kill();
       });
     },
   };
@@ -561,6 +563,83 @@ async function approveTaskmasterManualViaHttp(port, openPlanToken, mockOllamaUrl
   return { snapshot: approved.json, grant: tmGrant };
 }
 
+// Only the disposable JSON workspace created by the packaged check may be seeded.
+// The packaged sidecar is stopped before these writes and performs every deletion.
+function rightsFixtureRoot(profileRoot, workspace) {
+  const stores = join(profileRoot, "workspaces");
+  assert.ok(fs.lstatSync(stores).isDirectory(), "expected a private workspaces folder");
+  const entries = fs.readdirSync(stores, { withFileTypes: true }).filter(entry => entry.isDirectory());
+  assert.ok(entries.length === 1 && /^[a-f0-9]{16}$/.test(entries[0].name), "expected one disposable workspace");
+  const data = join(stores, entries[0].name);
+  const origin = JSON.parse(fs.readFileSync(join(data, "origin.json"), "utf8"));
+  assert.ok(fs.realpathSync.native(origin.canonical_path) === workspace, "unexpected workspace origin");
+  for (const name of ["sessions", "events"]) {
+    const folder = join(data, name);
+    assert.ok(fs.lstatSync(folder).isDirectory() && fs.readdirSync(folder).length === 0,
+      "expected empty private session and event folders");
+  }
+  return data;
+}
+
+function seedEndedSession(data, workspace, label) {
+  const id = randomBytes(16).toString("hex");
+  const marker = randomBytes(16).toString("hex");
+  const now = new Date().toISOString();
+  const metadata = join(data, "sessions", id + ".json");
+  const replay = join(data, "events", id + ".terminal");
+  fs.writeFileSync(metadata, JSON.stringify({
+    id, label, workspace, cwd: workspace, task: "", status: "ended", lifecycle: "dead",
+    lifecyclePhase: "ended", terminalOutcome: "ended", createdAt: now, lastActivity: now,
+    metadataSource: "process", metadataConfidence: 1,
+  }), { flag: "wx", mode: 0o600 });
+  fs.writeFileSync(replay, marker + "\n", { flag: "wx", mode: 0o600 });
+  return { id, label, marker, metadata, replay };
+}
+
+async function checkRightsRecords(request, sessions) {
+  const rows = await request("/sessions");
+  assert.ok(Array.isArray(rows) && rows.length === sessions.length
+    && sessions.every(({ id, label }) => rows.some(row => row.id === id && row.label === label)),
+    "unexpected session metadata in the disposable workspace");
+}
+
+async function checkRightsReplay(request, session, erased = false) {
+  const response = await request(`/sessions/${session.id}/terminal-output`);
+  const lines = response?.lines;
+  // Never include a mismatched response or synthetic payload in an assertion.
+  assert.ok(Array.isArray(lines) && (erased ? lines.length === 0 : lines.length === 1 && lines[0] === session.marker),
+    "unexpected session replay contents");
+  return lines[0];
+}
+
+export async function exercisePackagedRights(profileRoot, workspace, reopen) {
+  const data = rightsFixtureRoot(profileRoot, workspace);
+  const target = seedEndedSession(data, workspace, "Rights target");
+  const control = seedEndedSession(data, workspace, "Rights control");
+  const started = performance.now();
+  const request = await reopen();
+  await checkRightsRecords(request, [target, control]);
+  const copy = await checkRightsReplay(request, target);
+  await checkRightsReplay(request, control);
+  const recipient = new Map([[target.id, copy]]);
+  await request(`/sessions/${target.id}/forget`, "DELETE");
+
+  const restarted = await reopen();
+  await checkRightsRecords(restarted, [control]);
+  await checkRightsReplay(restarted, target, true);
+  await checkRightsReplay(restarted, control);
+  for (const path of [target.metadata, target.replay]) {
+    assert.ok(!fs.lstatSync(path, { throwIfNoEntry: false }), "forgotten session file remains");
+  }
+  assert.ok(recipient.get(target.id) === target.marker, "recipient copy must survive local Forget");
+  recipient.delete(target.id);
+  assert.equal(recipient.size, 0, "simulated recipient did not complete the handoff");
+  return {
+    access: "passed", forgetAfterRestart: "passed", unrelatedSession: "preserved",
+    simulatedRecipient: "erased-after-handoff", elapsedMs: Math.round(performance.now() - started),
+  };
+}
+
 export async function runPackagedPrivacyQualification({
   appDir,
   platform = process.platform,
@@ -596,13 +675,14 @@ export async function runPackagedPrivacyQualification({
   try {
     // 1. Fresh install qualification: `.orkworks` does NOT exist beforehand.
     assert.equal(fs.existsSync(profile.orkworksDir), false, "fresh install profile must not pre-exist");
-    sidecar = await spawnPackagedSidecar(layout.sidecarBinary, {
+    const start = () => spawnPackagedSidecar(layout.sidecarBinary, {
       cwd: workspaceDir,
       env: { ...process.env, ...profile.extraEnv },
       openPlanToken,
       rendererToken,
     });
 
+    sidecar = await start();
     const freshAuthority = await sidecarJson(sidecar.port, "/settings/privacy/authority", {
       tokenHeader: "x-orkworks-open-plan-token",
       token: openPlanToken,
@@ -798,6 +878,26 @@ export async function runPackagedPrivacyQualification({
     assert.deepEqual(revokedAll.json.grants, []);
     assert.equal(mockOllama.stats().unexpectedGenerateCalls, 0, "zero unapproved model dispatches must occur");
 
+    // After revocation, exercise the packaged session reader and Forget with no real tools.
+    await sidecar.stop();
+    sidecar = null;
+    const rights = await exercisePackagedRights(profile.orkworksDir, canonicalWorkspace, async () => {
+      if (sidecar) await sidecar.stop();
+      sidecar = await start();
+      const auth = { tokenHeader: "x-orkworks-renderer-token", token: rendererToken };
+      const opened = await sidecarJson(sidecar.port, "/workspace", {
+        ...auth, method: "POST", body: { path: canonicalWorkspace, workspaceIdentity },
+      });
+      assert.equal(opened.status, 200, "could not reopen the disposable workspace");
+      const port = sidecar.port;
+      return async (path, method = "GET") => {
+        const result = await sidecarJson(port, path, { ...auth, method });
+        assert.equal(result.status, 200, "packaged rights request failed");
+        return result.json;
+      };
+    });
+    assert.equal(mockOllama.stats().unexpectedGenerateCalls, 0, "no dispatch during the rights drill");
+
     const receipt = {
       schemaVersion: 1,
       status: "passed",
@@ -816,6 +916,7 @@ export async function runPackagedPrivacyQualification({
         upgradeCreateMissingPrimary: "passed",
         ordinaryStartupPreservesGrant: "passed",
         globalRevokeAll: "passed",
+        rights,
       },
       custodyEvidence,
       documentEvidence,

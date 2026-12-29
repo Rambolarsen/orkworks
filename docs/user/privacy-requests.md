@@ -316,6 +316,15 @@ Each restricted request record should contain:
   metadata and replay were absent while the unrelated session persisted, and
   verified a simulated external recipient retained its copy until handoff
   (recorded in [#2176](https://github.com/Rambolarsen/orkworks/issues/2176#issuecomment-7229503086)).
+- **Packaged source builds.** The macOS and Windows packaged privacy check
+  seeds two synthetic ended sessions in a disposable JSON workspace. It reads
+  the target replay, calls Forget, restarts the packaged sidecar and checks
+  the files and authenticated responses. The other session must remain
+  readable. A simulated recipient keeps its in-memory copy until a separate
+  handoff. The build receipt records outcomes and elapsed milliseconds under
+  `scenarios.rights`. It contains no replay or session IDs from this drill.
+  This covers whole-session removal in the tested bundle. It provides no
+  evidence of provider deletion, backup erasure or mixed-content redaction.
 - **Remaining release gates (still open):** Packaged macOS and Windows
   installer verification, final derived-store and backup/restore erasure
   qualification ([#2173](https://github.com/Rambolarsen/orkworks/issues/2173)),
