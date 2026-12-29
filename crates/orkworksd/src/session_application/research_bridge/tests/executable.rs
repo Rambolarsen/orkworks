@@ -150,13 +150,13 @@ async fn replacing_the_executable_with_equal_bytes_spends_the_admission() {
     let saved = program.with_extension("saved");
     fs::rename(&program, &saved).unwrap();
     fs::write(&program, PROGRAM_BYTES).unwrap();
-    assert!(admitted.bind_research(Some(proof)).await.is_none());
+    assert!(admitted.bind_with_peer(Some(proof)).await.is_none());
     assert!(admitted.original.is_none());
     fs::remove_file(&program).unwrap();
     fs::rename(saved, program).unwrap();
     let id = admitted.info.id.parse().unwrap();
     let repaired = reserve(&state, id, None).attach(&admitted.info.created_at);
-    assert!(admitted.bind_research(Some(repaired)).await.is_none());
+    assert!(admitted.bind_with_peer(Some(repaired)).await.is_none());
 }
 
 #[tokio::test]
@@ -164,7 +164,7 @@ async fn a_missing_executable_retires_a_bound_generation_permanently() {
     let dir = tempfile::tempdir().unwrap();
     let state = adopted(dir.path());
     let (mut admitted, proof) = prepared(&state).await;
-    let mut launch = admitted.bind_research(Some(proof)).await.unwrap();
+    let mut launch = admitted.bind_with_peer(Some(proof)).await.unwrap();
     assert!(launch.current(&state).await.is_some());
     let program = PathBuf::from(&admitted.startup.command.program);
     let saved = program.with_extension("saved");
@@ -191,7 +191,7 @@ async fn a_replaced_program_directory_cannot_redirect_an_admitted_child() {
     fs::create_dir(tools).unwrap();
     fs::write(path, PROGRAM_BYTES).unwrap();
     // The held directory still contains the correct name, file and bytes.
-    assert!(admitted.bind_research(Some(proof)).await.is_none());
+    assert!(admitted.bind_with_peer(Some(proof)).await.is_none());
     assert!(admitted.original.is_none());
 }
 
@@ -200,7 +200,7 @@ async fn an_aliased_program_cannot_back_a_generation() {
     let dir = tempfile::tempdir().unwrap();
     let state = adopted(dir.path());
     let (mut admitted, proof) = prepared(&state).await;
-    let mut launch = admitted.bind_research(Some(proof)).await.unwrap();
+    let mut launch = admitted.bind_with_peer(Some(proof)).await.unwrap();
     let path = PathBuf::from(&admitted.startup.command.program);
     fs::hard_link(&path, path.with_extension("alias")).unwrap();
     assert!(launch.current(&state).await.is_none());
@@ -217,7 +217,7 @@ fn cancelling_a_pending_file_check_retires_the_generation() {
             let dir = tempfile::tempdir().unwrap();
             let state = adopted(dir.path());
             let (mut admitted, proof) = prepared(&state).await;
-            let mut launch = admitted.bind_research(Some(proof)).await.unwrap();
+            let mut launch = admitted.bind_with_peer(Some(proof)).await.unwrap();
 
             // Occupy the only blocking thread. Poll the next check exactly
             // once and drop it before a result can arrive.

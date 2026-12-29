@@ -1,6 +1,7 @@
 //! Dormant child-source byte validation; no I/O, publication or eligibility.
 #![allow(dead_code)]
 mod configuration;
+pub(super) use configuration::{automatic_instructions, supplied_instructions};
 mod records;
 pub(super) mod reports;
 pub(super) mod wire;

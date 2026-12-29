@@ -11,6 +11,7 @@ use serde_json::Value;
 use std::sync::Arc;
 
 mod executable;
+mod startup;
 #[cfg(test)]
 pub(super) mod tests;
 
@@ -18,6 +19,7 @@ pub(super) struct CommandInputs {
     pub(super) config: Value,
     settings: Value,
     policy: Value,
+    input: Value,
     executable: Arc<executable::Executable>,
 }
 
@@ -58,6 +60,7 @@ pub(crate) struct ApprovedCommand<'a> {
     pub(crate) prompt: &'a str,
     pub(crate) model: &'a str,
     pub(crate) harness: ReviewedHarness,
+    pub(crate) startup: Vec<u8>,
 }
 
 impl ApprovedCommand<'_> {
@@ -134,10 +137,11 @@ impl CommandInputs {
             return None;
         }
         let model = self.pinned_model()?;
-        self.check_settings(model, digest(&task["scope"]["scopeDigest"]).ok()?)?;
+        self.check_settings(model)?;
         Some(ApprovedCommand {
             prompt: text(&task["initialPrompt"], 4096, 1).ok()?,
             model,
+            startup: self.startup(task)?,
             harness: ReviewedHarness {
                 definition: digest(&h["definitionDigest"]).ok()?.to_owned(),
                 executable: Arc::clone(&self.executable),
@@ -188,7 +192,7 @@ impl CommandInputs {
         text(&model["modelId"], 512, 1).ok()
     }
 
-    fn check_settings(&self, model_id: &str, scope: &str) -> Option<()> {
+    fn check_settings(&self, model_id: &str) -> Option<()> {
         let h = &self.config["harness"];
         let s = &self.settings;
         exact(s, "schemaVersion kind harnessId adapterId adapterVersion argv nonsecretBindings configurationSources discoveredInstructions deliveryOrder instructionMechanism").ok()?;
@@ -203,33 +207,6 @@ impl CommandInputs {
         {
             return None;
         }
-        // The supplied instructions and the one retained input must be
-        // adjacent. Automatic entries retain their discovery order. This
-        // checks the declaration only, never actual delivery.
-        let discovered = list(&s["discoveredInstructions"], 32, 0).ok()?;
-        let mut order = list(&s["deliveryOrder"], 34, 2).ok()?.iter();
-        let mut supplied = false;
-        let mut next = 0;
-        while let Some(item) = order.next() {
-            if item["kind"] == "supplied" && !supplied {
-                exact(item, "kind").ok()?;
-                let input = order.next()?;
-                exact(input, "kind scopeDigest").ok()?;
-                if input["kind"] != "research-input" || input["scopeDigest"] != scope {
-                    return None;
-                }
-                supplied = true;
-            } else {
-                exact(item, "kind precedence").ok()?;
-                if item["kind"] != "automatic"
-                    || item["precedence"] != next
-                    || discovered.get(next)?["precedence"] != next
-                {
-                    return None;
-                }
-                next += 1;
-            }
-        }
-        (supplied && next == discovered.len()).then_some(())
+        Some(())
     }
 }

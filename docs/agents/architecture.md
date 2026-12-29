@@ -1588,6 +1588,17 @@ again before registering the child in either store. A failed binding
 consumes the admission. These checks cannot establish which image
 a future process loads or qualify a tool build for launch.
 
+For the [retained-input trial](../validation/research-startup-components.md),
+the bridge rebuilds the approved instructions and ordered source captures.
+The complete startup, including automatic instructions and framing, must
+fit in 256 KiB. The bridge checks the original session and runtime before
+handing those bytes to a disposable peer. The peer hashes its own buffer
+and replies on a channel used only for that attempt. The bridge releases
+the assignment and generation only after a matching reply and a second
+ownership check. Cancellation, timeout or a mismatch spends the admission.
+Only tests can supply a peer. This checks delivery inside the sidecar.
+Delivery to Codex and the separate one-file trial remain unqualified.
+
 The private `taskmaster/orchestration/strategy.rs` model implements
 [ADR 0163](../adr/0163-native-delegation.md) for offline planning. It selects
 an ordinary session or a native subagent from supplied research requirements
