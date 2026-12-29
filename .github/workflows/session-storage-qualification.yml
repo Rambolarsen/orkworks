@@ -37,9 +37,7 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-          # Three cores. With more tests at once, some that wait in real time fail.
           - os: macos-15
-            options: -- --test-threads=2
           - os: windows-2022
     steps:
       - uses: actions/checkout@v4
@@ -71,9 +69,24 @@ jobs:
           cargo test --locked --features sqlite-activation --no-run
           --manifest-path crates/orkworksd/Cargo.toml
       - name: Run the tests with the feature
+        if: runner.os != 'macOS'
         run: >-
           cargo test --locked --features sqlite-activation --no-fail-fast
-          --manifest-path crates/orkworksd/Cargo.toml ${{ matrix.options }}
+          --manifest-path crates/orkworksd/Cargo.toml
+      - name: Test the macOS grouping checks
+        if: runner.os == 'macOS'
+        run: python3 -B scripts/qualify_session_storage_test.py
+      - name: Compare both groups with each SQLite test target
+        id: inventory
+        if: runner.os == 'macOS'
+        run: python3 -B scripts/qualify_session_storage.py inventory
+      # Keep both steps on one runner and run both even if the first group fails.
+      - name: SQLite runtime, session store and workflow observations
+        if: ${{ !cancelled() && steps.inventory.outcome == 'success' }}
+        run: python3 -B scripts/qualify_session_storage.py runtime
+      - name: Remaining SQLite tests
+        if: ${{ !cancelled() && steps.inventory.outcome == 'success' }}
+        run: python3 -B scripts/qualify_session_storage.py remaining
 
   prove:
     name: Data, recovery and failures (${{ matrix.os }})

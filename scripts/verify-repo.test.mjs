@@ -339,6 +339,14 @@ test('SQLite qualification runs feature tests for storage and its activation cal
   const suite = yaml.match(/^  suite:\n((?:    .*\n|\n)+)/m)?.[1];
   assert.match(suite, /^ +cargo test .*--features sqlite-activation\b/m);
 
+  assert.ok(patterns.some(pattern => posix.matchesGlob('scripts/qualify_session_storage.py', pattern)));
+  assert.match(suite, /if: runner\.os != 'macOS'\n +run: >-\n +cargo test --locked --features sqlite-activation --no-fail-fast/);
+  assert.match(suite, /id: inventory\n +if: runner\.os == 'macOS'\n +run: python3 -B scripts\/qualify_session_storage\.py inventory/);
+  for (const group of ['runtime', 'remaining']) {
+    assert.ok(suite.includes(`if: \${{ !cancelled() && steps.inventory.outcome == 'success' }}
+        run: python3 -B scripts/qualify_session_storage.py ${group}`));
+  }
+
   for (const [file, expected] of [
     ['session_application.rs', true],
     ['session_application/sql_writes.rs', true],
