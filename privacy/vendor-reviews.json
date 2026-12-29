@@ -3,7 +3,10 @@
     "recipient": "native",
     "activities": [
       "native-tools",
-      "quota-probe"
+      "quota-probe",
+      "tool-discovery",
+      "session-catalog",
+      "image-probe"
     ],
     "status": "pending",
     "role": "unresolved",
@@ -16,7 +19,9 @@
   "native-claude-code": {
     "recipient": "native",
     "activities": [
-      "native-tools"
+      "native-tools",
+      "tool-discovery",
+      "image-probe"
     ],
     "status": "pending",
     "role": "unresolved",
@@ -30,7 +35,8 @@
     "recipient": "native",
     "activities": [
       "native-tools",
-      "quota-probe"
+      "quota-probe",
+      "tool-discovery"
     ],
     "status": "pending",
     "role": "unresolved",
@@ -44,7 +50,9 @@
     "recipient": "native",
     "activities": [
       "native-tools",
-      "quota-probe"
+      "quota-probe",
+      "tool-discovery",
+      "image-probe"
     ],
     "status": "pending",
     "role": "unresolved",
@@ -57,7 +65,10 @@
   "native-opencode": {
     "recipient": "native",
     "activities": [
-      "native-tools"
+      "native-tools",
+      "tool-discovery",
+      "session-catalog",
+      "image-probe"
     ],
     "status": "pending",
     "role": "unresolved",
@@ -70,7 +81,9 @@
   "native-custom": {
     "recipient": "native",
     "activities": [
-      "native-tools"
+      "native-tools",
+      "tool-discovery",
+      "session-catalog"
     ],
     "status": "pending",
     "role": "unresolved",
@@ -84,7 +97,8 @@
     "recipient": "model",
     "activities": [
       "peon",
-      "taskmaster"
+      "taskmaster",
+      "provider-check"
     ],
     "status": "pending",
     "role": "unresolved",
@@ -98,7 +112,8 @@
     "recipient": "model",
     "activities": [
       "peon",
-      "taskmaster"
+      "taskmaster",
+      "provider-check"
     ],
     "status": "pending",
     "role": "unresolved",
@@ -111,7 +126,8 @@
   "inference-copilot-cli": {
     "recipient": "model",
     "activities": [
-      "peon"
+      "peon",
+      "provider-check"
     ],
     "status": "pending",
     "role": "unresolved",
@@ -124,7 +140,8 @@
   "inference-opencode": {
     "recipient": "model",
     "activities": [
-      "peon"
+      "peon",
+      "provider-check"
     ],
     "status": "pending",
     "role": "unresolved",
@@ -137,7 +154,8 @@
   "inference-ollama": {
     "recipient": "model",
     "activities": [
-      "peon"
+      "peon",
+      "provider-check"
     ],
     "status": "pending",
     "role": "unresolved",
@@ -150,7 +168,8 @@
   "inference-custom": {
     "recipient": "model",
     "activities": [
-      "peon"
+      "peon",
+      "provider-check"
     ],
     "status": "pending",
     "role": "unresolved",
@@ -219,6 +238,21 @@
     "recipient": "operator",
     "activities": [
       "requests"
+    ],
+    "status": "pending",
+    "role": "unresolved",
+    "storage": null,
+    "access": null,
+    "contract": null,
+    "transfer": null,
+    "subprocessors": null
+  },
+  "apm-cli": {
+    "recipient": "apm",
+    "activities": [
+      "apm-check",
+      "apm-preview",
+      "apm-install"
     ],
     "status": "pending",
     "role": "unresolved",

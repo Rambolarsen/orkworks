@@ -69,7 +69,80 @@ shell. Check custom launch overrides independently.
 | Ollama | [Ollama](https://docs.ollama.com/faq) distinguishes local inference from cloud processing. It reports no cloud prompt or response logging or training, while retaining some usage metadata. | Only classify inference as device-only after confirming the server, model execution, cloud settings and outbound trace. A loopback URL alone cannot exclude onward transfer. Assess self-hosted remote operators separately. |
 | Custom CLI, gateway or shell command | The executable and configuration determine recipients. No generic terms apply. | Identify wrappers, fallback routes, temporary files and downstream hosts. Leave unresolved destinations outside the verified scope. |
 
-Trace discovery and setup probes separately. Never publish login identifiers or tokens.
+## Discovery and installation in current source
+
+These observations use [source ed7d5f4e](https://github.com/Rambolarsen/orkworks/tree/ed7d5f4e).
+A process receiving a command or environment can use its own services.
+Verify onward traffic, account terms, region, logs and deletion per deployment.
+Never publish login identifiers, environment values or captured banners.
+
+### Provider verification and model lists
+
+- **provider-check** — After settings restoration, Electron can
+  [verify a saved Peon selection](../apps/desktop/electron/peonSelectionTransaction.ts)
+  before applying it. Only the subsequent Apply test is skipped. For CLI
+  providers, [verification](../crates/orkworksd/src/providers.rs) can invoke
+  the provider with a [synthetic prompt](../crates/orkworksd/src/peon.rs)
+  built from an empty terminal excerpt and then list models. For Ollama,
+  verification requests `GET /api/tags` at the configured origin, which can
+  be remote. The server can observe address and timing information.
+  These setup calls are separate from [workspace inference permissions](../specs/gdpr-provider-controls.md).
+- **session-catalog** — [New Session](../apps/desktop/src/components/NewSessionDialog.tsx)
+  requests model options for the selected tool. Static lists stay local.
+  On a cache miss, a dynamic list can involve Codex app-server `model/list`,
+  OpenCode `models` or a configured command. Review wrappers and account
+  access. [Electron](../apps/desktop/electron/main.ts) keeps separate maps for
+  session models and Peon options. Clearing one does not establish erasure
+  of the other or of any provider records.
+
+### Tool and image checks
+
+- **tool-discovery** — [Workspace notices](../apps/desktop/src/components/WorkspaceHookNotice.tsx)
+  check active integration groups with Settings closed, including on focus.
+  An outstanding notice or failed check can schedule another check after
+  15 seconds. Settings and New Session also check profiles. Path and
+  registration inspection can be followed by a [version probe](../crates/orkworksd/src/harness/detect.rs)
+  for profiles with minimum versions, including built-in Codex and OpenCode.
+  Startup report preparation can also probe eligible commands.
+  The [cache](../crates/orkworksd/src/harness/probe_cache.rs) keys entries
+  by profile, command and executable path. It can retain combined standard
+  output and error text. Reuse deadlines trigger pruning on later accesses.
+  An idle cache can still hold expired entries.
+- **image-probe** — Opening New Session requests [image capabilities](../crates/orkworksd/src/image_context.rs)
+  even without an attachment. The full query checks configured profiles
+  independently of the active tool list. Eligible routes include Codex and
+  Antigravity on Windows x64 and macOS arm64, plus Claude Code and OpenCode
+  on macOS arm64. Version and help probes return capability information.
+  The live-only query skips those probes. The [probe environment](../crates/orkworksd/src/probe_process.rs)
+  excludes OrkWorks-prefixed variables and inherits other process settings.
+
+### Skills and APM
+
+- **skill-scan** — [Skills settings](../apps/desktop/src/components/SkillsSettings.tsx)
+  loads [local inventory](../apps/desktop/electron/skillInventory.ts) on
+  mount, workspace changes and refresh. Inspect personal roots as well as
+  the workspace. Electron keeps the last inventory in memory.
+- **apm-check** — The [APM adapter](../apps/desktop/electron/skillInstall.ts)
+  can run `--version` and `install --help` using the saved path or PATH
+  lookup before installation is requested. Its environment filter removes
+  uppercase `ORKWORKS_` variables and selected APM controls. Other inherited
+  settings may reach the executable.
+- **apm-preview** — An eligible local preview passes the source path to
+  `install --dry-run` in temporary staging, which can contain a manifest.
+  Verify cleanup after interruption. Review expiry limits reuse. It does
+  not guarantee that paths or expired reviews have left process memory.
+- **apm-install** — After confirmation and revalidation, APM runs as the
+  device user. Review the selected destination, shared skills, locks and
+  partial changes. The desktop preview rejects remote sources and Windows
+  installation. Check independent APM caches and downstream services
+  separately. The pending `apm-cli` scope identifies the executable.
+  No external APM service or legal role has been established.
+
+For packaged qualification, use synthetic profiles and a controlled
+endpoint. Compare first run and saved-selection restore, empty New Session
+and live-only checks, and browsing versus preview and confirmed install.
+Record destinations, child arguments, cache lifetime and residual files
+on fresh installs and upgrades of each supported platform.
 
 ## Account usage in current source
 

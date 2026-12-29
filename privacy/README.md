@@ -271,9 +271,10 @@ restricted record. Split a scope when roles, terms or destinations differ.
   cover an activity. Add each supported scope and activity pair to
   `REQUIRED_VENDOR_LINKS` in `scripts/privacy_vendors.py` alongside its
   register entry. Removing a route requires updating both. CI checks
-  active built-in coding tools and their Peon integrations against this
-  list. Check other routes manually, including Taskmaster, direct endpoints,
-  custom commands, project services and onward suppliers.
+  the active tool catalog for native launches, discovery, dynamic session
+  catalogs and Peon verification. Check other routes manually, including
+  image probes, APM, Taskmaster, direct endpoints, custom commands, project
+  services and onward suppliers.
 - Start with `status` set to `pending`, or use `blocked` for a refused or
   suspended scope. Use `unresolved` for an unknown role. Use JSON `null`
   for unknown locations, evidence and subprocessor inventory. An empty

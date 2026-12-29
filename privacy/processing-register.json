@@ -23,6 +23,10 @@
     "operator": {
       "destination": "Planned private operator channel, none designated",
       "region": "Pending channel selection"
+    },
+    "apm": {
+      "destination": "Detected or configured APM executable running as the device user",
+      "region": "Device location, check any external services separately"
     }
   },
   "policies": {
@@ -77,6 +81,26 @@
     "quota-snapshot": {
       "duration": "One latest accepted snapshot in sidecar memory until replaced or the sidecar exits. A workspace change prevents display of a mismatched snapshot but does not guarantee erasure",
       "removal": "Stop the reporter to prevent new reports. Close the panel to discard displayed data and restart the sidecar to clear the snapshot"
+    },
+    "discovery-cache": {
+      "duration": "Version lookup reuses output for 30 seconds and absent results for 5 seconds. Up to 64 entries can remain in sidecar memory until pruning, eviction or exit",
+      "removal": "Restart the sidecar to clear the cache. Review independent CLI logs and caches separately"
+    },
+    "model-lookup": {
+      "duration": "Electron caches model lists in memory. Saved provider configuration persists across restarts. CLI and endpoint retention unverified",
+      "removal": "Quit the app to discard memory caches. Check saved provider settings and recovered copies separately. Verify earlier requests with the provider"
+    },
+    "skill-inventory": {
+      "duration": "Electron keeps the last inventory until replacement or exit. The configured APM path persists in settings. Skill files and locks have independent lifetimes",
+      "removal": "Clear any saved path in Settings and quit to clear the in-memory inventory. Review files and locks with their owner"
+    },
+    "skill-preview": {
+      "duration": "Temporary staging cleanup attempted after the dry run. Up to 16 reviews expire for use after five minutes. Selected folder paths and expired reviews may remain in memory until cleared, evicted or app exit",
+      "removal": "Quit to clear in-memory selections and reviews. Check temporary staging after interruptions and inspect independent APM state"
+    },
+    "skill-install": {
+      "duration": "Installed skills and package metadata persist in the selected scope until removed. A failed installation may leave partial changes",
+      "removal": "Inspect personal or workspace destinations and reconcile skills, manifests and locks with their owner. Check tool-managed copies separately"
     }
   },
   "reviews": {
@@ -404,6 +428,102 @@
       "recipient": "local",
       "retention": "quota-snapshot",
       "review": "workspace",
+      "evidence": "privacy/recipient-assessment.md"
+    },
+    "provider-check": {
+      "purpose": "Verify Peon connectivity and available models",
+      "people": "Device users and people identifiable in paths, tool settings or metadata",
+      "fields": "Provider, endpoint and connection metadata, model identifiers, synthetic CLI prompt built with empty terminal input, response and catalog observation time",
+      "trigger": "Explicit verification or automatic restoration of a saved Peon selection. No initial selection",
+      "route": "CLI invocation and model lookup or Ollama GET /api/tags at the configured origin. Restore skips the subsequent Apply test",
+      "access": "Local app and configured provider or endpoint",
+      "recipient": "model",
+      "retention": "model-lookup",
+      "review": "handoff",
+      "evidence": "privacy/recipient-assessment.md"
+    },
+    "session-catalog": {
+      "purpose": "Offer available session models",
+      "people": "Device users and people identifiable in paths, tool settings or metadata",
+      "fields": "Tool ID, command, inherited environment, model IDs and options",
+      "trigger": "New Session selects or changes a tool and the catalog is uncached",
+      "route": "Dynamic lookup via Codex app-server, OpenCode models or configured command. Static lists are local",
+      "access": "Local app and configured coding tool or wrapper",
+      "recipient": "native",
+      "retention": "model-lookup",
+      "review": "handoff",
+      "evidence": "privacy/recipient-assessment.md"
+    },
+    "tool-discovery": {
+      "purpose": "Check coding tool availability and integration compatibility",
+      "people": "Device users and people identifiable in paths, tool settings or metadata",
+      "fields": "Profile ID, command, executable path, registration and ownership metadata, inherited environment and bounded version output from both streams",
+      "trigger": "Workspace integration checks on mount, focus and retries, Settings, New Session, integration actions or startup report preparation",
+      "route": "Local path and registration lookup. Version requirements or eligible diagnostics can run the configured command and cache its output",
+      "access": "Local app and configured coding tool or wrapper",
+      "recipient": "native",
+      "retention": "discovery-cache",
+      "review": "handoff",
+      "evidence": "privacy/recipient-assessment.md"
+    },
+    "image-probe": {
+      "purpose": "Identify tools capable of receiving images",
+      "people": "Device users and people identifiable in paths, tool settings or metadata",
+      "fields": "Configured executable, inherited environment, version and help output, supported tool IDs",
+      "trigger": "New Session opens even without images, capability refresh or launch recheck",
+      "route": "Eligible commands run version and help checks. The capability query carries no attachment bytes",
+      "access": "Local app and configured coding tool or wrapper",
+      "recipient": "native",
+      "retention": "temporary",
+      "review": "handoff",
+      "evidence": "privacy/recipient-assessment.md"
+    },
+    "skill-scan": {
+      "purpose": "Show available skills and installation state",
+      "people": "Device users and people identifiable in paths, tool settings or metadata",
+      "fields": "Personal and workspace roots, skill names and descriptions, paths, plugin metadata, lock entries, integrity hashes and diagnostics",
+      "trigger": "Skills view mounts, workspace changes while open or user refreshes",
+      "route": "Local file inspection followed by an Electron inventory and Settings display",
+      "access": "Local app and authorized device user",
+      "recipient": "local",
+      "retention": "skill-inventory",
+      "review": "workspace",
+      "evidence": "privacy/recipient-assessment.md"
+    },
+    "apm-check": {
+      "purpose": "Check APM availability and installation options",
+      "people": "Device users and people identifiable in paths, tool settings or metadata",
+      "fields": "Executable path or saved override, filtered environment, version, help output and compatibility status",
+      "trigger": "Automatic Skills inventory load or refresh, or requested preview",
+      "route": "Electron resolves APM and can run version and install help in the system temporary directory",
+      "access": "Local app and APM running as the device user",
+      "recipient": "apm",
+      "retention": "skill-inventory",
+      "review": "handoff",
+      "evidence": "privacy/recipient-assessment.md"
+    },
+    "apm-preview": {
+      "purpose": "Review an eligible local skill before installation",
+      "people": "Device users and people identifiable in paths, tool settings or metadata",
+      "fields": "Selected folder, destination scope, manifest, file fingerprints, executable, environment and proposed changes",
+      "trigger": "User requests an eligible preview before final installation confirmation",
+      "route": "APM dry run in a temporary stage with the selected source path and applicable manifest",
+      "access": "Local app and APM running as the device user",
+      "recipient": "apm",
+      "retention": "skill-preview",
+      "review": "handoff",
+      "evidence": "privacy/recipient-assessment.md"
+    },
+    "apm-install": {
+      "purpose": "Install a reviewed skill for Codex",
+      "people": "Device users and people identifiable in paths, tool settings or metadata",
+      "fields": "Local source path and skill files, environment, destination, existing manifests, locks and installation result",
+      "trigger": "User confirms a valid preview and inputs pass revalidation",
+      "route": "APM writes to the selected personal or workspace scope. Other tools may discover shared skills",
+      "access": "Local app and APM running as the device user",
+      "recipient": "apm",
+      "retention": "skill-install",
+      "review": "handoff",
       "evidence": "privacy/recipient-assessment.md"
     }
   }
