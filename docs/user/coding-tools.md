@@ -195,6 +195,11 @@ your user to check its version and install capabilities. Clear and save the fiel
 PATH detection. An unavailable explicit path shows an error without falling
 back to a different executable. Skill browsing works without APM.
 
+In current source builds, APM version and help checks receive only launch,
+profile, temporary folder and language settings from OrkWorks. If a wrapper
+needs other variables, try the APM executable directly. Preview dry runs
+and confirmed installations can still inherit Git credentials.
+
 To add a skill, install APM separately, choose **Add skill**, select Workspace or
 Personal, choose a local standalone skill folder, and review the addition. The
 supported install profile targets Codex and requires compatible APM install options; the native

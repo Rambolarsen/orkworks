@@ -84,9 +84,12 @@ after their reuse period ends. Restarting the sidecar clears this cache.
 
 Opening Skills settings scans personal and workspace folders for skill
 descriptions, paths and installation records. It can also run APM version
-and help commands. APM runs with your user permissions. Check the selected
-executable before use. A preview can pass a local folder path and a copy of
-a manifest to APM before you confirm installation. Installed files can be
+and help commands. For those checks, OrkWorks passes only launch, profile,
+temporary folder and language settings. APM runs with your user permissions
+and can read profile files. Check the selected executable before use.
+A preview can pass a local folder path and a copy of a manifest to APM
+before you confirm installation. Both the preview dry run and installation
+can inherit Git credentials and other environment settings. Installed files can be
 shared with other tools and remain until removed.
 
 ## What can leave your device?

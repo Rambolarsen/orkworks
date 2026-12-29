@@ -2,7 +2,7 @@ import test, { type TestContext } from "node:test";
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile, chmod, rm, realpath } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile, chmod, rm, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import * as apm from "../electron/skillInstall.ts";
@@ -108,4 +108,45 @@ test("APM admission follows capabilities across versions and reports missing opt
   const failed = await apm.inspectApm({ PATH: root }, file);
   assert.equal(failed.compatible, false);
   assert.match(failed.message, /capabilit.*could not be checked/i);
+});
+
+test("APM probe keys follow platform casing and exclude other variables", () => {
+  const input = {
+    PATH: "/bin", HOME: "/home", TMPDIR: "/tmp", TMP: "tmp", TEMP: "temp",
+    LANG: "C", LC_ALL: "C", LC_CTYPE: "C", GH_TOKEN: "marker", PATH_EXTRA: "marker",
+    systemROOT: "root", ComSpec: "shell", OrkWorks_API_TOKEN: "marker",
+  };
+  assert.deepEqual(apm.apmProbeEnvironment(input, false), {
+    PATH: "/bin", HOME: "/home", TMPDIR: "/tmp", TMP: "tmp", TEMP: "temp",
+    LANG: "C", LC_ALL: "C", LC_CTYPE: "C",
+  });
+  assert.deepEqual(apm.apmProbeEnvironment({
+    Path: "bin", systemROOT: "root", ComSpec: "shell", USERPROFILE: "profile",
+    GH_TOKEN: "marker", PathExtExtra: "marker", "WINDıR": "marker",
+  }, true), { Path: "bin", systemROOT: "root", ComSpec: "shell", USERPROFILE: "profile" });
+});
+
+test("automatic and saved APM checks limit both children and never retry with credentials", { skip: windows }, async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "apm-env-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = join(root, "apm");
+  const env = {
+    PATH: root, HOME: root, LC_ALL: "C", GH_TOKEN: "marker", GITHUB_TOKEN: "marker",
+    HTTPS_PROXY: "marker", NODE_OPTIONS: "marker", EXAMPLE_SECRET: "marker",
+    OrkWorks_API_TOKEN: "marker", ORKWORKS_API_TOKEN: "marker", APM_POLICY_DISABLE: "1",
+  };
+  const guard = [
+    'echo "$*" >> "$0.calls"',
+    '[ "$HOME/apm" = "$0" ] && [ "$PATH" = "$HOME" ] && [ "$LC_ALL" = C ] || exit 1',
+    '[ -z "$GH_TOKEN$GITHUB_TOKEN$HTTPS_PROXY$NODE_OPTIONS$EXAMPLE_SECRET$OrkWorks_API_TOKEN$ORKWORKS_API_TOKEN$APM_POLICY_DISABLE" ] || exit 1',
+  ].join("\n");
+  for (const override of [null, file]) {
+    for (const fail of [false, true]) {
+      await writeFile(file, executableScript("0.35.0", installHelp, fail).replace("case ", guard + "\ncase "), { mode: 0o755 });
+      await writeFile(file + ".calls", "");
+      const status = await apm.inspectApm(env, override);
+      assert.equal(status.compatible, !fail);
+      assert.equal(await readFile(file + ".calls", "utf8"), "--version\ninstall --help\n");
+    }
+  }
 });

@@ -133,11 +133,15 @@ provider, quota, native launch and APM commands separately.
   the workspace. Electron keeps the last inventory in memory.
 - **apm-check** — The [APM adapter](../apps/desktop/electron/skillInstall.ts)
   can run `--version` and `install --help` using the saved path or PATH
-  lookup before installation is requested. Its environment filter removes
-  uppercase `ORKWORKS_` variables and selected APM controls. Other inherited
-  settings may reach the executable.
+  lookup before installation is requested and again during preview. Electron
+  passes only [approved launch, profile, temporary directory and locale
+  settings](../specs/workspace-skills.md). Failure never widens the environment.
+  APM can still read profile files and access the network.
 - **apm-preview** — An eligible local preview passes the source path to
   `install --dry-run` in temporary staging, which can contain a manifest.
+  The dry run and confirmed install retain the broader environment filter.
+  It removes uppercase `ORKWORKS_` variables and selected APM controls.
+  Git credentials and other inherited settings can reach both operations.
   Verify cleanup after interruption. Review expiry limits reuse. It does
   not guarantee that paths or expired reviews have left process memory.
 - **apm-install** — After confirmation and revalidation, APM runs as the

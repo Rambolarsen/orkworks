@@ -122,7 +122,30 @@ function collectDeclaredHelpOptions(help: string): Set<string> {
   return options;
 }
 
-async function probeApm(run: (args: string[]) => Promise<string>) {
+const probeKeys = new Set([
+  "PATH", "HOME", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "LC_CTYPE",
+]);
+const windowsProbeKeys = new Set([
+  ...probeKeys, "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC", "PATHEXT",
+  "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA",
+]);
+
+export function apmProbeEnvironment(
+  input: NodeJS.ProcessEnv,
+  windows = process.platform === "win32",
+): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(input).filter(([key]) =>
+    windows
+      ? /^[a-zA-Z_]+$/.test(key) && windowsProbeKeys.has(key.toUpperCase())
+      : probeKeys.has(key),
+  ));
+}
+
+// Inventory and preview share these checks. Only actual install operations
+// (including dry runs) use the broader skillProcessEnvironment.
+async function probeApm(file: string, input: NodeJS.ProcessEnv, runner = runApm) {
+  const env = apmProbeEnvironment(input);
+  const run = (args: string[]) => runner(file, args, tmpdir(), env);
   let version: string | null;
   let help: string;
   try {
@@ -143,7 +166,7 @@ export async function inspectApm(env: NodeJS.ProcessEnv, override: string | null
     const file = await findApm(env, override);
     result.path = file;
     result.available = true;
-    Object.assign(result, await probeApm(args => runApm(file, args, tmpdir(), skillProcessEnvironment(env))));
+    Object.assign(result, await probeApm(file, env));
   } catch (error) {
     result.message = error instanceof Error ? error.message : "APM could not be checked.";
   }
@@ -582,7 +605,7 @@ export class SkillInstaller {
       const executable = await (this.deps.executable
         ? this.deps.executable()
         : findApm(this.deps.env));
-      const capabilities = await probeApm(args => this.run(executable, args, tmpdir()));
+      const capabilities = await probeApm(executable, this.deps.env, this.deps.run);
       if (!capabilities.compatible) throw new Error(capabilities.message);
       const before = await this.check(request, destination, executable);
       await this.runDryRunPreview(executable, request.source, before.manifest);
