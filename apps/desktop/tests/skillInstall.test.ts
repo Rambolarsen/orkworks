@@ -15,6 +15,9 @@ import {
   SkillInstaller,
   skillProcessEnvironment,
 } from "../electron/skillInstall.ts";
+const probeEnv = { PATH: "/usr/bin" };
+const installEnv = { ...probeEnv, GH_TOKEN: "git auth", APM_CHECK_UPDATES: "0" };
+
 async function fixture(t: any, help = "  --target TEXT\n  --only [apm|mcp]\n  --dry-run\n  --global\n  --trust-bin / --no-trust-bin\n") {
   const root = await realpath(await mkdtemp(join(tmpdir(), "orkworks-add-")));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -38,7 +41,12 @@ async function fixture(t: any, help = "  --target TEXT\n  --only [apm|mcp]\n  --
   const operations: Array<{ args: string[]; cwd: string; env: NodeJS.ProcessEnv }> = [];
   const installer = new SkillInstaller({
     home,
-    env: { PATH: "/usr/bin", GH_TOKEN: "git auth", ORKWORKS_API_TOKEN: "private" },
+    env: {
+      ...installEnv,
+      ORKWORKS_API_TOKEN: "private",
+      OPENAI_API_KEY: "synthetic",
+      UNRELATED_SECRET: "synthetic",
+    },
     workspace: () => current,
     configurationRevision: () => String(revision),
     executable: async () => selectedExecutable,
@@ -105,9 +113,7 @@ test("previews in private storage and only installs the confirmed workspace dest
     "installed",
   );
   assert.equal(f.count(), 1);
-  const probe = { PATH: "/usr/bin" };
-  const install = { ...probe, GH_TOKEN: "git auth" };
-  assert.deepEqual(f.operations.map(op => op.env), [probe, probe, install, install]);
+  assert.deepEqual(f.operations.map(op => op.env), [probeEnv, probeEnv, installEnv, installEnv]);
   assert.equal((await f.installer.install(preview.id)).ok, false);
 });
 test("personal install uses explicit global scope even after workspace navigation", async (t) => {
@@ -124,6 +130,7 @@ test("personal install uses explicit global scope even after workspace navigatio
     "installed",
   );
   assert.ok(f.operations.at(-1)?.args.includes("--global"));
+  assert.deepEqual(f.operations.map(op => op.env), [probeEnv, probeEnv, installEnv, installEnv]);
 });
 test("source drift and workspace switches invalidate reviewed additions", async (t) => {
   const f = await fixture(t);
@@ -153,6 +160,7 @@ test("declining confirmation cannot deploy files", async (t) => {
   });
   f.decline();
   assert.equal((await f.installer.install(preview.id)).ok, false);
+  assert.deepEqual(f.operations.map(op => op.env), [probeEnv, probeEnv, installEnv]);
   await assert.rejects(
     readFile(join(f.workspace, ".agents/skills/example/SKILL.md")),
   );
@@ -196,7 +204,7 @@ test("mixed packages, unrelated existing manifests and unresolved remotes stay u
   assert.equal(remote.available, false);
   assert.match(remote.reason || "", /remote|local|resolution/i);
 });
-test("rejects options, credential-bearing sources and inherited policy escapes", async (t) => {
+test("rejects options and credential-bearing sources", async (t) => {
   const f = await fixture(t);
   for (const source of [
     "--force",
@@ -206,18 +214,33 @@ test("rejects options, credential-bearing sources and inherited policy escapes",
     await assert.rejects(
       f.installer.preview({ scope: "workspace", source, target: "codex" }),
     );
-  const env = skillProcessEnvironment({
-    ORKWORKS_REPORT_TOKEN: "secret",
-    ORKWORKS_API_TOKEN: "secret",
-    APM_POLICY_DISABLE: "1",
-    APM_NO_SCRIPTS: "1",
-    GH_TOKEN: "git auth",
-    PATH: "/usr/bin",
+});
+
+test("APM operations preserve scoped authentication and exclude unrelated settings", () => {
+  const allowed = {
+    ...installEnv,
+    HOME: "/profile", LANG: "C", TMPDIR: "/tmp",
+    APM_HOME: "/profile/custom", APM_STRICT_HOST_CREDENTIALS: "1",
+    GITHUB_HOST: "git.example", GITHUB_TOKEN: "github",
+    GITHUB_APM_PAT: "default", GITHUB_APM_PAT_TEAM_1: "scoped",
+    ADO_APM_PAT: "ado", APM_ADO_HOSTS: "ado.example",
+    GITLAB_APM_PAT: "gitlab", APM_GITLAB_HOSTS: "gitlab.example",
+    SSH_AUTH_SOCK: "/agent", GIT_TERMINAL_PROMPT: "0",
+    GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
+    HTTPS_PROXY: "https://proxy.example", no_proxy: "localhost",
+    APM_EXTRA_CA_BUNDLE: "/certs", SSL_CERT_FILE: "/cert",
+  };
+  const excluded = [
+    "ORKWORKS_REPORT_TOKEN", "ORKWORKS_API_TOKEN", "OrkWorks_API_TOKEN",
+    "APM_POLICY_DISABLE", "APM_NO_SCRIPTS", "APM_ALLOW_PROTOCOL_FALLBACK",
+    "APM_LEGACY_SKILL_PATHS", "APM_OTHER_SECRET", "AWS_SECRET_ACCESS_KEY",
+    "OPENAI_API_KEY", "NODE_OPTIONS", "PYTHONPATH", "GIT_SSH_COMMAND",
+    "GIT_CONFIG_COUNT", "GITHUB_TOKEN_EXTRA", "GITHUB_APM_PAT_", "OTHER_SECRET",
+  ];
+  const input = Object.freeze({
+    ...allowed, ...Object.fromEntries(excluded.map(key => [key, "synthetic"])),
   });
-  assert.equal(env.ORKWORKS_REPORT_TOKEN, undefined);
-  assert.equal(env.APM_POLICY_DISABLE, undefined);
-  assert.equal(env.APM_NO_SCRIPTS, undefined);
-  assert.equal(env.GH_TOKEN, "git auth");
+  assert.deepEqual(skillProcessEnvironment(input), allowed);
 });
 
 test("a symlinked personal metadata root cannot redirect APM writes", async (t) => {

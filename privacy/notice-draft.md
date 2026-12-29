@@ -89,8 +89,9 @@ temporary folder and language settings. APM runs with your user permissions
 and can read profile files. Check the selected executable before use.
 A preview can pass a local folder path and a copy of a manifest to APM
 before you confirm installation. Both the preview dry run and installation
-can inherit Git credentials and other environment settings. Installed files can be
-shared with other tools and remain until removed.
+can receive Git credentials, including tokens, and selected APM, proxy and
+certificate settings. Cancelling stops installation after the dry run.
+Installed files can be shared with other tools and remain until removed.
 
 ## What can leave your device?
 
