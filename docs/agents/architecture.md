@@ -1606,7 +1606,13 @@ bridge checks the workspace lease and original runtime at both steps.
 Only a separate start observation from the same runtime can move the
 child to running. Only tests can supply that observation. An interrupted
 spawn holds the slot and blocks late success, reports, readiness and retry.
-No transition here grants report access.
+
+Before first publication or receipt replay, the retained-input model
+rechecks the original running session, runtime, workspace and executable.
+Each decision consumes a fresh observation for that assignment and launch
+generation. The disposable test follows a synthetic report through parent
+coordination and research-only finish. These checks grant no report access.
+Live authentication, atomic publication and receipt storage remain separate.
 
 The private `taskmaster/orchestration/strategy.rs` model implements
 [ADR 0163](../adr/0163-native-delegation.md) for offline planning. It selects

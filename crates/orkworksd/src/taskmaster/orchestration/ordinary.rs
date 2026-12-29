@@ -1,6 +1,7 @@
 //! Join the bridge's current, borrowed observation to the independently
 //! supplied run and approval. No lookup, launch, or grant is made here.
 use super::*;
+pub(super) use crate::session_application::research_bridge::start::ReportObservation;
 use crate::session_application::research_bridge::start::{Observation, Stage};
 use crate::taskmaster::hierarchy_storage::connection::research::VerifiedAssignment;
 
@@ -10,6 +11,8 @@ pub(super) enum Startup<'a> {
     // Pure decision tests have no retained-input session.
     #[cfg(test)]
     Simulated(Step),
+    #[cfg(test)]
+    SimulatedReport,
 }
 
 impl<'a> Event<'a> {
@@ -20,8 +23,24 @@ impl<'a> Event<'a> {
 }
 
 impl ResearchRun {
-    pub(super) fn check_startup(&self, event: Event<'_>) -> Result<(), Refusal> {
+    pub(super) fn check_observation(
+        &self,
+        event: Event<'_>,
+        report: Option<ReportObservation<'_>>,
+    ) -> Result<(), Refusal> {
+        if let Some(observed) = report {
+            let (Action::Publish(request), None) = (event.action, event.startup) else {
+                return Err(Refusal::Unauthorized);
+            };
+            let (assignment, generation) = observed.parts();
+            return (self.original_child(assignment, generation) == Some(request.child))
+                .then_some(())
+                .ok_or(Refusal::Unauthorized);
+        }
         match (event.action, event.startup) {
+            #[cfg(test)]
+            (Action::Publish(_), Some(Startup::SimulatedReport)) => {}
+            (Action::Publish(_), _) => return Err(Refusal::Unauthorized),
             (Action::Launch(_, step @ (Step::Spawn(_) | Step::Running(_))), Some(startup)) => {
                 let expected = match startup {
                     Startup::Bridge(observed) => {
@@ -36,6 +55,8 @@ impl ResearchRun {
                     }
                     #[cfg(test)]
                     Startup::Simulated(observed) => observed,
+                    #[cfg(test)]
+                    Startup::SimulatedReport => return Err(Refusal::Unauthorized),
                 };
                 if step != expected {
                     return Err(Refusal::Unauthorized);

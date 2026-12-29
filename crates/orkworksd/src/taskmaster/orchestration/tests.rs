@@ -80,7 +80,7 @@ const FINISH: Review = Review {
 fn event(evidence: Evidence<'_>, action: Action) -> Event<'_> {
     Event {
         current: &BINDING,
-        startup: None,
+        startup: matches!(action, Action::Publish(_)).then_some(ordinary::Startup::SimulatedReport),
         evidence,
         action,
     }

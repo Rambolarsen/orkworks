@@ -306,10 +306,18 @@ impl ResearchRun {
 
     // Publish a complete transition or leave even the counters untouched.
     fn apply(&mut self, event: Event<'_>) -> Result<Decision, Refusal> {
+        self.apply_observed(event, None)
+    }
+
+    fn apply_observed(
+        &mut self,
+        event: Event<'_>,
+        report: Option<ordinary::ReportObservation<'_>>,
+    ) -> Result<Decision, Refusal> {
         if *event.current != self.binding {
             return Err(Refusal::Stale);
         }
-        self.check_startup(event)?;
+        self.check_observation(event, report)?;
         let (next, decision) = self.staged(event.evidence, event.action)?;
         *self = next;
         Ok(decision)

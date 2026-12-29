@@ -224,7 +224,7 @@ async fn only_a_delivered_original_and_its_separate_start_can_run() {
     })
     .await
     .unwrap();
-    let (f, run) = active.unwrap();
+    let (f, mut run) = active.unwrap();
     assert_eq!(run.launch, Launch::Running(f.child));
     assert_eq!(
         run.versions,
@@ -235,6 +235,97 @@ async fn only_a_delivered_original_and_its_separate_start_can_run() {
         }
     );
     assert!(run.occupied() && run.report.is_none() && run.readiness.is_none());
+    let report = Report {
+        child: f.child,
+        ..REPORT
+    };
+    assert_eq!(
+        refused(
+            &mut run,
+            f.event(Evidence::Child(f.child), Action::Publish(report))
+        ),
+        Refusal::Unauthorized
+    );
+}
+
+#[tokio::test]
+async fn the_original_running_child_can_report_and_replay_through_research_finish() {
+    let mut active = None;
+    let mut peer = simulate(|observation| {
+        let (f, run) = active.get_or_insert_with(|| {
+            let f = Fixture::from_delivery(observation);
+            (f, f.prepared())
+        });
+        run.apply(f.proposed(observation)).unwrap();
+        Some(())
+    })
+    .await
+    .unwrap();
+    let (f, mut run) = active.unwrap();
+    let report = Report {
+        child: f.child,
+        ..REPORT
+    };
+    let event = f.event(Evidence::Child(f.child), Action::Publish(report));
+    let mut other = simulate(|_| Some(())).await.unwrap();
+    let before = run.clone();
+    other
+        .observe_report(|observed| {
+            assert_eq!(
+                run.apply_observed(event, Some(observed)),
+                Err(Refusal::Unauthorized)
+            );
+            Some(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(run, before);
+
+    peer.observe_report(|observed| {
+        run.apply_observed(event, Some(observed)).unwrap();
+        Some(())
+    })
+    .await
+    .unwrap();
+    let receipt = run.report.unwrap().decision;
+    assert_eq!(receipt.versions.run, 11);
+    assert!(run.readiness.is_none() && run.result.is_none());
+    run.apply(f.event(Evidence::CodexStop(f.child), Action::Ready))
+        .unwrap();
+    let ready = run.clone();
+    assert_eq!(refused(&mut run, event), Refusal::Unauthorized);
+    peer.observe_report(|observed| {
+        assert_eq!(run.apply_observed(event, Some(observed)), Ok(receipt));
+        Some(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(run, ready);
+
+    let parent = Evidence::Parent(f.binding.parent);
+    run.apply(f.event(
+        parent,
+        Action::Coordinate(Coordination {
+            child: f.child,
+            ..RESULT
+        }),
+    ))
+    .unwrap();
+    run.apply(f.event(
+        parent,
+        Action::Synthesize {
+            expected_run: 13,
+            input: report.input,
+            head: report.head,
+            summary: id(27),
+        },
+    ))
+    .unwrap();
+    run.apply(f.event(Evidence::Main(&f.binding, FINISH), Action::Ui(FINISH)))
+        .unwrap();
+    assert_eq!(run.phase, Phase::Complete);
+    assert!(!run.grant_eligible());
+    assert!(run.occupied());
 }
 
 #[tokio::test]
