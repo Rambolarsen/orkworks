@@ -4,9 +4,9 @@
 # The dev target copies no source; compose.yaml bind-mounts /workspace.
 # The explicit headless-replay target snapshots only its allowlisted fixture.
 #
-# Matches .nvmrc (Node 22), apps/desktop/package.json (pnpm 12), and rust-toolchain.toml (Rust stable).
+# Matches .nvmrc (Node 26), apps/desktop/package.json (pnpm 12), and rust-toolchain.toml (Rust stable).
 
-FROM node:22-bookworm-slim AS dev
+FROM node:26-bookworm-slim AS dev
 
 # System build deps for the Rust sidecar: libgit2-sys builds a vendored libgit2
 # via cmake + a C toolchain; git2's default `https` feature links openssl-sys,
@@ -39,9 +39,10 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
 # resets PATH and would drop cargo/rustup; re-export it for login shells.
 RUN printf 'export PATH="/usr/local/cargo/bin:$PATH"\n' > /etc/profile.d/cargo.sh
 
-# pnpm 12 via corepack (bundled with Node 22), matching the packageManager pin
-# in apps/desktop/package.json.
-RUN corepack enable && corepack prepare pnpm@12.18.0 --activate
+# Node 26 ships without Corepack. Activate the desktop package's pnpm pin.
+RUN npm install --global corepack@0.37.0 \
+    && corepack enable \
+    && corepack prepare pnpm@12.18.0 --activate
 
 WORKDIR /workspace
 

@@ -217,7 +217,7 @@ the separately reported synchronization succeeds. Other purpose grants are
 preserved; a supported backup/default/migration restore cannot renew Peon
 authority. External profile rollback and other preference writers and
 live admission remain separate gates; this is not dispatch qualification.
-The native source-level recovery witness runs the real Node 22 desktop
+The native source-level recovery witness runs the real Node 26 desktop
 settings owner and private authority transport against the authenticated
 Rust router on disposable native filesystems. It creates synthetic stored
 grants, demonstrates an observed-revision conflict, then a fresh-process

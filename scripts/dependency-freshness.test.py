@@ -196,7 +196,7 @@ class ReportTests(unittest.TestCase):
                     subprocess.run(argv, cwd=root, check=True, capture_output=True)
                 binary = Path(tmp) / "bin"; binary.mkdir()
                 (binary / "apm").write_text('#!/bin/sh\necho "Retained pin; no eligible tag"\n')
-                (binary / "node").write_text('#!/bin/sh\necho v22.0.0\n')
+                (binary / "node").write_text('#!/bin/sh\necho v26.0.0\n')
                 fixture = Path(tmp) / "audit.json"; fixture.write_text(json.dumps(payload))
                 (binary / "pnpm").write_text('#!/bin/sh\nif [ "$1" != "with" ] || [ "$2" != "12.18.0" ]; then echo unsafe-bootstrap >&2; exit 2; fi\nshift 2\ncase "$1" in\naudit) cat "' + str(fixture) + '"; exit 1;;\nconfig) echo "{}";;\n*) echo 12.18.0;;\nesac\n')
                 for path in binary.iterdir(): path.chmod(0o755)
