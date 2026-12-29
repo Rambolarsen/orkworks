@@ -22,18 +22,20 @@ impl<'a> Event<'a> {
     }
 }
 
-impl ResearchRun {
+impl RunState {
     pub(super) fn check_observation(
         &self,
         event: Event<'_>,
         report: Option<ReportObservation<'_>>,
     ) -> Result<(), Refusal> {
         if let Some(observed) = report {
-            let (Action::Publish(request), None) = (event.action, event.startup) else {
+            let (Evidence::Child(child, _), Action::Publish(_), None) =
+                (event.evidence, event.action, event.startup)
+            else {
                 return Err(Refusal::Unauthorized);
             };
             let (assignment, generation) = observed.parts();
-            return (self.original_child(assignment, generation) == Some(request.child))
+            return (self.original_child(assignment, generation) == Some(child))
                 .then_some(())
                 .ok_or(Refusal::Unauthorized);
         }

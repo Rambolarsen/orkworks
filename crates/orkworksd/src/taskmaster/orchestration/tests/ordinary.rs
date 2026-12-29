@@ -115,7 +115,7 @@ impl Fixture {
             run.apply(event).unwrap();
         }
         assert_eq!(
-            run.versions,
+            run.state.versions,
             Versions {
                 run: 8,
                 plan: Some(2),
@@ -137,20 +137,23 @@ impl Fixture {
     fn deny_child_actions(&self, run: &mut ResearchRun) {
         let report = Report {
             child: self.child,
-            expected_task: run.versions.task.unwrap(),
+            expected_task: run.state.versions.task.unwrap(),
             ..REPORT
         };
         refused(
             run,
-            self.event(Evidence::Child(self.child), Action::Publish(report)),
+            self.event(
+                Evidence::Child(self.child, Duration::ZERO),
+                Action::Publish(report),
+            ),
         );
         refused(
             run,
             self.event(Evidence::CodexStop(self.child), Action::Ready),
         );
         refused(run, self.event(Evidence::Owner, Action::Ended(self.child)));
-        assert!(run.occupied());
-        assert!(run.report.is_none() && run.readiness.is_none());
+        assert!(run.state.occupied());
+        assert!(run.state.report.is_none() && run.state.readiness.is_none());
     }
 }
 
@@ -207,11 +210,11 @@ async fn only_a_delivered_original_and_its_separate_start_can_run() {
         f.deny_child_actions(run);
         run.apply(event).unwrap();
         refused(run, event);
-        assert_eq!(run.attempt.unwrap().frozen_task, 2);
+        assert_eq!(run.state.attempt.unwrap().frozen_task, 2);
         if observation.parts().0 == Stage::Delivered {
-            assert_eq!(run.launch, Launch::Spawning(f.child));
+            assert_eq!(run.state.launch, Launch::Spawning(f.child));
             assert_eq!(
-                run.versions,
+                run.state.versions,
                 Versions {
                     run: 9,
                     plan: Some(2),
@@ -225,16 +228,16 @@ async fn only_a_delivered_original_and_its_separate_start_can_run() {
     .await
     .unwrap();
     let (f, mut run) = active.unwrap();
-    assert_eq!(run.launch, Launch::Running(f.child));
+    assert_eq!(run.state.launch, Launch::Running(f.child));
     assert_eq!(
-        run.versions,
+        run.state.versions,
         Versions {
             run: 10,
             plan: Some(2),
             task: Some(7)
         }
     );
-    assert!(run.occupied() && run.report.is_none() && run.readiness.is_none());
+    assert!(run.state.occupied() && run.state.report.is_none() && run.state.readiness.is_none());
     let report = Report {
         child: f.child,
         ..REPORT
@@ -242,7 +245,10 @@ async fn only_a_delivered_original_and_its_separate_start_can_run() {
     assert_eq!(
         refused(
             &mut run,
-            f.event(Evidence::Child(f.child), Action::Publish(report))
+            f.event(
+                Evidence::Child(f.child, Duration::ZERO),
+                Action::Publish(report)
+            )
         ),
         Refusal::Unauthorized
     );
@@ -266,9 +272,12 @@ async fn the_original_running_child_can_report_and_replay_through_research_finis
         child: f.child,
         ..REPORT
     };
-    let event = f.event(Evidence::Child(f.child), Action::Publish(report));
+    let event = f.event(
+        Evidence::Child(f.child, Duration::ZERO),
+        Action::Publish(report),
+    );
     let mut other = simulate(|_| Some(())).await.unwrap();
-    let before = run.clone();
+    let before = run.state.clone();
     other
         .observe_report(|observed| {
             assert_eq!(
@@ -279,7 +288,27 @@ async fn the_original_running_child_can_report_and_replay_through_research_finis
         })
         .await
         .unwrap();
-    assert_eq!(run, before);
+    assert_eq!(run.state, before);
+
+    // A fresh observation authenticates the caller even when its report
+    // names a different child. Only this rejection counts as request one.
+    let mislabelled = Event {
+        action: Action::Publish(Report {
+            child: OTHER_CHILD,
+            ..report
+        }),
+        ..event
+    };
+    peer.observe_report(|observed| {
+        assert_eq!(
+            run.apply_observed(mislabelled, Some(observed)),
+            Err(Refusal::Unauthorized)
+        );
+        Some(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(run.state, before);
 
     peer.observe_report(|observed| {
         run.apply_observed(event, Some(observed)).unwrap();
@@ -287,20 +316,27 @@ async fn the_original_running_child_can_report_and_replay_through_research_finis
     })
     .await
     .unwrap();
-    let receipt = run.report.unwrap().decision;
+    let receipt = run.state.report.unwrap().decision;
     assert_eq!(receipt.versions.run, 11);
-    assert!(run.readiness.is_none() && run.result.is_none());
+    assert!(run.state.readiness.is_none() && run.state.result.is_none());
     run.apply(f.event(Evidence::CodexStop(f.child), Action::Ready))
         .unwrap();
-    let ready = run.clone();
+    let ready = run.state.clone();
     assert_eq!(refused(&mut run, event), Refusal::Unauthorized);
-    peer.observe_report(|observed| {
-        assert_eq!(run.apply_observed(event, Some(observed)), Ok(receipt));
-        Some(())
-    })
-    .await
-    .unwrap();
-    assert_eq!(run, ready);
+    for attempt in 3..=11 {
+        peer.observe_report(|observed| {
+            let result = run.apply_observed(event, Some(observed));
+            if attempt <= 10 {
+                assert_eq!(result, Ok(receipt));
+            } else {
+                assert_eq!(result, Err(Refusal::RateLimited));
+            }
+            Some(())
+        })
+        .await
+        .unwrap();
+    }
+    assert_eq!(run.state, ready);
 
     let parent = Evidence::Parent(f.binding.parent);
     run.apply(f.event(
@@ -323,9 +359,9 @@ async fn the_original_running_child_can_report_and_replay_through_research_finis
     .unwrap();
     run.apply(f.event(Evidence::Main(&f.binding, FINISH), Action::Ui(FINISH)))
         .unwrap();
-    assert_eq!(run.phase, Phase::Complete);
-    assert!(!run.grant_eligible());
-    assert!(run.occupied());
+    assert_eq!(run.state.phase, Phase::Complete);
+    assert!(!run.state.grant_eligible());
+    assert!(run.state.occupied());
 }
 
 #[tokio::test]
@@ -397,13 +433,13 @@ async fn interrupted_intent_keeps_capacity_even_when_the_original_success_arrive
         }
         let (f, run) = pending.as_mut().unwrap();
         late = true;
-        assert_eq!(run.phase, Phase::Blocked);
-        assert_eq!(run.launch, Launch::SpawnUnknown(f.child));
+        assert_eq!(run.state.phase, Phase::Blocked);
+        assert_eq!(run.state.launch, Launch::SpawnUnknown(f.child));
         refused(run, f.proposed(observation));
         refused(
             run,
             f.grant(Action::Reserve {
-                expected_run: run.versions.run,
+                expected_run: run.state.versions.run,
                 reservation: id(99),
                 child_session: id(98),
                 occupied: 0,

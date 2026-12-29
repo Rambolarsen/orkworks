@@ -1617,6 +1617,15 @@ generation. The disposable test follows a synthetic report through parent
 coordination and research-only finish. These checks grant no report access.
 Live authentication, atomic publication and receipt storage remain separate.
 
+Both private paths apply the [report request limit](../superpowers/specs/2026-10-04-orchestrator-preparation-design.md#bounds-and-record-behavior)
+of ten requests per child in a rolling minute. The owner supplies monotonic
+elapsed time. After checking the current child, the model counts the attempt
+before checking report fields, looking up a receipt or verifying the file.
+An exact retry and a rejected report each use one request. Neither changes
+the saved run. A full window rejects further reports without extending the
+wait or blocking cancellation. This window belongs to one live attempt.
+The model cannot recover it after restart or enforce an HTTP limit.
+
 The private `taskmaster/orchestration/strategy.rs` model implements
 [ADR 0163](../adr/0163-native-delegation.md) for offline planning. It selects
 an ordinary session or a native subagent from supplied research requirements

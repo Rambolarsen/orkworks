@@ -707,6 +707,11 @@ jobs:
             "session_application::research_bridge::start::tests::a_matching_start_cannot_replace_the_current_owner_or_spawn_check",
             "session_application::research_bridge::start::tests::every_report_observation_requires_the_original_live_runtime",
             "taskmaster::orchestration::tests::ordinary_tests::the_original_running_child_can_report_and_replay_through_research_finish",
+            "taskmaster::orchestration::tests::report_requests::report_attempts_expire_individually_before_receipt_lookup",
+            "taskmaster::orchestration::tests::report_requests::only_the_authenticated_child_is_charged_for_rejected_reports",
+            "taskmaster::orchestration::tests::report_requests::a_full_report_window_cannot_block_control_or_outlive_revocation",
+            "taskmaster::orchestration::tests::report_requests::parent_loss_keeps_the_live_childs_request_window",
+            "taskmaster::orchestration::tests::report_requests::clock_regression_cannot_reopen_a_report_window",
             "taskmaster::orchestration::tests::an_exact_grant_and_child_identity_cannot_attest_delivery_or_start",
             "taskmaster::orchestration::tests::delivery_and_start_evidence_are_not_interchangeable",
             "taskmaster::orchestration::tests::ordinary_tests::only_a_delivered_original_and_its_separate_start_can_run",
@@ -1017,6 +1022,11 @@ jobs:
           session_application::research_bridge::start::tests::a_matching_start_cannot_replace_the_current_owner_or_spawn_check
           session_application::research_bridge::start::tests::every_report_observation_requires_the_original_live_runtime
           taskmaster::orchestration::tests::ordinary_tests::the_original_running_child_can_report_and_replay_through_research_finish
+          taskmaster::orchestration::tests::report_requests::report_attempts_expire_individually_before_receipt_lookup
+          taskmaster::orchestration::tests::report_requests::only_the_authenticated_child_is_charged_for_rejected_reports
+          taskmaster::orchestration::tests::report_requests::a_full_report_window_cannot_block_control_or_outlive_revocation
+          taskmaster::orchestration::tests::report_requests::parent_loss_keeps_the_live_childs_request_window
+          taskmaster::orchestration::tests::report_requests::clock_regression_cannot_reopen_a_report_window
           taskmaster::orchestration::tests::an_exact_grant_and_child_identity_cannot_attest_delivery_or_start
           taskmaster::orchestration::tests::delivery_and_start_evidence_are_not_interchangeable
           taskmaster::orchestration::tests::ordinary_tests::only_a_delivered_original_and_its_separate_start_can_run
