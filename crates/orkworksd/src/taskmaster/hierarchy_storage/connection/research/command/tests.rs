@@ -157,6 +157,12 @@ fn direct_executable_requires_the_reviewed_native_path_and_digest() {
     let held = source.executable;
     source.executable = Arc::new(executable::Executable::hold(&other).unwrap());
     assert!(source.command(task).is_none());
+    // Pair the approved spelling with the second directory's real handles.
+    // Both files have the approved name and bytes, and neither stamp has
+    // changed. Only comparing the parent directories detects this mismatch.
+    Arc::get_mut(&mut source.executable).unwrap().program = held.program.clone();
+    assert!(source.command(task).is_some());
+    assert!(verify(&source).is_none());
     source.executable = held;
     source.config["harness"]["executableIdentity"]["executable"]["contentDigest"] =
         json!(hash(b"different approved build"));

@@ -115,7 +115,13 @@ async fn a_replaced_program_directory_cannot_redirect_an_admitted_child() {
     let (mut admitted, proof) = prepared(&state).await;
     let path = PathBuf::from(&admitted.startup.command.program);
     let tools = path.parent().unwrap();
-    fs::rename(tools, tools.with_extension("saved")).unwrap();
+    let moved = tools.with_extension("saved");
+    // Windows refuses to rename a directory containing an open file.
+    // Park the file outside it without closing the owner's handle.
+    let parked = dir.path().join(path.file_name().unwrap());
+    fs::rename(&path, &parked).unwrap();
+    fs::rename(tools, &moved).unwrap();
+    fs::rename(parked, moved.join(path.file_name().unwrap())).unwrap();
     fs::create_dir(tools).unwrap();
     fs::write(path, PROGRAM_BYTES).unwrap();
     // The held directory still contains the correct name, file and bytes.
