@@ -5242,8 +5242,9 @@ button.settings-config-item {
 }
 .session-jump-dialog input:focus { border-color: var(--accent-focus); }
 @container jump-search (max-width: 300px) {
-  .session-jump-dialog input { padding-inline: var(--space-2); }
-  .session-jump-count { min-width: 2ch; }
+  .session-jump-dialog input { padding-inline: var(--space-1); }
+  .session-jump-dialog input::placeholder { font-size: var(--text-sm); }
+  .session-jump-count { min-width: 7ch; }
   .session-jump-count span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
 .session-jump-dialog ul { min-height: 0; overflow: auto; margin: 10px 0 0; padding: 0; list-style: none; }
