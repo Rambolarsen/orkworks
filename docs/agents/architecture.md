@@ -1599,7 +1599,7 @@ ownership check. Cancellation, timeout or a mismatch spends the admission.
 Only tests can supply a peer. This checks delivery inside the sidecar.
 Delivery to Codex and the separate one-file trial remain unqualified.
 
-For this trial, the decision model requires that delivery before recording
+For retained inputs, the model requires verified delivery before recording
 spawn intent. It checks the current grant, review, parent, plan, prepared
 assignment and fresh launch generation at intent and again at start. The
 bridge checks the workspace lease and original runtime at both steps.
