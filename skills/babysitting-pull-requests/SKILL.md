@@ -33,6 +33,8 @@ not missed.
 
 When comparing pending, terminal and unreported checks, use the
 [head-bound status snapshot](../../docs/agents/development-workflow.md#capture-a-pr-check-status-snapshot).
+Run `python3 scripts/pr-check-evidence.py "$repo" "$pr" --summary` to see
+required and full results together, including outstanding check names.
 A successful JSON query is not proof that the required checks passed; the
 snapshot is not a substitute for this complete inventory or the merge gate.
 

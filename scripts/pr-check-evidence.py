@@ -94,17 +94,35 @@ def collect(repo, pr):
     }
 
 
+def print_summary(snapshot):
+    pr = snapshot["pr"]
+    print(f"{snapshot['repository']}#{pr['number']} @ {pr['headSha']}")
+    for key in ("required", "all"):
+        inventory = snapshot[key]
+        counts = inventory.get("counts", {})
+        totals = " ".join(f"{bucket}={count}" for bucket, count in counts.items())
+        print(f"{key.title()}: {inventory['state']}  {totals or 'counts unavailable'}")
+        for row in inventory["checks"]:
+            if row["bucket"] in ("pending", "fail", "cancel"):
+                print(f"  {row['bucket']}: {json.dumps(row['name'])}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("repository", metavar="OWNER/REPO")
     parser.add_argument("pull_request", type=int)
+    parser.add_argument("--summary", action="store_true",
+                        help="show required and all check results as text instead of JSON")
     args = parser.parse_args()
     try:
         snapshot = collect(args.repository, args.pull_request)
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
         print(f"pr-check-evidence: snapshot could not be confirmed: {error}", file=sys.stderr)
         return 1
-    print(json.dumps(snapshot, indent=2))
+    if args.summary:
+        print_summary(snapshot)
+    else:
+        print(json.dumps(snapshot, indent=2))
     return 0 if snapshot["bothQueriesReported"] else 2
 
 
