@@ -167,12 +167,15 @@ if (process.versions.electron) {
       await openMouse();
       await run("await fetch('/fixture/end?id=past-1')");
       await waitFor(`!document.querySelector('${menu} button:enabled')`, "stale menu retired");
+      // A history refresh retires the menu before the replacement page arrives.
+      const loadedRow = session => `document.querySelector('${list}[aria-busy="false"] [data-session-id="${session}"]')`;
+      await waitFor(loadedRow("past-1"), "the revised menu target is back in the list");
       const key = (name, shiftKey = false) => run(`document.querySelector('${list}').dispatchEvent(new KeyboardEvent("keydown", { key: "${name}", shiftKey: ${shiftKey}, bubbles: true, cancelable: true }))`);
       await key("ArrowDown");
       await key("F10", true);
       await waitFor(`document.querySelector('${menu} button:enabled')`, "keyboard actions for the focused row");
       await run(`[...document.querySelectorAll('${menu} button')].find(b => b.textContent === "Archive").click()`);
-      await waitFor(`!document.querySelector('${pageRow("past-1")}')`, "only the menu target was archived");
+      await waitFor(`${loadedRow("past-0")} && !${loadedRow("past-1")}`, "only the menu target was archived");
       assert.equal(await run(`return document.querySelector('${id("paged-detail-ready")}').dataset.sessionId`), "past-0");
       assert.equal(await run(`return document.activeElement === document.querySelector('${list}')`), true);
       await click(id("paged-action-resume"));
