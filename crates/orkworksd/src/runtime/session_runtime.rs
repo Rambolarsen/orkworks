@@ -4245,10 +4245,14 @@ struct SessionDriver {
 }
 
 impl SessionDriver {
-    fn terminate_child(&self) {
-        if let Some(owner) = &self.report_guard.0 {
-            owner.close();
-        }
+    fn close_for_termination(&self, cause: waiter::Termination) {
+        // Evaluation revocation can block. Close the report first.
+        self.report_guard.close(cause);
+        self.revocation.close();
+    }
+
+    fn terminate_child(&self, cause: waiter::Termination) {
+        self.close_for_termination(cause);
         let _ = self.killer.lock().unwrap().kill();
     }
 
@@ -4257,8 +4261,7 @@ impl SessionDriver {
         if let Some(write) = &self.pending_write {
             write.cancel();
         }
-        self.revocation.close();
-        self.terminate_child();
+        self.terminate_child(waiter::Termination::Stop);
     }
 
     fn drain_rejected_commands(&mut self) {
@@ -4337,8 +4340,7 @@ impl SessionDriver {
             #[cfg(test)]
             RuntimeCommand::Kill => {
                 self.kill_requested = true;
-                self.revocation.close();
-                self.terminate_child();
+                self.terminate_child(waiter::Termination::Stop);
                 true
             }
         }
@@ -4446,8 +4448,7 @@ impl SessionDriver {
             Some(NativeObserverFailure::ServerExited)
         );
         self.kill_requested = true;
-        self.revocation.close();
-        self.terminate_child();
+        self.terminate_child(waiter::Termination::Failure);
     }
 
     async fn handle_pending_write_result(
@@ -4459,8 +4460,7 @@ impl SessionDriver {
             if self.child_exit.is_none() {
                 tracing::warn!("PTY writer task failed");
                 self.kill_requested = true;
-                self.revocation.close();
-                self.terminate_child();
+                self.terminate_child(waiter::Termination::Failure);
             }
             return;
         };
@@ -4471,8 +4471,7 @@ impl SessionDriver {
             {
                 self.initial_prompt_failed = true;
                 self.kill_requested = true;
-                self.revocation.close();
-                self.terminate_child();
+                self.terminate_child(waiter::Termination::Failure);
             }
         }
         if self
@@ -4546,7 +4545,7 @@ impl SessionDriver {
             }
             Ok(()) => true,
             Err(_) => {
-                self.revocation.close();
+                self.close_for_termination(waiter::Termination::Failure);
                 false
             }
         }
@@ -4966,8 +4965,10 @@ impl SessionDriver {
         self.reader_handle.cancel.store(true, Ordering::Release);
         Self::await_reader_shutdown(self.reader_handle, self.reader_closed).await;
         if let Some(observer) = self.native_observer.as_mut() {
-            self.native_server_failed |=
-                observer.shutdown().await == Some(NativeObserverFailure::ServerExited);
+            if let Some(failure) = observer.shutdown().await {
+                self.report_guard.close(waiter::Termination::Failure);
+                self.native_server_failed |= failure == NativeObserverFailure::ServerExited;
+            }
         }
         let exit = self
             .child_exit
@@ -5095,7 +5096,7 @@ impl SessionDriver {
                     self.handle_driver_event(event).await;
                 }
                 else => {
-                    self.revocation.close();
+                    self.close_for_termination(waiter::Termination::Failure);
                     break;
                 }
             }
@@ -12703,6 +12704,7 @@ mod evaluation_close_native_failure_tests {
             crate::session_application::evaluation_close_tests::fixture();
         let id = format!("evaluation-native-failure-{}", uuid::Uuid::new_v4());
         let (mut runtime, control) = SessionRuntime::live(24, 80);
+        runtime.observe_waiter();
         runtime.evaluation_revocation = Some(authority.runtime.clone());
         let output = runtime.output_tx.clone();
         let mut events = output.subscribe();
@@ -12774,6 +12776,22 @@ mod evaluation_close_native_failure_tests {
             }
         }
         let _cleanup = OwnedPids(server, tui);
+        let decision = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                {
+                    let sessions = state.sessions.lock().unwrap();
+                    let runtime = &sessions[&id].runtime;
+                    if let Some(held) =
+                        runtime.reserve_first_report(&runtime.identity(), Box::new([1]))
+                    {
+                        break held.decide(runtime, &[1]).unwrap();
+                    }
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the active waiter must admit the candidate before observer failure");
         let entered = authority.observe_close();
         let held = authority.hold_latch();
         assert_eq!(unsafe { libc::kill(server, libc::SIGTERM) }, 0);
@@ -12784,8 +12802,13 @@ mod evaluation_close_native_failure_tests {
         .unwrap()
         .unwrap();
         let tui_alive_at_cutoff = unsafe { libc::kill(tui, 0) } == 0;
-        let ordinary_locks_free =
-            state.sessions.try_lock().is_ok() && state.workspace.try_lock().is_ok();
+        let sessions = state.sessions.try_lock();
+        let sessions_free = sessions.is_ok();
+        let report_closed_at_cutoff = sessions.is_ok_and(|sessions| {
+            let runtime = &sessions[&id].runtime;
+            decision.invalidated(runtime) && decision.delivery_closed(runtime)
+        });
+        let ordinary_locks_free = sessions_free && state.workspace.try_lock().is_ok();
         drop(held);
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
@@ -12800,6 +12823,10 @@ mod evaluation_close_native_failure_tests {
         .await
         .unwrap();
         assert!(tui_alive_at_cutoff && ordinary_locks_free);
+        assert!(
+            report_closed_at_cutoff,
+            "observer failure must veto reports before waiting on evaluation"
+        );
         assert!(!authority.can_respond());
     }
 }

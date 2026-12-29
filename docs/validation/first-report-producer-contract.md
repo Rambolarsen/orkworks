@@ -492,6 +492,39 @@ No other write intervenes. The test journal returns its current head for
 an identical object. This case cannot establish historical receipt lookup
 after a later commit, authority to retry a report or power-loss durability.
 
+### Ordering a reserved candidate against stop and cancellation
+
+The [#4232 waiter tests](https://github.com/Rambolarsen/orkworks/issues/4232)
+exercise the [accepted cutoff](../superpowers/specs/2026-11-30-first-research-report-cutoff-design.md#accepted-stop-and-cancellation-cutoff).
+The waiter consumes one reservation for the original runtime and compares
+the complete staged bytes. Explicit stop and the cancellation handle set
+the same revocation bit that the decision checks atomically. An observed
+exit after reservation closes delivery. Losing the driver, the waiter or
+the original runtime still invalidates the candidate.
+
+Run the five focused tests with the locked dependencies.
+
+```sh
+cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- \
+  runtime::session_runtime::waiter::cutoff_tests::
+```
+
+Two tests stage one synthetic row in a disposable SQLite transaction.
+Each runs the following cases with a separate thread issuing either the
+ordinary stop signal or a close on the captured cancellation handle.
+
+| When the other thread acts | What the test requires |
+| --- | --- |
+| Inside the commit hook before the decision | The veto completes while the hook waits. SQLite rejects the commit and a read-only reopen finds no row. |
+| Inside the hook after the decision | The veto completes before the hook returns. Reopening finds exactly the staged row and the original runtime rejects delivery. |
+| After commit returns | The row survives reopening. A second reservation and delivery both remain closed. |
+
+Only tests attach this waiter and supply candidate bytes. The fixture
+has no authenticated report, receipt, hierarchy writes or live run owner.
+It neither stalls disk I/O after the hook returns nor exercises crash
+recovery. The [remaining gates](#remaining-gates-transferred-unchanged)
+still apply before a real report can use this order.
+
 ### Classifying a storage outcome
 
 The fixture maps a failed commit to `physical database`. In the locked

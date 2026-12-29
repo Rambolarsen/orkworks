@@ -13,6 +13,8 @@ const UNAVAILABLE: u8 = 4;
 const ACTIVE: u8 = 8;
 const RESERVED: u8 = 16;
 const REVOKED: u8 = 32;
+const DECIDED: u8 = 64;
+const DRIVER_FAILED: u8 = 128;
 
 // All changes set bits monotonically in one launch-local modification order.
 // Capturing startup alone does not mean a waiter has actually started.
@@ -30,20 +32,36 @@ impl ReportRevoker {
     }
 }
 
-// Construct before spawning the driver so cancellation even before polling
+pub(super) enum Termination {
+    Stop,
+    Failure,
+}
+
+// Construct before spawning so losing the driver even before polling
 // vetoes a candidate. Disarm only after exact runtime finalization.
 pub(super) struct DriverGuard(pub(super) Option<ReportRevoker>);
 
-impl Drop for DriverGuard {
-    fn drop(&mut self) {
-        if let Some(owner) = &self.0 {
-            owner.close();
+impl DriverGuard {
+    pub(super) fn close(&self, cause: Termination) {
+        let Some(owner) = &self.0 else { return };
+        match cause {
+            Termination::Stop => owner.close(),
+            Termination::Failure => {
+                // Driver loss stays a strict veto even if a stop came first.
+                owner.0.fetch_or(REVOKED | DRIVER_FAILED, Ordering::AcqRel);
+            }
         }
     }
 }
 
+impl Drop for DriverGuard {
+    fn drop(&mut self) {
+        self.close(Termination::Failure);
+    }
+}
+
 // Only fixtures supply prepared bytes until authenticated submission exists.
-// No clone, rearm on drop, candidate replacement or commit operation.
+// No clone, rearm on drop, candidate replacement or storage operation.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(super) struct Reservation {
     identity: super::RuntimeIdentity,
@@ -53,15 +71,55 @@ pub(super) struct Reservation {
 
 #[cfg_attr(not(test), allow(dead_code))]
 impl Reservation {
-    // A negative result is only a snapshot. Cause and every strict cutoff
-    // still need independent enforcement through durable commit.
-    pub(super) fn vetoed(&self, current: &SessionRuntime) -> bool {
-        !current.matches_identity(&self.identity)
-            || !current
+    fn original_launch(&self, current: &SessionRuntime) -> bool {
+        current.matches_identity(&self.identity)
+            && current
                 .waiter_state
                 .as_ref()
                 .is_some_and(|s| Arc::ptr_eq(s, &self.launch))
+    }
+
+    // A snapshot is useful to tests but must never authorize a commit.
+    #[cfg(test)]
+    fn vetoed(&self, current: &SessionRuntime) -> bool {
+        !self.original_launch(current)
             || self.launch.load(Ordering::Acquire) & (REVOKED | UNAVAILABLE) != 0
+    }
+
+    // Only the transaction owner can supply the complete staged candidate.
+    // Consume the reservation even if the owner or bytes no longer match.
+    pub(super) fn decide(self, current: &SessionRuntime, staged: &[u8]) -> Option<CommitDecision> {
+        if staged.is_empty() || self.candidate.as_ref() != staged || !self.original_launch(current)
+        {
+            return None;
+        }
+        // One order with both stop and cancellation. A successful wait
+        // after reservation is the only intervening change we accept.
+        self.launch
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+                (state & !EXITED == (OPEN | RESERVED)).then_some(state | DECIDED)
+            })
+            .ok()?;
+        Some(CommitDecision(self))
+    }
+}
+
+// This records only the stop/cancel order, never persistence or a right
+// to retry. The storage owner must enforce all independent fences.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) struct CommitDecision(Reservation);
+
+#[cfg_attr(not(test), allow(dead_code))]
+impl CommitDecision {
+    pub(super) fn invalidated(&self, current: &SessionRuntime) -> bool {
+        !self.0.original_launch(current)
+            || self.0.launch.load(Ordering::Acquire) & (UNAVAILABLE | DRIVER_FAILED) != 0
+    }
+
+    pub(super) fn delivery_closed(&self, current: &SessionRuntime) -> bool {
+        !self.0.original_launch(current)
+            || current.commands_closed()
+            || self.0.launch.load(Ordering::Acquire) & (REVOKED | UNAVAILABLE | EXITED) != 0
     }
 }
 
@@ -160,6 +218,9 @@ impl SessionRuntime {
         (s & WAITING != 0 && s & UNAVAILABLE == 0).then_some(s & EXITED != 0)
     }
 }
+
+#[cfg(test)]
+mod cutoff_tests;
 
 #[cfg(test)]
 mod tests {

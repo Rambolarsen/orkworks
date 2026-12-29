@@ -860,6 +860,11 @@ jobs:
             "runtime::session_runtime::tests::spawned_child_receives_a_verifiable_report_token_via_env",
             "runtime::session_runtime::tests::session_exit_clears_pending_input_buffer",
             "runtime::session_runtime::tests::runtime_exit_reports_nonzero_child_status",
+            "runtime::session_runtime::waiter::cutoff_tests::a_winning_decision_never_masks_a_failed_wait_or_lost_driver",
+            "runtime::session_runtime::waiter::cutoff_tests::cancellation_orders_with_the_sqlite_decision",
+            "runtime::session_runtime::waiter::cutoff_tests::exit_after_reservation_closes_delivery_but_preserves_the_exact_decision",
+            "runtime::session_runtime::waiter::cutoff_tests::explicit_stop_orders_with_the_sqlite_decision",
+            "runtime::session_runtime::waiter::cutoff_tests::the_decision_is_only_for_the_exact_staged_candidate_and_launch",
             "runtime::session_runtime::tests::session_exit_persists_and_replays_unterminated_output_suffix",
             "runtime::session_runtime::tests::hard_wrap_completion_timeout_retains_observed_output",
             "runtime::session_runtime::tests::hard_wrap_preparation_timeout_retains_observed_stage",
@@ -923,6 +928,11 @@ jobs:
           -- --exact
           runtime::session_runtime::tests::session_exit_clears_pending_input_buffer
           runtime::session_runtime::tests::runtime_exit_reports_nonzero_child_status
+          runtime::session_runtime::waiter::cutoff_tests::a_winning_decision_never_masks_a_failed_wait_or_lost_driver
+          runtime::session_runtime::waiter::cutoff_tests::cancellation_orders_with_the_sqlite_decision
+          runtime::session_runtime::waiter::cutoff_tests::exit_after_reservation_closes_delivery_but_preserves_the_exact_decision
+          runtime::session_runtime::waiter::cutoff_tests::explicit_stop_orders_with_the_sqlite_decision
+          runtime::session_runtime::waiter::cutoff_tests::the_decision_is_only_for_the_exact_staged_candidate_and_launch
           runtime::session_runtime::tests::session_exit_persists_and_replays_unterminated_output_suffix
       - name: Test native terminal hard-wrap fixtures
         run: >-
