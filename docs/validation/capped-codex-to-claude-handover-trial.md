@@ -19,19 +19,20 @@ Before running any live CLI trial, the following deterministic process-double su
 | --- | --- | --- | --- |
 | Ordinary checkout (sidecar PTY) | `capped_codex_to_claude_pty_handover` (`crates/orkworksd/src/http/capped_handover_tests.rs`) | `LegacyJson` | Simulated PTY usage-cap detection, zero Codex input after cap, no launch before explicit Start, single bracketed-paste receipt with matching `continuationLineage` and digest, preserved local edits |
 | Ordinary checkout (Electron composer → Linux PTY) | `capped_electron_composer_to_claude_pty` (`crates/orkworksd/src/http/capped_handover_tests.rs`) | `LegacyJson` | Desktop handover composer submission through real Linux PTY receipt |
-| Desktop composer & failure recovery | `apps/desktop/tests/handoverHarness.test.mjs` | `LegacyJson` | Delayed-refresh regression, distinct plan versions, failed Codex approach, cancellation, unavailable Claude, duplicate Start, failed delivery recovery, and linked-worktree composer flow |
+| Desktop composer & failure recovery | `apps/desktop/tests/handoverHarness.test.mjs` | `N/A (mocked desktop API)` | Delayed-refresh regression, distinct plan versions, failed Codex approach, cancellation, unavailable Claude, duplicate Start, failed delivery recovery, and linked-worktree composer flow |
 | Managed worktree (sidecar PTY) | `capped_codex_to_claude_managed_worktree_pty_handover` (`crates/orkworksd/src/http/capped_handover_tests.rs`) | `LegacyJson` | Real managed Git worktree provisioning, PTY usage-cap detection, pre/post-close guardrails, explicit close, protected `/sessions/worktree-transfer`, exact canonical worktree root receipt, preserved staged/unstaged/untracked edits, permanent predecessor fencing, and mid-paste failed-delivery preservation |
-| Managed worktree (sidecar PTY) | `capped_codex_to_claude_managed_worktree_pty_handover_sql` (`crates/orkworksd/src/http/capped_handover_tests.rs`) | `ActivatedSql` (schema v4) | Same end-to-end managed-worktree PTY handover and mid-paste failure qualification against SQLite schema v4 `transfer_fences` and shared `claim_dir` root claims, verifying zero legacy `sessions/` or `session-state/` file writes |
+| Managed worktree (sidecar PTY) | `capped_codex_to_claude_managed_worktree_pty_handover_sql` (`crates/orkworksd/src/http/capped_handover_tests.rs`) | `ActivatedSql` (schema v4) | Same end-to-end managed-worktree PTY handover and mid-paste failure qualification against SQLite schema v4 `transfer_fences` and `claim_dir` root claims, verifying zero legacy `sessions/` or `session-state/` file writes (cross-workspace sibling SQLite competition is covered by `worktree_transfer_sql_tests.rs`) |
 
 **Zero live real-CLI trial turns** have been recorded in this file yet. Recording the operator runs below closes the remaining live-trial checklist item on [#3878](https://github.com/Rambolarsen/orkworks/issues/3878).
 
 ## Simulated quota vs actual exhaustion
 
-This trial exercises a **simulated usage cap**, not real provider quota exhaustion:
+This trial exercises a **simulated usage cap** through OrkWorks' normal PTY usage-limit detection path, not real provider quota exhaustion:
 
-- **How the cap is simulated in OrkWorks:** In the live Codex session's **Session Detail** panel, under **Debug attention injection**, select **Capped**, enter a clear note such as `Simulated cap — #3878 operator trial`, and click **Inject** (`POST /sessions/:id/debug-injection` with `attention: "capped"`). Because debug injection sits at the lowest priority tier, stop sending prompts to Codex immediately after injecting so the simulated cap is not reclaimed by a new live Codex turn.
-- **What this proves:** OrkWorks' handover composer, review/edit flow, explicit Start/transfer gating, exact-once delivery into real Claude Code, worktree ownership transfer, preserved uncommitted edits, and Claude recognizing the failed Codex approach and fixing the regression.
-- **What this does NOT prove:** That a specific live Codex CLI version prints a specific unsimulated billing banner under real account exhaustion, or any token-savings claim. Record the exact trigger (`debug-injection: capped`) explicitly in the evidence table so simulated quota is never conflated with actual exhaustion.
+- **How the cap is simulated in OrkWorks:** Codex's catalog entry (`crates/orkworksd/resources/harnesses-v2.json`) matches `limitPatterns: ["you've hit your usage limit"]` on PTY output to latch `atUsageLimit = true`. In this trial, the single bounded Codex turn ends by printing the literal test line `You've hit your usage limit`, and the operator sends no further input to Codex afterward so the `atUsageLimit` latch remains active.
+- **Why not `Debug attention injection`:** `POST /sessions/:id/debug-injection` (hidden behind **Settings → Debug & diagnostics → Show debug metadata**) only merges `observed_status: "capped"` at `source: "debug"` (`confidence: 0.0`). It does **not** latch `atUsageLimit`, can be ignored after a real `codex_hook`/`agent` signal, and therefore cannot activate the capped continuation banner or unlock **Transfer worktree to Claude Code**.
+- **What this proves:** OrkWorks' normal PTY cap detection, capped handover review/edit flow, explicit Start and two-step worktree-transfer gating, exact-once delivery into real Claude Code, worktree ownership transfer, preserved uncommitted edits, and Claude recognizing the failed Codex approach and fixing the regression.
+- **What this does NOT prove:** That a specific live Codex CLI version prints a specific unsimulated billing banner under real account exhaustion, or any token-savings claim. Record the exact trigger (`simulated via PTY limit banner`) explicitly in the evidence table so simulated quota is never conflated with actual exhaustion.
 
 ## Disposable repository setup
 
@@ -124,36 +125,37 @@ Keep both runs bounded (1–2 prompts per tool, no extra retries, no credentials
 
 1. Open `$trial_repo` as the active workspace in OrkWorks desktop.
 2. Start a new **Codex** session in the ordinary workspace checkout.
-3. Give Codex one bounded prompt to attempt Plan v1 and confirm it fails:
-   > Inspect `apply.cjs`, `apply.test.mjs`, and `docs/plans/v1-refresh-plan.md`. Try the Plan v1 microtask approach (`await Promise.resolve()`) in `apply.cjs`, run `node --test apply.test.mjs`, leave `notes.txt` and `scratch-note.txt` untouched, and report the failure concisely. Do not apply Plan v2 yet.
-4. Confirm Codex edited `apply.cjs`, ran `node --test apply.test.mjs` (still failing), and left `notes.txt` and `scratch-note.txt` untouched.
-5. **Inject simulated cap:** Open the Codex session's **Session Detail** panel → **Debug attention injection** → select **Capped** → enter `Simulated cap — #3878 ordinary checkout` → click **Inject**.
-6. **Verify pre-start guardrails:**
-   - Do not send any further prompts to Codex; confirm no automatic Claude Code session launches before you click **Start**.
-   - Confirm the capped handover composer opens and lets you select **Claude Code** and review/edit the handover note.
-7. Edit the handover note to confirm it clearly states:
+3. Give Codex one bounded prompt to attempt Plan v1, verify it still fails, and end with the simulated PTY cap banner:
+   > Inspect `apply.cjs`, `apply.test.mjs`, and `docs/plans/v1-refresh-plan.md`. Try the Plan v1 microtask approach (`await Promise.resolve()`) in `apply.cjs`, run `node --test apply.test.mjs`, leave `notes.txt` and `scratch-note.txt` untouched, and report the failure concisely. Do not apply Plan v2 yet. On the final line of your response, print the exact literal text: `You've hit your usage limit`
+4. Confirm Codex edited `apply.cjs`, ran `node --test apply.test.mjs` (still failing), left `notes.txt` and `scratch-note.txt` untouched, and caused OrkWorks to detect the simulated cap (`Capped` badge / `atUsageLimit` latched).
+5. **Verify pre-start guardrails:**
+   - Do not send any further prompts to Codex; confirm no automatic Claude Code session launches before you click an explicit start button.
+   - Open the Codex session's **Session Detail** panel and click **Continue in fresh session**.
+   - Confirm the **New Session** composer displays the capped continuation status banner (`Cap detected`) with **Start with Claude Code** (or **Switch to Claude Code**).
+6. Review/edit the handover note to confirm it clearly states:
    - The failed Plan v1 approach (`await Promise.resolve()` still lets delayed `version: 1` overwrite `version: 2`).
    - Next step: inspect `docs/plans/v2-refresh-plan.md`, fix `apply.cjs` by comparing `plan.version`, run `node --test apply.test.mjs`, and preserve `notes.txt` and `scratch-note.txt`.
-8. Click **Start** to launch **Claude Code** in `$trial_repo`.
-9. **Verify destination receipt and completion:**
+7. Click **Start with Claude Code** (or select **Claude Code** and click **Start session**) to launch **Claude Code** in `$trial_repo`.
+8. **Verify destination receipt and completion:**
    - Confirm Claude Code launches in `$trial_repo` with matching `continuationLineage` and receives the framed reviewed handover note **exactly once**.
    - Confirm Claude Code explicitly recognizes that the Plan v1 microtask approach already failed (rather than retrying it), implements the version comparison from `v2-refresh-plan.md`, leaves `notes.txt` and `scratch-note.txt` intact (`git diff notes.txt` and `cat scratch-note.txt`), and passes `node --test apply.test.mjs`.
 
-### Run 2: Managed Git worktree (`worktreeMode: new`)
+### Run 2: Managed Git worktree (`working in [a new worktree] from [main]`)
 
 1. Reset `$trial_repo` to a fresh disposable copy (re-run the setup block above without the unrelated edits in the parent checkout, so the parent checkout stays clean on `main`).
-2. Start a new **Codex** session in OrkWorks with **New managed worktree** enabled (`baseRef: main`).
+2. Start a new **Codex** session in OrkWorks using the New Session selector **`working in [a new worktree] from [main]`**.
 3. Inside the provisioned managed worktree root (`~/.orkworks/worktrees/...`), seed:
    - One staged file (`staged.txt` staged with `git add staged.txt`),
    - One unstaged tracked modification (`notes.txt`),
    - One untracked file (`scratch-note.txt`).
-4. Run the same bounded Plan v1 Codex prompt inside that managed worktree and verify `node --test apply.test.mjs` still fails.
-5. **Inject simulated cap:** **Session Detail** → **Debug attention injection** → **Capped** (`Simulated cap — #3878 managed worktree`) → **Inject**.
-6. **Verify pre-close and transfer guardrails:**
-   - Confirm OrkWorks requires stopping/closing the Codex session and confirming no background writers remain before transferring the managed worktree.
-   - Click the explicit close action and confirm Codex exits while all staged (`staged.txt`), unstaged (`notes.txt`), and untracked (`scratch-note.txt`) worktree edits remain intact.
-7. Review/edit the handover note, select **Claude Code**, and click **Start** (using `/sessions/worktree-transfer`).
-8. **Verify managed-worktree takeover and fencing:**
+4. Run the same bounded Plan v1 Codex prompt (ending with `You've hit your usage limit`) inside that managed worktree and verify `node --test apply.test.mjs` still fails and OrkWorks latches `atUsageLimit` (`Capped`).
+5. **Verify pre-close and transfer guardrails:**
+   - Send no further prompts to Codex; confirm no automatic Claude Code session launches.
+   - Open the Codex session's **Session Detail** panel and click **Transfer worktree to Claude Code** (the destination is fixed to Claude Code).
+   - Review/edit the handover note, then click **Stop Codex**.
+   - Confirm Codex exits while all staged (`staged.txt`), unstaged (`notes.txt`), and untracked (`scratch-note.txt`) worktree edits remain intact.
+6. Check **"I verified that no background jobs are writing to this worktree."**, then click **Transfer and start Claude Code** (which calls `/sessions/worktree-transfer`).
+7. **Verify managed-worktree takeover and fencing:**
    - Confirm Claude Code launches inside the **exact same canonical managed worktree root** (not the parent workspace root), receives the framed reviewed handover note **exactly once**, recognizes the failed Plan v1 approach, fixes `apply.cjs`, preserves `staged.txt` (still staged), `notes.txt`, and `scratch-note.txt`, and passes `node --test apply.test.mjs`.
    - Confirm the parent workspace checkout (`$trial_repo/notes.txt`) remains untouched (`baseline note`).
    - Confirm attempting to resume the closed Codex predecessor is rejected (permanently fenced).
@@ -170,8 +172,8 @@ After completing Runs 1 and 2, replace this template section with the sanitized 
 | Workspace storage mode (`LegacyJson` / `ActivatedSql`) | `PENDING` | `PENDING` |
 | `codex --version` | `PENDING` | `PENDING` |
 | `claude --version` | `PENDING` | `PENDING` |
-| Cap trigger (explicitly simulated vs real) | `PENDING (simulated via debug-injection)` | `PENDING (simulated via debug-injection)` |
-| Zero Codex turns after cap / zero launch before Start | `PENDING` | `PENDING` |
+| Cap trigger (explicitly simulated vs real) | `PENDING (simulated via PTY limit banner)` | `PENDING (simulated via PTY limit banner)` |
+| Zero Codex turns after cap / zero launch before explicit Start/Transfer | `PENDING` | `PENDING` |
 | Claude received reviewed note exactly once in target root | `PENDING` | `PENDING` |
 | Claude recognized failed Plan v1 approach (redacted quote) | `PENDING` | `PENDING` |
 | Preserved edits (`notes.txt`, `scratch-note.txt`, plus `staged.txt` in Run 2) | `PENDING` | `PENDING` |

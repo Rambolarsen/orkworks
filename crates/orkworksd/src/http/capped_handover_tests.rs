@@ -693,7 +693,7 @@ os.rename(ctrl / 'receipt.tmp', ctrl / 'receipt')
         None
     };
 
-    async fn assert_no_legacy_files(meta_root: &Path, ids: &[&str]) {
+    fn assert_no_legacy_files(meta_root: &Path, ids: &[&str]) {
         for id in ids {
             assert!(!meta_root
                 .join("sessions")
@@ -1000,7 +1000,7 @@ os.rename(ctrl / 'receipt.tmp', ctrl / 'receipt')
         String::from_utf8_lossy(&resume_bytes)
     );
     if let Some(store) = &sql_store {
-        assert_no_legacy_files(&meta_root, &[&pred_a, &succ_a]).await;
+        assert_no_legacy_files(&meta_root, &[&pred_a, &succ_a]);
         let pred_created = created_a["created_at"].as_str().unwrap();
         let succ_created = transferred_a["created_at"].as_str().unwrap();
         assert!(
@@ -1189,12 +1189,20 @@ os.rename(ctrl / 'receipt.tmp', ctrl / 'receipt')
         String::from_utf8_lossy(&resume_b_bytes)
     );
     if let Some(store) = &sql_store {
-        assert_no_legacy_files(&meta_root, &[&pred_b, &failed_b]).await;
+        assert_no_legacy_files(&meta_root, &[&pred_b, &failed_b]);
         let pred_b_created = created_b["created_at"].as_str().unwrap();
+        let failed_b_created = failed_created["created_at"].as_str().unwrap();
         assert!(
             sql_transfer_blocked(store, &pred_b, pred_b_created, false).await,
             "ActivatedSql predecessor must remain fenced after partial delivery"
         );
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while sql_transfer_blocked(store, &failed_b, failed_b_created, false).await {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("ActivatedSql successor startup fence must clear once PTY spawned before mid-paste exit");
         let workspace_guard = state.workspace.lock().unwrap();
         let org = &workspace_guard.as_ref().unwrap().metadata.organization;
         assert!(org.permits_root(&managed_root_b, &failed_b));
@@ -1214,4 +1222,8 @@ os.rename(ctrl / 'receipt.tmp', ctrl / 'receipt')
         std::fs::read_to_string(ctrl_b.join("launches")).unwrap(),
         "launch\n"
     );
+    drop(state);
+    if let Some(store) = sql_store {
+        store.close().await.unwrap();
+    }
 }
