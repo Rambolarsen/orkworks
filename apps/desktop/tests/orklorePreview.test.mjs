@@ -32,6 +32,7 @@ if (process.versions.electron) {
       assert.doesNotMatch(invitation, /Study 01|first-pass|instruction-scoping-v1/i);
       assert.equal(await read('document.querySelector("#example").textContent'), "Learn more");
       await click("example");
+      assert.match(await read("document.body.innerText"), /permission to share/i);
       assert.equal(await read('document.querySelector("#example").getAttribute("aria-expanded")'), "true");
       assert.equal(await read('document.querySelector("#report details").open'), false);
       await read('document.querySelector("#report summary").click()');
@@ -50,20 +51,24 @@ if (process.versions.electron) {
       await click("restart");
       await click("choose");
       assert.equal(await read('document.querySelector("#join").disabled'), true);
-      assert.equal(await read('document.querySelector("#shared").disabled'), true);
+      assert.equal(await read('document.querySelector("dialog input[type=checkbox]")'), null);
+      await click("managed");
+      assert.equal(await read('document.querySelector("#managed").disabled'), true);
+      assert.equal(await read('document.querySelector("#join").disabled'), true);
       await click("atlas");
-      await click("personal");
       assert.equal(await read('document.querySelector("#join").disabled'), false);
       assert.equal(await read('document.querySelector("dialog").scrollWidth > document.querySelector("dialog").clientWidth'), false);
       await click("cancel");
       await off();
       for (const action of ["withdraw", "erase", "reload"]) {
         await click("choose");
-        await click("fern");
-        assert.equal(await read('document.querySelector("#join").disabled'), true);
-        await click("personal");
+        await click("shared");
+        assert.equal(await read('document.querySelector("#join").disabled'), false);
+        assert.equal(await read('document.querySelector("#active").hidden'), true);
+        assert.match(await read("document.body.innerText"), /only your own/i);
         await click("join");
-        assert.match(await read("document.body.innerText"), /fern-notes/);
+        assert.equal(await read('document.querySelector("#selection").textContent'), "studio-api");
+        assert.doesNotMatch(await read('document.querySelector("pre").textContent'), /studio-api/);
         assert.equal(await read('document.querySelector("#active").hidden'), false);
         assert.equal(await read("document.documentElement.scrollWidth > innerWidth"), false);
         if (action === "reload") await win.loadURL(page.href);

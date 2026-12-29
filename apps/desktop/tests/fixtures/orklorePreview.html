@@ -77,6 +77,7 @@ footer { font-size:14px; margin:20px 4px }
     <small>Invented results · Two 28-day windows</small>
     <h2>What would OrkLore learn?</h2>
     <p>Do coding agents pass more checks on the first try when instructions sit closer to the code? For each repository you choose, OrkWorks would compare tasks before and after you move those instructions.</p>
+    <p>Choose projects where you have permission to share statistics. OrkWorks would count only your own agent tasks on this device. Other contributors’ activity stays out of the report.</p>
     <p>Sharing is optional. You keep every feature if you decline. You could review the summary for 24 hours before automatic submission and stop sharing in Settings → Privacy.</p>
     <h2>Tasks that passed every check on the first try</h2>
     <div class="metrics" id="metrics"></div>
@@ -93,12 +94,12 @@ footer { font-size:14px; margin:20px 4px }
 <dialog aria-labelledby="title">
   <small>Simulation only</small>
   <h2 id="title">Choose one example repository</h2>
-  <p>Only personal projects with a single contributor qualify. Shared, employer and client projects stay excluded.</p>
+  <p>Choose a project where you have permission to share statistics. Only your own agent tasks would count.</p>
   <form autocomplete="off">
     <label><input type="radio" name="repo" id="atlas" value="atlas-cli">atlas-cli</label>
     <label><input type="radio" name="repo" id="fern" value="fern-notes">fern-notes</label>
-    <label><input type="radio" name="repo" id="shared" disabled>studio-api · Shared project</label>
-    <label><input type="checkbox" id="personal">Assume I’m the sole contributor to this personal project.</label>
+    <label><input type="radio" name="repo" id="shared" value="studio-api">studio-api · Shared project</label>
+    <label><input type="radio" name="repo" id="managed" disabled>team-web · Sharing disabled by organization</label>
   </form>
   <p>OrkLore would receive counts of eligible tasks, known results and first-try passes before and after an instruction change. You’d have 24 hours to review them before automatic sharing. This demo sends nothing.</p>
   <div class="actions"><button id="cancel">Cancel</button><button id="join" disabled>Simulate opt-in</button></div>
@@ -145,12 +146,15 @@ function show(view, message = "", repo = "") {
 }
 byId("example").onclick = () => report(byId("report").hidden);
 byId("choose").onclick = () => { clearChoice(); dialog.showModal(); };
-form.onchange = () => { byId("join").disabled = !form.elements.repo.value || !byId("personal").checked; };
+function selectedRepo() {
+  return form.querySelector('input[name="repo"]:checked:enabled')?.value;
+}
+form.onchange = () => { byId("join").disabled = !selectedRepo(); };
 dialog.oncancel = clearChoice;
 byId("cancel").onclick = () => { clearChoice(); dialog.close(); };
 byId("join").onclick = () => {
-  const repo = form.elements.repo.value;
-  if (!repo || !byId("personal").checked) return;
+  const repo = selectedRepo();
+  if (!repo) return;
   dialog.close();
   show("active", "", repo);
 };

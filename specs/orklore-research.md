@@ -7,6 +7,32 @@ Use synthetic fixtures until the pilot gates below are met.
 The [local measurement and consent design](orklore-local.md) works through
 the first study with synthetic inputs. It leaves live sources and transport closed.
 
+## Shared repositories in the synthetic preview
+
+The [standalone preview](https://github.com/Rambolarsen/orkworks/blob/main/apps/desktop/tests/fixtures/orklorePreview.html)
+models a proposed sharing choice for [#4207](https://github.com/Rambolarsen/orkworks/issues/4207).
+Use invented projects and counts only. Keep the initial selection empty.
+Allow a personal or shared example without an ownership check. Require
+explicit confirmation and explain that users need permission to share
+statistics. Show an organization restriction as a disabled example.
+
+For a future shared-project study, count only the participant’s own
+explicitly admitted tasks and aggregate on device. Use the same report
+fields below. Omit repository, organization and contributor identifiers.
+Access to code alone cannot establish sharing permission. One person’s
+choice cannot enroll colleagues. Suppress a comparison if attribution
+is unclear, including when overlapping work cannot be separated.
+
+An organization must be able to disable participation. A restriction
+overrides individual opt-in and must stop collection and pending sends.
+It cannot opt anyone in. Before live use, review authorization, attribution
+and policy enforcement, including policy changes while offline. Demonstrate
+that a blocked report stays blocked on retry and after restart.
+
+This example does not expand pilot eligibility. The existing single-contributor
+[local qualification](orklore-producer.md#pilot-decision) and the gates below
+remain in force pending separate review.
+
 ## Research question
 
 Does changing a repository help coding agents complete comparable work correctly?
