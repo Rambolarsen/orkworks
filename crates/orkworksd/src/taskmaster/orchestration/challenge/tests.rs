@@ -94,6 +94,7 @@ impl Fixture {
     fn event<'a>(&'a self, evidence: Evidence<'a>, action: Action) -> Event<'a> {
         Event {
             current: &self.binding,
+            startup: None,
             evidence,
             action,
         }

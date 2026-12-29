@@ -1599,6 +1599,15 @@ ownership check. Cancellation, timeout or a mismatch spends the admission.
 Only tests can supply a peer. This checks delivery inside the sidecar.
 Delivery to Codex and the separate one-file trial remain unqualified.
 
+For retained inputs, the model requires verified delivery before recording
+spawn intent. It checks the current grant, review, parent, plan, prepared
+assignment and fresh launch generation at intent and again at start. The
+bridge checks the workspace lease and original runtime at both steps.
+Only a separate start observation from the same runtime can move the
+child to running. Only tests can supply that observation. An interrupted
+spawn holds the slot and blocks late success, reports, readiness and retry.
+No transition here grants report access.
+
 The private `taskmaster/orchestration/strategy.rs` model implements
 [ADR 0163](../adr/0163-native-delegation.md) for offline planning. It selects
 an ordinary session or a native subagent from supplied research requirements

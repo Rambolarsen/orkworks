@@ -59,7 +59,12 @@ impl Trial {
             self.source = Source::Closed;
             return Err(Refusal::Stale);
         }
-        let (next, decision) = self.run.staged(event)?;
+        // This trial has its own input and custody contract. A delivered
+        // retained-input assignment cannot qualify a different file.
+        if event.startup.is_some() {
+            return Err(Refusal::Unauthorized);
+        }
+        let (next, decision) = self.run.staged(event.evidence, event.action)?;
         match event.action {
             Action::Launch(_, Step::Spawn(_)) => self.pin(root)?,
             Action::Publish(report) if self.run.report.is_none() => {

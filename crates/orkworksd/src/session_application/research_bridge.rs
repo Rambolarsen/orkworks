@@ -1,6 +1,7 @@
 //! Process-local admission and original assignment binding. Report authority
 //! and the report cutoff are separate and remain unavailable.
 mod delivery;
+pub(crate) mod start;
 use super::{
     AdmittedCreatedSession, AppState, CreateSessionCommand, CreateWorkspaceContext,
     ResolvedSessionLaunch, SessionError, SessionInfo, WorkspaceIdentity, WorkspaceLease,
@@ -191,7 +192,12 @@ impl OriginalSession {
 
     /// A missing snapshot (contention or poison) denies this check. Only
     /// an observed mismatch establishes that the original has been lost.
+    #[cfg(test)]
     fn is_current(&self, state: &AppState) -> Option<bool> {
+        self.matches_at(state, None)
+    }
+
+    fn matches_at(&self, state: &AppState, spawned: Option<bool>) -> Option<bool> {
         let workspace = state.workspace.try_lock().ok()?;
         if !workspace
             .as_ref()
@@ -206,6 +212,7 @@ impl OriginalSession {
                 && !matches!(handle.info.lifecycle_phase.as_str(), "ending" | "ended")
                 && !handle.runtime.commands_closed()
                 && handle.runtime.matches_identity(&self.runtime)
+                && spawned.is_none_or(|expected| handle.runtime.startup_spawned() == expected)
         }))
     }
 }
@@ -226,11 +233,11 @@ impl BoundLaunch {
         &mut self,
         state: &AppState,
     ) -> Option<(&VerifiedAssignment, &str)> {
-        self.revalidate(state).await?;
+        self.revalidate(state, None).await?;
         Some((&self.assignment, self.generation.as_str()))
     }
 
-    async fn revalidate(&mut self, state: &AppState) -> Option<()> {
+    async fn revalidate(&mut self, state: &AppState, spawned: Option<bool>) -> Option<()> {
         // Cancellation or an observed file change retires the launch.
         // Restore the checks before trying locks so contention is transient.
         let (directory, harness) = self.checks.take()?;
@@ -242,7 +249,7 @@ impl BoundLaunch {
         let (_, harness) = self.checks.as_ref()?;
         // Hash only after releasing the catalog lock.
         let catalog = state.harness_catalog.try_read().ok()?.clone();
-        if !harness.matches_definition(&catalog) || !self.original.is_current(state)? {
+        if !harness.matches_definition(&catalog) || !self.original.matches_at(state, spawned)? {
             self.checks = None;
             return None;
         }
@@ -298,9 +305,9 @@ impl AdmittedCreatedSession {
         };
         // Check ownership on both sides of the handoff. No state lock
         // crosses the wait, and the launch stays private until it succeeds.
-        launch.revalidate(&self.startup.state).await?;
+        launch.revalidate(&self.startup.state, Some(false)).await?;
         delivery.confirm(&launch.original, startup).await?;
-        launch.revalidate(&self.startup.state).await?;
+        launch.revalidate(&self.startup.state, Some(false)).await?;
         Some(launch)
     }
 }
@@ -414,6 +421,19 @@ mod tests {
         let admitted = admit(state, &reserved).await.unwrap();
         let proof = reserved.attach(&admitted.info.created_at);
         (admitted, proof)
+    }
+
+    pub(super) async fn delivered() -> (
+        tempfile::TempDir,
+        Arc<AppState>,
+        AdmittedCreatedSession,
+        super::BoundLaunch,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let state = adopted(dir.path());
+        let (mut admitted, proof) = prepared(&state).await;
+        let launch = admitted.bind_with_peer(Some(proof)).await.unwrap();
+        (dir, state, admitted, launch)
     }
 
     fn adopted(root: &std::path::Path) -> Arc<AppState> {

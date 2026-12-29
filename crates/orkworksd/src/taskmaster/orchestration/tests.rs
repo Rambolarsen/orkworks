@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "tests/ordinary.rs"]
+mod ordinary_tests;
+
 const fn id(byte: u8) -> Id {
     Id([byte; 32])
 }
@@ -77,9 +80,18 @@ const FINISH: Review = Review {
 fn event(evidence: Evidence<'_>, action: Action) -> Event<'_> {
     Event {
         current: &BINDING,
+        startup: None,
         evidence,
         action,
     }
+}
+
+fn launch(step: Step) -> Event<'static> {
+    let mut launch = event(GRANT, Action::Launch(ATTEMPT, step));
+    if matches!(step, Step::Spawn(_) | Step::Running(_)) {
+        launch.startup = Some(ordinary::Startup::Simulated(step));
+    }
+    launch
 }
 
 fn ui(review: Review) -> Event<'static> {
@@ -107,8 +119,8 @@ fn sequence() -> [Event<'static>; 14] {
             Action::Launch(ATTEMPT, Step::Allocated(ASSIGNMENT.allocation)),
         ),
         event(GRANT, Action::Launch(ATTEMPT, Step::Prepare(ASSIGNMENT))),
-        event(GRANT, Action::Launch(ATTEMPT, Step::Spawn(CHILD))),
-        event(GRANT, Action::Launch(ATTEMPT, Step::Running(CHILD))),
+        launch(Step::Spawn(CHILD)),
+        launch(Step::Running(CHILD)),
         event(Evidence::Child(CHILD), Action::Publish(REPORT)),
         event(Evidence::CodexStop(CHILD), Action::Ready),
         event(parent, Action::Coordinate(RESULT)),
@@ -367,7 +379,13 @@ fn every_step_rechecks_binding_and_authority_including_before_replay() {
         for current in &changed {
             assert_eq!(refused(&mut run, Event { current, ..step }), Refusal::Stale);
         }
-        refused(&mut run, event(Evidence::Parent(OTHER), step.action));
+        refused(
+            &mut run,
+            Event {
+                evidence: Evidence::Parent(OTHER),
+                ..step
+            },
+        );
         if matches!(step.evidence, Evidence::Grant { .. }) {
             for evidence in [
                 Evidence::Grant {
@@ -384,7 +402,7 @@ fn every_step_rechecks_binding_and_authority_including_before_replay() {
                 Evidence::Parent(PARENT),
                 Evidence::Owner,
             ] {
-                refused(&mut run, event(evidence, step.action));
+                refused(&mut run, Event { evidence, ..step });
             }
         }
         run.apply(step).unwrap();
@@ -436,8 +454,37 @@ fn preparation_must_use_the_original_reserved_session() {
 }
 
 #[test]
+fn an_exact_grant_and_child_identity_cannot_attest_delivery_or_start() {
+    for (index, step) in [(7, Step::Spawn(CHILD)), (8, Step::Running(CHILD))] {
+        let mut run = after(index);
+        let before = run.clone();
+        assert_eq!(
+            run.apply(event(GRANT, Action::Launch(ATTEMPT, step))),
+            Err(Refusal::Unauthorized),
+            "step {index}"
+        );
+        assert_eq!(run, before);
+        assert!(run.occupied());
+        refused(&mut run, sequence()[9]);
+    }
+}
+
+#[test]
+fn delivery_and_start_evidence_are_not_interchangeable() {
+    let steps = sequence();
+    for (target, source) in [(7, 8), (8, 7), (6, 7), (9, 8)] {
+        let mut run = after(target);
+        let mixed = Event {
+            startup: steps[source].startup,
+            ..steps[target]
+        };
+        assert_eq!(refused(&mut run, mixed), Refusal::Unauthorized);
+        run.apply(steps[target]).unwrap();
+    }
+}
+
+#[test]
 fn only_the_proposed_generation_can_confirm_a_pending_spawn() {
-    let launch = |step| event(GRANT, Action::Launch(ATTEMPT, step));
     for (proposed, other) in [(CHILD, OTHER_CHILD), (OTHER_CHILD, CHILD)] {
         let mut run = after(7);
         run.apply(launch(Step::Spawn(proposed))).unwrap();
@@ -476,15 +523,9 @@ fn the_original_attachment_is_required_at_both_spawn_boundaries() {
         },
         ..CHILD
     };
-    refused(
-        &mut run,
-        event(GRANT, Action::Launch(ATTEMPT, Step::Spawn(other))),
-    );
+    refused(&mut run, launch(Step::Spawn(other)));
     run.apply(sequence()[7]).unwrap();
-    refused(
-        &mut run,
-        event(GRANT, Action::Launch(ATTEMPT, Step::Running(other))),
-    );
+    refused(&mut run, launch(Step::Running(other)));
     run.apply(sequence()[8]).unwrap();
 }
 
@@ -509,7 +550,13 @@ fn neither_skipped_steps_nor_replacements_can_change_the_original_attempt() {
                     ..ATTEMPT
                 },
             ] {
-                refused(&mut run, event(GRANT, Action::Launch(attempt, step)));
+                refused(
+                    &mut run,
+                    Event {
+                        action: Action::Launch(attempt, step),
+                        ..steps[i]
+                    },
+                );
             }
         }
         for assignment in [
@@ -543,7 +590,7 @@ fn neither_skipped_steps_nor_replacements_can_change_the_original_attempt() {
                     ..CHILD
                 }),
             ] {
-                refused(&mut run, event(GRANT, Action::Launch(ATTEMPT, step)));
+                refused(&mut run, launch(step));
             }
         }
         run.apply(steps[i]).unwrap();
@@ -1080,7 +1127,13 @@ fn a_current_caller_cannot_reuse_another_review_grant_or_assignment() {
         approval: id(16),
     };
     for step in &sequence()[3..9] {
-        refused(&mut run, event(other_grant, step.action));
+        refused(
+            &mut run,
+            Event {
+                evidence: other_grant,
+                ..*step
+            },
+        );
         run.apply(*step).unwrap();
     }
     let stale = Report {
