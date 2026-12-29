@@ -12,9 +12,11 @@ the first study with synthetic inputs. It leaves live sources and transport clos
 The [standalone preview](https://github.com/Rambolarsen/orkworks/blob/main/apps/desktop/tests/fixtures/orklorePreview.html)
 models a proposed sharing choice for [#4207](https://github.com/Rambolarsen/orkworks/issues/4207).
 Use invented projects and counts only. Keep the initial selection empty.
-Let users choose one or more fictional workspaces, each representing a
-distinct repository, without an ownership check. Confirm the exact selection
-before showing separate reports. Stopping one leaves the others intact.
+Offer sharing only for the named current example workspace. Each fictional
+workspace represents a distinct repository. A separate demo control switches
+context without changing participation. Require a fresh confirmation per
+workspace without an ownership check. **Manage sharing** lists only opted-in
+workspaces for report review and withdrawal. Stopping one leaves the others intact.
 Combine withdrawal and local deletion in one action. List the affected
 workspaces before confirmation. Cancel and Escape leave
 the selection unchanged. Confirming for all clears the full selection.
@@ -74,13 +76,15 @@ upgrade. Give both choices equal prominence, with neither preselected.
 >
 > OrkWorks can compare verification results before and after you change
 > repository instructions. With your permission it will send a summary for
-> each repository you select to OrkLore for this study. The report excludes
+> the current workspace to OrkLore for this study. The report excludes
 > code, prompts and repository names. You can use every feature if you decline
 > and stop sharing at any time in Settings → Privacy.
 >
-> [See an example and privacy details] [No thanks] [Choose repositories]
+> [See an example and privacy details] [No thanks] [Review sharing for this workspace]
 
-Choosing repositories opens a local list with nothing selected. Show the
+Name the current workspace in the invitation and confirmation. Open another
+workspace to opt it in separately. **Manage sharing** allows review and
+withdrawal across participating workspaces without adding any. Show the
 study, exact fields, operating legal entity, recipients, retention, risks,
 rights and contact details before **Join and share**. Explain automatic
 submission 24 hours after both windows have final results. Offer a synthetic

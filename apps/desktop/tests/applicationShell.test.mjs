@@ -176,8 +176,8 @@ if (process.versions.electron) {
           await evaluate('getComputedStyle(document.querySelector(".settings-modal")).backgroundColor'));
         await captureReplay('settings-privacy-light');
         await preview.executeJavaScript('document.getElementById("choose").click()');
-        await captureReplay('settings-privacy-picker');
-        await preview.executeJavaScript('for (const id of ["atlas", "join"]) document.getElementById(id).click()');
+        await captureReplay('settings-privacy-confirm');
+        await preview.executeJavaScript('document.getElementById("join").click()');
         assert.equal(await preview.executeJavaScript('document.querySelector("#selection").value'), 'atlas-cli');
         await captureReplay('settings-privacy');
         await evaluate('fixture.appearance("dark", "phosphor", false)');

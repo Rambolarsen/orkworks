@@ -40,9 +40,9 @@ The invitation and synthetic example need no remote content.
 
 | Action | Required decision | Result |
 | --- | --- | --- |
-| Choose repositories | None | Open a temporary, empty selection. Cancel discards it. |
-| Join and share | Confirm the exact study, notice, recipient, fields, retention and selected eligible repositories | Create a new grant per repository and start its baseline at confirmation |
-| Add a repository | Review and confirm the addition | Start only the new baseline |
+| Review sharing | None | Name the current workspace. Cancel leaves participation unchanged. |
+| Join and share | Confirm the exact study, notice, recipient, fields, retention and current eligible repository | Create one grant and start its baseline at confirmation |
+| Add a repository | Open that workspace and confirm there | Start only the new baseline |
 | Confirm adoption | Current grant and matching repository | Record the transition once. No change to consent |
 | Exclude a repository | Always available | Block that repository immediately and erase its study state |
 | Withdraw all | Always available, one action | Block all research and erase local measurements and pending reports |

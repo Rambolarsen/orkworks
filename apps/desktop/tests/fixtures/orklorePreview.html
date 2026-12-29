@@ -47,7 +47,7 @@ dialog { width:min(480px,96%); max-height:96%; padding:16px 20px; border:1px sol
   background:var(--surface-1,#111319); color:inherit; border-radius:var(--radius-modal,16px); font-size:var(--text-md,13px) }
 dialog::backdrop { background:var(--scrim,rgba(8,9,12,.62)) }
 label { display:flex; align-items:center; gap:8px; padding:6px 0 }
-input { accent-color:var(--accent,#9dc520); margin:0 }
+button,select { max-width:100%; overflow-wrap:anywhere }
 select { color:inherit; border-color:var(--border-default,#2e333d); background:var(--surface-2,#181b22) }
 [hidden] { display:none!important }
 </style>
@@ -62,27 +62,36 @@ select { color:inherit; border-color:var(--border-default,#2e333d); background:v
       <p>OrkWorks would send usage statistics to OrkLore, a research project studying which repository changes help AI coding agents.</p>
       <p>Your code, prompts and repository names are never shared. You can turn sharing off at any time.</p>
       <button id="example" aria-controls="report" aria-expanded="false">Learn more</button>
-      <div class="actions"><button id="decline">No thanks</button><button id="choose">Choose workspaces</button></div>
+      <div class="actions"><button id="decline">No thanks</button><button id="choose">Review sharing</button></div>
+    </div>
+    <div id="current" hidden>
+      <h1 id="currentTitle"></h1>
+      <p>Only your own agent tasks would count. This demo never submits anything.</p>
     </div>
     <div id="active" hidden>
-      <h1 id="activeTitle"></h1>
+      <h1>Manage sharing</h1>
+      <button id="back">Back to current workspace</button>
       <div class="row">
         <label>View report <select id="selection"></select></label>
-        <button id="stop">Stop for this workspace…</button>
+        <button id="stop">Stop for selected workspace…</button>
       </div>
       <p>We skipped ahead to day 70 to show the sample report. In the proposed study you would have 24 hours to review it before automatic submission. This demo never submits anything.</p>
       <div class="actions"><button id="withdraw">Stop sharing and delete local data…</button></div>
     </div>
     <div id="ended" hidden>
       <h1 id="outcome"></h1>
-      <p>No repository is selected. Nothing was sent, and no choices are saved.</p>
+      <p>Nothing was sent. This demo saves no choices.</p>
       <button id="restart">Try again</button>
+    </div>
+    <div class="actions" id="management" hidden>
+      <button id="stopCurrent" hidden>Stop sharing and delete local data…</button>
+      <button id="manage">Manage sharing</button>
     </div>
   </section>
   <section id="report" hidden aria-label="Sample report">
     <small>Invented results · Two 28-day windows</small>
     <h2>What would we learn?</h2>
-    <p>Do coding agents pass more checks on the first try when instructions sit closer to the code? For each repository you choose, OrkWorks would compare tasks before and after you move those instructions.</p>
+    <p>Do coding agents pass more checks on the first try when instructions sit closer to the code? For this workspace, OrkWorks would compare tasks before and after you move those instructions.</p>
     <p>Only share statistics from projects where you have permission to do so. OrkWorks would count only your own agent tasks on this device. Other contributors’ activity stays out of the report.</p>
     <p>Sharing is optional. You keep every feature if you decline. You could review the summary for 24 hours before automatic submission and stop sharing in Settings → Privacy.</p>
     <h2>Tasks that passed every check on the first try</h2>
@@ -95,19 +104,14 @@ select { color:inherit; border-color:var(--border-default,#2e333d); background:v
     </details>
     <p>Unusual combinations of counts could still identify someone. This demo saves no choices. Stopping sharing clears the selected demo data. The operator, retention period, privacy contact and process for requesting access or deletion must be confirmed before real participation.</p>
   </section>
-  <footer><span>Demo only · Nothing is collected or sent</span><span>Reload to reset this preview</span></footer>
+  <footer><span>Demo only · Nothing is collected or sent</span><label>Demo workspace <select id="workspace" autocomplete="off"></select></label></footer>
 </main>
 <dialog id="picker" aria-labelledby="title">
   <small>Simulation only</small>
-  <h2 id="title">Choose example workspaces</h2>
-  <p>Select one or more. Each workspace represents one repository with a separate report. Only your own agent tasks would count.</p>
-  <form autocomplete="off">
-    <label><input type="checkbox" name="repo" id="atlas" value="atlas-cli">atlas-cli</label>
-    <label><input type="checkbox" name="repo" id="fern" value="fern-notes">fern-notes</label>
-    <label><input type="checkbox" name="repo" id="shared" value="studio-api">studio-api · Shared project</label>
-  </form>
+  <h2 id="title"></h2>
+  <p>Only your own agent tasks in this workspace would count. Sharing for other workspaces stays unchanged.</p>
   <p>OrkLore would receive counts of eligible tasks, known results and first-try passes before and after an instruction change. You’d have 24 hours to review them before automatic sharing. This demo sends nothing.</p>
-  <div class="actions"><button id="cancel">Cancel</button><button id="join" disabled>Simulate opt-in</button></div>
+  <div class="actions"><button id="cancel">Cancel</button><button id="join">Simulate opt-in</button></div>
 </dialog>
 <dialog id="confirmStop" aria-labelledby="stopTitle" aria-describedby="scope localEffect aggregates">
   <small>Simulation only</small>
@@ -131,7 +135,7 @@ window.addEventListener("hashchange", applyAppearance);
 const byId = id => document.getElementById(id);
 const dialog = byId("picker");
 const confirmation = byId("confirmStop");
-const form = document.querySelector("form");
+const workspace = byId("workspace");
 const selection = byId("selection");
 const example = {
   study: "instruction-scoping-v1",
@@ -154,11 +158,11 @@ const samples = {
 };
 
 function renderReport() {
-  const sample = samples[selection.value] ?? example;
+  const sample = samples[byId("active").hidden ? workspace.value : selection.value];
   const count = selection.length;
   byId("stop").hidden = count < 2;
   byId("withdraw").textContent = count > 1 ? "Stop sharing and delete local data for all workspaces…" : "Stop sharing and delete local data…";
-  byId("activeTitle").textContent = count === 1 ? "1 workspace in the demo" : `${count} workspaces in the demo`;
+
   byId("metrics").replaceChildren();
   document.querySelector("pre").textContent = JSON.stringify(sample, null, 2);
   for (const [label, data] of [["Before", sample.before], ["After", sample.after]]) {
@@ -175,68 +179,97 @@ function renderReport() {
 
 function report(open) {
   if (open) renderReport();
+  else {
+    byId("metrics").replaceChildren();
+    byId("difference").textContent = "";
+    document.querySelector("pre").textContent = "";
+  }
   byId("report").hidden = !open;
   if (!open) document.querySelector("#report details").open = false;
   byId("example").setAttribute("aria-expanded", String(open));
   byId("example").textContent = open ? "Show less" : "Learn more";
 }
-function clearChoice() {
-  form.reset();
-  byId("join").disabled = true;
+for (const name of Object.keys(samples)) workspace.add(new Option(name, name));
+function currentOption() {
+  return Array.from(selection.options).find(option => option.value === workspace.value);
 }
 function show(view, message = "") {
-  clearChoice();
-  for (const id of ["invite", "active", "ended"]) byId(id).hidden = id !== view;
-  byId("state").textContent = view === "active" ? "Demo only · Sharing off" : "Sharing off";
-  if (view !== "active") {
-    selection.replaceChildren();
-    renderReport();
-  }
+  for (const id of ["invite", "current", "active", "ended"]) byId(id).hidden = id !== view;
+  byId("state").textContent = view === "active" || view === "current" ? "Simulation only" : "Sharing off";
+  byId("management").hidden = !selection.length || view === "active";
+  byId("stopCurrent").hidden = view !== "current";
+  byId("choose").textContent = `Review sharing for ${workspace.value}`;
+  byId("currentTitle").textContent = `Sharing simulated for ${workspace.value}`;
   byId("outcome").textContent = message;
+  document.querySelector("#report details").open = false;
   report(view === "active");
-  byId(view).querySelector("select, button").focus();
 }
-byId("example").onclick = () => report(byId("report").hidden);
-byId("choose").onclick = () => { clearChoice(); dialog.showModal(); };
-function choices() {
-  return Array.from(form.querySelectorAll('input[name="repo"]:checked'), input => input.value);
+function showWorkspace() {
+  show(currentOption() ? "current" : "invite");
 }
-form.onchange = () => { byId("join").disabled = choices().length === 0; };
-dialog.oncancel = clearChoice;
-byId("cancel").onclick = () => { clearChoice(); dialog.close(); };
-byId("join").onclick = () => {
-  const repos = choices();
-  if (!repos.length) return;
-  selection.replaceChildren(...repos.map(repo => new Option(repo, repo)));
-  dialog.close();
+showWorkspace();
+workspace.onchange = showWorkspace;
+byId("manage").onclick = () => {
+  if (currentOption()) selection.value = workspace.value;
   show("active");
+  selection.focus();
 };
+byId("back").onclick = () => { showWorkspace(); byId("manage").focus(); };
+byId("example").onclick = () => report(byId("report").hidden);
+byId("choose").onclick = () => {
+  const name = workspace.value;
+  byId("title").textContent = `Share statistics for ${name}?`;
+  byId("join").onclick = () => {
+    dialog.close();
+    if (workspace.value !== name || currentOption()) return;
+    selection.add(new Option(name, name));
+    selection.value = name;
+    showWorkspace();
+    byId("manage").focus();
+  };
+  dialog.showModal();
+};
+byId("cancel").onclick = () => dialog.close();
 selection.onchange = renderReport;
 function clearConfirmation() {
   byId("scope").textContent = "";
   byId("confirm").onclick = null;
 }
 function confirmStop(target) {
+  if (!target) return;
+  const all = target === "all";
   const names = Array.from(selection.options, option => option.value);
-  byId("scope").textContent = target
-    ? `Only ${target.value} will be removed. Other workspaces will stay in the demo.`
+  byId("scope").textContent = !all
+    ? `This applies only to ${target.value}.`
     : `This applies to ${names.length > 1 ? "all selected workspaces" : "the selected workspace"} (${names.join(", ")}).`;
   byId("confirm").onclick = () => {
     clearConfirmation();
     confirmation.close();
-    if (!target) return show("ended", "Sharing stopped and demo choices cleared.");
-    target.remove();
-    renderReport();
-    selection.focus();
+    if (all) selection.replaceChildren();
+    else target.remove();
+    if (!selection.length) {
+      show("ended", "Sharing stopped and demo choices cleared.");
+      byId("restart").focus();
+    } else if (!byId("active").hidden) {
+      renderReport();
+      selection.focus();
+    } else {
+      showWorkspace();
+      byId("manage").focus();
+    }
   };
   confirmation.showModal();
 }
 confirmation.oncancel = clearConfirmation;
 byId("keep").onclick = () => { clearConfirmation(); confirmation.close(); };
+byId("stopCurrent").onclick = () => confirmStop(currentOption());
 byId("stop").onclick = () => confirmStop(selection.selectedOptions[0]);
-byId("withdraw").onclick = () => confirmStop();
-byId("decline").onclick = () => show("ended", "You declined the invitation.");
-byId("restart").onclick = () => show("invite");
+byId("withdraw").onclick = () => confirmStop("all");
+byId("decline").onclick = () => {
+  show("ended", `Sharing is off for ${workspace.value}.`);
+  byId("restart").focus();
+};
+byId("restart").onclick = () => { showWorkspace(); byId("example").focus(); };
 </script>
 </body>
 </html>
