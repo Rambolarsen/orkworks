@@ -12,9 +12,17 @@ the first study with synthetic inputs. It leaves live sources and transport clos
 The [standalone preview](https://github.com/Rambolarsen/orkworks/blob/main/apps/desktop/tests/fixtures/orklorePreview.html)
 models a proposed sharing choice for [#4207](https://github.com/Rambolarsen/orkworks/issues/4207).
 Use invented projects and counts only. Keep the initial selection empty.
-Allow a personal or shared example without an ownership check. Require
-explicit confirmation and explain that users need permission to share
-statistics. Show an organization restriction as a disabled example.
+Let users choose one or more fictional workspaces, each representing a
+distinct repository, without an ownership check. Confirm the exact selection
+before showing separate reports. Stopping one leaves the others intact.
+Withdrawal and deletion clear all selections. No workspace name goes in a
+report. A real workspace label cannot establish repository identity or
+transfer consent to another checkout.
+
+Under **Learn more**, remind users to share only with permission. Never
+infer organizational policy from a
+repository name, hosting provider or account. The preview has no source
+for administrative restrictions, so it shows none.
 
 For a future shared-project study, count only the participant’s own
 explicitly admitted tasks and aggregate on device. Use the same report

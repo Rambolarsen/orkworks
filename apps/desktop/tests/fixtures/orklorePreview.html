@@ -43,7 +43,7 @@ details { border-top:1px solid var(--line); padding-top:14px; margin-top:18px }
 pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:13px; color:var(--mint) }
 label { display:flex; align-items:baseline; gap:10px; padding:11px; margin:9px 0; border:1px solid var(--line); border-radius:9px }
 input { accent-color:var(--mint); flex:none }
-#selection { overflow-wrap:anywhere }
+#selection { font:inherit; padding:10px; color:var(--mint); background:#101817; border:1px solid var(--line); border-radius:8px }
 footer { font-size:14px; margin:20px 4px }
 [hidden] { display:none!important }
 </style>
@@ -58,13 +58,16 @@ footer { font-size:14px; margin:20px 4px }
       <p>Share usage statistics with OrkLore to help us understand what makes repositories work better with AI coding agents.</p>
       <p>Your code, prompts and repository names are never shared. You can turn sharing off at any time.</p>
       <button id="example" aria-controls="report" aria-expanded="false">Learn more</button>
-      <div class="actions"><button id="decline">No thanks</button><button id="choose">Choose repositories</button></div>
+      <div class="actions"><button id="decline">No thanks</button><button id="choose">Choose workspaces</button></div>
     </div>
     <div id="active" hidden>
-      <h1>Simulated study active</h1>
-      <p>Selected example repository · <strong id="selection"></strong></p>
+      <h1 id="activeTitle"></h1>
+      <div class="row">
+        <label>View report <select id="selection"></select></label>
+        <button id="stop">Remove from demo</button>
+      </div>
       <p>We skipped ahead to day 70 to show the sample report. In the proposed study you would have 24 hours to review it before automatic submission. This demo never submits anything.</p>
-      <div class="actions"><button id="withdraw">Withdraw and clear</button><button id="erase">Delete demo data</button></div>
+      <div class="actions"><button id="withdraw">Withdraw from all</button><button id="erase">Delete all demo data</button></div>
       <p>Either action ends the simulation and clears your choices. The fictional example stays available.</p>
     </div>
     <div id="ended" hidden>
@@ -77,11 +80,11 @@ footer { font-size:14px; margin:20px 4px }
     <small>Invented results · Two 28-day windows</small>
     <h2>What would OrkLore learn?</h2>
     <p>Do coding agents pass more checks on the first try when instructions sit closer to the code? For each repository you choose, OrkWorks would compare tasks before and after you move those instructions.</p>
-    <p>Choose projects where you have permission to share statistics. OrkWorks would count only your own agent tasks on this device. Other contributors’ activity stays out of the report.</p>
+    <p>Only share statistics from projects where you have permission to do so. OrkWorks would count only your own agent tasks on this device. Other contributors’ activity stays out of the report.</p>
     <p>Sharing is optional. You keep every feature if you decline. You could review the summary for 24 hours before automatic submission and stop sharing in Settings → Privacy.</p>
     <h2>Tasks that passed every check on the first try</h2>
     <div class="metrics" id="metrics"></div>
-    <p><strong id="difference"></strong> among tasks with known outcomes. Coverage fell. Task difficulty or selection could explain the change, so this example cannot establish cause.</p>
+    <p><strong id="difference"></strong> among tasks with known outcomes. Task difficulty or selection could explain the change, so this example cannot establish cause.</p>
     <details>
       <summary>See the exact data</summary>
       <p>OrkLore would receive the study name and three counts per window. Unknown outcomes count toward eligibility only. No repository names, paths, code, prompts or commands are included.</p>
@@ -93,13 +96,12 @@ footer { font-size:14px; margin:20px 4px }
 </main>
 <dialog aria-labelledby="title">
   <small>Simulation only</small>
-  <h2 id="title">Choose one example repository</h2>
-  <p>Choose a project where you have permission to share statistics. Only your own agent tasks would count.</p>
+  <h2 id="title">Choose example workspaces</h2>
+  <p>Select one or more. Each workspace represents one repository with a separate report. Only your own agent tasks would count.</p>
   <form autocomplete="off">
-    <label><input type="radio" name="repo" id="atlas" value="atlas-cli">atlas-cli</label>
-    <label><input type="radio" name="repo" id="fern" value="fern-notes">fern-notes</label>
-    <label><input type="radio" name="repo" id="shared" value="studio-api">studio-api · Shared project</label>
-    <label><input type="radio" name="repo" id="managed" disabled>team-web · Sharing disabled by organization</label>
+    <label><input type="checkbox" name="repo" id="atlas" value="atlas-cli">atlas-cli</label>
+    <label><input type="checkbox" name="repo" id="fern" value="fern-notes">fern-notes</label>
+    <label><input type="checkbox" name="repo" id="shared" value="studio-api">studio-api · Shared project</label>
   </form>
   <p>OrkLore would receive counts of eligible tasks, known results and first-try passes before and after an instruction change. You’d have 24 hours to review them before automatic sharing. This demo sends nothing.</p>
   <div class="actions"><button id="cancel">Cancel</button><button id="join" disabled>Simulate opt-in</button></div>
@@ -108,24 +110,47 @@ footer { font-size:14px; margin:20px 4px }
 const byId = id => document.getElementById(id);
 const dialog = document.querySelector("dialog");
 const form = document.querySelector("form");
-const sample = {
+const selection = byId("selection");
+const example = {
   study: "instruction-scoping-v1",
   before: { eligible: 42, known: 40, passed_first: 24 },
   after: { eligible: 44, known: 40, passed_first: 30 }
 };
 const rate = windowData => 100 * windowData.passed_first / windowData.known;
-document.querySelector("pre").textContent = JSON.stringify(sample, null, 2);
-for (const [label, data] of [["Before", sample.before], ["After", sample.after]]) {
-  const metric = document.createElement("div");
-  metric.className = "metric";
-  metric.innerHTML = `${label}<b>${rate(data)}%</b>${data.passed_first} of ${data.known} known tasks passed
-    <div class="track"><div style="width:${rate(data)}%"></div></div>
-    Coverage · ${data.known} of ${data.eligible} (${(100*data.known/data.eligible).toFixed(1)}%)`;
-  byId("metrics").append(metric);
+const samples = {
+  "atlas-cli": example,
+  "fern-notes": {
+    study: example.study,
+    before: { eligible: 30, known: 25, passed_first: 20 },
+    after: { eligible: 28, known: 25, passed_first: 18 }
+  },
+  "studio-api": {
+    study: example.study,
+    before: { eligible: 55, known: 50, passed_first: 34 },
+    after: { eligible: 56, known: 50, passed_first: 35 }
+  }
+};
+
+function renderReport() {
+  const sample = samples[selection.value] ?? example;
+  const count = selection.length;
+  byId("activeTitle").textContent = count === 1 ? "1 workspace in the demo" : `${count} workspaces in the demo`;
+  byId("metrics").replaceChildren();
+  document.querySelector("pre").textContent = JSON.stringify(sample, null, 2);
+  for (const [label, data] of [["Before", sample.before], ["After", sample.after]]) {
+    const metric = document.createElement("div");
+    metric.className = "metric";
+    metric.innerHTML = `${label}<b>${rate(data)}%</b>${data.passed_first} of ${data.known} known tasks passed
+      <div class="track"><div style="width:${rate(data)}%"></div></div>
+      Coverage · ${data.known} of ${data.eligible} (${(100*data.known/data.eligible).toFixed(1)}%)`;
+    byId("metrics").append(metric);
+  }
+  const delta = rate(sample.after) - rate(sample.before);
+  byId("difference").textContent = `${delta > 0 ? "+" : ""}${delta} percentage points`;
 }
-byId("difference").textContent = `+${rate(sample.after)-rate(sample.before)} percentage points`;
 
 function report(open) {
+  if (open) renderReport();
   byId("report").hidden = !open;
   if (!open) document.querySelector("#report details").open = false;
   byId("example").setAttribute("aria-expanded", String(open));
@@ -135,28 +160,39 @@ function clearChoice() {
   form.reset();
   byId("join").disabled = true;
 }
-function show(view, message = "", repo = "") {
+function show(view, message = "") {
   clearChoice();
   for (const id of ["invite", "active", "ended"]) byId(id).hidden = id !== view;
-  byId("state").textContent = repo ? "Demo only · Sharing off" : "Sharing off";
-  byId("selection").textContent = repo;
+  byId("state").textContent = view === "active" ? "Demo only · Sharing off" : "Sharing off";
+  if (view !== "active") {
+    selection.replaceChildren();
+    renderReport();
+  }
   byId("outcome").textContent = message;
   report(view === "active");
-  byId(view).querySelector("button").focus();
+  byId(view).querySelector("select, button").focus();
 }
 byId("example").onclick = () => report(byId("report").hidden);
 byId("choose").onclick = () => { clearChoice(); dialog.showModal(); };
-function selectedRepo() {
-  return form.querySelector('input[name="repo"]:checked:enabled')?.value;
+function choices() {
+  return Array.from(form.querySelectorAll('input[name="repo"]:checked'), input => input.value);
 }
-form.onchange = () => { byId("join").disabled = !selectedRepo(); };
+form.onchange = () => { byId("join").disabled = choices().length === 0; };
 dialog.oncancel = clearChoice;
 byId("cancel").onclick = () => { clearChoice(); dialog.close(); };
 byId("join").onclick = () => {
-  const repo = selectedRepo();
-  if (!repo) return;
+  const repos = choices();
+  if (!repos.length) return;
+  selection.replaceChildren(...repos.map(repo => new Option(repo, repo)));
   dialog.close();
-  show("active", "", repo);
+  show("active");
+};
+selection.onchange = renderReport;
+byId("stop").onclick = () => {
+  selection.remove(selection.selectedIndex);
+  if (!selection.length) return show("ended", "You stopped the last workspace.");
+  renderReport();
+  selection.focus();
 };
 byId("decline").onclick = () => show("ended", "You declined the invitation.");
 byId("withdraw").onclick = () => show("ended", "You withdrew from the demo.");
