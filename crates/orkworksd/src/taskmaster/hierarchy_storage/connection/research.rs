@@ -19,6 +19,7 @@ mod recount_tests;
 mod retained;
 #[cfg(test)]
 mod retained_tests;
+mod startup;
 
 use crate::held_dir::Stamp;
 use crate::taskmaster::child_sources::wire::{commit, domain, identity, reservation_ref};
@@ -37,7 +38,10 @@ pub(crate) use command::tests::{
 pub(crate) use tests::{test_reservation, TestReservation};
 
 /// The immutable ordinary member, including its full assignment and commit.
-pub(crate) struct VerifiedAssignment(Value);
+pub(crate) struct VerifiedAssignment {
+    member: Value,
+    pub(in crate::taskmaster) startup: startup::StartupIdentity,
+}
 
 pub(crate) use command::ReviewedHarness;
 
@@ -242,7 +246,7 @@ impl ResearchPreparation {
         {
             return None;
         }
-        Some(VerifiedAssignment(self.member))
+        self.into_verified()
     }
 
     // matches_allocation has already verified this bounded canonical path

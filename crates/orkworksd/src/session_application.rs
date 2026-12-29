@@ -5,7 +5,7 @@ pub(crate) mod identity_completion;
 mod input_submission_scope;
 pub(crate) mod metadata_access;
 mod recommendation_delivery;
-mod research_bridge;
+pub(crate) mod research_bridge;
 pub(crate) mod worktree_transfer;
 
 #[cfg(test)]

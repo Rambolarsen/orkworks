@@ -5,6 +5,7 @@
 #![allow(dead_code)] // Deliberately private until the runtime gates are met.
 
 mod challenge;
+mod ordinary;
 mod strategy;
 
 #[cfg(test)]
@@ -92,12 +93,13 @@ enum Evidence<'a> {
     CodexStop(Child),
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 struct Event<'a> {
     // Rediscovered at this boundary, independently of the shown or granted binding.
     current: &'a Binding,
     evidence: Evidence<'a>,
     action: Action,
+    startup: Option<ordinary::Startup<'a>>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -129,7 +131,7 @@ enum Action {
     WorkspaceLost,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
     Allocate,
     Allocated(Id),
@@ -304,17 +306,20 @@ impl ResearchRun {
 
     // Publish a complete transition or leave even the counters untouched.
     fn apply(&mut self, event: Event<'_>) -> Result<Decision, Refusal> {
-        let (next, decision) = self.staged(event)?;
+        if *event.current != self.binding {
+            return Err(Refusal::Stale);
+        }
+        self.check_startup(event)?;
+        let (next, decision) = self.staged(event.evidence, event.action)?;
         *self = next;
         Ok(decision)
     }
 
-    fn staged(&self, event: Event<'_>) -> Result<(Self, Decision), Refusal> {
-        if *event.current != self.binding {
-            return Err(Refusal::Stale);
-        }
+    // Both entry points check their own current binding and startup evidence.
+    // The one-file trial must also pin its file before installing this decision.
+    fn staged(&self, evidence: Evidence<'_>, action: Action) -> Result<(Self, Decision), Refusal> {
         let mut next = self.clone();
-        let decision = next.transition(event.evidence, event.action)?;
+        let decision = next.transition(evidence, action)?;
         Ok((next, decision))
     }
 
