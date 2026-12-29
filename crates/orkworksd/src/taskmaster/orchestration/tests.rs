@@ -1132,7 +1132,11 @@ mod strategy_tests {
         instruction: Denial::Prevented,
         follow_up: Denial::Prevented,
     };
-    const VERIFIED: Qualification = Qualification {
+    const CHILD: Attribution<'static> = Attribution {
+        binding: &BINDING,
+        child: id(77),
+    };
+    const VERIFIED: Qualification<'static> = Qualification {
         evidence: id(71),
         configuration: BINDING.plan.configuration,
         build: id(70),
@@ -1143,7 +1147,7 @@ mod strategy_tests {
             timeout: BLOCKED,
             no_decision: BLOCKED,
         },
-        identity: true,
+        attributions: &[CHILD],
         recovery: RecoveryTrial {
             started: id(77),
             recovered: Some(id(77)),
@@ -1192,10 +1196,6 @@ mod strategy_tests {
         for evidence in [
             None,
             Some(Qualification {
-                identity: false,
-                ..VERIFIED
-            }),
-            Some(Qualification {
                 configuration: id(72),
                 ..VERIFIED
             }),
@@ -1213,7 +1213,7 @@ mod strategy_tests {
     }
 
     #[track_caller]
-    fn disqualified(evidence: Qualification) {
+    fn disqualified(evidence: Qualification<'_>) {
         let selected = Selection::propose(&BINDING, TASK, Some(VERIFIED));
         assert_eq!(
             Selection::propose(&BINDING, TASK, Some(evidence)).route(),
@@ -1395,6 +1395,41 @@ mod strategy_tests {
     }
 
     #[test]
+    fn attribution_requires_one_child_matching_the_observed_start() {
+        let other = Attribution {
+            child: id(78),
+            ..CHILD
+        };
+        for attributions in [&[][..], &[other], &[CHILD, other], &[other, CHILD]] {
+            disqualified(Qualification {
+                attributions,
+                ..VERIFIED
+            });
+        }
+    }
+
+    #[test]
+    fn a_child_from_another_parent_run_revision_or_task_is_ineligible() {
+        let mut wrong_parent = BINDING;
+        wrong_parent.parent.generation = id(99);
+        let mut wrong_run = BINDING;
+        wrong_run.run = id(99);
+        let mut wrong_revision = BINDING;
+        wrong_revision.plan.revision += 1;
+        let mut wrong_task = BINDING;
+        wrong_task.plan.task = id(99);
+        for binding in [wrong_parent, wrong_run, wrong_revision, wrong_task] {
+            disqualified(Qualification {
+                attributions: &[Attribution {
+                    binding: &binding,
+                    ..CHILD
+                }],
+                ..VERIFIED
+            });
+        }
+    }
+
+    #[test]
     fn lost_reply_requires_recovery_of_the_exact_started_child() {
         for recovered in [None, Some(id(78))] {
             let mut q = VERIFIED;
@@ -1411,6 +1446,15 @@ mod strategy_tests {
             started: id(78),
             recovered: Some(id(78)),
         };
+        let replacement = [Attribution {
+            child: id(78),
+            ..CHILD
+        }];
+        changed.attributions = &replacement;
+        assert!(matches!(
+            Selection::propose(&BINDING, TASK, Some(changed)).route(),
+            Route::Native { .. }
+        ));
         assert!(!selected.is_current(&BINDING, TASK, Some(changed)));
     }
 
