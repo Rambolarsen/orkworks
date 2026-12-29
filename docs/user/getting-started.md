@@ -26,8 +26,9 @@ opens, clearing workspace history won’t bring the guide back.
 If **New session** only offers Shell, select **Open Coding tools** to check
 which tools are enabled in this workspace. After installing an enabled tool,
 or if a check fails, select **Retry detection**. A message lists the tools
-OrkWorks found. Choose one from the coding tool menu or keep using Shell.
-Your draft stays in place.
+OrkWorks found. Select a name in the message to return to your draft with
+that tool selected. The session only starts when you launch it. You can
+also choose a tool from the menu or keep using Shell.
 If no tools are enabled, enable one in Settings first.
 
 To read the steps again, choose **Help → Getting Started**. On Windows, press

@@ -578,12 +578,20 @@ function renderLocationControls({
   );
 }
 
-function availableToolsMessage(selectable: HarnessConfig[]) {
-  const tools = selectable.filter(tool => tool.id !== "generic-shell");
-  if (tools.length === 0) return "";
-  return tools.length === 1
-    ? `${tools[0].name} is now available.`
-    : `${new Intl.ListFormat("en-GB").format(tools.map(tool => tool.name))} are now available.`;
+function availableToolsMessage(selectable: HarnessConfig[], disabled: boolean, onSelect: (id: string) => void) {
+  const names = new Map(selectable.filter(tool => tool.id !== "generic-shell").map(tool => [tool.id, tool.name]));
+  if (!names.size) return null;
+  const parts = new Intl.ListFormat("en-GB").formatToParts(names.keys());
+  return (
+    <>
+      {parts.map(({ type, value }) => type === "literal" ? value : (
+        <Button key={value} variant="ghost" size="sm" disabled={disabled} onClick={() => onSelect(value)}>
+          {names.get(value)}
+        </Button>
+      ))}
+      {names.size === 1 ? " is now available." : " are now available."}
+    </>
+  );
 }
 
 function codingToolSetup(
@@ -1385,7 +1393,10 @@ export default function NewSessionDialog({
           <output id="nsd-tool-status" className="new-session-lookup-status">
             {retryFeedback === "checking" && "Checking coding tools…"}
             {retryFeedback === "complete" && detectionComplete && harnessListStatus === "ready"
-              && availableToolsMessage(selectable)}
+              && availableToolsMessage(selectable, confirmBusy, id => {
+                handleHarnessChange(id);
+                promptRef.current?.focus();
+              })}
           </output>
           {setup && (
             <div className="new-session-tool-setup">

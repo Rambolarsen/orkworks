@@ -4461,6 +4461,8 @@ button.settings-config-item {
   font-size: var(--text-sm);
 }
 .new-session-tool-usage { flex-shrink: 0; }
+.new-session-lookup-status .ui-button { max-width: 100%; white-space: normal; color: var(--accent-strong); }
+.new-session-lookup-status .ui-button,
 .new-session-tool-usage .ui-button { padding: 0 2px; text-decoration: underline; text-underline-offset: 2px; }
 .new-session-lookup-status { display: block; margin: 0; overflow-wrap: anywhere; color: var(--text-secondary); font-size: var(--text-sm); }
 .new-session-lookup-status:not(:empty) { margin-bottom: var(--space-3); }
