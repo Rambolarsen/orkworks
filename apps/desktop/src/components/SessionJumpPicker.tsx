@@ -299,7 +299,7 @@ export default function SessionJumpPicker({
             aria-autocomplete="list"
             aria-label="Search sessions"
             aria-controls="session-jump-results"
-            aria-describedby="session-jump-scope"
+            aria-describedby="session-jump-scope session-jump-hints"
             aria-activedescendant={highlighted ? `session-jump-${highlighted.id}` : undefined}
             placeholder="Title, branch, tool, or status"
             value={query}
@@ -334,6 +334,15 @@ export default function SessionJumpPicker({
             {emptyJumpMessage(sourceStatus, sessions.length)}
           </output>
         )}
+        <div id="session-jump-hints" className="session-jump-hints">
+          {highlighted && (
+            <>
+              <span><kbd><span aria-hidden="true">↑↓</span><span className="sr-only">Up and Down arrows</span></kbd> Navigate</span>
+              <span><kbd>Enter</kbd> Open</span>
+            </>
+          )}
+          <span><kbd>Esc</kbd> Close</span>
+        </div>
       </div>
     </ModalBackdrop>
   );

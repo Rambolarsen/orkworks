@@ -1449,6 +1449,25 @@ if (process.versions.electron) {
             'Jump results align the tool, activity and time without horizontal scrolling: ' + JSON.stringify(row));
         };
         await assertJumpRow();
+        const assertJumpHints = async (empty = false) => {
+          const hints = await evaluate(`(() => {
+            const bar = document.getElementById('session-jump-hints');
+            if (!bar) return null;
+            const box = bar.getBoundingClientRect();
+            const items = [...bar.children];
+            return {
+              labels: items.map(item => item.textContent.replace(item.querySelector(".sr-only")?.textContent ?? "", "")),
+              singleLine: items.every(item => item.getBoundingClientRect().top === items[0].getBoundingClientRect().top),
+              fits: box.height > 0 && box.bottom <= innerHeight && bar.scrollWidth <= bar.clientWidth,
+              belowResults: box.top >= document.getElementById('session-jump-results').getBoundingClientRect().bottom,
+            };
+          })()`);
+          assert.deepEqual(hints, {
+            labels: empty ? ['Esc Close'] : ['\u2191\u2193 Navigate', 'Enter Open', 'Esc Close'],
+            singleLine: true, fits: true, belowResults: true,
+          });
+        };
+        await assertJumpHints();
         await captureReplay('jump-picker-default');
         await win.setContentSize(1000,570);
         win.webContents.setZoomFactor(2);
@@ -1460,7 +1479,9 @@ if (process.versions.electron) {
         })()`), 'search input and at least one complete result fit at 200% zoom');
         assert.ok(await evaluate('(() => { const hint = document.querySelector("#session-jump-scope > span"); return hint.getBoundingClientRect().height <= parseFloat(getComputedStyle(hint).lineHeight) + 1; })()'),
           'the search scope hint fits on one line at 200% zoom');
-        const searchScope = await evaluate('document.getElementById(document.activeElement.getAttribute("aria-describedby"))?.textContent');
+        const searchScope = await evaluate(`document.activeElement.getAttribute('aria-describedby')
+          .split(' ').map(id => document.getElementById(id).textContent).join(' ')`);
+        assert.match(searchScope, /Up and Down arrows.*Navigate.*Enter.*Open.*Esc.*Close/);
         assert.match(searchScope, /All loaded sessions/);
         assert.match(searchScope, /All workspace states/);
         const headerBounds = () => evaluate(`(() => {
@@ -1500,6 +1521,7 @@ if (process.versions.electron) {
           'the complete search placeholder fits inside the narrow field at 200% zoom');
         assert.equal(narrowPlaceholder.text, 'Title, branch, tool, or status');
         await assertResultCount('2 results');
+        await assertJumpHints();
         await captureReplay('jump-picker-narrow');
         await evaluate('fixture.setExtraActionCount(80)');
         await waitFor('document.querySelectorAll("#session-jump-results [role=option]").length===82');
@@ -1511,6 +1533,7 @@ if (process.versions.electron) {
         assert.ok(positionPlaceholder.width <= positionPlaceholder.available,
           'the search placeholder still fits beside the position at 200% zoom');
         assert.equal(positionPlaceholder.available, beforeWrap.available, 'wrapping keeps the search field width stable');
+        await assertJumpHints();
         await captureReplay('jump-picker-narrow-position');
         await evaluate('fixture.setExtraActionCount(0)');
         await waitFor('document.querySelectorAll("#session-jump-results [role=option]").length===2');
@@ -1614,6 +1637,7 @@ if (process.versions.electron) {
         await query("no-such-session");
         await waitFor('document.querySelector(".session-jump-empty")?.textContent.includes("No matching sessions")');
         await assertResultCount('0 results');
+        await assertJumpHints(true);
         assert.match(await evaluate('document.querySelector(".session-jump-empty").textContent'), /in this workspace/);
         assert.equal(await evaluate('document.activeElement.hasAttribute("aria-activedescendant")'), false);
         await key('Enter');
