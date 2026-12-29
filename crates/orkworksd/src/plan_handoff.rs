@@ -1196,9 +1196,15 @@ mod tests {
         );
     }
 
-    #[test]
-    fn resolves_an_anchored_plan_reference_from_its_recorded_worktree() {
-        let workspace = tempfile::tempdir().unwrap();
+    #[tokio::test]
+    async fn resolves_an_anchored_plan_reference_from_its_recorded_worktree() {
+        let Some(home) =
+            isolated_plan_home("resolves_an_anchored_plan_reference_from_its_recorded_worktree")
+                .await
+        else {
+            return;
+        };
+        let workspace = tempfile::tempdir_in(&home).unwrap();
         git2::Repository::init(workspace.path()).unwrap();
         let plan_dir = workspace.path().join("specs");
         fs::create_dir_all(&plan_dir).unwrap();
@@ -1215,6 +1221,7 @@ mod tests {
             plan.canonicalize().unwrap()
         );
 
+        fs::write(home.join("selected.md"), "# outside the worktree").unwrap();
         let escaped = PlanReference {
             relative_path: "../selected.md".into(),
             ..reference.clone()
