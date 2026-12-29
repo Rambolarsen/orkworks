@@ -1143,6 +1143,10 @@ mod strategy_tests {
             no_decision: BLOCKED,
         },
         identity: true,
+        recovery: RecoveryTrial {
+            started: id(77),
+            recovered: Some(id(77)),
+        },
         isolation: true,
         limits: true,
         cancellation: CancellationTrial {
@@ -1159,6 +1163,7 @@ mod strategy_tests {
             native.route(),
             &Route::Native {
                 evidence: VERIFIED.evidence,
+                recovery_target: VERIFIED.recovery.started,
                 cancellation_target: VERIFIED.cancellation.target,
             }
         );
@@ -1279,6 +1284,26 @@ mod strategy_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn lost_reply_requires_recovery_of_the_exact_started_child() {
+        for recovered in [None, Some(id(78))] {
+            let mut q = VERIFIED;
+            q.recovery.recovered = recovered;
+            disqualified(q);
+        }
+    }
+
+    #[test]
+    fn replacing_the_recovery_trial_requires_new_review() {
+        let selected = Selection::propose(&BINDING, TASK, Some(VERIFIED));
+        let mut changed = VERIFIED;
+        changed.recovery = RecoveryTrial {
+            started: id(78),
+            recovered: Some(id(78)),
+        };
+        assert!(!selected.is_current(&BINDING, TASK, Some(changed)));
     }
 
     #[test]
