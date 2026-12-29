@@ -457,7 +457,7 @@
     "tool-discovery": {
       "purpose": "Check coding tool availability and integration compatibility",
       "people": "Device users and people identifiable in paths, tool settings or metadata",
-      "fields": "Profile ID, command, executable path, registration and ownership metadata, inherited environment, transient bounded version output from both streams and an optional numeric version",
+      "fields": "Profile ID, command, executable path, registration and ownership metadata, allowlisted launch, profile, temporary directory and locale settings, transient bounded version output from both streams and an optional numeric version",
       "trigger": "Workspace integration checks on mount, focus and retries, Settings, New Session, integration actions or startup report preparation",
       "route": "Local path and registration lookup. Version requirements or eligible diagnostics can run the configured command. The sidecar caches only the numeric version or its absence against the profile, command and executable path",
       "access": "Local app and configured coding tool or wrapper",
@@ -469,7 +469,7 @@
     "image-probe": {
       "purpose": "Identify tools capable of receiving images",
       "people": "Device users and people identifiable in paths, tool settings or metadata",
-      "fields": "Configured executable, inherited environment, version and help output, supported tool IDs",
+      "fields": "Configured executable, allowlisted launch, profile, temporary directory and locale settings, version and help output, supported tool IDs",
       "trigger": "New Session opens even without images, capability refresh or launch recheck",
       "route": "Eligible commands run version and help checks. The capability query carries no attachment bytes",
       "access": "Local app and configured coding tool or wrapper",

@@ -416,8 +416,11 @@ write-before-publish. OrkWorks never edits tracked/shareable configuration,
 [ADR 0026](../docs/adr/0026-resolved-harness-capability-registry.md).
 
 Short coding-tool version/help and native path-selection probes use invocation-owned
-process groups/Jobs with cleanup after every outcome. Existing deadlines, capture
-and environment policies remain; native setup/cleanup failure supplies no
+process groups/Jobs with cleanup after every outcome. Common version and image
+checks inherit only the approved launch, profile, temporary directory and
+locale settings. Never retry with the full environment. Other callers retain
+their own environment policies. Existing deadlines and capture rules remain.
+Native setup or cleanup failure supplies no
 capability evidence. Admission and pending reaping are bounded to 64 owners per
 sidecar, with no retry at saturation. Escaped sessions and brokered launches
 remain explicit limits under ordinary same-user access. See the

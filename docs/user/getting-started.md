@@ -216,6 +216,9 @@ local. Choose providers appropriate for the data in your workspace.
 
 - **Coding tool not detected:** confirm the command works in your terminal,
   then check its command path in Settings.
+  In current source builds, automatic version and image checks pass only
+  launch, profile, temporary directory and locale settings. If a wrapper
+  needs other environment variables, try the tool’s executable directly.
 - **No useful summaries:** check the configured model provider and Peon
   selection. Optional coding-tool integrations can improve direct signals.
 - **Source build fails:** check Node, pnpm, Rust, and native build tools first.

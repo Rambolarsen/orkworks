@@ -71,8 +71,14 @@ copies can remain. These timers do not describe every copy.
 In current source builds, opening a workspace, returning to the app or
 opening Settings or New Session can check installed tools and integrations.
 The app may repeat checks while a hook warning remains. It can run version
-or help commands, even before you attach an image. The version cache keeps
-the tool profile, command, executable path and a version number if found.
+or help commands, even before you attach an image. For these version and
+image checks, the app passes a limited set of environment settings such as
+your home folder, executable search path, temporary folders and language.
+Tools still run as you and can access your files and account services.
+A custom tool that relies on other variables may fail a check.
+
+The version cache keeps the tool profile, command, executable path and a
+version number if found.
 It discards the original output after parsing. Entries can stay in memory
 after their reuse period ends. Restarting the sidecar clears this cache.
 

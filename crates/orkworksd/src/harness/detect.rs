@@ -717,13 +717,51 @@ async fn probe_tool_version_with_timeout(executable: &Path, timeout: Duration) -
     probe_tool_output(executable, "--version", timeout, false).await
 }
 
+fn discovery_env_key(key: &std::ffi::OsStr, windows: bool) -> bool {
+    const COMMON: &[&str] = &[
+        "PATH", "HOME", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "LC_CTYPE",
+    ];
+    const WINDOWS: &[&str] = &[
+        "SystemRoot",
+        "WINDIR",
+        "SystemDrive",
+        "ComSpec",
+        "PATHEXT",
+        "USERPROFILE",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "APPDATA",
+        "LOCALAPPDATA",
+    ];
+    let Some(key) = key.to_str() else {
+        return false;
+    };
+    if windows {
+        COMMON
+            .iter()
+            .chain(WINDOWS)
+            .any(|name| key.eq_ignore_ascii_case(name))
+    } else {
+        COMMON.contains(&key)
+    }
+}
+
+// Only for common version and image probes. Account and session commands
+// have separate policies. Pass native path values through without decoding.
+fn discovery_command(executable: &Path, argument: &str) -> std::process::Command {
+    let mut command = std::process::Command::new(executable);
+    command
+        .arg(argument)
+        .env_clear()
+        .envs(env::vars_os().filter(|(key, _)| discovery_env_key(key, cfg!(windows))));
+    command
+}
+
 pub(crate) async fn probe_image_output(
     executable: &Path,
     argument: &str,
 ) -> Option<crate::probe_process::CapturedOutput> {
-    let mut command = std::process::Command::new(executable);
-    command.arg(argument);
-    crate::probe_process::withhold_sidecar_environment(&mut command);
+    let mut command = discovery_command(executable, argument);
     run_image_probe(&mut command).await
 }
 
@@ -751,9 +789,7 @@ async fn probe_tool_output(
     timeout: Duration,
     require_success: bool,
 ) -> Option<String> {
-    let mut command = std::process::Command::new(executable);
-    command.arg(argument);
-    crate::probe_process::withhold_sidecar_environment(&mut command);
+    let mut command = discovery_command(executable, argument);
     let output = crate::probe_process::run(
         &mut command,
         crate::probe_process::ProbePolicy {
@@ -1137,27 +1173,104 @@ mod tests {
         assert!(IMAGE_PROBE_TIMEOUT < Duration::from_secs(10));
     }
 
+    #[test]
+    fn discovery_environment_matches_only_platform_launch_keys() {
+        for name in [
+            "PATH", "HOME", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "LC_CTYPE",
+        ] {
+            assert!(discovery_env_key(name.as_ref(), false));
+            assert!(discovery_env_key(name.as_ref(), true));
+        }
+        for name in [
+            "Path",
+            "sYsTeMrOoT",
+            "WINDIR",
+            "SystemDrive",
+            "ComSpec",
+            "PATHEXT",
+            "USERPROFILE",
+            "HOMEDRIVE",
+            "HOMEPATH",
+            "APPDATA",
+            "LOCALAPPDATA",
+        ] {
+            assert!(!discovery_env_key(name.as_ref(), false));
+            assert!(discovery_env_key(name.as_ref(), true));
+        }
+        for name in [
+            "ORKWORKS_API_TOKEN",
+            "Gh_Token",
+            "AWS_SECRET_ACCESS_KEY",
+            "NODE_OPTIONS",
+            "LD_PRELOAD",
+            "DYLD_INSERT_LIBRARIES",
+            "HTTPS_PROXY",
+            "PATH_EXTRA",
+            "LC_SECRET",
+        ] {
+            assert!(!discovery_env_key(name.as_ref(), false));
+            assert!(!discovery_env_key(name.as_ref(), true));
+        }
+    }
+
     #[cfg(unix)]
     #[tokio::test]
-    async fn tool_probes_do_not_receive_sidecar_tokens() {
-        let _token = crate::test_support::open_plan_token::set("probe-secret").await;
+    async fn discovery_probes_limit_inheritance_without_retrying() {
+        const FIXTURE: &str = "ORKWORKS_DISCOVERY_FIXTURE";
+        if env::var_os(FIXTURE).is_none() {
+            // Keep synthetic credentials out of the shared test process.
+            let output = std::process::Command::new(env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "harness::detect::tests::discovery_probes_limit_inheritance_without_retrying",
+                    "--nocapture",
+                ])
+                .env_clear()
+                .env(FIXTURE, "1")
+                .env("PATH", "/usr/bin:/bin")
+                .env("HOME", "/synthetic-home")
+                .env("LC_ALL", "C")
+                .env("ORKWORKS_OPEN_PLAN_TOKEN", "synthetic")
+                .env("GH_TOKEN", "synthetic")
+                .env("UNRELATED_KEY", "synthetic")
+                .env("HTTPS_PROXY", "synthetic")
+                .env("NODE_OPTIONS", "synthetic")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "isolated probe check failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("env-tool");
-        // The marker proves the script ran; PATH proves the rest is inherited.
         crate::test_support::write_test_executable(
             &bin,
-            "#!/bin/sh\nprintf 'ran:%s:%s\\n' \"$ORKWORKS_OPEN_PLAN_TOKEN\" \"${PATH:+path}\"\n",
+            r#"#!/bin/sh
+echo "$1" >> "$0.calls"
+test "$PATH" = /usr/bin:/bin && test "$HOME" = /synthetic-home && test "$LC_ALL" = C || exit 1
+test -z "$ORKWORKS_OPEN_PLAN_TOKEN$GH_TOKEN$UNRELATED_KEY$HTTPS_PROXY$NODE_OPTIONS$ORKWORKS_DISCOVERY_FIXTURE" || exit 2
+test "$1" != --fail || exit 3
+echo "ok $1"
+"#,
         );
-
         let version = probe_tool_output(&bin, "--version", Duration::from_secs(30), true)
             .await
             .expect("version probe");
-        assert_eq!(version.trim(), "ran::path");
-
+        assert_eq!(version.trim(), "ok --version");
         let image = probe_image_output(&bin, "--help")
             .await
             .expect("image probe");
-        assert_eq!(String::from_utf8(image.stdout).unwrap().trim(), "ran::path");
+        assert_eq!(image.stdout, b"ok --help\n");
+        assert!(probe_image_output(&bin, "--fail").await.is_none());
+        assert_eq!(
+            std::fs::read_to_string(bin.with_extension("calls")).unwrap(),
+            "--version\n--help\n--fail\n"
+        );
     }
 
     #[test]
