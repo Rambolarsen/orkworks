@@ -583,7 +583,7 @@ function availableToolsMessage(selectable: HarnessConfig[]) {
   if (tools.length === 0) return "";
   return tools.length === 1
     ? `${tools[0].name} is now available.`
-    : `${tools.length} coding tools are now available.`;
+    : `${new Intl.ListFormat("en-GB").format(tools.map(tool => tool.name))} are now available.`;
 }
 
 function codingToolSetup(

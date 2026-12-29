@@ -4462,7 +4462,7 @@ button.settings-config-item {
 }
 .new-session-tool-usage { flex-shrink: 0; }
 .new-session-tool-usage .ui-button { padding: 0 2px; text-decoration: underline; text-underline-offset: 2px; }
-.new-session-lookup-status { display: block; margin: 0; color: var(--text-secondary); font-size: var(--text-sm); }
+.new-session-lookup-status { display: block; margin: 0; overflow-wrap: anywhere; color: var(--text-secondary); font-size: var(--text-sm); }
 .new-session-lookup-status:not(:empty) { margin-bottom: var(--space-3); }
 .new-session-phrase { display: inline-block; max-width: 100%; }
 .new-session-choice { position: relative; display: inline-flex; min-width: 0; max-width: 100%; vertical-align: baseline; }
