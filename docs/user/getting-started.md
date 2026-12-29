@@ -55,7 +55,7 @@ Intel macOS remain source/local-build paths.
 
 ## Run from source
 
-Install Git, Node.js 22, pnpm, and stable Rust with Cargo. Native build tools
+Install Git, Node.js 26, pnpm, and stable Rust with Cargo. Native build tools
 are also needed: Xcode Command Line Tools on macOS, the C++ build tools on
 Windows, or your Linux distribution’s compiler toolchain.
 
@@ -65,14 +65,12 @@ and confirm it works in your normal terminal first.
 ```bash
 git clone https://github.com/Rambolarsen/orkworks.git
 cd orkworks/apps/desktop
-corepack enable
 pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-Use the pnpm version declared by the desktop package. If your Node
-installation does not include Corepack, install pnpm using its
-[installation guide](https://pnpm.io/installation) first.
+Use the pnpm version declared by the desktop package. See the
+[pnpm installation guide](https://pnpm.io/installation) for setup.
 
 The first start builds the Rust backend before opening the desktop app, so
 it can take longer than subsequent starts. Keep the development terminal open

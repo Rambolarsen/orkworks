@@ -22,7 +22,7 @@ all_bin="$tmp_dir/all-bin"
 mkdir -p "$all_bin"
 cat <<'EOF' > "$all_bin/node"
 #!/bin/sh
-printf 'v22.14.0\n'
+printf 'v26.14.0\n'
 EOF
 cat <<'EOF' > "$all_bin/pnpm"
 #!/bin/sh
@@ -39,7 +39,7 @@ EOF
 chmod +x "$all_bin/node" "$all_bin/pnpm" "$all_bin/rustc" "$all_bin/cargo"
 
 actual_all="$(PATH="$all_bin:/usr/bin:/bin" bash "$script_path")"
-expected_all="$(printf 'node: v22.14.0\npnpm: 12.18.0\nrustc: rustc 1.86.0 (abc1234 2026-01-01)\ncargo: cargo 1.86.0 (def5678 2026-01-01)')"
+expected_all="$(printf 'node: v26.14.0\npnpm: 12.18.0\nrustc: rustc 1.86.0 (abc1234 2026-01-01)\ncargo: cargo 1.86.0 (def5678 2026-01-01)')"
 assert_eq "$expected_all" "$actual_all" "all tools present"
 
 # 2. Missing tools and failing tool exit cleanly with unavailable
@@ -47,7 +47,7 @@ partial_bin="$tmp_dir/partial-bin"
 mkdir -p "$partial_bin"
 cat <<'EOF' > "$partial_bin/node"
 #!/bin/sh
-printf 'v22.14.0\n'
+printf 'v26.14.0\n'
 EOF
 cat <<'EOF' > "$partial_bin/pnpm"
 #!/bin/sh
@@ -56,14 +56,14 @@ EOF
 chmod +x "$partial_bin/node" "$partial_bin/pnpm"
 
 actual_partial="$(PATH="$partial_bin" /bin/bash "$script_path")"
-expected_partial="$(printf 'node: v22.14.0\npnpm: unavailable\nrustc: unavailable\ncargo: unavailable')"
+expected_partial="$(printf 'node: v26.14.0\npnpm: unavailable\nrustc: unavailable\ncargo: unavailable')"
 assert_eq "$expected_partial" "$actual_partial" "missing and failing tools"
 
 # 2b. --check-node succeeds when resolved Node matches the fixture's .nvmrc
 fixture_repo="$tmp_dir/fixture-repo"
 mkdir -p "$fixture_repo/scripts"
 cp "$script_path" "$fixture_repo/scripts/toolchain-versions.sh"
-printf '22\n' > "$fixture_repo/.nvmrc"
+printf '26\n' > "$fixture_repo/.nvmrc"
 
 actual_check_ok="$(PATH="$all_bin:/usr/bin:/bin" bash "$fixture_repo/scripts/toolchain-versions.sh" --check-node)"
 assert_eq "$expected_all" "$actual_check_ok" "--check-node matching major"
@@ -79,31 +79,31 @@ fi
 assert_eq "$expected_all" "$(cat "$mismatch_stdout")" "--check-node mismatch still prints resolved versions"
 mismatch_err_text="$(cat "$mismatch_stderr")"
 case "$mismatch_err_text" in
-  *"24"*"v22.14.0"*|*"v22.14.0"*"24"*) ;;
+  *"24"*"v26.14.0"*|*"v26.14.0"*"24"*) ;;
   *)
-    printf 'FAIL (--check-node mismatch): expected stderr to report both 24 and v22.14.0, got:\n%s\n' "$mismatch_err_text" >&2
+    printf 'FAIL (--check-node mismatch): expected stderr to report both 24 and v26.14.0, got:\n%s\n' "$mismatch_err_text" >&2
     exit 1
     ;;
 esac
 
 # 2d. --check-node handles minor/patch pins and rejects missing node or invalid .nvmrc
-printf '22.14\n' > "$fixture_repo/.nvmrc"
+printf '26.14\n' > "$fixture_repo/.nvmrc"
 PATH="$all_bin:/usr/bin:/bin" bash "$fixture_repo/scripts/toolchain-versions.sh" --check-node >/dev/null
 
-printf '22.15\n' > "$fixture_repo/.nvmrc"
+printf '26.15\n' > "$fixture_repo/.nvmrc"
 if PATH="$all_bin:/usr/bin:/bin" bash "$fixture_repo/scripts/toolchain-versions.sh" --check-node >/dev/null 2>"$tmp_dir/minor.err"; then
   printf 'FAIL (--check-node minor mismatch): expected non-zero exit\n' >&2
   exit 1
 fi
 case "$(cat "$tmp_dir/minor.err")" in
-  *"22.15"*"v22.14.0"*|*"v22.14.0"*"22.15"*) ;;
+  *"26.15"*"v26.14.0"*|*"v26.14.0"*"26.15"*) ;;
   *)
-    printf 'FAIL (--check-node minor mismatch): expected both 22.15 and v22.14.0, got:\n%s\n' "$(cat "$tmp_dir/minor.err")" >&2
+    printf 'FAIL (--check-node minor mismatch): expected both 26.15 and v26.14.0, got:\n%s\n' "$(cat "$tmp_dir/minor.err")" >&2
     exit 1
     ;;
 esac
 
-printf '22\n' > "$fixture_repo/.nvmrc"
+printf '26\n' > "$fixture_repo/.nvmrc"
 empty_bin="$tmp_dir/empty-bin"
 mkdir -p "$empty_bin"
 if PATH="$empty_bin" /bin/bash "$fixture_repo/scripts/toolchain-versions.sh" --check-node >/dev/null 2>"$tmp_dir/missing-node.err"; then
@@ -111,9 +111,9 @@ if PATH="$empty_bin" /bin/bash "$fixture_repo/scripts/toolchain-versions.sh" --c
   exit 1
 fi
 case "$(cat "$tmp_dir/missing-node.err")" in
-  *"22"*"unavailable"*|*"unavailable"*"22"*) ;;
+  *"26"*"unavailable"*|*"unavailable"*"26"*) ;;
   *)
-    printf 'FAIL (--check-node missing node): expected both 22 and unavailable, got:\n%s\n' "$(cat "$tmp_dir/missing-node.err")" >&2
+    printf 'FAIL (--check-node missing node): expected both 26 and unavailable, got:\n%s\n' "$(cat "$tmp_dir/missing-node.err")" >&2
     exit 1
     ;;
 esac

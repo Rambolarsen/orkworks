@@ -507,7 +507,7 @@ nightlies from `main`:
    when needed, and ends an unchanged-source run as a successful no-op.
 3. `validate` calls reusable Main CI for canonical stable tags and new nightly
    candidates, always at the frozen source SHA.
-4. A macOS arm64/Windows x64 matrix installs Node 22, Rust, pnpm, and frozen
+4. A macOS arm64/Windows x64 matrix installs Node 26, Rust, pnpm, and frozen
    dependencies, then runs `pnpm package:release`, which:
    - maps the host platform/arch to the matching Rust target triple
    - builds the sidecar for that exact target

@@ -73,7 +73,7 @@ Target platforms evaluated: `macos/aarch64`, `windows/x86_64`, `linux/x86_64`.
 
 ## Verification and TDD evidence
 
-Run from the repository root (Node 22):
+Run from the repository root (Node 26):
 
 ```bash
 node --test docs/validation/continuation-handover-qualification.test.mjs

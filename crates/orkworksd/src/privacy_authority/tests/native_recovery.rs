@@ -30,7 +30,7 @@ async fn desktop_stage(directory: &Path, port: u16, stage: &str, mode: &str) {
     let output = tokio::time::timeout(Duration::from_secs(30), command.output())
         .await
         .expect("native recovery fixture timed out")
-        .expect("Node 22 is required for the real desktop recovery fixture");
+        .expect("Node from .nvmrc is required for the real desktop recovery fixture");
     assert!(
         output.status.success(),
         "native recovery fixture {stage}/{mode} failed: {}",

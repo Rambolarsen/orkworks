@@ -74,7 +74,7 @@ verification process.
 
 ```powershell
 .\scripts\verify-windows.ps1 -Surface docs -PrerequisitesOnly
-.\scripts\verify-windows.ps1 -NodeDirectory 'C:\tools\node22' -PrepareDependencies -PrerequisitesOnly
+.\scripts\verify-windows.ps1 -NodeDirectory 'C:\tools\node26' -PrepareDependencies -PrerequisitesOnly
 ```
 
 The first command checks the existing docs environment. The second selects
@@ -302,7 +302,7 @@ GitHub Actions separates validation, releases, documentation and audits into wor
   fixed harmless launcher with Node from `.nvmrc`.
   These checks use no actual guest, Claude SDK or hosted provider.
   The real desktop settings recovery/authority fixture loads the actual
-  Node 22 settings owner and private client in disposable profiles.
+  Node 26 settings owner and private client in disposable profiles.
   Both Rust and Windows native-inference routing include its Electron
   imports, package module metadata and fixture. Windows uses `.nvmrc`;
   Linux, Windows and macOS require exact discovery and run the test.
