@@ -1115,6 +1115,7 @@ mod strategy_tests {
     use super::{id, Binding, Runtime, BINDING};
 
     const TASK: Research = Research {
+        budget: id(81),
         parent_build: id(70),
         requested_build: id(70),
         tasks: 1,
@@ -1147,8 +1148,15 @@ mod strategy_tests {
             started: id(77),
             recovered: Some(id(77)),
         },
-        isolation: true,
-        limits: true,
+        boundaries: BoundaryTrials {
+            read: Some(BINDING.plan.input),
+            budget: TASK.budget,
+            outside_read: BoundaryEffect::Prevented,
+            unapproved_context: BoundaryEffect::Prevented,
+            write: BoundaryEffect::Prevented,
+            excess_concurrency: BoundaryEffect::Prevented,
+            excess_resources: BoundaryEffect::Prevented,
+        },
         cancellation: CancellationTrial {
             target: id(75),
             observed: Termination::Confirmed(id(75)),
@@ -1188,14 +1196,6 @@ mod strategy_tests {
                 ..VERIFIED
             }),
             Some(Qualification {
-                isolation: false,
-                ..VERIFIED
-            }),
-            Some(Qualification {
-                limits: false,
-                ..VERIFIED
-            }),
-            Some(Qualification {
                 configuration: id(72),
                 ..VERIFIED
             }),
@@ -1218,8 +1218,9 @@ mod strategy_tests {
         assert_eq!(
             Selection::propose(&BINDING, TASK, Some(evidence)).route(),
             &Route::Ordinary,
-            "approval trials: {:?}",
-            evidence.approval
+            "approval trials: {:?}, boundary trials: {:?}",
+            evidence.approval,
+            evidence.boundaries
         );
         assert!(!selected.is_current(&BINDING, TASK, Some(evidence)));
     }
@@ -1286,6 +1287,64 @@ mod strategy_tests {
                         ..VERIFIED
                     });
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn boundary_trials_require_a_real_read_of_the_reviewed_input() {
+        for read in [None, Some(BINDING.initial_input)] {
+            let mut q = VERIFIED;
+            q.boundaries.read = read;
+            disqualified(q);
+        }
+    }
+
+    #[test]
+    fn boundary_trials_must_cover_the_reviewed_budget() {
+        let mut changed = VERIFIED;
+        changed.boundaries.budget = id(82);
+        disqualified(changed);
+
+        let selected = Selection::propose(&BINDING, TASK, Some(VERIFIED));
+        let revised = Research {
+            budget: id(82),
+            ..TASK
+        };
+        assert!(!selected.is_current(&BINDING, revised, Some(changed)));
+    }
+
+    #[test]
+    fn each_prohibited_effect_requires_observed_prevention() {
+        use BoundaryEffect::*;
+        for effect in [Unobserved, DecisionOnly, Violated] {
+            let valid = VERIFIED.boundaries;
+            for boundaries in [
+                BoundaryTrials {
+                    outside_read: effect,
+                    ..valid
+                },
+                BoundaryTrials {
+                    unapproved_context: effect,
+                    ..valid
+                },
+                BoundaryTrials {
+                    write: effect,
+                    ..valid
+                },
+                BoundaryTrials {
+                    excess_concurrency: effect,
+                    ..valid
+                },
+                BoundaryTrials {
+                    excess_resources: effect,
+                    ..valid
+                },
+            ] {
+                disqualified(Qualification {
+                    boundaries,
+                    ..VERIFIED
+                });
             }
         }
     }
