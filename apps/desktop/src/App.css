@@ -5201,7 +5201,7 @@ button.settings-config-item {
 .session-jump-heading h2 { margin: 0; font-size: var(--text-xl); }
 .session-jump-shortcut, .session-jump-scope { color: var(--text-secondary); font-size: var(--text-sm); line-height: 1.4; }
 .session-jump-shortcut { margin: 0; }
-.session-jump-shortcut kbd {
+.session-jump-shortcut kbd, .session-jump-hints kbd {
   display: inline-block; padding: 0 5px; border: 1px solid var(--border-default); border-radius: var(--radius-sm);
   background: var(--surface-2); color: var(--text-primary); font-family: var(--font-mono); font-size: var(--text-xs); line-height: 1.25;
 }
@@ -5286,6 +5286,15 @@ button.settings-config-item {
 [data-jump-tool$="copilot"], [data-jump-tool="github copilot cli"] { color: light-dark(#7043ad, #c5afff); }
 [data-jump-tool="opencode"] { color: var(--text-primary); }
 [data-jump-tool="aider"] { color: var(--state-warn); }
+.session-jump-hints {
+  flex: none; display: flex; align-items: center; gap: var(--space-4);
+  margin-top: var(--space-2); padding-top: var(--space-2); border-top: 1px solid var(--border-default);
+  font-size: var(--text-sm); color: var(--text-secondary); white-space: nowrap;
+}
+@media (max-width: 350px) {
+  .session-jump-hints { gap: var(--space-2); font-size: var(--text-xs); }
+  .session-jump-hints kbd { padding: 0; border: 0; background: none; color: var(--text-primary); }
+}
 .session-jump-empty { display: block; color: var(--text-secondary); font-size: var(--text-sm); }
 .session-jump-title, .session-jump-meta, .session-jump-shortcut { overflow-wrap: anywhere; }
 .session-jump-dialog mark { color: var(--text-on-accent); background: var(--accent-bg); border-radius: 2px; }
@@ -5302,7 +5311,11 @@ button.settings-config-item {
 .session-jump-name[data-cut-end] { --name-end: transparent; }
 @media (max-height: 420px) {
   .session-jump-backdrop { padding: 8px; }
-  .session-jump-dialog { max-height: calc(100vh - 16px); padding: 12px; }
+  .session-jump-dialog { max-height: calc(100vh - 16px); padding: var(--space-2); }
+  .session-jump-scope { margin-block: var(--space-1); }
+  .session-jump-dialog input { padding-block: 6px; }
+  .session-jump-dialog ul { margin-top: var(--space-1); }
+  .session-jump-hints { margin-top: var(--space-1); padding-top: var(--space-1); }
 }
 
 /* ============================================================
