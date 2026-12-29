@@ -14,6 +14,8 @@ name: Session storage qualification
       - "crates/orkworksd/src/held_dir.rs"
       - "crates/orkworksd/src/main.rs"
       - "crates/orkworksd/src/session_application.rs"
+      - "crates/orkworksd/src/session_application/sql_writes.rs"
+      - "crates/orkworksd/src/session_application/sql_writes/**"
       - "crates/orkworksd/src/session_store.rs"
       - "crates/orkworksd/src/session_store/**"
       - "crates/orkworksd/Cargo.lock"
