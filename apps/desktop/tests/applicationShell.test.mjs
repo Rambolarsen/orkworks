@@ -1484,7 +1484,7 @@ if (process.versions.electron) {
           && Math.max(narrowHeader.title.right, narrowHeader.shortcut.right) <= narrowHeader.close.left
           && narrowHeader.close.right <= narrowHeader.dialogRight,
         'the shortcut wraps below the title and Close stays visible at a narrower width');
-        const narrowPlaceholder = await evaluate(`(() => {
+        const measurePlaceholder = () => evaluate(`(() => {
           const input = document.querySelector(".session-jump-dialog input[role=combobox]");
           const { paddingLeft, paddingRight } = getComputedStyle(input);
           const canvas = document.createElement("canvas").getContext("2d");
@@ -1495,11 +1495,26 @@ if (process.versions.electron) {
             available: input.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight),
           };
         })()`);
+        const narrowPlaceholder = await measurePlaceholder();
         assert.ok(narrowPlaceholder.width <= narrowPlaceholder.available,
           'the complete search placeholder fits inside the narrow field at 200% zoom');
         assert.equal(narrowPlaceholder.text, 'Title, branch, tool, or status');
         await assertResultCount('2 results');
         await captureReplay('jump-picker-narrow');
+        await evaluate('fixture.setExtraActionCount(80)');
+        await waitFor('document.querySelectorAll("#session-jump-results [role=option]").length===82');
+        const beforeWrap = await measurePlaceholder();
+        await key('ArrowUp');
+        await waitFor('document.querySelector("#session-jump-results [role=option]:last-child")?.getAttribute("aria-selected")==="true"');
+        await assertResultCount('82 of 82');
+        const positionPlaceholder = await measurePlaceholder();
+        assert.ok(positionPlaceholder.width <= positionPlaceholder.available,
+          'the search placeholder still fits beside the position at 200% zoom');
+        assert.equal(positionPlaceholder.available, beforeWrap.available, 'wrapping keeps the search field width stable');
+        await captureReplay('jump-picker-narrow-position');
+        await evaluate('fixture.setExtraActionCount(0)');
+        await waitFor('document.querySelectorAll("#session-jump-results [role=option]").length===2');
+        await assertResultCount('2 results');
         await evaluate(`fixture.setSessionOverrides({ coding: {
           branch: "feature/refresh-workspace-history-after-identity-change",
           worktreeBinding: { root: "/tmp/orkworks-refresh-workspace-history-after-identity-change", commonDir: "/tmp/repo/.git" },
@@ -1625,6 +1640,20 @@ if (process.versions.electron) {
         await assertResultCount('2 results');
         await key('ArrowDown');
         await waitFor('document.querySelector("#session-jump-other")?.getAttribute("aria-selected")==="true"');
+        await assertResultCount('2 of 2');
+        await captureReplay('jump-picker-position');
+        await key('ArrowDown');
+        await waitFor('document.querySelector("#session-jump-coding")?.getAttribute("aria-selected")==="true"');
+        await assertResultCount('1 of 2');
+        await evaluate('document.querySelector("#session-jump-other").dispatchEvent(new MouseEvent("mouseover",{bubbles:true}))');
+        await waitFor('document.querySelector("#session-jump-other")?.getAttribute("aria-selected")==="true"');
+        await assertResultCount('2 results');
+        await key('ArrowUp');
+        await waitFor('document.querySelector("#session-jump-coding")?.getAttribute("aria-selected")==="true"');
+        await assertResultCount('1 of 2');
+        await query('coding');
+        await waitFor('document.querySelectorAll("#session-jump-results [role=option]").length===1');
+        await assertResultCount('1 result');
         assert.equal(await evaluate('fixture.selections || 0'), 0, 'highlighting does not select');
         await key('Escape');
         await waitFor('!document.querySelector(".session-jump-dialog")');
@@ -1689,6 +1718,7 @@ if (process.versions.electron) {
         await key('ArrowUp');
         await waitFor('document.querySelector("#session-jump-results [role=option]:last-child")?.getAttribute("aria-selected")==="true"');
         await waitFor('document.querySelector("#session-jump-results").scrollTop>0');
+        await assertResultCount('82 of 82');
         await evaluate('fixture.command("terminal")');
         await waitFor('!document.querySelector(".session-jump-dialog")');
         assert.equal(await evaluate('fixture.selections'), 3, 'another navigation command closes without selecting');

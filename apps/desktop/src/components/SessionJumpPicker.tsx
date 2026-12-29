@@ -156,7 +156,7 @@ export default function SessionJumpPicker({
   onClose,
 }: Readonly<Props>) {
   const [query, setQuery] = useState("");
-  const [highlightedId, setHighlightedId] = useState<string | null>(null);
+  const [highlight, setHighlight] = useState<{ id: string; keyboard: boolean } | null>(null);
   const [locationDisplay, setLocationDisplay] = useState<"unavailable" | "preview" | "full">("unavailable");
   const fullNames = locationDisplay === "full";
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -175,7 +175,10 @@ export default function SessionJumpPicker({
   const sourceHint = jumpSourceHint(sourceStatus, candidates.length);
   const showCount = candidates.length > 0 || (sourceStatus !== "loading" && sourceStatus !== "unavailable");
   const recent = new Set(recentIds);
-  const highlighted = candidates.find(session => session.id === highlightedId) ?? candidates[0] ?? null;
+  const highlightIndex = highlight ? candidates.findIndex(session => session.id === highlight.id) : -1;
+  const activeIndex = Math.max(0, highlightIndex);
+  const highlighted = candidates[activeIndex];
+  const showPosition = highlight?.keyboard && highlightIndex >= 0;
 
   useEffect(() => inputRef.current?.focus(), []);
 
@@ -239,9 +242,9 @@ export default function SessionJumpPicker({
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       if (!candidates.length) return;
-      const index = candidates.findIndex(session => session.id === highlighted?.id);
       const delta = event.key === "ArrowDown" ? 1 : -1;
-      setHighlightedId(candidates[(index + delta + candidates.length) % candidates.length].id);
+      const nextIndex = (activeIndex + delta + candidates.length) % candidates.length;
+      setHighlight({ id: candidates[nextIndex].id, keyboard: true });
     } else if (event.key === "Enter" && highlighted) {
       event.preventDefault();
       onPick(highlighted.id);
@@ -300,12 +303,14 @@ export default function SessionJumpPicker({
             aria-activedescendant={highlighted ? `session-jump-${highlighted.id}` : undefined}
             placeholder="Title, branch, tool, or status"
             value={query}
-            onChange={event => { setQuery(event.target.value); setHighlightedId(null); }}
+            onChange={event => { setQuery(event.target.value); setHighlight(null); }}
             onKeyDown={handleInputKeyDown}
           />
           {showCount && (
             <output className="session-jump-count" htmlFor="session-jump-input" aria-live="polite" aria-atomic="true">
-              {candidates.length}<span>{candidates.length === 1 ? " result" : " results"}</span>
+              {showPosition
+                ? `${activeIndex + 1} of ${candidates.length}`
+                : <>{candidates.length}<span>{candidates.length === 1 ? " result" : " results"}</span></>}
             </output>
           )}
         </div>
@@ -316,7 +321,7 @@ export default function SessionJumpPicker({
               id={`session-jump-${session.id}`}
               role="option"
               aria-selected={highlighted?.id === session.id}
-              onMouseEnter={() => setHighlightedId(session.id)}
+              onMouseEnter={() => setHighlight({ id: session.id, keyboard: false })}
               onClick={() => onPick(session.id)}
               onKeyDown={(event) => handleOptionKeyDown(event, session.id, onPick)}
             >
