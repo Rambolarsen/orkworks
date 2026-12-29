@@ -337,6 +337,14 @@ GitHub Actions separates validation, releases, documentation and audits into wor
   100,000 sessions on macOS and 10,000 on Windows, where a larger switch takes hours. It runs on
   pull requests to any branch that change the store, those scripts or the workflow, and by
   manual dispatch. It uses synthetic data only and is not a required check.
+  On macOS the suite builds once and compares each test binary's full list
+  with the runtime and remaining groups. The two named steps share the build
+  and run with two test threads each. A failed first group still leaves the
+  second runnable. A cancelled or lost runner leaves incomplete evidence.
+  To reproduce on macOS after the workflow setup, run
+  `python3 -B scripts/qualify_session_storage.py inventory` from the repository
+  root, then replace `inventory` with `runtime` or `remaining`. Both groups
+  must finish successfully for suite evidence.
   PRs measure each workload once to catch regressions. Before using the results
   for rollout, dispatch the workflow on the candidate ref, verify the run SHA
   and review all three independent macOS SQLite measurements against the
