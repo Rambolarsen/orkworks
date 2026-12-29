@@ -546,19 +546,19 @@ mod tests {
     };
     use crate::metadata::{PlanReference, PlanSource};
     use std::fs;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
-    fn availability_worktrees() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
-        let base = tempfile::tempdir().unwrap();
-        let (main, linked) = linked_worktrees(base.path());
-        (
-            base,
+    async fn availability_worktrees(test: &str) -> Option<(PathBuf, PathBuf, PathBuf)> {
+        let home = isolated_plan_home(test).await?;
+        let (main, linked) = linked_worktrees(&home);
+        Some((
+            home,
             main.canonicalize().unwrap(),
             linked.canonicalize().unwrap(),
-        )
+        ))
     }
 
-    fn linked_worktrees(base: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    fn linked_worktrees(base: &Path) -> (PathBuf, PathBuf) {
         let main = base.join("main");
         let linked = base.join("linked");
         fs::create_dir(&main).unwrap();
@@ -586,9 +586,15 @@ mod tests {
         }
     }
 
-    #[test]
-    fn availability_reuses_repository_discovery_across_distinct_files() {
-        let (_base, main, linked) = availability_worktrees();
+    #[tokio::test]
+    async fn availability_reuses_repository_discovery_across_distinct_files() {
+        let Some((_home, main, linked)) = availability_worktrees(
+            "availability_reuses_repository_discovery_across_distinct_files",
+        )
+        .await
+        else {
+            return;
+        };
         let mut resolver = super::PlanAvailabilityResolver::default();
         let mut discoveries = 0;
         for i in 0..20 {
@@ -612,9 +618,15 @@ mod tests {
         );
     }
 
-    #[test]
-    fn availability_rechecks_files_and_next_request_repository_identity() {
-        let (_base, main, linked) = availability_worktrees();
+    #[tokio::test]
+    async fn availability_rechecks_files_and_next_request_repository_identity() {
+        let Some((_home, main, linked)) = availability_worktrees(
+            "availability_rechecks_files_and_next_request_repository_identity",
+        )
+        .await
+        else {
+            return;
+        };
         fs::create_dir(linked.join("specs")).unwrap();
         let file = linked.join("specs/plan.md");
         fs::write(&file, "# Plan").unwrap();
@@ -639,9 +651,13 @@ mod tests {
             .is_err());
     }
 
-    #[test]
-    fn availability_preserves_legacy_and_invalid_anchor_rules() {
-        let (_base, main, linked) = availability_worktrees();
+    #[tokio::test]
+    async fn availability_preserves_legacy_and_invalid_anchor_rules() {
+        let Some((home, main, linked)) =
+            availability_worktrees("availability_preserves_legacy_and_invalid_anchor_rules").await
+        else {
+            return;
+        };
         fs::write(main.join("legacy.md"), "# Legacy").unwrap();
         let legacy: PlanReference = serde_json::from_str("\"legacy.md\"").unwrap();
         let mut resolver = super::PlanAvailabilityResolver::default();
@@ -659,7 +675,7 @@ mod tests {
             resolver.resolve(&main, &nested).is_err(),
             "an anchor must be the worktree root"
         );
-        let foreign = tempfile::tempdir().unwrap();
+        let foreign = tempfile::tempdir_in(&home).unwrap();
         git2::Repository::init(foreign.path()).unwrap();
         fs::create_dir(foreign.path().join("specs")).unwrap();
         fs::write(foreign.path().join("specs/plan.md"), "# Foreign").unwrap();
@@ -672,16 +688,21 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn availability_rejects_a_file_replaced_by_an_escaping_symlink() {
-        let (base, main, _linked) = availability_worktrees();
+    #[tokio::test]
+    async fn availability_rejects_a_file_replaced_by_an_escaping_symlink() {
+        let Some((home, main, _linked)) =
+            availability_worktrees("availability_rejects_a_file_replaced_by_an_escaping_symlink")
+                .await
+        else {
+            return;
+        };
         fs::create_dir(main.join("specs")).unwrap();
         let file = main.join("specs/plan.md");
         fs::write(&file, "# Plan").unwrap();
         let reference = availability_reference(&main, "specs/plan.md");
         let mut resolver = super::PlanAvailabilityResolver::default();
         assert!(resolver.resolve(&main, &reference).is_ok());
-        let outside = base.path().join("outside.md");
+        let outside = home.join("outside.md");
         fs::write(&outside, "# Outside").unwrap();
         fs::remove_file(&file).unwrap();
         std::os::unix::fs::symlink(outside, file).unwrap();
@@ -909,7 +930,7 @@ mod tests {
         );
     }
 
-    async fn isolated_plan_home(test: &str) -> Option<std::path::PathBuf> {
+    async fn isolated_plan_home(test: &str) -> Option<PathBuf> {
         crate::test_support::isolated_git_fixture::home(
             &format!("plan_handoff::tests::{test}"),
             "orkworks-plan-",
@@ -1131,10 +1152,15 @@ mod tests {
         }
     }
 
-    #[test]
-    fn resolves_a_shell_home_terminal_link_in_a_real_sibling_linked_worktree() {
-        let base = tempfile::tempdir().unwrap();
-        let home_dir = base.path().join("home");
+    #[tokio::test]
+    async fn resolves_a_shell_home_terminal_link_in_a_real_sibling_linked_worktree() {
+        let Some(home_dir) = isolated_plan_home(
+            "resolves_a_shell_home_terminal_link_in_a_real_sibling_linked_worktree",
+        )
+        .await
+        else {
+            return;
+        };
         let main_dir = home_dir.join("workspace/orkworks");
         let linked_dir = home_dir.join("workspace/orkworks-windows-installer-smoke-test");
         fs::create_dir_all(&main_dir).unwrap();
