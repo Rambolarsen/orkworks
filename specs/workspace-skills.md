@@ -143,7 +143,7 @@ executable path, detected CLI version, installation compatibility and Check agai
 Persist an optional absolute executable path in installation-wide desktop settings;
 empty restores desktop PATH discovery. An invalid explicit override never falls
 back to PATH. Saving a path authorizes a bounded version probe of that executable,
-using the existing APM child environment and no shell. Explain that the selected
+using the limited probe environment below and no shell. Explain that the selected
 executable runs as the user. Do not install or upgrade APM automatically.
 
 Use the same selection for previews and installations. Selection changes invalidate
@@ -192,7 +192,17 @@ never assume its absence because no new trust prompt was shown.
 
 Compatibility follows the operation contract rather than an exact CLI version
 allowlist (owner approved 2026-11-02; [ADR 0105](../docs/adr/0105-apm-capability-compatibility.md)).
-Status and preview share a bounded version/help probe. Version is informational;
+Status and preview share a bounded version/help probe. For both commands,
+Electron supplies only PATH, HOME, TMPDIR, TMP, TEMP, LANG, LC_ALL and LC_CTYPE.
+Windows also allows SystemRoot, WINDIR, SystemDrive, ComSpec, PATHEXT, USERPROFILE,
+HOMEDRIVE, HOMEPATH, APPDATA and LOCALAPPDATA. Only Windows matches keys without
+regard to ASCII case. Never retry with a broader environment. A wrapper that
+requires other variables may fail. Browsing remains available. The dry run
+and confirmed install retain their existing filtered Git/APM environment.
+This limits what Electron passes directly. APM still runs as the device user
+and may read profile files or use the network.
+
+Version is informational;
 reviewed adds require install options --target, --only, --dry-run, --no-trust-bin
 and --global. Missing options or failed probes disable reviewed installation
 with a specific reason. Existing source, manifest, policy, destination, drift,

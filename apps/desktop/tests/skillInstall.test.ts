@@ -35,10 +35,10 @@ async function fixture(t: any, help = "  --target TEXT\n  --only [apm|mcp]\n  --
   let revision = 0;
   let changeOnConfirm = false;
   let changeOnVersion = false;
-  const operations: Array<{ args: string[]; cwd: string }> = [];
+  const operations: Array<{ args: string[]; cwd: string; env: NodeJS.ProcessEnv }> = [];
   const installer = new SkillInstaller({
     home,
-    env: { PATH: "/usr/bin" },
+    env: { PATH: "/usr/bin", GH_TOKEN: "git auth", ORKWORKS_API_TOKEN: "private" },
     workspace: () => current,
     configurationRevision: () => String(revision),
     executable: async () => selectedExecutable,
@@ -47,8 +47,8 @@ async function fixture(t: any, help = "  --target TEXT\n  --only [apm|mcp]\n  --
       if (changeOnConfirm) revision++;
       return confirmed;
     },
-    run: async (_file, args, cwd) => {
-      operations.push({ args, cwd });
+    run: async (_file, args, cwd, env) => {
+      operations.push({ args, cwd, env });
       if (args[0] === "--version") {
         if (changeOnVersion) revision++;
         return "Agent Package Manager (APM) CLI version 0.35.0 (fixture)";
@@ -105,6 +105,9 @@ test("previews in private storage and only installs the confirmed workspace dest
     "installed",
   );
   assert.equal(f.count(), 1);
+  const probe = { PATH: "/usr/bin" };
+  const install = { ...probe, GH_TOKEN: "git auth" };
+  assert.deepEqual(f.operations.map(op => op.env), [probe, probe, install, install]);
   assert.equal((await f.installer.install(preview.id)).ok, false);
 });
 test("personal install uses explicit global scope even after workspace navigation", async (t) => {

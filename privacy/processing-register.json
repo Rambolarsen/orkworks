@@ -493,7 +493,7 @@
     "apm-check": {
       "purpose": "Check APM availability and installation options",
       "people": "Device users and people identifiable in paths, tool settings or metadata",
-      "fields": "Executable path or saved override, filtered environment, version, help output and compatibility status",
+      "fields": "Executable path or saved override, allowlisted launch, profile, temporary directory and locale settings, version, help output and compatibility status",
       "trigger": "Automatic Skills inventory load or refresh, or requested preview",
       "route": "Electron resolves APM and can run version and install help in the system temporary directory",
       "access": "Local app and APM running as the device user",
