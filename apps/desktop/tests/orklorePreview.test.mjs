@@ -26,7 +26,15 @@ if (process.versions.electron) {
       };
       await win.loadURL(page.href);
       await off();
+      const invitation = await read("document.body.innerText");
+      assert.match(invitation, /Help improve OrkWorks\?/);
+      assert.match(invitation, /code, prompts and repository names/);
+      assert.doesNotMatch(invitation, /Study 01|first-pass|instruction-scoping-v1/i);
+      assert.equal(await read('document.querySelector("#example").textContent'), "Learn more");
       await click("example");
+      assert.equal(await read('document.querySelector("#example").getAttribute("aria-expanded")'), "true");
+      assert.equal(await read('document.querySelector("#report details").open'), false);
+      await read('document.querySelector("#report summary").click()');
       assert.deepEqual(await read('JSON.parse(document.querySelector("pre").textContent)'), {
         study: "instruction-scoping-v1",
         before: { eligible: 42, known: 40, passed_first: 24 },
@@ -34,6 +42,9 @@ if (process.versions.electron) {
       });
       assert.match(await read("document.body.innerText"), /15 percentage points/);
       await off();
+      await click("example");
+      assert.equal(await read('document.querySelector("#report").hidden'), true);
+      assert.equal(await read('document.querySelector("#example").textContent'), "Learn more");
       await click("decline");
       await off();
       await click("restart");
