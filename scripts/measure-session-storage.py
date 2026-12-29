@@ -36,6 +36,8 @@ KEYS = 1000
 KEY_INTERVAL = 0.02
 REFRESH_INTERVAL = 2.0
 PAGE_LIMIT = 50
+# Only for these five synthetic tools. Both hosted baselines were below 13 KiB.
+SQLITE_LIST_BYTES = 32 * 1024
 MIB = 1024 * 1024
 
 
@@ -76,7 +78,9 @@ def type_keys(terminals, count):
 class Refresh(threading.Thread):
     """Reads the session list as often as the app does while it has no push updates."""
 
-    def __init__(self, sidecar):
+    def __init__(self, sidecar, storage, sessions):
+        self.expected = sorted(sessions) if storage == "sqlite" else None
+        self.first_bytes = None
         super().__init__(daemon=True)
         self.sidecar, self.stopped = sidecar, threading.Event()
         self.times, self.bytes, self.error = [], 0, None
@@ -84,11 +88,20 @@ class Refresh(threading.Thread):
     def run(self):
         try:
             while not self.stopped.is_set():
-                _, raw, elapsed = self.sidecar.expect("GET", "/sessions")
+                rows, raw, elapsed = self.sidecar.expect("GET", "/sessions")
+                if self.expected is not None:
+                    if len(raw) > SQLITE_LIST_BYTES:
+                        raise RuntimeError(f"SQLite GET /sessions returned {len(raw)} bytes, limit {SQLITE_LIST_BYTES}")
+                    if (not isinstance(rows, list)
+                            or any(not isinstance(row, dict) or not isinstance(row.get("id"), str) for row in rows)
+                            or sorted(row["id"] for row in rows) != self.expected):
+                        raise RuntimeError("SQLite GET /sessions did not list exactly the running sessions")
+                if self.first_bytes is None:
+                    self.first_bytes = len(raw)
                 self.times.append(elapsed)
                 self.bytes = max(self.bytes, len(raw))
                 self.stopped.wait(REFRESH_INTERVAL)
-        except (OSError, RuntimeError, http.client.HTTPException) as error:
+        except (OSError, RuntimeError, ValueError, http.client.HTTPException) as error:
             self.error = error
 
     def finish(self):
@@ -96,7 +109,7 @@ class Refresh(threading.Thread):
         self.join()
         if self.error:
             raise self.error
-        return {**summary(self.times), "responseBytes": self.bytes}
+        return {**summary(self.times), "firstResponseBytes": self.first_bytes, "responseBytes": self.bytes}
 
 
 def drop_windows_file_cache():
@@ -219,7 +232,7 @@ def measure(args, storage, count, home):
             for _ in range(LIVE_SESSIONS)]
         terminals = [Terminal(sidecar, session) for session in sessions]
         time.sleep(3)
-        refresh = Refresh(sidecar)
+        refresh = Refresh(sidecar, storage, sessions)
         refresh.start()
         result["typing"] = type_keys(terminals, KEYS)
         result["refresh"] = refresh.finish()
@@ -241,7 +254,7 @@ def measure(args, storage, count, home):
                     errors.append(error)
                     reading.set()
 
-            refresh = Refresh(sidecar)
+            refresh = Refresh(sidecar, storage, sessions)
             refresh.start()
             reader = threading.Thread(target=read_history, daemon=True)
             reader.start()
@@ -303,7 +316,10 @@ def show(report):
         ("selective search p95", "searchSelective", "p95Ms"), ("broad search p95", "searchBroad", "p95Ms"),
         ("key p95", "typing", "p95Ms"), ("key p99", "typing", "p99Ms"),
         ("key p95, searching", "typingDuringSearch", "p95Ms"), ("key p99, searching", "typingDuringSearch", "p99Ms"),
-        ("running list p95", "refresh", "p95Ms")]
+        ("list p95", "refresh", "p95Ms"),
+        ("first list bytes", "refresh", "firstResponseBytes"),
+        ("peak list bytes", "refresh", "responseBytes"),
+        ("peak list bytes during search", "refreshDuringSearch", "responseBytes")]
     lines = [f"{report['system']}, {report['processors']} processors, source {report['source']}", "",
              "| Storage | Records | " + " | ".join(name for name, _, _ in columns) + " | memory MiB | switch s |",
              "| --- |" + " ---: |" * (len(columns) + 3)]

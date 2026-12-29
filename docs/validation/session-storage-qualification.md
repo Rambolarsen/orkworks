@@ -20,6 +20,27 @@ of 2026-12-26 at commit `5b5d3a62`: GitHub's `macos-15` arm64 runners, a release
 with the `sqlite-activation` feature, and synthetic sessions in temporary folders. No
 personal workspace was read or switched.
 
+## Session list response size
+
+For [#3401](https://github.com/Rambolarsen/orkworks/issues/3401), the storage
+benchmark measures the raw JSON body of `GET /sessions` without a selected
+session. The first sample is the first refresh during typing, after the five
+synthetic tools start. The report also shows peak bytes during typing and
+during concurrent search. HTTP headers and history pages are separate.
+
+| Runner and storage | 724 past sessions | 10,000 past sessions |
+| --- | ---: | ---: |
+| [macOS JSON](https://github.com/Rambolarsen/orkworks/actions/runs/51953125004) | 1,866,498 | 25,623,397 |
+| macOS SQLite | 12,256 | 12,256 |
+| [Windows JSON](https://github.com/Rambolarsen/orkworks/actions/runs/52109346132) | 1,858,793 | 25,517,348 |
+| Windows SQLite, run 1 | 12,213 | 12,222 |
+
+These are peak bytes from the earlier `refresh.responseBytes` artifacts.
+JSON includes past sessions. Every SQLite sample must contain exactly the
+five running IDs once each. The fixture fails above 32 KiB, leaving more than
+twice the measured size for variation. This check applies only to the fixed
+workload. It sets no size limit on real workspaces or selected-session reads.
+
 ## Budgets
 
 Five running sessions that keep printing, and 724, 10,000 or 100,000 past ones. Each
