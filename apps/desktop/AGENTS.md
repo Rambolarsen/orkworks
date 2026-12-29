@@ -109,7 +109,11 @@ ordinary dev Compose bind mounts or production sidecar/PTY flows.
 
 ## OrkLore development preview
 
-Open `apps/desktop/tests/fixtures/orklorePreview.html` directly in a browser.
+Run `pnpm --dir apps/desktop dev` from the repository root and open
+**Settings → Privacy**. Leaving Privacy resets the simulated choices.
+Production builds omit this tab.
+
+Alternatively, open `apps/desktop/tests/fixtures/orklorePreview.html` directly in a browser.
 The standalone page uses the [synthetic case](../../specs/orklore-local.md#worked-synthetic-case).
 It runs without a server, sidecar or real repository. Reload to reset the
 simulation. Run `node --test tests/orklorePreview.test.mjs` from the desktop

@@ -53,11 +53,15 @@ type ToolSaveRequest =
   | { kind: "modal"; ids: string[]; key?: undefined }
   | { kind: "tool"; ids: string[]; harnessId: string; key: IntegrationKey };
 
-export type SettingsSection = "tools" | "providers" | "recommendations" | "appearance" | "hotkeys" | "retention" | "notifications" | "updates" | "debug";
+declare const __ORKLORE_PREVIEW_URL__: string | false;
+const previewUrl = typeof __ORKLORE_PREVIEW_URL__ !== "undefined" && __ORKLORE_PREVIEW_URL__;
+
+export type SettingsSection = "privacy" | "tools" | "providers" | "recommendations" | "appearance" | "hotkeys" | "retention" | "notifications" | "updates" | "debug";
 
 const NAV_ITEMS: Array<{ key: SettingsSection; label: string }> = [
   { key: "tools", label: "Coding tools" },
   { key: "providers", label: "Model providers" },
+  ...(previewUrl ? [{ key: "privacy" as const, label: "Privacy" }] : []),
   { key: "recommendations", label: "Recommendations" },
   { key: "appearance", label: "Appearance" },
   { key: "hotkeys", label: "Hotkeys" },
@@ -1053,6 +1057,15 @@ export default function SettingsModal({ sessions, sessionsSourceStatus, initialS
           </nav>
 
           <div className="settings-content">
+            {previewUrl && activeSection === "privacy" && (
+              <iframe
+                title="OrkLore development preview"
+                src={previewUrl}
+                sandbox="allow-scripts"
+                referrerPolicy="no-referrer"
+                style={{ display: "block", width: "100%", height: "100%", border: 0 }}
+              />
+            )}
             {activeSection === "providers" && (
               <PrivacyAuthoritySettings
                 taskmasterHistory={taskmasterHistory}

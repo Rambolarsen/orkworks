@@ -142,6 +142,31 @@ if (process.versions.electron) {
         win.webContents.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,...settingsHeading});
         await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
         assert.equal(await evaluate('!!document.querySelector(".shell-inspector-host--overlay")'),true,'a pointer click inside Settings leaves the inspector open');
+        const openPrivacy = async () => {
+          const loaded = new Promise(resolve => {
+            const onLoad = (_event, main, processId, routingId) => {
+              if (main) return;
+              const frame = win.webContents.mainFrame.frames.find(f => f.processId === processId && f.routingId === routingId);
+              if (!frame?.url.endsWith('/orklorePreview.html')) return;
+              win.webContents.off('did-frame-finish-load', onLoad);
+              resolve(frame);
+            };
+            win.webContents.on('did-frame-finish-load', onLoad);
+          });
+          await evaluate('Array.from(document.querySelectorAll(".settings-nav-button")).find(button=>button.textContent==="Privacy").click()');
+          return loaded;
+        };
+        const preview = await openPrivacy();
+        assert.equal(await preview.executeJavaScript('typeof window.orkworks'), 'undefined');
+        assert.equal(await preview.executeJavaScript('window.origin'), 'null');
+        assert.equal(await preview.executeJavaScript('document.querySelector("#state").textContent'), 'Sharing off');
+        await preview.executeJavaScript('for (const id of ["choose", "atlas", "join"]) document.getElementById(id).click()');
+        assert.equal(await preview.executeJavaScript('document.querySelector("#selection").value'), 'atlas-cli');
+        await captureReplay('settings-privacy');
+        await evaluate('Array.from(document.querySelectorAll(".settings-nav-button")).find(button=>button.textContent==="Coding tools").click()');
+        await waitFor('!document.querySelector("iframe")');
+        const reopened = await openPrivacy();
+        assert.equal(await reopened.executeJavaScript('document.querySelector("#selection").length'), 0);
         await evaluate('Array.from(document.querySelectorAll(".settings-nav-button")).find(button=>button.textContent==="Coding tools").click()');
         assert.equal(await evaluate('document.querySelector(".settings-nav-button--active")?.getAttribute("aria-current")'), 'page');
         assert.match(await evaluate('document.querySelector(".settings-nav")?.textContent'), /Debug & diagnostics/);
@@ -8686,7 +8711,12 @@ if (process.versions.electron) {
           createRoot(document.getElementById('root')).render(${javascriptLiteral(scenario)}.startsWith('preferences-')?<PreferencesHarness/>:${javascriptLiteral(scenario)}.startsWith('app-')?<App/>:<Harness/>);
         `, resolveDir: root, loader: 'tsx' },
         bundle: true, write: false, outdir: directory, format: 'iife', platform: 'browser',
-        define: { 'process.env.NODE_ENV': '"development"' },
+        define: {
+          'process.env.NODE_ENV': '"development"',
+          __ORKLORE_PREVIEW_URL__: settingsUsage
+            ? JSON.stringify(new URL('./fixtures/orklorePreview.html', import.meta.url).href)
+            : 'false',
+        },
         plugins: [{ name: 'lifecycle-fixture', setup(builder) {
           builder.onResolve({filter:/icon-dark\.svg\?no-inline$/},()=>({path:'icon',namespace:'fixture-icon'}));
           builder.onLoad({filter:/.*/,namespace:'fixture-icon'},()=>({contents:'export default \"data:image/svg+xml,<svg/>\"',loader:'js'}));

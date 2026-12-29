@@ -2,6 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { createServer } from "vite";
+import desktopConfig from "../vite.config.mjs";
 
 import { createViteServerOptions, electronDevExitDiagnostic, electronSpawnConfig } from "../scripts/devConfig.mjs";
 
@@ -139,4 +142,36 @@ test("the dev launcher adds no breakpoint message for success or unrelated exits
   assert.equal(electronDevExitDiagnostic(1, "win32"), null);
   assert.equal(electronDevExitDiagnostic(null, "win32"), null);
   assert.equal(electronDevExitDiagnostic(0x80000003, "darwin"), null);
+});
+
+test("only the development server exposes the unmodified offline OrkLore preview", async (t) => {
+  const original = process.env.NODE_ENV;
+  t.after(() => {
+    if (original === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = original;
+  });
+  for (const options of [
+    { command: "serve", mode: "production" },
+    { command: "build", mode: "production" },
+    { command: "build", mode: "development" },
+    { command: "serve", mode: "development", isPreview: true },
+  ]) {
+    assert.equal(desktopConfig(options).define.__ORKLORE_PREVIEW_URL__, "false");
+  }
+  const root = fileURLToPath(new URL("../", import.meta.url));
+  const server = await createServer({
+    ...createViteServerOptions(root),
+    server: { host: "127.0.0.1", port: 0, hmr: false, watch: null },
+    optimizeDeps: { noDiscovery: true, include: [] },
+  });
+  try {
+    await server.listen();
+    const url = JSON.parse(server.config.define.__ORKLORE_PREVIEW_URL__);
+    const response = await fetch(new URL(url, server.resolvedUrls.local[0]));
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.equal(await response.text(), await readFile(path.join(root, "tests/fixtures/orklorePreview.html"), "utf8"));
+  } finally {
+    await server.close();
+  }
 });
