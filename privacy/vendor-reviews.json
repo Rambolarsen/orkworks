@@ -2,7 +2,8 @@
   "native-codex": {
     "recipient": "native",
     "activities": [
-      "native-tools"
+      "native-tools",
+      "quota-probe"
     ],
     "status": "pending",
     "role": "unresolved",
@@ -28,7 +29,8 @@
   "native-copilot-cli": {
     "recipient": "native",
     "activities": [
-      "native-tools"
+      "native-tools",
+      "quota-probe"
     ],
     "status": "pending",
     "role": "unresolved",
@@ -41,7 +43,8 @@
   "native-antigravity": {
     "recipient": "native",
     "activities": [
-      "native-tools"
+      "native-tools",
+      "quota-probe"
     ],
     "status": "pending",
     "role": "unresolved",

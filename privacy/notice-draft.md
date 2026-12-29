@@ -50,6 +50,13 @@ a hashed child identifier and task presence to the sidecar. Child hashes
 stay in memory for the launch. Only comparison flags reach debug logs.
 Remove the integration to stop future hook checks.
 
+In current source builds, the OrkWorks status line for Claude Code can
+report usage percentages and reset times locally during a turn, even with
+Settings closed. The sidecar keeps the latest reading in memory until
+another replaces it or the sidecar exits. Refresh shows it only for the
+matching workspace. Closing the panel clears the display. Restart the
+sidecar to clear the stored reading.
+
 In **Settings → Session retention**, the source defaults archive inactive
 sessions after seven days and delete eligible sessions after 30 days in the
 archive. Idle active sessions get a warning. You can change or disable both
@@ -63,6 +70,7 @@ copies can remain. These timers do not describe every copy.
 
 | When | What happens and what you can control |
 | --- | --- |
+| You select Refresh in Settings → Usage | Current source builds ask enabled Codex, Copilot and Antigravity commands for usage limits. These tools can use your signed-in account and contact their services. OrkWorks checks account identifiers where supported and shows usage and reset times. Close the panel to clear the display. Check each service separately for retained data. |
 | You launch a coding tool | Your tool can process instructions, files, images and account information using its own services and settings. Review the tool and account before use. |
 | You enable Peon or use Taskmaster Brain | Peon can send recent terminal and title context for status, summaries and optional follow-up suggestions. Brain can send repository information for analysis through Codex or Claude Code. Check **Settings → Model providers → Workspace permissions** to review or revoke each use. Turning off background analysis still permits manual requests. Revocation cannot recall data already sent. |
 | The app checks for signed reference updates | Even with model analysis off, source builds enable reference updates by default. When due, the app checks GitHub Pages at startup and every six hours while running. It can fetch a manifest and signed bundle. The request has no workspace-content body. [GitHub Pages logs visitor IPs](https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages#data-collection) for security. In [source builds with the update control](../docs/user/taskmaster-knowledge.md), clear **Update shared knowledge automatically** in **Settings → Recommendations** and choose **Save recommendation settings**. This stops future feed checks for all workspaces. Verify availability for the installed version. |

@@ -69,10 +69,43 @@ shell. Check custom launch overrides independently.
 | Ollama | [Ollama](https://docs.ollama.com/faq) distinguishes local inference from cloud processing. It reports no cloud prompt or response logging or training, while retaining some usage metadata. | Only classify inference as device-only after confirming the server, model execution, cloud settings and outbound trace. A loopback URL alone cannot exclude onward transfer. Assess self-hosted remote operators separately. |
 | Custom CLI, gateway or shell command | The executable and configuration determine recipients. No generic terms apply. | Identify wrappers, fallback routes, temporary files and downstream hosts. Leave unresolved destinations outside the verified scope. |
 
-Also trace discovery, setup probes and [Codex quota reads](../docs/agents/harness-integration-contracts.md#codex-account-quota)
-separately from prompts. Confirm actual account metadata and destinations
-with synthetic fixtures before extending the inventory. Never publish login
-identifiers or tokens.
+Trace discovery and setup probes separately. Never publish login identifiers or tokens.
+
+## Account usage in current source
+
+[Settings Usage](../apps/desktop/src/components/CodingToolUsage.tsx) requests
+readings on Refresh. The [sidecar](../crates/orkworksd/src/http/quota_handlers.rs)
+checks the workspace and enabled tool configuration before returning readings.
+Closing the panel clears its display. The two activities below have different
+triggers and storage lifetimes.
+
+### Installed CLI queries (`quota-probe`)
+
+The [quota adapters](../docs/agents/harness-integration-contracts.md#coding-tool-account-quota)
+run in temporary working directories. The local client receives normalized
+windows and observation times. Raw responses and account identifiers are
+used during the exchange and excluded from the Settings response.
+
+| Native scope | Exchange with the installed command |
+| --- | --- |
+| `native-codex` | Compare account and session scope before and after reading rate limits. Require the matching billing account. The requests disable token and workspace metadata refresh. |
+| `native-copilot-cli` | Compare the single GitHub account before and after requesting quota by ID. If account listing reports method unavailable, request quota with the existing sign-in and no explicit ID. |
+| `native-antigravity` | Run `agy usage --json` and read group names, remaining fractions, durations and reset times. |
+
+Check each CLI's actual service calls, caches, temporary files, regions and
+retention separately for each deployment. Source and synthetic tests cover
+the local exchange only. Packaged fresh installs and upgrades on Windows
+and macOS still need tracing.
+
+### Local Claude Code report (`claude-quota`)
+
+During active turns an installed OrkWorks status line filters the input
+locally. The session route and report credential accompany the five-hour
+and seven-day percentages and optional reset values. The sidecar validates
+the report and keeps one workspace-scoped snapshot in process memory until
+replacement or exit. Changing workspaces limits visibility. Refresh reads
+this snapshot without a new call to Claude. The coding tool's own account
+processing remains under `native-tools`.
 
 ## Act on vendor notices immediately
 

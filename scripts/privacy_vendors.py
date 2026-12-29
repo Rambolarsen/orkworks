@@ -4,10 +4,10 @@ import re
 
 # Minimum supported routes, independent of the mutable evidence register.
 REQUIRED_VENDOR_LINKS = {
-    "native-codex": ("native-tools",),
+    "native-codex": ("native-tools", "quota-probe"),
     "native-claude-code": ("native-tools",),
-    "native-copilot-cli": ("native-tools",),
-    "native-antigravity": ("native-tools",),
+    "native-copilot-cli": ("native-tools", "quota-probe"),
+    "native-antigravity": ("native-tools", "quota-probe"),
     "native-opencode": ("native-tools",),
     "native-custom": ("native-tools",),
     "inference-codex": ("peon", "taskmaster"),
