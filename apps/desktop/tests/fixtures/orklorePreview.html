@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>OrkWorks · OrkLore privacy preview</title>
+<style>
+* { box-sizing:border-box }
+:root { color-scheme:dark; --ink:#f1f4ef; --soft:#b7c4c0; --line:#344541; --mint:#85e8bb; --gold:#f2cb89 }
+body { margin:0; background:#101817; color:var(--ink); font:16px/1.55 system-ui,sans-serif }
+main { width:min(760px,92%); margin:auto; padding:clamp(16px,5vh,60px) 0 }
+header,.row,footer { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap }
+header { margin-bottom:24px }
+.brand { font-size:19px; font-weight:700; letter-spacing:-.6px }
+.brand span { color:var(--soft); font-weight:400 }
+small,.tag { color:var(--gold); font:600 12px/1.5 ui-monospace,monospace; letter-spacing:1px; text-transform:uppercase }
+.tag { background:#29302a; padding:6px 11px; border-radius:6px }
+section,dialog { padding:clamp(18px,4vw,36px); border:1px solid var(--line); background:#192522; border-radius:18px }
+dialog { width:min(520px,94%); color:inherit }
+dialog::backdrop { background:#050a09cc }
+h1,h2 { font-weight:620; letter-spacing:-.035em; line-height:1.16; margin:14px 0 }
+h1 { font-size:clamp(28px,5vw,40px); max-width:26ch }
+h2 { font-size:24px }
+p,footer { color:var(--soft); margin:12px 0 }
+strong,#state { color:var(--mint) }
+.actions { display:flex; flex-wrap:wrap; gap:10px; margin-top:24px }
+button,label,summary { cursor:pointer; font:inherit; font-weight:550 }
+button { background:#243a33; color:var(--ink); border:1px solid #527467; padding:11px 16px; border-radius:9px }
+.actions button { flex:1 1 175px }
+button:hover:enabled,label:has(input:checked) { border-color:var(--mint); background:#29483b }
+button:disabled,label:has(input:disabled) { opacity:.6; cursor:default }
+:focus-visible { outline:3px solid var(--gold); outline-offset:3px }
+#example { padding:5px 0; color:var(--mint); background:none; border:0; text-decoration:underline; text-underline-offset:4px }
+#report { margin-top:16px; background:#141f1d }
+.metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:18px; margin:22px 0 }
+.metric { border-left:2px solid var(--line); padding-left:14px; color:var(--soft); font-size:14px }
+.metric b { display:block; font-size:32px; color:var(--ink); font-variant-numeric:tabular-nums }
+.track { background:#30423e; margin:10px 0; border-radius:8px; overflow:hidden }
+.track div { height:7px; background:var(--mint) }
+.metric:first-child .track div { background:#a3b7b1 }
+details { border-top:1px solid var(--line); padding-top:14px; margin-top:18px }
+pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:13px; color:var(--mint) }
+label { display:flex; align-items:baseline; gap:10px; padding:11px; margin:9px 0; border:1px solid var(--line); border-radius:9px }
+input { accent-color:var(--mint); flex:none }
+#selection { overflow-wrap:anywhere }
+footer { font-size:14px; margin:20px 4px }
+[hidden] { display:none!important }
+</style>
+</head>
+<body>
+<main>
+  <header><div class="brand">OrkWorks <span> / Privacy</span></div><span class="tag">Development preview</span></header>
+  <section>
+    <div class="row"><small>OrkLore · Study 01</small><strong id="state" role="status">Sharing off</strong></div>
+    <div id="invite">
+      <h1>Help improve how repositories support coding agents?</h1>
+      <p>OrkLore would compare how often an agent passes every required check on its first try, before and after you move instructions closer to the code.</p>
+      <p><strong>This is a simulation.</strong> All repositories and results are fictional. Nothing is collected or sent. Declining keeps every OrkWorks feature available.</p>
+      <button id="example" aria-controls="report" aria-expanded="false">See example and privacy details</button>
+      <div class="actions"><button id="decline">No thanks</button><button id="choose">Choose repositories</button></div>
+    </div>
+    <div id="active" hidden>
+      <h1>Simulated study active</h1>
+      <p>Selected example repository · <strong id="selection"></strong></p>
+      <p>We skipped ahead to day 70 to show the sample report. In the proposed study you would have 24 hours to review it before automatic submission. This demo never submits anything.</p>
+      <div class="actions"><button id="withdraw">Withdraw and clear</button><button id="erase">Delete demo data</button></div>
+      <p>Either action ends the simulation and clears your choices. The fictional example stays available.</p>
+    </div>
+    <div id="ended" hidden>
+      <h1 id="outcome"></h1>
+      <p>No repository is selected. Nothing was sent, and no choices are saved.</p>
+      <button id="restart">Try again</button>
+    </div>
+  </section>
+  <section id="report" hidden aria-label="Sample report">
+    <small>Invented results · Two 28-day windows</small>
+    <h2>First-pass verification</h2>
+    <div class="metrics" id="metrics"></div>
+    <p><strong id="difference"></strong> among tasks with known outcomes. Coverage fell. Task difficulty or selection could explain the change, so this example cannot establish cause.</p>
+    <details open>
+      <summary>Exact example report</summary>
+      <p>OrkLore would receive the study name and three counts per window. Unknown outcomes count toward eligibility only. No repository names, paths, code, prompts or commands are included.</p>
+      <pre></pre>
+    </details>
+    <p>Rare combinations of counts could still identify someone. The operator, retention period and privacy contact need review before anyone can join a real study.</p>
+  </section>
+  <footer><span>Fictional data only</span><span>Reload to reset this preview</span></footer>
+</main>
+<dialog aria-labelledby="title">
+  <small>Simulation only</small>
+  <h2 id="title">Choose one example repository</h2>
+  <p>Only personal projects with a single contributor qualify. Shared, employer and client projects stay excluded.</p>
+  <form autocomplete="off">
+    <label><input type="radio" name="repo" id="atlas" value="atlas-cli">atlas-cli</label>
+    <label><input type="radio" name="repo" id="fern" value="fern-notes">fern-notes</label>
+    <label><input type="radio" name="repo" id="shared" disabled>studio-api · Shared project</label>
+    <label><input type="checkbox" id="personal">Assume I’m the sole contributor to this personal project.</label>
+  </form>
+  <p>Simulate sharing the instruction study’s eligible, known and first-pass counts with OrkLore. No earlier history is used. Nothing leaves this preview.</p>
+  <div class="actions"><button id="cancel">Cancel</button><button id="join" disabled>Simulate opt-in</button></div>
+</dialog>
+<script>
+const byId = id => document.getElementById(id);
+const dialog = document.querySelector("dialog");
+const form = document.querySelector("form");
+const sample = {
+  study: "instruction-scoping-v1",
+  before: { eligible: 42, known: 40, passed_first: 24 },
+  after: { eligible: 44, known: 40, passed_first: 30 }
+};
+const rate = windowData => 100 * windowData.passed_first / windowData.known;
+document.querySelector("pre").textContent = JSON.stringify(sample, null, 2);
+for (const [label, data] of [["Before", sample.before], ["After", sample.after]]) {
+  const metric = document.createElement("div");
+  metric.className = "metric";
+  metric.innerHTML = `${label}<b>${rate(data)}%</b>${data.passed_first} of ${data.known} known tasks passed
+    <div class="track"><div style="width:${rate(data)}%"></div></div>
+    Coverage · ${data.known} of ${data.eligible} (${(100*data.known/data.eligible).toFixed(1)}%)`;
+  byId("metrics").append(metric);
+}
+byId("difference").textContent = `+${rate(sample.after)-rate(sample.before)} percentage points`;
+
+function report(open) {
+  byId("report").hidden = !open;
+  byId("example").setAttribute("aria-expanded", String(open));
+  byId("example").textContent = open ? "Hide example and privacy details" : "See example and privacy details";
+}
+function clearChoice() {
+  form.reset();
+  byId("join").disabled = true;
+}
+function show(view, message = "", repo = "") {
+  clearChoice();
+  for (const id of ["invite", "active", "ended"]) byId(id).hidden = id !== view;
+  byId("state").textContent = repo ? "Demo only · Sharing off" : "Sharing off";
+  byId("selection").textContent = repo;
+  byId("outcome").textContent = message;
+  report(view === "active");
+  byId(view).querySelector("button").focus();
+}
+byId("example").onclick = () => report(byId("report").hidden);
+byId("choose").onclick = () => { clearChoice(); dialog.showModal(); };
+form.onchange = () => { byId("join").disabled = !form.elements.repo.value || !byId("personal").checked; };
+dialog.oncancel = clearChoice;
+byId("cancel").onclick = () => { clearChoice(); dialog.close(); };
+byId("join").onclick = () => {
+  const repo = form.elements.repo.value;
+  if (!repo || !byId("personal").checked) return;
+  dialog.close();
+  show("active", "", repo);
+};
+byId("decline").onclick = () => show("ended", "You declined the invitation.");
+byId("withdraw").onclick = () => show("ended", "You withdrew from the demo.");
+byId("erase").onclick = () => show("ended", "Demo choices deleted.");
+byId("restart").onclick = () => show("invite");
+</script>
+</body>
+</html>
