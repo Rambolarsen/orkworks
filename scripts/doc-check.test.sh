@@ -51,4 +51,27 @@ git -C "$fixture" commit -q -m 'update docs'
 out_clean="$(cd "$fixture" && bash "$doc_check")"
 test -z "$out_clean"
 
+# 6. An unrelated Rust module needs no session model review.
+guide=docs/agents/domain-entities.md
+[[ "$out_range" != *"$guide"* ]]
+
+# 7. Each source independently warrants the advisory, including in a committed diff.
+mkdir -p "$fixture/crates/orkworksd/src/metadata"
+for source in session_types.rs metadata.rs metadata/session_storage.rs; do
+  file="crates/orkworksd/src/$source"
+  printf 'pub struct Example;\n' >"$fixture/$file"
+  git -C "$fixture" add "$file"
+  git -C "$fixture" commit -q -m "change $source"
+  out="$(cd "$fixture" && bash "$doc_check" HEAD^..HEAD)"
+  grep -Fq "$guide" <<<"$out"
+done
+
+# 8. The branch still needs a review until the guide update is staged.
+out="$(cd "$fixture" && bash "$doc_check")"
+grep -Fq "$guide" <<<"$out"
+printf '# Session State Model\n' >"$fixture/$guide"
+git -C "$fixture" add "$guide"
+out="$(cd "$fixture" && bash "$doc_check")"
+test -z "$out"
+
 echo 'doc-check tests passed'

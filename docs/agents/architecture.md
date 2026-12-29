@@ -1162,18 +1162,21 @@ recreating forgotten tracking without another lifecycle authority; see
 The owner-approved [ordinary-session SQLite contract](../../specs/session-storage.md)
 and [ADR 0103](../adr/0103-sqlite-session-storage.md) replace session/organization
 file authority and complete-history projection after qualified format-2 cutover.
-The [delivery plan](../superpowers/plans/2026-11-01-sqlite-session-storage.md)
-retains producer, backup, recovery and performance gates. The [private adapter foundation](../validation/session-store-adapter.md) is source-only;
-writer integration and activation remain pending. The paths and source behavior
-below still describe format 1.
+At workspace open, `SessionApplication` selects one store for session metadata
+and organization. Format 1 uses the JSON paths below. Format 2 routes reads
+and writes through the private SQLite worker and refuses legacy record access.
+Replay, events and images remain external files in both formats. See the
+[session model](domain-entities.md#sessionmetadata) for the selection and
+refusal checks. The [delivery plan](../superpowers/plans/2026-11-01-sqlite-session-storage.md)
+tracks producer, backup, recovery and performance gates.
 
 An already switched workspace opens only in a build with the `sqlite-activation`
 Cargo feature. No release enables it; the owner's own unsigned builds do. Its owners are prepared before
 the projection fence and adopted under it; every blocked state keeps the current
-workspace. The [activation plan](../superpowers/plans/2026-12-22-sqlite-activation.md)
-lists what is still missing before such a workspace is usable. Its session list
-and update stream hold live sessions only, with their records read from the store
-before any lock.
+workspace. See [activation and rollout](../../specs/session-storage.md#activation-and-rollout)
+for the separate build and workspace decisions. Earlier implementation notes
+below describe JSON as the production path at the time of each change. Use the
+workspace's selected format to identify the current storage owner.
 
 Format-1 metadata replacement uses a unique, exclusively created staging file
 in the destination directory. It writes and syncs the file before the final

@@ -68,6 +68,12 @@ if echo "$CHANGED" | grep -qE 'apps/desktop/src/api\.ts|apps/desktop/electron/(m
     needs+=("docs/agents/architecture.md  (Rust modules, preload API, endpoints, or deps changed)")
 fi
 
+# Session record, projection and storage ownership.
+if echo "$CHANGED" | grep -qE '^crates/orkworksd/src/(session_types|metadata|metadata/session_storage)\.rs$'; then
+  echo "$CHANGED" | grep -Fxq 'docs/agents/domain-entities.md' || \
+    needs+=("docs/agents/domain-entities.md  (review session type locations, persisted fields and storage authority)")
+fi
+
 # docs/agents/apm.md
 if echo "$CHANGED" | grep -qE '(^|/)apm\.yml$|(^|/)opencode\.json$'; then
   echo "$CHANGED" | grep -q 'docs/agents/apm\.md' || \

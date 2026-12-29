@@ -69,6 +69,19 @@ standalone routine path below applies.
 If the issue board is inaccessible, do not guess at priorities. Stop and tell
 the user that board access is required before picking or closing work.
 
+### When permission to create a tracking issue is denied
+
+If the approval reviewer denies publication, stop the write. Keep the proposed
+title, scope and acceptance criteria in the conversation and tell the owner
+which repository and action the denial covered. Ask for permission to publish
+that specific issue or for a link to an existing issue covering the work.
+Do not switch tools to bypass the denial or treat it as a login failure.
+
+When authorized, recheck the board for duplicates before creating anything.
+Confirm the issue and follow the [claim procedure](https://github.com/Rambolarsen/orkworks/blob/main/skills/starting-work/SKILL.md#tracked-work)
+before editing. A denial does not make tracked work eligible for the routine
+exception.
+
 ## Behavioral acceptance criteria
 
 For new or changed user-visible behavior, lifecycle transitions, and
