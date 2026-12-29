@@ -505,7 +505,7 @@
     "apm-preview": {
       "purpose": "Review an eligible local skill before installation",
       "people": "Device users and people identifiable in paths, tool settings or metadata",
-      "fields": "Selected folder, destination scope, manifest, file fingerprints, executable, environment and proposed changes",
+      "fields": "Selected folder, destination scope, manifest, file fingerprints, executable, approved process settings including Git credentials, APM configuration, proxies and certificates, and proposed changes",
       "trigger": "User requests an eligible preview before final installation confirmation",
       "route": "APM dry run in a temporary stage with the selected source path and applicable manifest",
       "access": "Local app and APM running as the device user",
@@ -517,7 +517,7 @@
     "apm-install": {
       "purpose": "Install a reviewed skill for Codex",
       "people": "Device users and people identifiable in paths, tool settings or metadata",
-      "fields": "Local source path and skill files, environment, destination, existing manifests, locks and installation result",
+      "fields": "Local source path and skill files, approved process settings including Git credentials, APM configuration, proxies and certificates, destination, existing manifests, locks and installation result",
       "trigger": "User confirms a valid preview and inputs pass revalidation",
       "route": "APM writes to the selected personal or workspace scope. Other tools may discover shared skills",
       "access": "Local app and APM running as the device user",

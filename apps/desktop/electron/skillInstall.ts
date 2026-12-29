@@ -57,23 +57,6 @@ const PERSONAL_PRIMITIVE_DIRS = [
   ".apm",
 ];
 
-export function skillProcessEnvironment(
-  input: NodeJS.ProcessEnv,
-): NodeJS.ProcessEnv {
-  return Object.fromEntries(
-    Object.entries(input).filter(
-      ([key]) =>
-        !key.startsWith("ORKWORKS_") &&
-        ![
-          "APM_POLICY_DISABLE",
-          "APM_NO_SCRIPTS",
-          "APM_ALLOW_PROTOCOL_FALLBACK",
-          "APM_LEGACY_SKILL_PATHS",
-        ].includes(key),
-    ),
-  );
-}
-
 export function apmExecutablePath(value: unknown): string | null {
   if (value == null || value === "") return null;
   if (typeof value !== "string" || value.length > 4096 || /[\x00-\x1f]/.test(value) || !isAbsolute(value))
@@ -139,6 +122,33 @@ export function apmProbeEnvironment(
       ? /^[a-zA-Z_]+$/.test(key) && windowsProbeKeys.has(key.toUpperCase())
       : probeKeys.has(key),
   ));
+}
+
+// Dry runs receive these settings before confirmation. Keep credentials
+// together with their host restrictions, without admitting whole prefixes.
+const installKeys = new Set([
+  "APM_HOME", "APM_CHECK_UPDATES", "APM_STRICT_HOST_CREDENTIALS",
+  "APM_GITHUB_AUTH_FIRST", "APM_GIT_CREDENTIAL_TIMEOUT",
+  "GITHUB_APM_PAT", "GITHUB_TOKEN", "GITHUB_HOST", "GH_TOKEN", "GH_HOST",
+  "GH_CONFIG_DIR", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN",
+  "GITLAB_APM_PAT", "GITLAB_TOKEN", "GITLAB_HOST", "APM_GITLAB_HOSTS",
+  "ADO_APM_PAT", "ADO_HOST", "APM_ADO_HOSTS",
+  "SSH_AUTH_SOCK", "GIT_ASKPASS", "SSH_ASKPASS", "GIT_TERMINAL_PROMPT",
+  "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM",
+  "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+  "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+  "APM_EXTRA_CA_BUNDLE", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE",
+  "CURL_CA_BUNDLE", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH",
+]);
+
+export function skillProcessEnvironment(input: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env = apmProbeEnvironment(input);
+  for (const [key, value] of Object.entries(input)) {
+    if (installKeys.has(key) || /^GITHUB_APM_PAT_[A-Z0-9_]+$/.test(key)) {
+      env[key] = value;
+    }
+  }
+  return env;
 }
 
 // Inventory and preview share these checks. Only actual install operations

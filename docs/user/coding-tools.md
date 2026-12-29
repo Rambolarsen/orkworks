@@ -197,8 +197,13 @@ back to a different executable. Skill browsing works without APM.
 
 In current source builds, APM version and help checks receive only launch,
 profile, temporary folder and language settings from OrkWorks. If a wrapper
-needs other variables, try the APM executable directly. Preview dry runs
-and confirmed installations can still inherit Git credentials.
+needs other variables, try the APM executable directly.
+
+**Before you preview**, check that you trust the selected executable.
+The preview dry run can receive Git tokens and selected Git, SSH, APM,
+proxy and certificate settings before you confirm installation. Cancelling
+stops the install. Both operations use the same list of allowed settings.
+If your setup needs other variables, review the command in a terminal.
 
 To add a skill, install APM separately, choose **Add skill**, select Workspace or
 Personal, choose a local standalone skill folder, and review the addition. The

@@ -139,9 +139,13 @@ provider, quota, native launch and APM commands separately.
   APM can still read profile files and access the network.
 - **apm-preview** — An eligible local preview passes the source path to
   `install --dry-run` in temporary staging, which can contain a manifest.
-  The dry run and confirmed install retain the broader environment filter.
-  It removes uppercase `ORKWORKS_` variables and selected APM controls.
-  Git credentials and other inherited settings can reach both operations.
+  Dry runs and confirmed installs share the [operation allowlist](../apps/desktop/electron/skillInstall.ts).
+  Both can receive Git credentials, host restrictions, SSH agent and prompt
+  settings, APM and Git configuration, proxy settings and certificate paths
+  in addition to probe settings. Cancellation occurs after the dry run.
+  The [installer tests](../apps/desktop/tests/skillInstall.test.ts) check
+  both scopes and exclude unrelated secrets. The full environment still
+  contributes to a local fingerprint for detecting changes during review.
   Verify cleanup after interruption. Review expiry limits reuse. It does
   not guarantee that paths or expired reviews have left process memory.
 - **apm-install** — After confirmation and revalidation, APM runs as the

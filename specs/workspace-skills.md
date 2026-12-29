@@ -197,8 +197,21 @@ Electron supplies only PATH, HOME, TMPDIR, TMP, TEMP, LANG, LC_ALL and LC_CTYPE.
 Windows also allows SystemRoot, WINDIR, SystemDrive, ComSpec, PATHEXT, USERPROFILE,
 HOMEDRIVE, HOMEPATH, APPDATA and LOCALAPPDATA. Only Windows matches keys without
 regard to ASCII case. Never retry with a broader environment. A wrapper that
-requires other variables may fail. Browsing remains available. The dry run
-and confirmed install retain their existing filtered Git/APM environment.
+requires other variables may fail. Browsing remains available.
+
+The dry run and confirmed install use the same
+[operation allowlist](../apps/desktop/electron/skillInstall.ts). In addition to
+probe settings, Electron passes selected APM and Git configuration, Git host
+and authentication settings, SSH agent and prompt settings, configuration and
+cache directories, proxies and certificate locations. Preserve host constraints
+alongside tokens, including organization-specific `GITHUB_APM_PAT_<ORG>`
+variables with uppercase ASCII letters, digits and underscores in the suffix.
+See [APM authentication](https://microsoft.github.io/apm/getting-started/authentication/).
+Exclude unrelated secrets, runtime options and policy overrides. Do not retry
+with a wider environment. If the operation requires unsupported settings, use
+the terminal review path. Keep the full local environment in the input drift
+check so changes still invalidate a review.
+
 This limits what Electron passes directly. APM still runs as the device user
 and may read profile files or use the network.
 
