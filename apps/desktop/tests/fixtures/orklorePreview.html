@@ -52,12 +52,12 @@ footer { font-size:14px; margin:20px 4px }
 <main>
   <header><div class="brand">OrkWorks <span> / Privacy</span></div><span class="tag">Development preview</span></header>
   <section>
-    <div class="row"><small>OrkLore · Study 01</small><strong id="state" role="status">Sharing off</strong></div>
+    <div class="row"><small>OrkLore</small><strong id="state" role="status">Sharing off</strong></div>
     <div id="invite">
-      <h1>Help improve how repositories support coding agents?</h1>
-      <p>OrkLore would compare how often an agent passes every required check on its first try, before and after you move instructions closer to the code.</p>
-      <p><strong>This is a simulation.</strong> All repositories and results are fictional. Nothing is collected or sent. Declining keeps every OrkWorks feature available.</p>
-      <button id="example" aria-controls="report" aria-expanded="false">See example and privacy details</button>
+      <h1>Help improve OrkWorks?</h1>
+      <p>Share usage statistics with OrkLore to help us understand what makes repositories work better with AI coding agents.</p>
+      <p>Your code, prompts and repository names are never shared. You can turn sharing off at any time.</p>
+      <button id="example" aria-controls="report" aria-expanded="false">Learn more</button>
       <div class="actions"><button id="decline">No thanks</button><button id="choose">Choose repositories</button></div>
     </div>
     <div id="active" hidden>
@@ -75,17 +75,20 @@ footer { font-size:14px; margin:20px 4px }
   </section>
   <section id="report" hidden aria-label="Sample report">
     <small>Invented results · Two 28-day windows</small>
-    <h2>First-pass verification</h2>
+    <h2>What would OrkLore learn?</h2>
+    <p>Do coding agents pass more checks on the first try when instructions sit closer to the code? For each repository you choose, OrkWorks would compare tasks before and after you move those instructions.</p>
+    <p>Sharing is optional. You keep every feature if you decline. You could review the summary for 24 hours before automatic submission and stop sharing in Settings → Privacy.</p>
+    <h2>Tasks that passed every check on the first try</h2>
     <div class="metrics" id="metrics"></div>
     <p><strong id="difference"></strong> among tasks with known outcomes. Coverage fell. Task difficulty or selection could explain the change, so this example cannot establish cause.</p>
-    <details open>
-      <summary>Exact example report</summary>
+    <details>
+      <summary>See the exact data</summary>
       <p>OrkLore would receive the study name and three counts per window. Unknown outcomes count toward eligibility only. No repository names, paths, code, prompts or commands are included.</p>
       <pre></pre>
     </details>
-    <p>Rare combinations of counts could still identify someone. The operator, retention period and privacy contact need review before anyone can join a real study.</p>
+    <p>Unusual combinations of counts could still identify someone. This demo saves no choices. Withdrawing or deleting clears your selection. The operator, retention period, privacy contact and process for requesting access or deletion must be confirmed before real participation.</p>
   </section>
-  <footer><span>Fictional data only</span><span>Reload to reset this preview</span></footer>
+  <footer><span>Demo only · Nothing is collected or sent</span><span>Reload to reset this preview</span></footer>
 </main>
 <dialog aria-labelledby="title">
   <small>Simulation only</small>
@@ -97,7 +100,7 @@ footer { font-size:14px; margin:20px 4px }
     <label><input type="radio" name="repo" id="shared" disabled>studio-api · Shared project</label>
     <label><input type="checkbox" id="personal">Assume I’m the sole contributor to this personal project.</label>
   </form>
-  <p>Simulate sharing the instruction study’s eligible, known and first-pass counts with OrkLore. No earlier history is used. Nothing leaves this preview.</p>
+  <p>OrkLore would receive counts of eligible tasks, known results and first-try passes before and after an instruction change. You’d have 24 hours to review them before automatic sharing. This demo sends nothing.</p>
   <div class="actions"><button id="cancel">Cancel</button><button id="join" disabled>Simulate opt-in</button></div>
 </dialog>
 <script>
@@ -123,8 +126,9 @@ byId("difference").textContent = `+${rate(sample.after)-rate(sample.before)} per
 
 function report(open) {
   byId("report").hidden = !open;
+  if (!open) document.querySelector("#report details").open = false;
   byId("example").setAttribute("aria-expanded", String(open));
-  byId("example").textContent = open ? "Hide example and privacy details" : "See example and privacy details";
+  byId("example").textContent = open ? "Show less" : "Learn more";
 }
 function clearChoice() {
   form.reset();
