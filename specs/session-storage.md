@@ -1,6 +1,7 @@
 # Ordinary session storage and history
 
-Status: accepted by the owner on 2026-11-01; implementation and rollout pending.
+Status: accepted by the owner on 2026-11-01. Format 2 is implemented behind
+`sqlite-activation`. [Rollout](#activation-and-rollout) is staged.
 Tracking: [#1240](https://github.com/Rambolarsen/orkworks/issues/1240),
 [#1241](https://github.com/Rambolarsen/orkworks/issues/1241).
 Accepted contract: [SQLite session storage design](../docs/superpowers/specs/2026-11-01-sqlite-session-storage-design.md).
@@ -22,8 +23,22 @@ authoritative JSON mirror or let external producers mutate the database directly
 
 This accepted contract changes the MVP's legacy direct-session-file protocol only after
 the qualified producer transition and recoverable cutover defined by the linked
-design. Existing source behavior and published installers remain unchanged until
-their corresponding implementation and rollout are verified.
+design.
+
+## Activation and rollout
+
+The `sqlite-activation` Cargo feature is off by default. Development builds can
+opt in, and the personal packaging channel enables it. Installing such a build
+leaves format-1 workspaces on JSON. The owner switches one workspace at a time
+with the offline `orkworksd workspace-storage switch` command under the
+[maintenance and recovery rules](#migration-recovery-and-exclusions).
+
+Follow [step 10 of the activation plan](../docs/superpowers/plans/2026-12-22-sqlite-activation.md#10-roll-out)
+for the personal-build trials, backup and restore checks, and separate workspace
+approvals. Signed rollout requires a release with the format guard and SQLite
+off before a later macOS arm64 release can enable it. Signed Windows support
+requires a separate decision. Check each published installer separately
+before claiming support.
 
 ## User-visible requirements
 

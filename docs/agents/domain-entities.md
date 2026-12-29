@@ -23,7 +23,7 @@ Today the state model is centered on **agent sessions**.
 The code uses:
 
 - `SessionMetadata` (`metadata.rs`) as the persisted record for one session
-- `SessionInfo` (`main.rs`) as the in-memory/API DTO built from metadata plus live runtime state
+- `SessionInfo` (`session_types.rs`) as the in-memory/API DTO built from metadata plus live runtime state
 - `Harness` for the internal coding-tool integration abstraction
 - `provider_id` for the inference-service identity when it is known
 
@@ -31,11 +31,26 @@ The user-facing UI may call the selected CLI application a **Coding tool**, but 
 
 ## SessionMetadata
 
-The owner accepted [SQLite session storage](../../specs/session-storage.md) on
-2026-11-01. Implementation is pending: format 2 will store the canonical metadata
-and organization transactionally, with recorded historical facts separate from
-current resource/native availability. The current source model below remains
-format-1 JSON; identity, provenance and lifecycle vocabulary are preserved.
+`SessionMetadata` in `metadata.rs` describes the persisted fields in both
+formats. `SessionApplication::open_workspace_with_identity` prepares the store
+and `open_workspace_inner` selects one `SessionStorage` under the workspace
+lease, before writing metadata. The selection holds for the life of the store.
+
+- **Format 1 (`LegacyJson`).** `session_store/legacy_admission.rs` admits JSON
+  only when it can rule out all cutover and restore evidence. Under
+  `~/.orkworks/workspaces/<hash>/`, `sessions/<id>.json` holds metadata and
+  `session-state/<id>.json` holds organization.
+- **Format 2 (`ActivatedSql`).** With `sqlite-activation` and a compatible
+  client, the activated opener validates an already switched workspace and
+  prepares the SQLite worker. SQLite owns metadata and organization. The old
+  files can be stale, so `JsonRecordDir::path` calls `SessionStorage::require_json`
+  to reject both reads and writes with `Unsupported`. Replay, events and
+  images keep their external files.
+
+If the sidecar cannot open a switched workspace or finds incomplete cutover
+evidence, it refuses the open. Falling back to JSON could show obsolete or
+empty history. See [activation and rollout](../../specs/session-storage.md#activation-and-rollout)
+for how the owner switches a workspace.
 
 `labelContextRefined` defaults false and records one successful contextual Peon
 title refinement per topic. Bootstrap handoff, conversation reset and explicit
@@ -44,9 +59,7 @@ restoration of automatic naming clear it. Manual title operations use existing
 queued label work. Native Codex title refresh remains available on subsequent
 authenticated exact-identity reports. See [ADR 0098](../adr/0098-contextual-session-titles.md).
 
-File: `crates/orkworksd/src/metadata.rs`
-
-`SessionMetadata` is the persisted record read from and written to `~/.orkworks/workspaces/<hash>/sessions/<id>.json`. It is a flat, serde-mapped struct — not an aggregate with behavior. Notable fields:
+The following fields include persisted values and related API projections.
 
 - `id`, `workspace`, `task`, `cwd`
 - `label` — the session's display title, with persisted `labelSource` provenance, not the turn-by-turn activity in `summary`. New sessions begin with a placeholder, bootstrap prompt, or terminal-input source; Peon may refine its automatic topic, and authenticated Codex reports may replace automatic sources when the native thread provides a name/title. An explicit user rename wins until automatic naming is restored. Sessions written before `labelSource` existed deserialize as `legacy` and are preserved from native replacement because their provenance is unknown (ADR 0063). A descriptive New Session dialog prompt is an immediate bootstrap fallback; the first later descriptive terminal input may replace that fallback once (ADR 0047).
@@ -103,8 +116,8 @@ File: `crates/orkworksd/src/metadata.rs`
   resolution, wait replacement, session end, or runtime replacement.
 - `managedWorktree` is an optional organization-owned projection
   (`{ root, branch, baseRef, cleanupStatus, cleanupNote?, hookNote? }`) backed
-  by `session-state/<id>.json` (`OrganizationStore` v2) rather than
-  `SessionMetadata` ([ADR 0125](../adr/0125-opt-in-worktree-launch-for-new-sessions.md)).
+  by organization state in SQLite or by the format-1 `OrganizationStore`
+  ([ADR 0125](../adr/0125-opt-in-worktree-launch-for-new-sessions.md)).
   `cleanupStatus` is one of `active`, `removed`, `retained_dirty`, or
   `removal_failed`, and is bound into `sessionActionToken`. While a session
   owns an active managed worktree, `worktreeBinding` is pinned to `root` and
@@ -223,7 +236,7 @@ Where provider/model identity cannot be determined, code should preserve `None`/
 
 ## Session metadata revisions
 
-Sidecar session replacements persist an opaque string `metadataRevision` in the
+Format-1 session replacements persist an opaque string `metadataRevision` in the
 canonical session JSON. Storage reads that request a revision return legacy
 records at `"0"` without rewriting them. Successful replacements advance the
 checked counter, including identical writes and owned native replacements;
@@ -246,23 +259,22 @@ creation identity, survives descriptive writes and is revoked by accepted
 attention writes. It is published only after commit and is never restored from
 database fields after reopen. Shared lifecycle and hook reducers cover durable
 metadata decisions; live runtime/source reservations and qualification remain
-application-owned. Production continues using the JSON transaction lane.
+application-owned.
 
-The source-only SQL Peon application owner also retains a per-session lane and
+The SQL Peon application owner also retains a per-session lane and
 workspace lease through commit and publication. Its execution claim is serialized
 with short runtime/input ownership checks; SQL is released only after shared
 guards are dropped. Changed runtime context after commit suppresses live
 publication and yields an internal committed-but-detached result, never a
-rollback claim or a new persisted session state. Production SQL routing and
-participation of the remaining conflicting writers are still pending.
+rollback claim or a new persisted session state.
 
-The source-only private SQL identity application captures runtime/control,
-creation and the native binding independently of input/attention snapshots.
+The private SQL identity application captures runtime/control, creation and
+the native binding independently of input/attention snapshots.
 Its opaque process-local identity epoch changes on binding/reset transitions,
 so equal native values after counter exhaustion cannot revive an old continuation.
 A committed identity changes live resume metadata only after current capability
-and ownership checks; it does not grant native attention proof. Production relay
-routing remains a separate gate. Hook execution observations stay in the existing
+and ownership checks. It grants no native attention proof.
+Hook execution observations stay in the existing
 workspace-owned external file. A process-local clear epoch binds original SQL
 report receipt authority and is retained across mailbox retry/cancellation. A
 constant-size overflow epoch bounds untracked receipt authority; after its clear,
@@ -323,8 +335,8 @@ enable native clearing or coordinate external JSON replacements. See the
 ## Mapping to the API/UI layer
 
 ```text
-SessionMetadata (on disk)
-  -> SessionHandle / SessionInfo (main.rs, in-memory)
+SessionMetadata (metadata.rs, JSON or SQLite) + live SessionHandle (main.rs) when present
+  -> SessionInfo (session_types.rs)
   -> HTTP JSON DTO (http/session_handlers.rs)
   -> apps/desktop/src/api.ts SessionInfo
   -> renderer components
@@ -556,10 +568,20 @@ block on the card.
 
 ## Related files
 
-- `crates/orkworksd/src/metadata.rs`
-- `crates/orkworksd/src/main.rs` (`SessionHandle`, `SessionInfo`, `AppState`)
-- `crates/orkworksd/src/http/session_handlers.rs`
-- `docs/agents/architecture.md`
+These paths are relative to `crates/orkworksd/src/`.
+
+- `metadata.rs` defines `SessionMetadata`. `metadata/session_storage.rs` guards
+  legacy record directories. See `every_json_session_method_refuses_without_touching_a_file`
+  in `metadata/session_storage_tests.rs`.
+- `session_application.rs` selects storage. Trace format 1 through
+  `an_ordinary_format_1_directory_is_admitted` in `session_store/legacy_admission.rs`
+  and format 2 through `open_ends_orphans_in_sql_and_leaves_the_json_records_alone`
+  in `session_application/sql_writes/opening/activated/tests.rs`.
+- `main.rs` defines `SessionHandle` and `AppState`.
+- `session_types.rs` defines `SessionInfo`.
+- `http/session_handlers.rs` serves the session API.
+
+See also the [metadata protocol](architecture.md#metadata-protocol).
 
 ## Session organization
 
@@ -568,7 +590,7 @@ The accepted [archive design](../superpowers/specs/2026-10-18-session-archive.md
 [ADR 0088](../adr/0088-session-archive-state.md), and
 [ADR 0124](../adr/0124-staged-session-retention-and-favorites.md) define Active,
 Closed, and Archived as organization states plus an orthogonal `favorited` flag,
-independently of runtime status and attention. The sidecar owns bounded
+independently of runtime status and attention. In format 1 the sidecar owns bounded
 identity-bound `session-state/<id>.json` version-2 records (`favorited`,
 `archivedAt`, `restoredAt`, and reserved optional `managedWorktree`). Missing
 legacy records derive Active or Closed; `version: 1` `archived` records
@@ -584,8 +606,7 @@ interactive activity (`last_interactive_at`) live in memory on `SessionHandle`.
 This is OrkWorks organization only; native archive synchronization is outside
 this increment.
 
-In `ActivatedSql` schema v4 workspaces (source-only behind `sqlite-activation`,
-off in packaged builds; [ADR 0103](../adr/0103-sqlite-session-storage.md#amendment--2026-12-28-ordinary-schema-4-worktree-transfer-fences)),
+In `ActivatedSql` schema v4 workspaces ([ADR 0103](../adr/0103-sqlite-session-storage.md#amendment--2026-12-28-ordinary-schema-4-worktree-transfer-fences)),
 durable manual worktree transfer fences live in `transfer_fences`
 (`predecessor` and `successor` roles with `ON DELETE RESTRICT`), are exempt
 from automatic retention and startup workspace GC, block resume, archive,
