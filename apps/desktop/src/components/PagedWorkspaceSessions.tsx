@@ -39,7 +39,7 @@ function useListHeight() {
   return { ref, listHeight: Math.max(160, Math.round(height * 0.45)) };
 }
 
-function confirmAction(detail: ReadyDetailView, action: PagedSessionAction): boolean {
+function confirmAction(detail: Pick<ReadyDetailView, "title" | "organization" | "actions">, action: PagedSessionAction): boolean {
   return action !== "delete" || window.confirm(buildDeleteConfirmationMessage({
     label: detail.title,
     favorited: detail.actions.favorited,

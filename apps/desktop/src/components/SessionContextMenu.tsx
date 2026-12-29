@@ -22,17 +22,13 @@ const actionIcons = {
   resume: Play,
 };
 
-function sessionMenuActions(session: SessionInfo) {
+export function organizationActions(state: string | null | undefined, favorited: boolean) {
   const actions: Array<{ action: SessionAction | "resume"; label: string }> = [];
-  const state = session.sessionState;
   switch (state) {
     case "active":
       actions.push({ action: "close", label: "Close" }, { action: "archive", label: "Archive (close first)" });
       break;
     case "closed":
-      if (session.managedWorktree?.cleanupStatus !== "removed" && resumeChoices(session).some(choice => !choice.unavailable)) {
-        actions.push({ action: "resume", label: session.resumeStrategy === "exact" ? "Resume" : "Resume options…" });
-      }
       actions.push({ action: "archive", label: "Archive" });
       break;
     case "archived":
@@ -43,19 +39,36 @@ function sessionMenuActions(session: SessionInfo) {
   }
 
   actions.push(
-    session.favorited ? { action: "unfavorite", label: "Unfavorite" } : { action: "favorite", label: "Favorite" },
+    favorited ? { action: "unfavorite", label: "Unfavorite" } : { action: "favorite", label: "Favorite" },
     { action: "delete", label: state === "active" ? "Delete… (close first)" : "Delete…" },
   );
   return actions;
 }
 
 export default function SessionContextMenu({ anchor, disabled, onDismiss, onAction }: Props) {
+  const { session } = anchor;
+  const actions = organizationActions(session.sessionState, !!session.favorited);
+  if (session.sessionState === "closed" && session.managedWorktree?.cleanupStatus !== "removed"
+    && resumeChoices(session).some(choice => !choice.unavailable)) {
+    actions.unshift({ action: "resume", label: session.resumeStrategy === "exact" ? "Resume" : "Resume options…" });
+  }
+  return <SessionActionMenu anchor={anchor} label={session.label} actions={actions}
+    disabled={disabled || !session.sessionActionToken} onAction={onAction} onDismiss={onDismiss}
+    diagnostic={!session.sessionState || disabled ? session.sessionStateError ?? changedMessage : undefined} />;
+}
+
+export const changedMessage = "Session changed or an action is running. Refresh and try again.";
+
+export function SessionActionMenu({ anchor, label, actions, disabled, diagnostic, onDismiss, onAction }:
+  Omit<Props, "anchor"> & {
+    anchor: { x: number; y: number };
+    label: string;
+    actions: ReturnType<typeof organizationActions>;
+    diagnostic?: string;
+  }) {
   const restoreWarningId = useId();
   const ref = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState({ left: anchor.x, top: anchor.y });
-  const session = anchor.session;
-  const state = session.sessionState;
-  const actions = sessionMenuActions(session);
   useLayoutEffect(() => {
     const element = ref.current;
     if (!element) return;
@@ -74,7 +87,7 @@ export default function SessionContextMenu({ anchor, disabled, onDismiss, onActi
     return () => { document.removeEventListener("pointerdown", outside, true); window.removeEventListener("resize", dismiss); };
   }, [anchor, disabled, onDismiss]);
 
-  return createPortal(<div ref={ref} className="session-context-menu" role="menu" aria-label={`Actions for ${session.label}`} tabIndex={-1}
+  return createPortal(<div ref={ref} className="session-context-menu" role="menu" aria-label={`Actions for ${label}`} tabIndex={-1}
     style={{ position: "fixed", ...position }} onKeyDown={event => {
       if (event.key === "Tab") {
         // After restoring the invoker, let Sessions handle Tab or let Chromium advance.
@@ -101,11 +114,11 @@ export default function SessionContextMenu({ anchor, disabled, onDismiss, onActi
     }}>
     {actions.map(({ action, label }) => {
       const Icon = actionIcons[action];
-      return <button type="button" role="menuitem" key={action} tabIndex={-1} disabled={disabled || !session.sessionActionToken}
+      return <button type="button" role="menuitem" key={action} tabIndex={-1} disabled={disabled}
       aria-describedby={action === "restore" ? restoreWarningId : undefined}
       onClick={() => onAction(action)}><Icon size={16} aria-hidden="true" /><span>{label}</span></button>;
     })}
-    {state === "archived" && <p id={restoreWarningId} className="session-menu-diagnostic">Restoring moves this session back to Closed with a fresh auto-archive window and re-enables automatic cleanup.</p>}
-    {(!state || disabled) && <p className="session-menu-diagnostic">{session.sessionStateError ?? "Session changed or an action is running. Refresh and try again."}</p>}
+    {actions.some(item => item.action === "restore") && <p id={restoreWarningId} className="session-menu-diagnostic">Restoring moves this session back to Closed with a fresh auto-archive window and re-enables automatic cleanup.</p>}
+    {diagnostic && <p className="session-menu-diagnostic">{diagnostic}</p>}
   </div>, document.body);
 }

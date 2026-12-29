@@ -260,6 +260,12 @@ focused, use the context-menu key or **Shift+F10** for the selected row. Arrow
 keys move through the menu; Escape returns focus. You can also toggle
 **Favorite** from the session's Details panel.
 
+In source builds with a SQLite workspace, **All sessions** lets you act on
+another row while keeping your current session open. Right-click the row,
+or move focus with the arrow keys and press **Shift+F10** or the context-menu
+key. If the row changes, reopen the menu to see its current actions. To
+resume a session, select it and use **Resume** in its details.
+
 **Close** stops an Active session. **Archive (close first)** stops it and waits
 for saved ending/history to finish before archiving. **Delete… (close first)**
 asks for confirmation before stopping anything (and explicitly calls out when
