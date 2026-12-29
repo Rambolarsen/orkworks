@@ -69,6 +69,14 @@
     "export": {
       "duration": "Owner-controlled after export",
       "removal": "Owner handles exported copies separately"
+    },
+    "quota-probe": {
+      "duration": "Account comparison and raw replies during the probe. Settings keeps displayed readings in component memory until a replacement, failed refresh or unmount. CLI files and service retention depend on the tool and account",
+      "removal": "Close the Usage panel to discard the display. Check temporary directory cleanup after failures and follow up separately with the tool or service for independent copies"
+    },
+    "quota-snapshot": {
+      "duration": "One latest accepted snapshot in sidecar memory until replaced or the sidecar exits. A workspace change prevents display of a mismatched snapshot but does not guarantee erasure",
+      "removal": "Stop the reporter to prevent new reports. Close the panel to discard displayed data and restart the sidecar to clear the snapshot"
     }
   },
   "reviews": {
@@ -373,6 +381,30 @@
       "retention": "support",
       "review": "service",
       "evidence": "docs/user/privacy-requests.md"
+    },
+    "quota-probe": {
+      "purpose": "Show remaining coding-tool allowance and reset times",
+      "people": "Operators using signed-in coding tools",
+      "fields": "Transient account and billing identifiers for Codex, GitHub account ID for modern Copilot, raw CLI replies, usage buckets, percentages, unlimited status, reset and observation times",
+      "trigger": "User selects Refresh in Settings Usage for enabled built-in Codex, Copilot or Antigravity with the expected command",
+      "route": "Local sidecar starts installed CLIs in temporary directories using their sign-in context. CLI service calls and onward destinations require separate verification. Settings receives normalized readings",
+      "access": "Operator, local Settings client, sidecar and selected CLI with its account services",
+      "recipient": "native",
+      "retention": "quota-probe",
+      "review": "handoff",
+      "evidence": "privacy/recipient-assessment.md"
+    },
+    "claude-quota": {
+      "purpose": "Show Claude Code usage from the most recent local status report",
+      "people": "Operators using the Claude Code status line",
+      "fields": "Status-line input filtered locally to five-hour and seven-day usage percentages and optional reset values. Session ID and report credential for local delivery, workspace identity and observation time for the snapshot",
+      "trigger": "Installed OrkWorks status line reports during active Claude turns independently of Settings. Refresh reads the matching enabled workspace snapshot",
+      "route": "Claude Code to local reporter to authenticated sidecar rate-limits endpoint, then Settings. No additional Claude account query on refresh",
+      "access": "Local reporter, sidecar and authorized Settings client",
+      "recipient": "local",
+      "retention": "quota-snapshot",
+      "review": "workspace",
+      "evidence": "privacy/recipient-assessment.md"
     }
   }
 }
