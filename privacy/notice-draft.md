@@ -71,9 +71,10 @@ copies can remain. These timers do not describe every copy.
 In current source builds, opening a workspace, returning to the app or
 opening Settings or New Session can check installed tools and integrations.
 The app may repeat checks while a hook warning remains. It can run version
-or help commands, even before you attach an image. The sidecar can keep
-paths and command output in memory beyond the short time it reuses them.
-Quitting the app and stopping the sidecar clears these in-memory copies.
+or help commands, even before you attach an image. The version cache keeps
+the tool profile, command, executable path and a version number if found.
+It discards the original output after parsing. Entries can stay in memory
+after their reuse period ends. Restarting the sidecar clears this cache.
 
 Opening Skills settings scans personal and workspace folders for skill
 descriptions, paths and installation records. It can also run APM version

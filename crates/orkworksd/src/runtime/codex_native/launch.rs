@@ -541,7 +541,7 @@ pub(super) async fn version_fenced(
     if !current() {
         return None;
     }
-    result
+    result.map(|(major, minor, patch)| format!("{major}.{minor}.{patch}"))
 }
 pub(super) async fn features_fenced(
     executable: &Path,

@@ -22,7 +22,6 @@ pub(crate) fn probe_installed_tool(command: &str) -> Option<DetectedTool> {
     if path.is_absolute() {
         return is_executable_file(path).then(|| DetectedTool {
             executable: path.to_path_buf(),
-            version: None,
             compatible: true,
         });
     }
@@ -79,7 +78,6 @@ fn find_executable_in_dirs<I: IntoIterator<Item = PathBuf>>(
             if is_executable_file(&full) {
                 return Some(DetectedTool {
                     executable: full,
-                    version: None,
                     compatible: true,
                 });
             }
@@ -832,31 +830,31 @@ pub(crate) async fn resolve_tool_gate(
     let Some(requirement) = min_version else {
         return Some(tool);
     };
-    let executable = tool.executable.clone();
-    let version_output = cache
+    tool.compatible = cached_tool_version(cache, harness_id, command, &tool.executable)
+        .await
+        .is_some_and(|version| version >= requirement.min);
+    Some(tool)
+}
+
+async fn cached_tool_version(
+    cache: &VersionProbeCache,
+    harness_id: &str,
+    command: &str,
+    executable: &Path,
+) -> Option<(u64, u64, u64)> {
+    cache
         .probe_or_get(
             VersionProbeCacheKey {
                 harness_id: harness_id.to_owned(),
                 launch_command: command.to_owned(),
-                executable: executable.clone(),
+                executable: executable.to_path_buf(),
             },
             std::time::Instant::now(),
             Duration::from_secs(30),
             Duration::from_secs(5),
-            || probe_tool_version(&executable),
+            || probe_tool_version(executable),
         )
-        .await;
-    match version_output.as_deref().and_then(parse_version_token) {
-        Some(parsed) => {
-            tool.compatible = parsed >= requirement.min;
-            tool.version = version_output;
-        }
-        None => {
-            tool.compatible = false;
-            tool.version = None;
-        }
-    }
-    Some(tool)
+        .await
 }
 
 /// Probes the configured command's version via `cache` and extracts only a
@@ -868,23 +866,8 @@ pub(crate) async fn probe_safe_tool_version(
     command: &str,
 ) -> Option<String> {
     let tool = probe_installed_tool(command)?;
-    let executable = tool.executable;
-    let version_output = cache
-        .probe_or_get(
-            VersionProbeCacheKey {
-                harness_id: harness_id.to_owned(),
-                launch_command: command.to_owned(),
-                executable: executable.clone(),
-            },
-            std::time::Instant::now(),
-            Duration::from_secs(30),
-            Duration::from_secs(5),
-            || probe_tool_version(&executable),
-        )
-        .await;
-    version_output
-        .as_deref()
-        .and_then(parse_version_token)
+    cached_tool_version(cache, harness_id, command, &tool.executable)
+        .await
         .map(|(major, minor, patch)| format!("{major}.{minor}.{patch}"))
 }
 
@@ -924,7 +907,6 @@ mod tests {
 
         let detected = probe_installed_tool("toolfake").expect("should be detected");
         assert_eq!(detected.executable, bin);
-        assert_eq!(detected.version, None);
         assert!(detected.compatible);
     }
 
