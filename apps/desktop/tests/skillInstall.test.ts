@@ -226,6 +226,7 @@ test("APM operations preserve scoped authentication and exclude unrelated settin
     ADO_APM_PAT: "ado", APM_ADO_HOSTS: "ado.example",
     GITLAB_APM_PAT: "gitlab", APM_GITLAB_HOSTS: "gitlab.example",
     SSH_AUTH_SOCK: "/agent", GIT_TERMINAL_PROMPT: "0",
+    GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
     HTTPS_PROXY: "https://proxy.example", no_proxy: "localhost",
     APM_EXTRA_CA_BUNDLE: "/certs", SSL_CERT_FILE: "/cert",
   };
