@@ -144,6 +144,7 @@ jobs:
         run: |
           python=python3
           if [ "$RUNNER_OS" = Windows ]; then python=python; fi
+          "$python" scripts/measure_session_storage_test.py
           "$python" scripts/measure-session-storage.py --format ${{ matrix.format }} --records ${{ matrix.records }} \
             --runs 1 --output measurements.json | tee measurements.md
           exit "${PIPESTATUS[0]}"
