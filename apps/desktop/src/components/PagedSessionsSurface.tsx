@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent, RefObject, UIEvent } from "react";
+import { SessionActionMenu, organizationActions, changedMessage } from "./SessionContextMenu";
 import HarnessIcon from "./HarnessIcon";
 import { negotiatedSessionReadBase, type SessionReadBinding } from "../pagedSessionReads.ts";
 import {
@@ -27,6 +28,8 @@ import {
   scrollOffsetForRowIndex,
 } from "../pagedSessionsVirtualWindow.ts";
 import {
+  actionPreconditionFromSummary,
+  type SessionDetail,
   classifyPagedStorageError,
   formatActionPreconditionToken,
   type PagedHistoryQuery,
@@ -485,7 +488,45 @@ const PagedSessionDetailPane = memo(function PagedSessionDetailPane({
   );
 });
 
+interface MenuAnchor {
+  target: PagedSessionActionPrecondition;
+  label: string;
+  x: number;
+  y: number;
+  invoker: HTMLUListElement;
+}
+
+function PagedRowMenu({ anchor, controller, onDismiss, onAction }: {
+  anchor: MenuAnchor;
+  controller: PagedController;
+  onDismiss: () => boolean;
+  onAction: NonNullable<PagedSessionsViewProps["onMenuAction"]>;
+}) {
+  const [detail, setDetail] = useState<SessionDetail | null>();
+  useEffect(() => {
+    const request = new AbortController();
+    controller.readMenuDetail(anchor.target, request).then(
+      value => { if (!request.signal.aborted) setDetail(value); },
+      () => { if (!request.signal.aborted) setDetail(null); },
+    );
+    return () => request.abort();
+  }, [anchor, controller]);
+
+  const actions = organizationActions(anchor.target.state, !!detail?.actions.favorited);
+  const diagnostic = detail === undefined ? "Loading session actions..." : detail ? undefined : changedMessage;
+  return <SessionActionMenu anchor={anchor} label={anchor.label} actions={actions}
+    disabled={!detail} diagnostic={diagnostic} onDismiss={onDismiss}
+    onAction={action => {
+      onDismiss();
+      if (detail && action !== "resume" && controller.isActionPreconditionCurrent(anchor.target)) {
+        onAction(anchor.target, action, detail);
+      }
+    }} />;
+}
+
 export interface PagedSessionsViewProps {
+  menuController?: PagedController;
+  onMenuAction?: (target: PagedSessionActionPrecondition, action: PagedSessionAction, detail: SessionDetail) => void;
   listView: PagedSessionsListView;
   detailView: PagedSelectedDetailView | null;
   canRunAction: boolean;
@@ -514,6 +555,8 @@ export interface PagedSessionsViewProps {
 }
 
 export function PagedSessionsView({
+  menuController,
+  onMenuAction,
   listView,
   detailView,
   canRunAction,
@@ -556,7 +599,29 @@ export function PagedSessionsView({
     ? optionDomId(idPrefix, focusedSessionId)
     : undefined;
 
+  const [menu, setMenu] = useState<MenuAnchor | null>(null);
+  const dismissMenu = useCallback(() => {
+    setMenu(null);
+    menu?.invoker.focus({ preventScroll: true });
+    return document.activeElement === menu?.invoker;
+  }, [menu]);
+  const menuRow = menu && renderedRows.find(row => actionPreconditionFromSummary(row.summary).token === menu.target.token);
+  const menuCurrent = menu && menuController?.isActionPreconditionCurrent(menu.target)
+    && menuRow && !menuRow.pendingAction && !menuRow.pendingResume;
+  useEffect(() => {
+    if (menu && !menuCurrent) dismissMenu();
+  }, [menu, menuCurrent, dismissMenu]);
+
+  function openMenu(row: PagedSessionRowItem, invoker: HTMLUListElement, x: number, y: number) {
+    if (!menuController || row.pendingAction || row.pendingResume || row.summary.state === "unknown") return;
+    const target = actionPreconditionFromSummary(row.summary);
+    if (menuController.isActionPreconditionCurrent(target)) {
+      setMenu({ target, label: row.summary.title.trim() || target.id, x, y, invoker });
+    }
+  }
+
   const handleScroll = (event: UIEvent<HTMLDivElement>) => {
+    if (menu) dismissMenu();
     onScrollTopChange(event.currentTarget.scrollTop);
   };
 
@@ -601,7 +666,25 @@ export function PagedSessionsView({
           aria-busy={listView.isLoading}
           aria-activedescendant={activeDescendant}
           tabIndex={0}
-          onKeyDown={onListKeyDown}
+          aria-keyshortcuts="Shift+F10"
+          onContextMenu={event => {
+            const option = (event.target as Element).closest<HTMLElement>('[role="option"]');
+            const row = renderedRows.find(item => item.summary.id === option?.dataset.sessionId);
+            if (!row) return;
+            event.preventDefault();
+            openMenu(row, event.currentTarget, event.clientX, event.clientY);
+          }}
+          onKeyDown={event => {
+            if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) {
+              onListKeyDown(event);
+              return;
+            }
+            event.preventDefault();
+            const row = renderedRows.find(item => focusedSessionId ? item.summary.id === focusedSessionId : item.isSelected);
+            if (!row) return;
+            const rect = document.getElementById(optionDomId(idPrefix, row.summary.id))?.getBoundingClientRect();
+            if (rect) openMenu(row, event.currentTarget, rect.left, rect.bottom);
+          }}
           style={{
             margin: 0,
             padding: 0,
@@ -626,6 +709,10 @@ export function PagedSessionsView({
         </ul>
       </div>
 
+      {menuCurrent && menu && menuController && onMenuAction && (
+        <PagedRowMenu key={menu.target.token} anchor={menu} controller={menuController}
+          onDismiss={dismissMenu} onAction={onMenuAction} />
+      )}
       <footer data-testid="paged-sessions-footer">
         {listView.isPartial ? (
           <span data-testid="paged-partial-indicator">Showing partial history window</span>
@@ -663,7 +750,7 @@ export interface PagedSessionsSurfaceProps {
   overscan?: number;
   executeAction?: (request: PagedSessionActionRequest) => Promise<unknown>;
   /** Asked before an action is sent. `false` drops it. */
-  confirmAction?: (detail: ReadyDetailView, action: PagedSessionAction) => boolean;
+  confirmAction?: (detail: Pick<ReadyDetailView, "title" | "organization" | "actions">, action: PagedSessionAction) => boolean;
   executeResume?: (request: PagedSessionResumeRequest) => Promise<unknown>;
   onTerminalDispose?: (id: string) => void;
   onSelectionChange?: (selection: PagedSelectedDetailView | null) => void;
@@ -1048,16 +1135,21 @@ export function PagedSessionsSurface({
     controllerRef.current?.clearMutationError();
   }, [controllerRef, setLocalError]);
 
-  const handleAction = useCallback((precondition: PagedSessionActionPrecondition, action: PagedSessionAction) => {
+  const handleAction = useCallback((precondition: PagedSessionActionPrecondition, action: PagedSessionAction, menuDetail?: SessionDetail) => {
     if (!callbacksRef.current.executeAction || latestSnapshotRef.current?.pendingActions[precondition.id]) return;
     const { confirmAction } = callbacksRef.current;
-    if (confirmAction && detailView?.status === "ready" && !confirmAction(detailView, action)) return;
+    const target = menuDetail ? {
+      title: typeof menuDetail.document.label === "string" && menuDetail.document.label.trim() ? menuDetail.document.label : precondition.id,
+      organization: menuDetail.organization,
+      actions: menuDetail.actions,
+    } : detailView?.status === "ready" ? detailView : null;
+    if (!target || (confirmAction && !confirmAction(target, action))) return;
     runGuardedMutation(
       controllerRef,
       latestSnapshotRef,
       setLocalError,
       { id: precondition.id, createdAt: precondition.createdAt, operation: action },
-      controller => controller.runSessionAction(precondition, action),
+      controller => controller.runSessionAction(precondition, action, menuDetail),
     );
   }, [controllerRef, latestSnapshotRef, setLocalError, detailView]);
 
@@ -1076,6 +1168,8 @@ export function PagedSessionsSurface({
 
   return (
     <PagedSessionsView
+      menuController={executeAction ? controllerRef.current ?? undefined : undefined}
+      onMenuAction={handleAction}
       listView={listView}
       detailView={detailView}
       canRunAction={detailReadyForMutation && Boolean(executeAction)}

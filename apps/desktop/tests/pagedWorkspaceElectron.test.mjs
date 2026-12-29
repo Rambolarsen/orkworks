@@ -153,6 +153,28 @@ if (process.versions.electron) {
       progress("evaluate: resume");
       await click(pageRow("past-0"));
       await waitFor(`document.querySelector('${id("paged-detail-ready")}[data-session-id="past-0"]')`, "details of the session to resume");
+      progress("evaluate: context menu targets a different row");
+      const list = '[role="listbox"][aria-label="Sessions"]';
+      const menu = '[role="menu"][aria-label="Actions for Past task 1"]';
+      const openMouse = async () => {
+        await run(`document.querySelector('${pageRow("past-1")}').dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }))`);
+        await waitFor(`document.querySelector('${menu} button:enabled')`, "right-click actions for Past task 1");
+      };
+      await openMouse();
+      await run("window.confirm = message => { window.confirmed = message; return false; }");
+      await run(`[...document.querySelectorAll('${menu} button')].find(b => b.textContent.startsWith("Delete")).click()`);
+      assert.match(await run("return window.confirmed"), /Past task 1/);
+      await openMouse();
+      await run("await fetch('/fixture/end?id=past-1')");
+      await waitFor(`!document.querySelector('${menu} button:enabled')`, "stale menu retired");
+      const key = (name, shiftKey = false) => run(`document.querySelector('${list}').dispatchEvent(new KeyboardEvent("keydown", { key: "${name}", shiftKey: ${shiftKey}, bubbles: true, cancelable: true }))`);
+      await key("ArrowDown");
+      await key("F10", true);
+      await waitFor(`document.querySelector('${menu} button:enabled')`, "keyboard actions for the focused row");
+      await run(`[...document.querySelectorAll('${menu} button')].find(b => b.textContent === "Archive").click()`);
+      await waitFor(`!document.querySelector('${pageRow("past-1")}')`, "only the menu target was archived");
+      assert.equal(await run(`return document.querySelector('${id("paged-detail-ready")}').dataset.sessionId`), "past-0");
+      assert.equal(await run(`return document.activeElement === document.querySelector('${list}')`), true);
       await click(id("paged-action-resume"));
       await click(".session-view-switch button:first-child");
       await waitFor(`${liveRows} === "past-0"`, "a resumed session is running");
@@ -165,7 +187,7 @@ if (process.versions.electron) {
       const lists = seen.filter(request => request.method === "GET" && request.url.startsWith("/sessions") && !request.url.slice(1).includes("/"));
       assert.ok(lists.length > 0 && lists.every(request => request.protocol === "1,2"));
       const actions = seen.filter(request => request.url.endsWith("/state")).map(request => JSON.parse(request.body));
-      assert.deepEqual(actions.map(sent => `${sent.action} ${sent.token}`), ["archive past-55@0", "restore past-55@1", "delete past-55@2"]);
+      assert.deepEqual(actions.map(sent => `${sent.action} ${sent.token}`), ["archive past-55@0", "restore past-55@1", "delete past-55@2", "archive past-1@1"]);
       exit(0);
     } catch (error) {
       await capture("failure");

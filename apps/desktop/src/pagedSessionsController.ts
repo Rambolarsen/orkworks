@@ -813,15 +813,34 @@ export function createPagedSessionsController(options: Options) {
     return true;
   }
 
+  // A context menu must not select the row or reuse another session's action token.
+  async function readMenuDetail(target: PagedSessionActionPrecondition, request: AbortController) {
+    if (!isActionPreconditionCurrent(target)) return null;
+    const init = requestOptions(request);
+    const response = await fetch(new URL(detailPath(target.id), origin).href, init);
+    if (response.status === 426 || response.status === 409) {
+      const rejection = await readSessionProtocolRejection(response);
+      if (rejection && !init.signal.aborted && !disposed) enterProtocolError(rejection);
+      return null;
+    }
+    const detail = decodeSessionDetail(await readSessionJson(response, DETAIL_BYTES));
+    init.signal.throwIfAborted();
+    return isActionPreconditionCurrent(target) && actionPreconditionFromDetail(detail).token === target.token
+      && detail.actions.sessionActionToken ? detail : null;
+  }
+
   async function runSessionAction(
     precondition: PagedSessionActionPrecondition,
     action: PagedSessionAction,
+    menuDetail?: SessionDetail,
   ): Promise<unknown> {
     if (disposed) return;
     assertSessionActionAllowed(precondition);
-    const token = selection?.id === precondition.id && selection.status === "ready"
-      ? selection.detail.actions.sessionActionToken
-      : null;
+    const detail = menuDetail ?? (selection?.id === precondition.id && selection.status === "ready" ? selection.detail : null);
+    if (detail && actionPreconditionFromDetail(detail).token !== precondition.token) {
+      throw new Error("Session changed. Refresh and try again.");
+    }
+    const token = detail?.actions.sessionActionToken ?? null;
     supersedePendingResume(precondition.id);
     const entry: PagedPendingAction = {
       id: precondition.id,
@@ -926,6 +945,7 @@ export function createPagedSessionsController(options: Options) {
       return cursor == null ? Promise.resolve() : readHistory(cursor);
     },
     selectSession,
+    readMenuDetail,
     getActionPrecondition,
     isActionPreconditionCurrent,
     runSessionAction,
