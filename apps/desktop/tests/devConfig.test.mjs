@@ -144,7 +144,7 @@ test("the dev launcher adds no breakpoint message for success or unrelated exits
   assert.equal(electronDevExitDiagnostic(0x80000003, "darwin"), null);
 });
 
-test("only the development server exposes the unmodified offline OrkLore preview", async (t) => {
+test("only the development server exposes the offline OrkLore preview with Settings tokens", async (t) => {
   const original = process.env.NODE_ENV;
   t.after(() => {
     if (original === undefined) delete process.env.NODE_ENV;
@@ -170,7 +170,9 @@ test("only the development server exposes the unmodified offline OrkLore preview
     const response = await fetch(new URL(url, server.resolvedUrls.local[0]));
     assert.equal(response.status, 200);
     assert.equal(response.headers.get("cache-control"), "no-store");
-    assert.equal(await response.text(), await readFile(path.join(root, "tests/fixtures/orklorePreview.html"), "utf8"));
+    const html = await response.text();
+    assert.ok(html.includes(await readFile(path.join(root, "src/styles/tokens.css"), "utf8")));
+    assert.doesNotMatch(html, /@vite\/client|<script[^>]+src=/);
   } finally {
     await server.close();
   }
