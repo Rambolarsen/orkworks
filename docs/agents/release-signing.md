@@ -405,6 +405,18 @@ Apply these acceptance rules to the disposable target before enrollment.
 
 #### Git scanner isolation proposal and drill
 
+| Available inputs | What to run | Evidence to hand off |
+| --- | --- | --- |
+| No signed app or private settings | Run the worker checks below, the parent drill on macOS, and the synthetic package and denial tests. | Report local results only. If either private input is missing, mark signed qualification blocked and name the missing input without sharing paths or signing values. |
+| Both inputs on a private Mac | Set `TEST_APP` to the disposable signed `.app` path and `PRIVATE_SETTINGS` to a separate JSON file outside the checkout supplied by the signing operator. Run the [read-only package diagnostic](#scanner-package-diagnostic). | Report only the result category. Even `metadata-consistent-only` leaves independent signing review and the signed test outstanding. |
+| Independently reviewed signed app | Verify the packaged launch and run the signed Keychain test below before and after upgrade. | Record successful sidecar reads around each explicit worker denial, zero bytes returned to the worker and verified fixture removal. Keep activation blocked until all checks pass. |
+
+##### Local scanner checks
+
+Run `python3 -B scripts/qualification/scanner_package_test.py` and
+`python3 -B scripts/qualification/scanner_denial_test.py` from the repository
+root to exercise the diagnostic and denial sequence with synthetic inputs.
+
 Propose a separate `Contents/Helpers/OrkWorksGitScanner` executable signed
 as `ai.orkworks.desktop.git-scanner` with hardened runtime, no entitlement
 to the sidecar group and no recovery or server entry point. Keep the
@@ -454,6 +466,8 @@ release signer, exclude all concurrent changes or demonstrate Keychain denial.
 Keep release activation blocked until the signed app excludes replacement
 during launch and passes the tests below.
 
+##### Scanner package diagnostic
+
 For a disposable test app with the proposed layout, run the read-only
 diagnostic on a private macOS host. Keep the settings file outside the
 checkout. Obtain the expected values independently from the signing
@@ -483,8 +497,9 @@ Keychain behavior. Keep the independent signing review and the signed test
 below. Never use the diagnostic exit status to authorize release. The privacy
 workflow runs only synthetic package tests and receives no signing material.
 
-Run `python3 -B scripts/qualification/scanner_denial_test.py` to rehearse
-the sequence offline. The privacy review job runs the same tests. Synthetic
+##### Scanner denial checks
+
+The privacy review job runs the same offline denial rehearsal. Synthetic
 actors exercise the exact query options, sidecar reads around each worker
 query, continuity of the original value across a simulated upgrade and
 verified cleanup. Only an explicit denial with zero bytes satisfies the
