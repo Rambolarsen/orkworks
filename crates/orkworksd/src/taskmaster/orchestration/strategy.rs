@@ -8,6 +8,7 @@ pub(super) enum Route {
     Ordinary,
     Native {
         evidence: Id,
+        recovery_target: Id,
         cancellation_target: Id,
     },
 }
@@ -83,6 +84,15 @@ impl CancellationTrial {
     }
 }
 
+/// Positive control with one independently observed start and a lost reply.
+/// IDs bind the exact child, parent generation and reserved assignment.
+#[derive(Clone, Copy)]
+pub(super) struct RecoveryTrial {
+    pub started: Id,
+    /// Only an authoritative, unique lookup by reservation supplies an ID.
+    pub recovered: Option<Id>,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Qualification {
     pub evidence: Id,
@@ -90,6 +100,7 @@ pub(super) struct Qualification {
     pub build: Id,
     pub approval: ApprovalTrials,
     pub identity: bool,
+    pub recovery: RecoveryTrial,
     pub isolation: bool,
     pub limits: bool,
     pub cancellation: CancellationTrial,
@@ -137,6 +148,7 @@ impl<'a> Selection<'a> {
                     && q.configuration == binding.plan.configuration
                     && q.approval.verified()
                     && q.identity
+                    && q.recovery.recovered == Some(q.recovery.started)
                     && q.isolation
                     && q.limits
                     && q.cancellation.verified()
@@ -144,6 +156,7 @@ impl<'a> Selection<'a> {
             {
                 Route::Native {
                     evidence: q.evidence,
+                    recovery_target: q.recovery.started,
                     cancellation_target: q.cancellation.target,
                 }
             }
