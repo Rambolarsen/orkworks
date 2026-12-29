@@ -296,7 +296,6 @@ mod tests {
             .unwrap();
         let detected = DetectedTool {
             executable: PathBuf::from("opencode"),
-            version: Some("unsupported".into()),
             compatible: false,
         };
         let ctx = IntegrationContext {

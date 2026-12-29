@@ -497,7 +497,6 @@ fn install_reporter(root: &Path, workspace: &Path, state: &Arc<AppState>, binary
     };
     let detected = DetectedTool {
         executable: binary.to_path_buf(),
-        version: Some("0.160.0".into()),
         compatible: true,
     };
     let workspace_state = state.workspace.lock().unwrap();

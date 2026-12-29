@@ -2260,7 +2260,6 @@ function Invoke-RestMethod {
         let store = MetadataStore::new(&metadata_root);
         let detected = DetectedTool {
             executable: home.join("codex"),
-            version: Some("0.150.1".into()),
             compatible: true,
         };
         let context = IntegrationContext {
@@ -3017,7 +3016,6 @@ function Invoke-RestMethod {
         );
         let detected = crate::harness::integration::DetectedTool {
             executable: std::path::PathBuf::from("gemini"),
-            version: Some("unsupported".into()),
             compatible: false,
         };
         let unsupported_context = IntegrationContext {

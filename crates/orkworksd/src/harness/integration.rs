@@ -725,7 +725,6 @@ pub(crate) struct IntegrationContext<'a> {
 #[derive(Clone)]
 pub(crate) struct DetectedTool {
     pub executable: PathBuf,
-    pub version: Option<String>,
     pub compatible: bool,
 }
 

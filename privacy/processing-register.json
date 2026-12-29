@@ -83,7 +83,7 @@
       "removal": "Stop the reporter to prevent new reports. Close the panel to discard displayed data and restart the sidecar to clear the snapshot"
     },
     "discovery-cache": {
-      "duration": "Version lookup reuses output for 30 seconds and absent results for 5 seconds. Up to 64 entries can remain in sidecar memory until pruning, eviction or exit",
+      "duration": "Raw version output is temporary. Reuse the parsed version or an unparseable result for 30 seconds after a completed probe, or an absent result for 5 seconds. Up to 64 entries can remain in sidecar memory until pruning, eviction or exit",
       "removal": "Restart the sidecar to clear the cache. Review independent CLI logs and caches separately"
     },
     "model-lookup": {
@@ -457,9 +457,9 @@
     "tool-discovery": {
       "purpose": "Check coding tool availability and integration compatibility",
       "people": "Device users and people identifiable in paths, tool settings or metadata",
-      "fields": "Profile ID, command, executable path, registration and ownership metadata, inherited environment and bounded version output from both streams",
+      "fields": "Profile ID, command, executable path, registration and ownership metadata, inherited environment, transient bounded version output from both streams and an optional numeric version",
       "trigger": "Workspace integration checks on mount, focus and retries, Settings, New Session, integration actions or startup report preparation",
-      "route": "Local path and registration lookup. Version requirements or eligible diagnostics can run the configured command and cache its output",
+      "route": "Local path and registration lookup. Version requirements or eligible diagnostics can run the configured command. The sidecar caches only the numeric version or its absence against the profile, command and executable path",
       "access": "Local app and configured coding tool or wrapper",
       "recipient": "native",
       "retention": "discovery-cache",

@@ -951,7 +951,6 @@ fn prompt_attention_launch_ready(
     };
     let detected_tool = crate::harness::integration::DetectedTool {
         executable: PathBuf::from(executable),
-        version: None,
         compatible: true,
     };
     let effective_workspace = target_dir.unwrap_or(&workspace.path);

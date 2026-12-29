@@ -105,8 +105,11 @@ Never publish login identifiers, environment values or captured banners.
   for profiles with minimum versions, including built-in Codex and OpenCode.
   Startup report preparation can also probe eligible commands.
   The [cache](../crates/orkworksd/src/harness/probe_cache.rs) keys entries
-  by profile, command and executable path. It can retain combined standard
-  output and error text. Reuse deadlines trigger pruning on later accesses.
+  by profile, command and executable path. Current source parses combined
+  standard output and error text before insertion and stores an optional
+  numeric version. A completed probe, even with unparseable text, has a
+  30-second reuse window. A missing result has a 5-second window.
+  Reuse deadlines trigger pruning on later accesses.
   An idle cache can still hold expired entries.
 - **image-probe** — Opening New Session requests [image capabilities](../crates/orkworksd/src/image_context.rs)
   even without an attachment. The full query checks configured profiles

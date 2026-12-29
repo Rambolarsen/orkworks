@@ -1,3 +1,4 @@
+use super::detect::parse_version_token;
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
@@ -23,7 +24,7 @@ pub(crate) struct VersionProbeCache {
 struct VersionProbeCacheEntry {
     generation: u64,
     expires_at: Instant,
-    version_output: Option<String>,
+    version: Option<(u64, u64, u64)>,
 }
 
 pub(crate) struct VersionProbeEpoch {
@@ -61,7 +62,7 @@ impl VersionProbeCache {
         positive_ttl: Duration,
         negative_ttl: Duration,
         probe: F,
-    ) -> Option<String>
+    ) -> Option<(u64, u64, u64)>
     where
         F: FnOnce() -> Fut,
         Fut: Future<Output = Option<String>>,
@@ -72,16 +73,16 @@ impl VersionProbeCache {
             prune_entries(&mut entries, generation, now);
             if let Some(entry) = entries.get(&key) {
                 if entry.generation == generation && entry.expires_at > now {
-                    return entry.version_output.clone();
+                    return entry.version;
                 }
             }
         }
 
-        let version_output = probe().await;
-        let ttl = if version_output.is_some() {
-            positive_ttl
-        } else {
-            negative_ttl
+        // Keep the existing reuse window for completed probes, even when
+        // the banner is empty or unparseable. Only the numeric result survives.
+        let (version, ttl) = match probe().await {
+            Some(output) => (parse_version_token(&output), positive_ttl),
+            None => (None, negative_ttl),
         };
         let completed_at = Instant::now();
         let expires_at = completed_at + ttl;
@@ -94,13 +95,13 @@ impl VersionProbeCache {
                 VersionProbeCacheEntry {
                     generation,
                     expires_at,
-                    version_output: version_output.clone(),
+                    version,
                 },
             );
             prune_to_capacity(&mut entries);
         }
 
-        version_output
+        version
     }
 }
 
@@ -157,6 +158,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unparseable_banner_is_discarded_but_keeps_the_output_ttl() {
+        let cache = VersionProbeCache::new();
+        let positive = Duration::from_secs(30);
+        let negative = Duration::from_secs(5);
+        let first = cache
+            .probe_or_get(key(), Instant::now(), positive, negative, || async {
+                Some("private marker: tool 1.2.3-alpha".into())
+            })
+            .await;
+        assert!(first.is_none());
+
+        let later = Instant::now() + Duration::from_secs(10);
+        let cached = cache
+            .probe_or_get(key(), later, positive, negative, || async {
+                panic!("a completed probe must not retry after only ten seconds")
+            })
+            .await;
+        assert!(cached.is_none());
+    }
+
+    #[tokio::test]
     async fn reuses_a_positive_probe_until_ttl_expires() {
         let cache = VersionProbeCache::new();
         let calls = Arc::new(AtomicUsize::new(0));
@@ -172,7 +194,7 @@ mod tests {
                     let calls = calls.clone();
                     move || async move {
                         calls.fetch_add(1, Ordering::SeqCst);
-                        Some("copilot-cli 1.2.3".into())
+                        Some("private banner copilot-cli 1.2.3\nprivate warning".into())
                     }
                 },
             )
@@ -194,8 +216,8 @@ mod tests {
             .await;
 
         assert_eq!(calls.load(Ordering::SeqCst), 1);
-        assert_eq!(first.as_deref(), Some("copilot-cli 1.2.3"));
-        assert_eq!(second.as_deref(), Some("copilot-cli 1.2.3"));
+        assert_eq!(first, Some((1, 2, 3)));
+        assert_eq!(second, Some((1, 2, 3)));
     }
 
     #[tokio::test]
@@ -253,7 +275,7 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         assert_eq!(first, None);
         assert_eq!(second, None);
-        assert_eq!(third.as_deref(), Some("copilot-cli 1.2.3"));
+        assert_eq!(third, Some((1, 2, 3)));
     }
 
     #[tokio::test]
@@ -313,7 +335,7 @@ mod tests {
             )
             .await;
         assert_eq!(calls.load(Ordering::SeqCst), 2);
-        assert_eq!(third.as_deref(), Some("copilot-cli 1.2.3"));
+        assert_eq!(third, Some((1, 2, 3)));
     }
 
     #[tokio::test]
@@ -355,7 +377,7 @@ mod tests {
             .await;
 
         assert_eq!(calls.load(Ordering::SeqCst), 2);
-        assert_eq!(first.as_deref(), Some("copilot-cli 1.2.3"));
-        assert_eq!(second.as_deref(), Some("copilot-cli 1.2.4"));
+        assert_eq!(first, Some((1, 2, 3)));
+        assert_eq!(second, Some((1, 2, 4)));
     }
 }
