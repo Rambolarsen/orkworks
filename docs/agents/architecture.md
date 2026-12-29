@@ -1582,8 +1582,10 @@ It checks the reviewed Codex definition, prompt, pinned model, arguments
 and direct executable path. Before saving the session and each time it
 checks the launch generation, the bridge verifies the file's SHA-256
 against the approval. It rejects empty files and files over 1 GiB and
-checks the directory and file identities around the read. A failed
-binding consumes the admission. These checks cannot establish which image
+checks the directory and file identities around the read. After waiting
+for the workspace and session locks, it checks the name and file stamp
+again before registering the child in either store. A failed binding
+consumes the admission. These checks cannot establish which image
 a future process loads or qualify a tool build for launch.
 
 The private `taskmaster/orchestration/strategy.rs` model implements

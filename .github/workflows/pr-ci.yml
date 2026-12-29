@@ -697,6 +697,7 @@ jobs:
             "session_application::research_bridge::tests::executable::correct_path_and_stable_file_with_wrong_bytes_cannot_enter_admission",
             "session_application::research_bridge::tests::executable::executable_change_during_git_scan_prevents_session_writes",
             "session_application::research_bridge::tests::executable::executable_drift_preserves_the_existing_sql_workspace",
+            "session_application::research_bridge::tests::executable::replacement_while_registration_is_blocked_cannot_create_a_child",
             "session_application::research_bridge::tests::executable::replacing_the_executable_with_equal_bytes_spends_the_admission",
             "session_application::research_bridge::tests::executable::a_missing_executable_retires_a_bound_generation_permanently",
             "session_application::research_bridge::tests::executable::a_replaced_program_directory_cannot_redirect_an_admitted_child",
@@ -974,6 +975,7 @@ jobs:
           session_application::research_bridge::tests::executable::correct_path_and_stable_file_with_wrong_bytes_cannot_enter_admission
           session_application::research_bridge::tests::executable::executable_change_during_git_scan_prevents_session_writes
           session_application::research_bridge::tests::executable::executable_drift_preserves_the_existing_sql_workspace
+          session_application::research_bridge::tests::executable::replacement_while_registration_is_blocked_cannot_create_a_child
           session_application::research_bridge::tests::executable::replacing_the_executable_with_equal_bytes_spends_the_admission
           session_application::research_bridge::tests::executable::a_missing_executable_retires_a_bound_generation_permanently
           session_application::research_bridge::tests::executable::a_replaced_program_directory_cannot_redirect_an_admitted_child

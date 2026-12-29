@@ -8963,16 +8963,6 @@ where
             .await?;
     let (initial_prompt, runtime_initial_prompt) =
         prepare_create_initial_prompt(req_prompt, &mut resolved_launch, &staged_images)?;
-    if let Some(original) = &reservation {
-        research_bridge::check_prepared(
-            original,
-            state,
-            &resolved_launch,
-            initial_prompt.as_deref(),
-            runtime_initial_prompt.as_deref(),
-        )
-        .await?;
-    }
     let command = resolved_launch.command.clone();
     let initial_prompt_label = initial_prompt
         .as_deref()
@@ -9272,6 +9262,21 @@ where
         transfer_writes = Some(writes);
     } else {
         let saved = saved_predecessor(state, info.continuation_lineage.as_ref()).await?;
+        // A reserved child cannot transfer or rescan another workspace.
+        // Finish the bounded read before taking either registration lock.
+        let reviewed = match &reservation {
+            Some(original) => Some(
+                research_bridge::check_prepared(
+                    original,
+                    state,
+                    &resolved_launch,
+                    initial_prompt.as_deref(),
+                    runtime_initial_prompt.as_deref(),
+                )
+                .await?,
+            ),
+            None => None,
+        };
         let blocked_writes = 'register: {
             let Some(creation_workspace) = acquire_create_workspace_for_admission(
                 state,
@@ -9359,6 +9364,14 @@ where
             }
             if writes.is_some() && pending.is_none() {
                 break 'register writes;
+            }
+            // Both stores register here. Recheck the name and stamp after
+            // any lock wait, before publishing a handle or starting a save.
+            if reviewed
+                .as_ref()
+                .is_some_and(|h| !h.executable_is_current())
+            {
+                return Err(SessionError::Conflict);
             }
             sessions.insert(
                 id.to_string(),

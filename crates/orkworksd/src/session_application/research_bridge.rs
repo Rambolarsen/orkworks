@@ -75,7 +75,7 @@ pub(super) async fn check_prepared(
     launch: &ResolvedSessionLaunch,
     initial: Option<&str>,
     runtime_prompt: Option<&str>,
-) -> Result<(), SessionError> {
+) -> Result<ReviewedHarness, SessionError> {
     let approved = reservation
         .approved_command()
         .ok_or(SessionError::Conflict)?;
@@ -99,7 +99,7 @@ pub(super) async fn check_prepared(
     if !harness.matches_definition(&catalog) || !reservation.directory_is_current() {
         return Err(SessionError::Conflict);
     }
-    Ok(())
+    Ok(harness)
 }
 
 pub(super) async fn select_child(

@@ -46,7 +46,7 @@ impl Executable {
         })
     }
 
-    fn current_name(&self) -> Option<&str> {
+    pub(super) fn current_name(&self) -> Option<&str> {
         let (current, name) = program_directory(&self.program)?;
         (identity(current.file()).ok()? == identity(self.directory.file()).ok()?
             && self.directory.entry(name).ok()? == Some(self.pinned.identity)

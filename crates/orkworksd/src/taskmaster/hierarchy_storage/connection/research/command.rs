@@ -34,6 +34,12 @@ impl ReviewedHarness {
         self.executable.verify(&self.content_digest)
     }
 
+    // Registration can wait for application locks after hashing. Compare
+    // the name, directory and held file stamp without reading the contents.
+    pub(crate) fn executable_is_current(&self) -> bool {
+        self.executable.current_name().is_some()
+    }
+
     pub(crate) fn matches_definition(&self, catalog: &ResolvedHarnessRegistry) -> bool {
         let Some(harness) = catalog.get("codex") else {
             return false;

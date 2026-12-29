@@ -76,6 +76,72 @@ async fn executable_drift_preserves_the_existing_sql_workspace() {
 }
 
 #[tokio::test]
+async fn replacement_while_registration_is_blocked_cannot_create_a_child() {
+    use std::time::{Duration, Instant};
+    let mut outcomes = Vec::new();
+    for sql in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let fixture = if sql { Some(adopted_sql().await) } else { None };
+        let (state, root) = match &fixture {
+            Some(f) => (f.state.clone(), f._dir.path()),
+            None => (adopted(dir.path()), dir.path()),
+        };
+        let id = uuid::Uuid::new_v4();
+        let reserved = reserve(&state, id, None);
+        let program = PathBuf::from(test_program(root));
+        let owner = state.clone();
+        let (held, ready) = tokio::sync::oneshot::channel();
+        let (scanned, start) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let _sessions = owner.sessions.lock().unwrap();
+            held.send(()).unwrap();
+            let timeout = Duration::from_secs(15);
+            start.recv_timeout(timeout).unwrap();
+            // After the scan, registration holds the workspace while it
+            // waits for our session lock. Never wait for the workspace here.
+            let deadline = Instant::now() + timeout;
+            while owner.workspace.try_lock().is_ok() {
+                assert!(Instant::now() < deadline, "registration did not start");
+                std::thread::yield_now();
+            }
+            fs::rename(&program, program.with_extension("saved")).unwrap();
+            fs::write(&program, OTHER).unwrap();
+        });
+        ready.await.unwrap();
+        let result = admit_research(
+            state.clone(),
+            approved_request(),
+            move |path| {
+                let context = git::detect(path);
+                scanned.send(()).unwrap();
+                context
+            },
+            reserved.issue(),
+        )
+        .await;
+        worker.join().unwrap();
+        let child = id.to_string();
+        let saved = if let Some(f) = fixture {
+            f.store.get(child.clone()).await.unwrap().is_some()
+        } else {
+            let ws = state.workspace.lock().unwrap();
+            ws.as_ref().unwrap().metadata.read_session(&child).is_some()
+        };
+        let registered = state.sessions.lock().unwrap().contains_key(&child);
+        outcomes.push((
+            matches!(result, Err(SessionError::Conflict)),
+            registered,
+            saved,
+        ));
+    }
+    assert_eq!(
+        outcomes,
+        [(true, false, false); 2],
+        "(refused, live, saved) for JSON and SQL"
+    );
+}
+
+#[tokio::test]
 async fn replacing_the_executable_with_equal_bytes_spends_the_admission() {
     let dir = tempfile::tempdir().unwrap();
     let state = adopted(dir.path());
