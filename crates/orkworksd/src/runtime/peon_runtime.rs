@@ -5833,7 +5833,7 @@ mod tests {
         assert_eq!(count, 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn peon_loop_does_not_repeat_inference_without_new_output() {
         let _lease_guard = diagnostic_test_guard();
         let dir = tempfile::tempdir().unwrap();
@@ -5969,7 +5969,7 @@ mod tests {
         assert_eq!(count, 1, "Peon should not re-infer without new output");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn peon_loop_records_unapplied_provider() {
         let _lease_guard = diagnostic_test_guard();
         let dir = tempfile::tempdir().unwrap();
