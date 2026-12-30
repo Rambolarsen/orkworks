@@ -498,7 +498,7 @@ pub(super) fn add_link<'a>(
 // Resolve only the direct proofs. An unreferenced earlier proof may be gone.
 // The owning command verifier remains responsible for the kind, claim and
 // complete expected effect set. This join cannot qualify a command.
-fn check_manifest(
+pub(super) fn check_manifest(
     m: &Value,
     workspace: &str,
     seq: u64,

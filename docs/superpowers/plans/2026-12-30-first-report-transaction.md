@@ -43,6 +43,8 @@ acceptance. Paths below are relative to `crates/orkworksd/src/`.
   against the original reservation and supplied expectation indexes.
 - [x] Check [retained input consumers](../../validation/first-report-outcome-inventory.md#retained-input-consumers)
   through later parent reassessments of the same scope and selection.
+- [x] Verify [direct proofs for local changes](../../validation/first-report-outcome-inventory.md#direct-proofs-for-local-changes)
+  and retained input and runtime insertions against supplied commit links.
 - [ ] Establish physical coverage and original dispositions, then check
   other owner families, shared custody and dependent runs. The remaining
   effect codecs and publication proofs still require independent sources.

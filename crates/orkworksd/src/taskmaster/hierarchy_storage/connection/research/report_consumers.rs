@@ -16,6 +16,9 @@ use crate::taskmaster::root_bootstrap::wire::canonical;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "report_proofs.rs"]
+pub(super) mod proofs;
+
 pub(super) struct Consumers {
     // Independent source rows and lookup results, scoped to the producer run.
     pub(super) collections: Vec<Page<Value>>,
@@ -33,6 +36,13 @@ pub(super) struct Selection<'a> {
     pub(super) expectation: &'a Value,
 }
 
+pub(super) struct LocalChanges {
+    pub(super) changes: [Value; 4],
+    // The mutable before-images were resolved at H, possibly at three
+    // different origins. The new input has no before-image.
+    prior: [Value; 3],
+}
+
 impl Consumers {
     // Return the four local commitments together, in table order. The reader
     // still owes all other effects, the original proofs and a complete history.
@@ -42,7 +52,7 @@ impl Consumers {
         report: &Binding,
         selected: &Selection<'_>,
         budget: &mut Budget,
-    ) -> Option<[Value; 4]> {
+    ) -> Option<LocalChanges> {
         let before = &selected.before;
         let plan = &preparation.approved.plan;
         if *before.assignment != preparation.source
@@ -69,12 +79,15 @@ impl Consumers {
 
         // input_changes already compared this link with the bound report.
         let origin = &selected.input["value"]["lastCommit"];
-        Some([
+        let changes = [
             replacement(collection, selected.collection, group, origin)?,
             input,
             replacement(expectation, selected.expectation, task, origin)?,
             run,
-        ])
+        ];
+        let prior =
+            [collection, expectation, before.run].map(|row| row["value"]["lastCommit"].clone());
+        Some(LocalChanges { changes, prior })
     }
 }
 
