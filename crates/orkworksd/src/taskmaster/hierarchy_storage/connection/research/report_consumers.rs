@@ -39,6 +39,7 @@ pub(super) struct Selection<'a> {
 
 pub(super) struct LocalChanges<'a> {
     pub(super) changes: [Value; 4],
+    view: View,
     proposals: Vec<Proposal<'a>>,
     // The mutable before-images were resolved at H, possibly at three
     // different origins. The new input has no before-image.
@@ -92,6 +93,7 @@ impl Consumers {
             [collection, expectation, before.run].map(|row| row["value"]["lastCommit"].clone());
         Some(LocalChanges {
             changes,
+            view,
             prior,
             proposals,
         })
