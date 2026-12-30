@@ -92,7 +92,7 @@ impl Fixture {
         [
             self.event(Evidence::Owner, Action::AttachParent(parent)),
             self.event(
-                Evidence::Parent(parent),
+                Evidence::Parent(parent, Duration::ZERO),
                 Action::Propose { expected_run: 2 },
             ),
             self.event(
@@ -446,7 +446,7 @@ async fn the_original_running_child_can_report_and_replay_through_research_finis
     let delivered = read.report().unwrap();
     assert!(read.ready());
     run.apply(f.event(
-        Evidence::Collected(parent, &read),
+        Evidence::Collected(parent, Duration::ZERO, &read),
         Action::Coordinate(Coordination {
             child: read.child().unwrap(),
             expected_task: read.task_version().unwrap(),
@@ -459,7 +459,7 @@ async fn the_original_running_child_can_report_and_replay_through_research_finis
     ))
     .unwrap();
     run.apply(f.event(
-        Evidence::Parent(parent),
+        Evidence::Parent(parent, Duration::ZERO),
         Action::Synthesize {
             expected_run: 13,
             input: delivered.input,

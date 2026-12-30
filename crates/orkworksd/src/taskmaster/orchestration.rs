@@ -89,8 +89,9 @@ enum Target {
 #[derive(Clone, Copy, Debug)]
 enum Evidence<'a> {
     Owner,
-    Parent(Runtime),
-    Collected(Runtime, &'a events::Snapshot),
+    // Each mutation carries a fresh monotonic time supplied by the owner.
+    Parent(Runtime, Duration),
+    Collected(Runtime, Duration, &'a events::Snapshot),
     Main(&'a Binding, Review),
     Grant { approved: &'a Binding, approval: Id },
     // The owner supplies elapsed monotonic time, never a report field.
@@ -257,11 +258,12 @@ enum Refusal {
     Exhausted,
 }
 
-// The original attempt is the only child this owner can admit. Its live
-// request window and revocation stay outside staged changes to the run.
+// The original attempt is the only child this owner can admit. The live
+// request windows and revocation stay outside staged changes to the run.
 struct ResearchRun {
     state: RunState,
     parent_waits: events::Waits,
+    parent_mutations: RequestWindow<10>,
     report_requests: ReportRequests,
     report_revoker: Option<ordinary::ReportRevoker>,
 }
@@ -361,6 +363,7 @@ impl ResearchRun {
         Ok(Self {
             state: RunState::new(binding)?,
             parent_waits: events::Waits::default(),
+            parent_mutations: RequestWindow::default(),
             report_requests: ReportRequests::default(),
             report_revoker: None,
         })
@@ -411,10 +414,47 @@ impl ResearchRun {
         evidence: Evidence<'_>,
         action: Action,
     ) -> Result<(RunState, Decision), Refusal> {
-        if let (Evidence::Child(child, now), Action::Publish(report)) = (evidence, action) {
-            return self.stage_report(child, now, |_| Ok(report));
+        match (evidence, action) {
+            (Evidence::Child(child, now), Action::Publish(report)) => {
+                self.stage_report(child, now, |_| Ok(report))
+            }
+            (Evidence::Collected(parent, now, read), Action::Coordinate(result)) => {
+                self.stage_result(parent, now, Some(read), |_| Ok(result))
+            }
+            (Evidence::Parent(parent, now), Action::Coordinate(result)) => {
+                self.stage_result(parent, now, None, |_| Ok(result))
+            }
+            (Evidence::Parent(parent, now), Action::Propose { .. } | Action::Synthesize { .. }) => {
+                self.admit_parent(parent, now)?;
+                self.stage(action, |next| next.parent(action))
+            }
+            _ => self.stage(action, |next| next.transition(evidence, action)),
         }
-        self.stage(action, |next| next.transition(evidence, action))
+    }
+
+    fn admit_parent(&mut self, parent: Runtime, now: Duration) -> Result<(), Refusal> {
+        if self.state.workspace_lost || self.state.closed() || !self.state.has_parent(parent) {
+            return Err(Refusal::Unauthorized);
+        }
+        self.parent_mutations.admit(now)
+    }
+
+    fn stage_result(
+        &mut self,
+        parent: Runtime,
+        now: Duration,
+        read: Option<&events::Snapshot>,
+        project: impl FnOnce(&RunState) -> Result<Coordination, Refusal>,
+    ) -> Result<(RunState, Decision), Refusal> {
+        self.admit_parent(parent, now)?;
+        // Never consult the receipt with a read issued by another owner.
+        if read.is_some_and(|snapshot| !snapshot.issued_by(&self.state)) {
+            return Err(Refusal::Unauthorized);
+        }
+        let request = project(&self.state)?;
+        self.stage(Action::Coordinate(request), |next| {
+            next.coordinate(request, read)
+        })
     }
 
     // Both profiles charge the original child before decoding a submission,
@@ -470,12 +510,6 @@ impl RunState {
             }
             (Evidence::Owner, action) => self.observe(action),
             _ if self.closed() => Err(Refusal::Unauthorized),
-            (Evidence::Collected(parent, read), Action::Coordinate(result))
-                if self.has_parent(parent) =>
-            {
-                self.coordinate(result, Some(read))
-            }
-            (Evidence::Parent(parent), action) if self.has_parent(parent) => self.parent(action),
             (Evidence::Grant { approved, approval }, action)
                 if *approved == self.binding && self.has_grant(approval) =>
             {
@@ -553,7 +587,6 @@ impl RunState {
                 self.input = self.binding.plan.input;
                 self.advance(Change::PlanAndTask)
             }
-            Action::Coordinate(result) => self.coordinate(result, None),
             Action::Synthesize {
                 expected_run,
                 input,
@@ -721,9 +754,7 @@ impl RunState {
         request: Coordination,
         read: Option<&events::Snapshot>,
     ) -> Result<Decision, Refusal> {
-        if self.launch.attached_child() != Some(request.child)
-            || read.is_some_and(|snapshot| !snapshot.issued_by(self))
-        {
+        if self.launch.attached_child() != Some(request.child) {
             return Err(Refusal::Unauthorized);
         }
         // A current parent can recover its exact receipt after the live

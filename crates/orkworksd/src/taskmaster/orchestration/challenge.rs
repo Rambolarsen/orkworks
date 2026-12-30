@@ -9,6 +9,7 @@ use std::{
     io::{self, Read},
 };
 
+mod collection;
 mod submission;
 #[cfg(test)]
 mod tests;
@@ -48,10 +49,36 @@ pub(super) struct ReadAdmission<'a> {
     pub(super) root: &'a HeldDir,
 }
 
+// Only an authorized read can pair the answer with a current snapshot.
+// Avoid Debug or Clone on anything carrying the disclosed text.
+pub(super) struct Collection {
+    snapshot: events::Snapshot,
+    answer: Option<[u8; 32]>,
+}
+
+impl Collection {
+    pub(super) fn snapshot(&self) -> &events::Snapshot {
+        &self.snapshot
+    }
+
+    pub(super) fn answer(&self) -> Option<&[u8; 32]> {
+        self.answer.as_ref()
+    }
+}
+
+pub(super) struct ParentResult<'a> {
+    pub(super) current: &'a Binding,
+    pub(super) parent: Runtime,
+    pub(super) now: Duration,
+    pub(super) read: Option<&'a Collection>,
+    pub(super) request: &'a [u8],
+}
+
 pub(super) struct Trial {
     run: ResearchRun,
     source: Source,
     report_scope: ReportScope,
+    parent_record: collection::Record,
 }
 
 enum Source {
@@ -72,6 +99,7 @@ impl Trial {
     fn observe_binding(&mut self, current: &Binding) -> bool {
         if *current != self.run.state.binding {
             self.source = Source::Closed;
+            self.parent_record = collection::Record::Revoked;
             return false;
         }
         true
@@ -92,6 +120,7 @@ impl Trial {
             run: ResearchRun::new(scope.binding)?,
             source: Source::Waiting(scope.digest),
             report_scope: scope.report,
+            parent_record: collection::Record::Waiting,
         })
     }
 
@@ -105,8 +134,10 @@ impl Trial {
         }
         // This trial has its own input and custody contract. A delivered
         // retained-input assignment cannot qualify a different file.
-        // Only submit can derive a report from the complete child request.
-        if event.startup.is_some() || matches!(event.action, Action::Publish(_)) {
+        // Only the complete child and parent requests can produce these decisions.
+        if event.startup.is_some()
+            || matches!(event.action, Action::Publish(_) | Action::Coordinate(_))
+        {
             return Err(Refusal::Unauthorized);
         }
         let (next, decision) = self.run.staged(event.evidence, event.action)?;
@@ -116,6 +147,9 @@ impl Trial {
             }
             Action::Launch(_, Step::Spawn(_)) => self.pin(root)?,
             _ => {}
+        }
+        if next.closed() || next.workspace_lost || matches!(event.action, Action::ParentLost(_)) {
+            self.parent_record = collection::Record::Revoked;
         }
         if next.closed()
             || next.workspace_lost
@@ -173,13 +207,21 @@ impl Trial {
         if !self.observe_binding(submission.current) {
             return Err(Refusal::Stale);
         }
+        let mut published = None;
         let (next, decision) =
             self.run
                 .stage_report(submission.child, submission.now, |state| {
-                    self.source
-                        .project(state, &self.report_scope, submission, root.as_ref())
+                    let (report, answer) = self.source.project(
+                        state,
+                        &self.report_scope,
+                        submission,
+                        root.as_ref(),
+                    )?;
+                    published = answer;
+                    Ok(report)
                 })?;
-        if self.run.state.report.is_none() {
+        if let Some(answer) = published {
+            self.parent_record = collection::Record::Answer(answer);
             self.source = Source::Accepted(submission.request.into());
         }
         self.run.state = next;

@@ -90,12 +90,24 @@ function submission(plan, { taskVersion }, answer, changes = {}) {
   };
 }
 
-test('the private Rust trial consumes the same synthetic first request', () => {
+test('the private Rust trial consumes the same synthetic report and parent result', () => {
   const answer = '0123456789abcdef0123456789abcdef';
   const plan = { ...binding, root: 'fixture', digest: digest(answer + '\n') };
-  const bytes = canonical(submission(plan, afterSpawn, answer));
+  const submitted = submission(plan, afterSpawn, answer);
+  const bytes = canonical(submitted);
   const fixture = new URL('./fixtures/research-file-request.json', import.meta.url);
   assert.deepEqual(fs.readFileSync(fixture, 'utf8').split(/\r?\n/), [bytes, '']);
+
+  const { workspaceId, runId, planId, planRevision, taskId, reservationId, childSessionId } = submitted.stream;
+  const task = { workspaceId, runId, planId, planRevision, taskId };
+  const result = canonical({
+    schemaVersion: 1, task, childSessionId,
+    reservation: { task, reservationId, reservationDigest: digest('reservation-source-1') },
+    expectedTaskVersion: afterSpawn.taskVersion + 1,
+    outcome: 'completed', summary: submitted.report.findings[0].answer,
+  });
+  const returned = new URL('./fixtures/research-file-result.json', import.meta.url);
+  assert.deepEqual(fs.readFileSync(returned, 'utf8').split(/\r?\n/), [result, '']);
 });
 
 posix('fresh reads advance once each and a replay cannot advance the next generation', t => {

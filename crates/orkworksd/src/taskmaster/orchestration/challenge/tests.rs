@@ -7,6 +7,10 @@ use std::{fs, path::PathBuf};
 use tempfile::TempDir;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+mod collection;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use collection::deny_result;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod submissions;
 
 fn id(n: u8) -> Id {
@@ -148,7 +152,7 @@ impl Fixture {
         [
             self.event(Evidence::Owner, Action::AttachParent(parent)),
             self.event(
-                Evidence::Parent(parent),
+                Evidence::Parent(parent, Duration::ZERO),
                 Action::Propose { expected_run: 2 },
             ),
             self.main(Review {
@@ -260,9 +264,9 @@ impl Fixture {
             .unwrap()
     }
 
-    fn result<'a>(&'a self, read: &'a events::Snapshot, report: &Report) -> Event<'a> {
+    fn projected_result<'a>(&'a self, read: &'a events::Snapshot, report: &Report) -> Event<'a> {
         self.event(
-            Evidence::Collected(self.binding.parent, read),
+            Evidence::Collected(self.binding.parent, Duration::ZERO, read),
             Action::Coordinate(Coordination {
                 child: read.child().unwrap(),
                 expected_task: read.task_version().unwrap(),
@@ -377,10 +381,12 @@ fn two_fresh_reads_reach_the_same_parents_result_in_either_order() {
         if !ready_first {
             trial.apply(f.ready(), None).unwrap();
         }
-        let read = f.snapshot(&mut trial);
-        let delivered = read.report().unwrap();
-        assert!(read.ready() && delivered.value == digest(&digits));
-        let result = trial.apply(f.result(&read, delivered), None).unwrap();
+        let read = f.collect(&mut trial);
+        let delivered = read.snapshot().report().unwrap();
+        assert!(read.snapshot().ready() && delivered.value == digest(&digits));
+        assert!(read.answer() == Some(&digits));
+        let bytes = f.completion(&read);
+        let result = trial.coordinate(f.returning(Some(&read), &bytes)).unwrap();
         assert_eq!(result.phase, Phase::Synthesizing);
         assert_eq!(
             result.versions,
@@ -391,7 +397,7 @@ fn two_fresh_reads_reach_the_same_parents_result_in_either_order() {
             }
         );
         let summary = f.event(
-            Evidence::Parent(f.binding.parent),
+            Evidence::Parent(f.binding.parent, Duration::ZERO),
             Action::Synthesize {
                 expected_run: 13,
                 input: delivered.input,
@@ -852,20 +858,29 @@ fn the_report_needs_the_read_and_the_parent_still_needs_readiness() {
     assert!(
         matches!(&trial.source, Source::Accepted(bytes) if bytes.as_ref() == submission.request)
     );
-    let report = trial.run.state.report.unwrap().request;
-    let wrong = Report {
-        value: digest(&f.line),
-        ..report
-    };
-    let unready = f.snapshot(&mut trial);
+    let unready = f.collect(&mut trial);
+    let early = f.completion(&unready);
     assert_eq!(
-        deny_step(&mut trial, f.result(&unready, &report), None),
+        deny_result(&mut trial, f.returning(Some(&unready), &early)),
         Refusal::Stale
     );
     trial.apply(f.ready(), None).unwrap();
-    let read = f.snapshot(&mut trial);
+    let read = f.collect(&mut trial);
+    let bytes = f.completion(&read);
+    for (snapshot, request) in [(&unready, &bytes), (&read, &early)] {
+        assert_eq!(
+            deny_result(&mut trial, f.returning(Some(snapshot), request)),
+            Refusal::Stale
+        );
+    }
+    let wrong = canonical(&f.coordination(
+        8,
+        "completed",
+        std::str::from_utf8(&other.line[..32]).unwrap(),
+    ))
+    .unwrap();
     assert_eq!(
-        deny_step(&mut trial, f.result(&read, &wrong), None),
+        deny_result(&mut trial, f.returning(Some(&read), &wrong)),
         Refusal::Stale
     );
 
@@ -894,9 +909,7 @@ fn the_report_needs_the_read_and_the_parent_still_needs_readiness() {
         deny_report(&mut trial, stale_child, None),
         Refusal::Unauthorized
     );
-    trial
-        .apply(f.result(&read, read.report().unwrap()), None)
-        .unwrap();
+    trial.coordinate(f.returning(Some(&read), &bytes)).unwrap();
     assert!(trial.run.state.occupied());
     trial
         .apply(f.event(Evidence::Owner, Action::Ended(f.child)), None)
@@ -934,17 +947,13 @@ fn readiness_alone_and_a_report_from_another_trial_cannot_finish() {
     let other = Fixture::fresh();
     let mut trial = f.after(9);
     trial.apply(f.ready(), None).unwrap();
-    let report = Report {
-        child: f.child,
-        expected_task: 8,
-        request: id(22),
-        head: id(23),
-        value: digest(&f.line[..32]),
-        input: id(24),
-    };
-    let read = f.snapshot(&mut trial);
+    let read = f.collect(&mut trial);
+    assert!(read.answer().is_none());
+    let guessed =
+        canonical(&f.coordination(8, "completed", std::str::from_utf8(&f.line[..32]).unwrap()))
+            .unwrap();
     assert_eq!(
-        deny_step(&mut trial, f.result(&read, &report), None),
+        deny_result(&mut trial, f.returning(Some(&read), &guessed)),
         Refusal::Stale
     );
     deny_report(&mut trial, f.submission(&f.bytes(8)), Some(f.open()));
@@ -997,22 +1006,9 @@ fn a_blocked_result_closes_the_file_and_keeps_cancellation_available() {
     let mut trial = f.after(9);
     trial.read(f.admission(&f.open())).unwrap();
     trial.apply(f.ready(), None).unwrap();
-    let read = f.snapshot(&mut trial);
-    let result = Coordination {
-        child: read.child().unwrap(),
-        expected_task: read.task_version().unwrap(),
-        request: id(32),
-        outcome: Outcome::Blocked,
-    };
-    trial
-        .apply(
-            f.event(
-                Evidence::Collected(f.binding.parent, &read),
-                Action::Coordinate(result),
-            ),
-            None,
-        )
-        .unwrap();
+    let read = f.collect(&mut trial);
+    let bytes = canonical(&f.coordination(8, "blocked", "No usable answer")).unwrap();
+    trial.coordinate(f.returning(Some(&read), &bytes)).unwrap();
     assert!(matches!(trial.source, Source::Closed));
     deny_report(&mut trial, f.submission(&f.bytes(8)), Some(f.open()));
     let cancel = f.main(Review {

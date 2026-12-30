@@ -120,14 +120,36 @@ most 32 KiB. It contains the answer and stays outside snapshots, hints
 and diagnostics. An authorized retry must match the bytes, fingerprint
 and input revision. It returns the original decision without reopening
 the file or advancing any version. A binding change, workspace loss,
-child end, closure or dropping the trial releases the bytes. The run can
-still process cancellation and child end under its existing rules.
+child end, closure or dropping the trial releases these child retry bytes.
+
+The [parent read and result](../../../crates/orkworksd/src/taskmaster/orchestration/challenge/collection.rs)
+use a separate in-memory record. After publication the original parent
+can collect the verified 32 digits with a current snapshot, including
+after ordinary child exit. The event alone carries only a reference.
+`Trial::apply` refuses a supplied `Coordination`.
+
+`Trial::coordinate` checks parent authority, charges the shared parent
+request limit and checks the issuing owner of any read before lookup.
+A new [canonical result](../specs/2026-11-15-research-continuation-design.md#parent-coordination-request-and-original-receipt-proposed)
+must match the task, reservation source, original child, readiness and
+current task version. A completed result also requires the exact 32 digits
+as its summary. A blocked or failed result keeps cancellation available.
+
+On acceptance the trial replaces the pending answer with the original
+request bytes for exact retries. The summary limit is 2 KiB and the
+decoder uses the enclosing row's 16 KiB ceiling. A retry must match the
+saved bytes and fingerprint even after task advancement. Parent loss,
+workspace loss, a changed host binding, closure or dropping the trial
+releases this record. The caller owns any answer it already received.
+No durable receipt or native delivery follows from this check.
 
 The [tests](../../../crates/orkworksd/src/taskmaster/orchestration/challenge/tests.rs)
 exercise both orders of readiness and publication with different random
 values. They replace the directory and file with equal copies at each
 checkpoint and check loss, replay and denial. The [request tests](../../../crates/orkworksd/src/taskmaster/orchestration/challenge/tests/submissions.rs)
-also consume a synthetic request from the [offline JavaScript fixture](../../validation/research-file.test.mjs).
+and [collection tests](../../../crates/orkworksd/src/taskmaster/orchestration/challenge/tests/collection.rs)
+check the [JavaScript fixture](../../validation/research-file.test.mjs)
+for both requests, original-owner reads and independent retry lifetimes.
 These tests cannot prove that a real allocator, tool or session supplied
 the observations.
 

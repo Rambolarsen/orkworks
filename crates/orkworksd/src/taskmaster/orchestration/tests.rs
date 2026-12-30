@@ -101,7 +101,7 @@ fn ui(review: Review) -> Event<'static> {
 }
 
 fn sequence() -> [Event<'static>; 14] {
-    let parent = Evidence::Parent(PARENT);
+    let parent = Evidence::Parent(PARENT, Duration::ZERO);
     [
         event(Evidence::Owner, Action::AttachParent(PARENT)),
         event(parent, Action::Propose { expected_run: 2 }),
@@ -208,7 +208,7 @@ fn read_parent(run: &mut ResearchRun) -> events::Snapshot {
 
 fn collected(read: &events::Snapshot, result: Coordination) -> Event<'_> {
     event(
-        Evidence::Collected(PARENT, read),
+        Evidence::Collected(PARENT, Duration::ZERO, read),
         Action::Coordinate(result),
     )
 }
@@ -216,10 +216,10 @@ fn collected(read: &events::Snapshot, result: Coordination) -> Event<'_> {
 // Only the successful fixture sequence collects automatically. Refusal and
 // replay cases control exactly which observation, if any, accompanies a call.
 fn apply_step(run: &mut ResearchRun, step: Event<'_>) -> Result<Decision, Refusal> {
-    if let (Evidence::Parent(parent), Action::Coordinate(_)) = (step.evidence, step.action) {
+    if let (Evidence::Parent(parent, now), Action::Coordinate(_)) = (step.evidence, step.action) {
         let read = run.parent_events(step.current, parent).snapshot()?;
         return run.apply(Event {
-            evidence: Evidence::Collected(parent, &read),
+            evidence: Evidence::Collected(parent, now, &read),
             ..step
         });
     }
@@ -245,7 +245,7 @@ fn replay(run: &mut ResearchRun, event: Event<'_>, original: Decision) {
 }
 
 fn parent(action: Action) -> Event<'static> {
-    event(Evidence::Parent(PARENT), action)
+    event(Evidence::Parent(PARENT, Duration::ZERO), action)
 }
 
 const OTHER: Runtime = Runtime {
@@ -419,7 +419,7 @@ fn every_step_rechecks_binding_and_authority_including_before_replay() {
         refused(
             &mut run,
             Event {
-                evidence: Evidence::Parent(OTHER),
+                evidence: Evidence::Parent(OTHER, Duration::ZERO),
                 ..step
             },
         );
@@ -436,7 +436,7 @@ fn every_step_rechecks_binding_and_authority_including_before_replay() {
                     approved: &BINDING,
                     approval: id(99),
                 },
-                Evidence::Parent(PARENT),
+                Evidence::Parent(PARENT, Duration::ZERO),
                 Evidence::Owner,
             ] {
                 refused(&mut run, Event { evidence, ..step });
@@ -675,7 +675,10 @@ fn first_report_and_result_require_current_authority_even_on_identical_retries()
         &mut run,
         event(Evidence::CodexStop(OTHER_CHILD), steps[10].action),
     );
-    refused(&mut run, event(Evidence::Parent(OTHER), steps[11].action));
+    refused(
+        &mut run,
+        event(Evidence::Parent(OTHER, Duration::ZERO), steps[11].action),
+    );
     let conflict = Report {
         request: id(99),
         ..REPORT
@@ -1078,7 +1081,7 @@ fn parent_loss_pauses_without_restoring_authority_or_losing_live_reports() {
         for step in sequence() {
             if matches!(
                 step.evidence,
-                Evidence::Parent(_) | Evidence::Grant { .. } | Evidence::Owner
+                Evidence::Parent(_, _) | Evidence::Grant { .. } | Evidence::Owner
             ) {
                 refused(&mut run, step);
             }

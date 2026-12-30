@@ -30,6 +30,29 @@ fn poll(run: &mut ResearchRun, ticket: Ticket, now: u64) -> Reply {
 }
 
 #[test]
+fn proposals_results_and_summaries_share_one_parent_window_separate_from_waits() {
+    let mut run = after(12);
+    let installed = run.state.result.unwrap().decision;
+    // One proposal, one result and eight exact receipt lookups.
+    for _ in 0..8 {
+        replay(&mut run, parent(Action::Coordinate(RESULT)), installed);
+    }
+    let summary = sequence()[12];
+    assert_eq!(refused(&mut run, summary), Refusal::RateLimited);
+    let current = read_parent(&mut run);
+    assert!(matches!(
+        wait(&mut run, &current, 0, 0),
+        Ok(Reply::NoChange)
+    ));
+    let fresh = Event {
+        evidence: Evidence::Parent(PARENT, Duration::from_secs(60)),
+        ..summary
+    };
+    run.apply(fresh).unwrap();
+    assert!(run.state.summary.is_some());
+}
+
+#[test]
 fn hints_cannot_replace_a_current_read_even_when_task_version_is_unchanged() {
     let mut run = after(9);
     run.apply(sequence()[10]).unwrap();
@@ -146,7 +169,7 @@ fn reads_cursors_and_outstanding_waits_belong_to_one_live_owner() {
             refused(
                 &mut run,
                 event(
-                    Evidence::Collected(parent, &read),
+                    Evidence::Collected(parent, Duration::ZERO, &read),
                     Action::Coordinate(RESULT)
                 )
             ),
