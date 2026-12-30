@@ -85,7 +85,7 @@ and readiness before the report.
   Test unsupported-platform denial independently of the POSIX cases.
 - Deny a second read, a report without a read, stale task version, wrong
   answer, conflicting retry and cross-run replay. An exact retry returns
-  the same decision. A report cannot change task version or free a slot.
+  the same receipt bytes. A report cannot change task version or free a slot.
   Neither readiness nor report alone permits success.
 
 ```bash
@@ -115,12 +115,20 @@ against the original 33 bytes and compares the established answer to the
 32 digits read. A host binding change, failed file check or admitted answer
 mismatch retires the handles. Refusals publish no event.
 
-First acceptance replaces the handles with one canonical request of at
-most 32 KiB. It contains the answer and stays outside snapshots, hints
-and diagnostics. An authorized retry must match the bytes, fingerprint
-and input revision. It returns the original decision without reopening
-the file or advancing any version. A binding change, workspace loss,
-child end, closure or dropping the trial releases these child retry bytes.
+First acceptance replaces the handles with the canonical request (at most
+32 KiB) and its [v1 receipt body](../../validation/fixtures/research-file-receipt.json).
+The request contains the answer. The child receives only the schema version
+and the accepted report ID, version and content digest. The trial rejects
+a receipt containing the file's 32 hexadecimal digits, even in a mixed-case
+report ID, before publishing anything. The run decision stays internal.
+
+The trial checks the child and request rate again on replay. The request
+bytes, fingerprint and input revision must match. A match returns the same
+body without reopening the file or advancing any version. The replay flag
+stays outside the body. Neither request nor reply enters snapshots, hints
+or diagnostics. A binding change, workspace loss, child end, closure or
+dropping the trial releases the pair. This private check sends no HTTP
+response and supplies no [durable receipt](../../validation/first-report-outcome-inventory.md).
 
 The [parent read and result](../../../crates/orkworksd/src/taskmaster/orchestration/challenge/collection.rs)
 use a separate in-memory record. After publication the original parent

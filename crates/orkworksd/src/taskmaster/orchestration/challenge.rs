@@ -45,6 +45,13 @@ pub(super) struct Submission<'a> {
     pub(super) request: &'a [u8],
 }
 
+// Only the closed v1 body belongs to the child. The trial distinguishes a
+// replay locally and never sends a response or asserts a durable commit.
+pub(super) struct ReportReply<'a> {
+    pub(super) body: &'a [u8],
+    pub(super) replayed: bool,
+}
+
 pub(super) struct ReadAdmission<'a> {
     pub(super) current: &'a Binding,
     pub(super) approval: Id,
@@ -92,9 +99,12 @@ enum Source {
         file: ChallengeFile,
         answer: Option<Id>,
     },
-    // Replaces the handles with one bounded request. Never copied into
-    // decision state, parent snapshots, event hints or diagnostics.
-    Accepted(Box<[u8]>),
+    // The original request and reply share one lifetime outside decision
+    // state, snapshots, event hints and diagnostics.
+    Accepted {
+        request: Box<[u8]>,
+        receipt: Box<[u8]>,
+    },
     Closed,
 }
 
@@ -227,30 +237,37 @@ impl Trial {
         &mut self,
         submission: Submission<'_>,
         root: Option<HeldDir>,
-    ) -> Result<Decision, Refusal> {
+    ) -> Result<ReportReply<'_>, Refusal> {
         if !self.observe_binding(submission.current) {
             return Err(Refusal::Stale);
         }
         let mut published = None;
-        let (next, decision) =
-            self.run
-                .stage_report(submission.child, submission.now, |state| {
-                    let (report, publication) = self.source.project(
-                        state,
-                        &self.report_scope,
-                        submission,
-                        root.as_ref(),
-                    )?;
-                    published = publication;
-                    Ok(report)
-                })?;
+        let (next, _) = self
+            .run
+            .stage_report(submission.child, submission.now, |state| {
+                let (report, publication) =
+                    self.source
+                        .project(state, &self.report_scope, submission, root.as_ref())?;
+                published = publication;
+                Ok(report)
+            })?;
+        let replayed = published.is_none();
         if let Some(publication) = published {
             self.parent_record = collection::Record::Answer(publication.answer);
             self.completion = completion::Record::Report(publication.citation);
-            self.source = Source::Accepted(submission.request.into());
+            self.source = Source::Accepted {
+                request: submission.request.into(),
+                receipt: publication.receipt,
+            };
         }
+        let Source::Accepted { receipt, .. } = &self.source else {
+            return Err(Refusal::Conflict);
+        };
         self.run.state = next;
-        Ok(decision)
+        Ok(ReportReply {
+            body: receipt,
+            replayed,
+        })
     }
 }
 

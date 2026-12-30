@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 pub(super) struct Publication {
     pub(super) answer: [u8; 32],
     pub(super) citation: Value,
+    pub(super) receipt: Box<[u8]>,
 }
 
 impl Source {
@@ -24,10 +25,10 @@ impl Source {
         // Exact bytes already passed validation under this same binding.
         // Authentication and the rate check precede even a receipt lookup.
         if let Some(saved) = state.report {
-            let Source::Accepted(bytes) = self else {
+            let Source::Accepted { request, .. } = self else {
                 return Err(Refusal::Conflict);
             };
-            if bytes.as_ref() != submission.request
+            if request.as_ref() != submission.request
                 || saved.request.input != submission.input
                 || saved.request.request != fingerprint(submission.request)
             {
@@ -72,11 +73,32 @@ impl Source {
             },
             Some(Publication {
                 answer: digits,
+                receipt: receipt(&request["report"], &digits)?,
                 citation: evidence_source(&request["report"], &request["stream"]["workspaceId"])
                     .map_err(|_| Refusal::Unauthorized)?,
             }),
         ))
     }
+}
+
+fn receipt(report: &Value, answer: &[u8; 32]) -> Result<Box<[u8]>, Refusal> {
+    let body = wire::canonical(&json!({
+        "schemaVersion": 1,
+        "acceptedHead": {
+            "reportId": report["reportId"],
+            "reportVersion": report["reportVersion"],
+            "contentDigest": report["contentDigest"]
+        }
+    }))
+    .map_err(|_| Refusal::Unauthorized)?;
+    // Even a syntactically valid report ID can repeat the file's hex value.
+    if body
+        .windows(answer.len())
+        .any(|part| part.eq_ignore_ascii_case(answer))
+    {
+        return Err(Refusal::Unauthorized);
+    }
+    Ok(body.into_boxed_slice())
 }
 
 fn fingerprint(bytes: &[u8]) -> Id {

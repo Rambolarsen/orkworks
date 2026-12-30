@@ -75,6 +75,18 @@ fn rejects_resealed(f: &Fixture, mutate: impl FnOnce(&mut Value)) {
 }
 
 #[test]
+fn a_report_id_cannot_echo_the_file_answer_into_the_receipt() {
+    let f = Fixture::fresh();
+    let answer = std::str::from_utf8(&f.line[..32]).unwrap();
+    for label in [
+        answer.to_owned(),
+        format!("report-{}-1", answer.to_ascii_uppercase()),
+    ] {
+        rejects_resealed(&f, |r| r["report"]["reportId"] = json!(label));
+    }
+}
+
+#[test]
 fn consistent_stream_and_descriptor_cannot_choose_the_assignment() {
     let f = Fixture::fresh();
     for field in [
@@ -191,8 +203,10 @@ fn only_the_closed_canonical_first_request_is_admitted() {
 fn the_size_limit_covers_the_whole_request_not_just_the_descriptor() {
     let f = Fixture::fresh();
     let mut trial = after_read(&f);
+    let report_id = "r".repeat(128);
     let padded = |size: usize| {
         let mut request = f.request(7);
+        request["report"]["reportId"] = json!(report_id);
         request["report"]["limitations"] = json!(vec![""; 16]);
         let remaining = size - canonical(&request).unwrap().len();
         for i in 0..16 {
@@ -212,10 +226,12 @@ fn the_size_limit_covers_the_whole_request_not_just_the_descriptor() {
         Refusal::Unauthorized
     );
     let largest = padded(32768);
-    let receipt = trial
-        .submit(f.submission(&largest), Some(f.open()))
-        .unwrap();
-    assert_eq!(trial.submit(f.submission(&largest), None), Ok(receipt));
+    let receipt = first_receipt(&mut trial, f.submission(&largest), f.open());
+    // A maximum-width v1 head is independent of the rest of the 32 KiB request.
+    assert_eq!(receipt.len(), 279);
+    let body: Value = serde_json::from_slice(&receipt).unwrap();
+    assert!(body["acceptedHead"]["reportId"] == report_id);
+    expect_replay(&mut trial, f.submission(&largest), &receipt);
 }
 
 #[test]
@@ -241,17 +257,17 @@ fn malformed_and_duplicate_requests_share_the_authenticated_child_limit() {
         now: Duration::from_secs(60),
         ..request
     };
-    let receipt = trial.submit(current, Some(f.open())).unwrap();
+    let receipt = first_receipt(&mut trial, current, f.open());
     let accepted = trial.run.state.clone();
     for _ in 1..10 {
-        assert_eq!(trial.submit(current, None), Ok(receipt));
+        expect_replay(&mut trial, current, &receipt);
     }
     assert_eq!(deny_report(&mut trial, current, None), Refusal::RateLimited);
     let later = Submission {
         now: Duration::from_secs(120),
         ..current
     };
-    assert_eq!(trial.submit(later, None), Ok(receipt));
+    expect_replay(&mut trial, later, &receipt);
     assert_eq!(trial.run.state, accepted);
 }
 
@@ -273,7 +289,10 @@ fn a_fingerprint_cannot_replace_missing_or_different_request_bytes() {
         ),
         Refusal::Conflict
     );
-    trial.source = Source::Accepted(f.bytes(8).into());
+    let Source::Accepted { request: saved, .. } = &mut trial.source else {
+        panic!("missing accepted request");
+    };
+    *saved = f.bytes(8).into();
     assert_eq!(deny_report(&mut trial, request, None), Refusal::Conflict);
     trial.source = Source::Closed;
     assert_eq!(deny_report(&mut trial, request, None), Refusal::Conflict);
@@ -334,7 +353,14 @@ fn accepts_the_offline_javascript_trace_through_reviewed_research_finish() {
             .unwrap()
             .as_bytes();
     assert!(bytes == f.bytes(7));
-    trial.submit(f.submission(bytes), Some(f.open())).unwrap();
+    let receipt = first_receipt(&mut trial, f.submission(bytes), f.open());
+    let expected =
+        include_str!("../../../../../../../docs/validation/fixtures/research-file-receipt.json")
+            .lines()
+            .next()
+            .unwrap()
+            .as_bytes();
+    assert!(receipt == expected);
     let report = f.snapshot(&mut trial).report().copied().unwrap();
     assert_eq!(
         hex::encode(report.request.0),
@@ -343,6 +369,7 @@ fn accepts_the_offline_javascript_trace_through_reviewed_research_finish() {
     assert_eq!(report.value, digest(&f.line[..32]));
 
     trial.apply(f.ready(), None).unwrap();
+    expect_replay(&mut trial, f.submission(bytes), expected);
     let read = f.collect(&mut trial);
     let returned =
         include_str!("../../../../../../../docs/validation/fixtures/research-file-result.json")
