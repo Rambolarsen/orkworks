@@ -242,4 +242,5 @@ Decision records and their original rationale and consequences.
 - [Expose only fixed Claude comparisons in development](0166-development-claude-diagnostics.md) — Accepted local diagnostics for #4091.
 - [Keep OrkLore study permission separate from verification](0167-orklore-local-authority.md) — Accepted local qualification boundary for #4135. No participant activation.
 - [Keep native research execution in the harness](0168-native-research-adapter.md) — Accepted for offline qualification under #610. No launch authority.
-- [Remember OrkLore consent per workspace across ordinary restarts](0169-orklore-workspace-consent.md) — Proposed for #4260. ADR 0167 remains in force.
+- [Remember OrkLore consent per workspace across ordinary restarts](0169-orklore-workspace-consent.md) — Earlier proposal replaced by [ADR 0170](0170-orklore-local-preference.md).
+- [Remember the OrkLore choice locally for each workspace](0170-orklore-local-preference.md) — Proposed for #4274. ADR 0167 remains in force.

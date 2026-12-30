@@ -8,7 +8,7 @@ status: draft
 
 # Remember OrkLore consent per workspace across ordinary restarts
 
-- Status: proposed for review only
+- Status: proposal superseded by [ADR 0170](0170-orklore-local-preference.md)
 - Deciders: repository owner and privacy reviewer, decision pending
 - Date: 2026-12-30
 - Tracking: [#4260](https://github.com/Rambolarsen/orkworks/issues/4260)
@@ -171,5 +171,5 @@ This design rejects a permanent settings switch because it can be restored
 alongside an old profile. It also avoids a remote consent lookup that
 would introduce an account or a disclosure outside the local pilot.
 The cost is a strict platform requirement with no approved implementation.
-The [qualification scenarios](../../specs/orklore-producer.md#proposed-clean-restart-qualification)
-must pass before changing the active policy.
+The [current proposal](0170-orklore-local-preference.md) drops this
+recovery mechanism and keeps live study restart disabled.
