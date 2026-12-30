@@ -93,6 +93,7 @@ impl<'a> Balances<'a> {
         change: &Value,
         seq: u64,
         publication: u64,
+        consecutive_from: u64,
     ) -> Option<()> {
         let Some(row) = self.0.get_mut(key) else {
             return Some(());
@@ -114,9 +115,9 @@ impl<'a> Balances<'a> {
             }
             row.found = true;
         }
-        // The initializer creates only workspace rows. No run balance
-        // can already exist at the very next commit.
-        if seq == 2 && !row.workspace && !before.is_null() {
+        // The initializer creates only workspace rows. When every
+        // subsequent proof is present, the first run write must insert.
+        if !row.workspace && consecutive_from <= 2 && row.previous.is_none() && !before.is_null() {
             return None;
         }
         if before.is_null() {
@@ -138,7 +139,7 @@ impl<'a> Balances<'a> {
         if row
             .previous
             .as_ref()
-            .is_some_and(|(last, d)| *last == seq - 1 && d != before)
+            .is_some_and(|(last, d)| *last >= consecutive_from && d != before)
         {
             return None;
         }

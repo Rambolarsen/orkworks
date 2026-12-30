@@ -131,8 +131,10 @@ For each owner, the [balance check](../../crates/orkworksd/src/taskmaster/hierar
 requires both the report and control quota rows. Each row must match its
 owner, resource, recounted usage and zero reservation. Its `lastCommit`
 must resolve in the same epoch at or before H. The original proof must
-commit that balance. A later change visible in the supplied proofs through
-H invalidates the row even if the totals agree. Selection, direct proofs
+commit that balance. Across consecutive proofs, a commit that leaves a
+row untouched preserves its last known balance. A gap leaves any
+intervening writes unknown. A later change visible through H invalidates
+the supplied origin even if the totals agree. Selection, direct proofs
 and retained ranges share one discovery budget.
 
 At C the new input adds its entire key and committed value. Each mutable

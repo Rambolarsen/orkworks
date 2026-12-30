@@ -181,3 +181,53 @@ fn accounting_and_selection_share_the_discovery_budget() {
     assert!(exact.observe().is_none());
     assert!(p.verify_with(&mut short).is_none());
 }
+
+#[test]
+fn unchanged_intermediate_proof_preserves_the_last_known_balance() {
+    let baseline = publication(|_| {});
+    let index = baseline
+        .origins
+        .iter()
+        .position(|(key, _)| {
+            key["owner"]["kind"] == "workspace" && key["resource"] == "child-control-retained-bytes"
+        })
+        .unwrap();
+    let (key, value) = &baseline.origins[index];
+    let quota = |v: &Value| insert(&json!({"table":"quota_usage","key":key,"value":v}));
+    let zero = quota(&json!({"used":"0","reserved":"0"}));
+    let prev = &baseline.packet.history.runtimes[0].entries[0]["value"]["lastCommit"];
+    // Move the workspace control origin from H to commit 3. Commit 2
+    // is fully supplied and leaves this row at the initializer's zero.
+    for valid in [true, false] {
+        let mut change = quota(value);
+        change["beforeDigest"] = if valid {
+            zero["afterDigest"].clone()
+        } else {
+            json!("a".repeat(64))
+        };
+        let m = json!({"schemaVersion":7,"workspaceId":key["owner"]["workspaceId"],
+            "storageEpoch":prev["storageEpoch"],"commitSequence":"3","predecessor":prev,
+            "commandKind":"test-only","claim":null,"changes":[change]});
+        let link = json!({"storageEpoch":prev["storageEpoch"],"commitSequence":"3",
+            "changeDigest":domain(CHANGE_DOMAIN,&m).unwrap()});
+        let mut p = with_origins(
+            None,
+            |_| {},
+            |seq, proof| {
+                if seq == 4 {
+                    proof["predecessor"] = link.clone();
+                }
+                if seq == 11 {
+                    proof["changes"]
+                        .as_array_mut()
+                        .unwrap()
+                        .retain(|c| c["key"] != *key);
+                }
+            },
+        );
+        assert!(p.packet.verify().is_some());
+        p.origins[index].1["lastCommit"] = link;
+        p.packet.proofs.insert(3, canonical(&m).unwrap());
+        assert_eq!(p.verify().is_some(), valid);
+    }
+}

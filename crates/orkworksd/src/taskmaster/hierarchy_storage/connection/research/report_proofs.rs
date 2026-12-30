@@ -112,6 +112,7 @@ impl Evidence<'_> {
             return None;
         }
         let mut missing = immutable.len().checked_add(controls.len())?;
+        let mut consecutive_from = 1;
         for (&seq, bytes) in self.manifests {
             budget.observe()?;
             budget.charge(bytes.len())?;
@@ -123,6 +124,11 @@ impl Evidence<'_> {
                 links.get(&seq)?,
                 &links,
             )?;
+            // A supplied manifest accounts for unchanged rows too. Only
+            // an actual gap allows an intervening update to be unknown.
+            if seq > 1 && !self.manifests.contains_key(&(seq - 1)) {
+                consecutive_from = seq;
+            }
             let changes = manifest["changes"].as_array()?;
             if changes.len() > 4096 {
                 return None;
@@ -188,7 +194,7 @@ impl Evidence<'_> {
                     published += 1;
                 }
                 if key.0 == "quota_usage" {
-                    balances.observe(&key.1, change, seq, publication)?;
+                    balances.observe(&key.1, change, seq, publication, consecutive_from)?;
                 }
                 previous = Some(key);
             }
