@@ -427,6 +427,29 @@ The reader still owes physical coverage, original proofs, other consumers
 and resource accounting. These four commitments alone cannot establish
 [publication or recovery](../superpowers/specs/2026-12-30-first-report-transaction-design.md#what-commits-together).
 
+### Checking for a task missing from both lookups
+
+The expectation rows and the collection index can agree while both omit the
+same task. Before returning any of the four changes, the
+[selection reader](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_coverage.rs) compares the ordered plan
+references at the report with those recorded before child preparation.
+It checks the [retained inventory](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/retained.rs)
+and its index against the preparation view, charging both ranges to the
+same discovery budget as the report lookups.
+
+Each submitted plan must resolve to its own source, plan control, task
+control and original expectation. The reader compares the full task key,
+configuration, scope, reservation and unchanged expectation body. For a
+[superseded proposal](../superpowers/specs/2026-11-12-research-input-control-prefix-design.md#positive-prospective-collection-ownership)
+it requires the unreserved pending task and a retired expectation. A pending
+replacement or a cancelled plan needs separate disposition evidence.
+
+The [tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_coverage_tests.rs) rebuild the index and byte
+totals after changing the supplied rows. They cover omissions, invented
+tasks and conflicting origins. These checks depend on the captured
+preparation. The storage owner still has to prove the physical ranges,
+the original proposal and retirement commits, and any other consumers.
+
 ### Restart check on 2026-12-30
 
 **Durable first-report recovery remains unverified** at

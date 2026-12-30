@@ -104,9 +104,30 @@ impl ResearchPreparation {
 
     fn check_plan_source(&self, reference: &Value) -> Option<()> {
         let plan = &self.approved.plan;
+        let run = &self.history.run_before[0];
+        let task = Self::plan_task(plan, reference, run)?;
+        if task["taskId"] != self.reservation_key["taskId"]
+            || task["scope"] != self.reservation["scope"]
+            || task["configuration"]
+                != json!({"configurationId":self.reservation["configurationId"],"configurationDigest":self.reservation["configurationDigest"]})
+            || task["group"] != self.allocation["group"]
+            || ["preparationRevision", "inputDigest"]
+                .iter()
+                .any(|&k| plan["parentPlanBinding"][k] != run["currentInput"][k])
+        {
+            return None;
+        }
+        Some(())
+    }
+
+    // A retained source can identify its task without implying approval.
+    pub(super) fn plan_task<'a>(
+        plan: &'a Value,
+        reference: &Value,
+        run: &Value,
+    ) -> Option<&'a Value> {
         let task = &plan["task"];
         let parent = &plan["parentPlanBinding"];
-        let run = &self.history.run_before[0];
         exact(plan,"schemaVersion kind parentPlanBinding task batches maxParallelChildren scopeText planDefinitionDigest").ok()?;
         exact(task, "taskId configuration scope initialPrompt group").ok()?;
         exact(parent,"runId parentSessionId runDefinitionDigest bootstrapConfigurationDigest repositoryBindingDigest sourceWorktreeBindingDigest planId planRevision preparationRevision inputDigest").ok()?;
@@ -123,11 +144,6 @@ impl ResearchPreparation {
             || !(1..=4096).contains(&plan["scopeText"].as_str()?.len())
             || plan["maxParallelChildren"] != 1
             || plan["batches"] != json!([[task["taskId"]]])
-            || task["taskId"] != self.reservation_key["taskId"]
-            || task["scope"] != self.reservation["scope"]
-            || task["configuration"]
-                != json!({"configurationId":self.reservation["configurationId"],"configurationDigest":self.reservation["configurationDigest"]})
-            || task["group"] != self.allocation["group"]
             || task["initialPrompt"].as_str()?.is_empty()
             || ["planId", "planRevision"]
                 .iter()
@@ -142,12 +158,9 @@ impl ResearchPreparation {
             ]
             .iter()
             .any(|&k| parent[k] != run[k])
-            || ["preparationRevision", "inputDigest"]
-                .iter()
-                .any(|&k| parent[k] != run["currentInput"][k])
         {
             return None;
         }
-        Some(())
+        Some(task)
     }
 }

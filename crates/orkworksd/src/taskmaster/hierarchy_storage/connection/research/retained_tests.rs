@@ -25,7 +25,7 @@ fn pages<T>(view: &View, entries: Vec<T>) -> Vec<Page<T>> {
         },
     ]
 }
-fn entry(r: &Row) -> Entry {
+pub(super) fn entry(r: &Row) -> Entry {
     Entry {
         table: r.table,
         key: canonical(&r.key).unwrap(),
@@ -37,7 +37,7 @@ fn entry(r: &Row) -> Entry {
         .unwrap(),
     }
 }
-fn size(r: &Row) -> u64 {
+pub(super) fn size(r: &Row) -> u64 {
     (canonical(&r.key).unwrap().len() + canonical(&r.committed).unwrap().len()) as u64
 }
 pub(super) fn capture(row: &mut ResearchPreparation) {
