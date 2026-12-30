@@ -1578,11 +1578,20 @@ disposable directory and its assigned file. It checks the original running
 child before one read and checks the same file again before accepting the
 [first report](../validation/first-report-producer-contract.md#exact-first-report-request-and-acceptance-order).
 The trial validates the complete canonical request against the assignment,
-question, captured line and disclosed answer. It keeps one request in memory
-for exact retries. The parent receives a report reference through the
-existing event and snapshot flow. Tests supply the identities and authority.
-Neither component has a production caller, issues grants, opens session
-storage or launches a child.
+question, captured line and disclosed answer. It retains the request in
+memory for exact retries by the running child. Event hints and snapshots
+carry references. A separate authorized read pairs the verified 32 digits
+with the original parent's current snapshot. Ordinary child exit retires
+the child's retry data and can supply readiness for this read.
+
+The [one-file result](../superpowers/plans/2026-12-27-research-challenge.md#private-implementation)
+uses the complete canonical parent request. To report completion the parent
+must return those digits as the summary for the current task version.
+Acceptance replaces the trial's pending answer with the bounded request
+for exact parent retries. Parent loss, workspace loss, a changed host
+binding or run closure retires this record. Tests supply the identities
+and authority. Neither component has a production caller, issues grants,
+opens session storage or launches a child.
 
 The private [ordinary research bridge](https://github.com/Rambolarsen/orkworks/blob/main/crates/orkworksd/src/session_application/research_bridge.rs)
 uses a test owner's reservation, linked worktree and disposable program.
@@ -1654,9 +1663,14 @@ Completion also checks the report head and value. An authorized exact retry
 returns the original receipt after versions advance. Tests supply these
 observations. No native parent receives events or resumes through this model.
 
-Both private paths apply the [report request limit](../superpowers/specs/2026-10-04-orchestrator-preparation-design.md#bounds-and-record-behavior)
-of ten requests per child in a rolling minute. The owner supplies monotonic
-elapsed time. After checking the current child, the model counts the attempt
+Both private paths apply separate [request limits](../superpowers/specs/2026-10-04-orchestrator-preparation-design.md#bounds-and-record-behavior)
+using monotonic time supplied by the owner. Proposals, results and research
+summaries share ten authenticated parent requests per run in a rolling
+minute, including refusals and retries. Reads, waits and UI decisions
+do not spend this allowance.
+
+Each child has ten report requests per rolling minute. After checking
+the current child, the model counts the attempt
 before checking report fields, looking up a receipt or verifying the file.
 An exact retry and a rejected report each use one request. Neither changes
 the saved run. A full window rejects further reports without extending the

@@ -307,7 +307,7 @@ fn loss_or_cancellation_discards_the_original_bytes_and_prevents_replay() {
 }
 
 #[test]
-fn accepts_the_offline_javascript_producers_request_and_fingerprint() {
+fn accepts_the_offline_javascript_report_and_parent_result_with_their_fingerprints() {
     // Only this cross-language vector has a fixed, public synthetic answer.
     let mut f = Fixture::fresh();
     f.line = *b"0123456789abcdef0123456789abcdef\n";
@@ -318,6 +318,7 @@ fn accepts_the_offline_javascript_producers_request_and_fingerprint() {
     f.binding.sidecar = digest(b"sidecar");
     f.child.assignment.attempt.child_session = digest(f.child_id.as_bytes());
     f.child.generation = digest(b"launch-1");
+    f.child.assignment.attempt.reservation = digest(b"reservation-source-1");
     let config = json!({"root":"fixture","digest":hex::encode(digest(&f.line).0)});
     f.binding.plan.configuration = digest(&canonical(&config).unwrap());
 
@@ -336,4 +337,22 @@ fn accepts_the_offline_javascript_producers_request_and_fingerprint() {
         "28d2c6c84da105827f423d5bff0801c9b98748e650b1e350fc6fafb9a9d2523a"
     );
     assert_eq!(report.value, digest(&f.line[..32]));
+
+    trial.apply(f.ready(), None).unwrap();
+    let read = f.collect(&mut trial);
+    let returned =
+        include_str!("../../../../../../../docs/validation/fixtures/research-file-result.json")
+            .lines()
+            .next()
+            .unwrap()
+            .as_bytes();
+    assert!(returned == f.completion(&read));
+    let result = trial
+        .coordinate(f.returning(Some(&read), returned))
+        .unwrap();
+    assert_eq!(result.versions.task, Some(9));
+    assert_eq!(
+        hex::encode(trial.run.state.result.unwrap().request.request.0),
+        "92b7ee6f605c8d2525f724a1198ee36c66c4dbee8c0e47bad42736312934e6e6"
+    );
 }

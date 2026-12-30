@@ -15,7 +15,7 @@ impl Source {
         scope: &ReportScope,
         submission: Submission<'_>,
         root: Option<&HeldDir>,
-    ) -> Result<Report, Refusal> {
+    ) -> Result<(Report, Option<[u8; 32]>), Refusal> {
         // Exact bytes already passed validation under this same binding.
         // Authentication and the rate check precede even a receipt lookup.
         if let Some(saved) = state.report {
@@ -28,7 +28,7 @@ impl Source {
             {
                 return Err(Refusal::Conflict);
             }
-            return Ok(saved.request);
+            return Ok((saved.request, None));
         }
         let Source::Held {
             file,
@@ -47,22 +47,26 @@ impl Source {
             *self = Source::Closed;
             return Err(Refusal::Stale);
         };
-        let (head, value) =
+        let (head, answer) =
             check_descriptor(&request, submission.child, submission.current, digits)
                 .map_err(|_| Refusal::Unauthorized)?;
-        if *read != value {
+        let value = Id(Sha256::digest(answer.as_bytes()).into());
+        if answer.as_bytes() != digits || *read != value {
             *self = Source::Closed;
             return Err(Refusal::Conflict);
         }
 
-        Ok(Report {
-            child: submission.child,
-            expected_task,
-            request: fingerprint(submission.request),
-            head,
-            value,
-            input: submission.input,
-        })
+        Ok((
+            Report {
+                child: submission.child,
+                expected_task,
+                request: fingerprint(submission.request),
+                head,
+                value,
+                input: submission.input,
+            },
+            Some(digits),
+        ))
     }
 }
 
@@ -73,7 +77,7 @@ fn fingerprint(bytes: &[u8]) -> Id {
     Id(hash.finalize().into())
 }
 
-fn matches_label(value: &Value, key: Id) -> Result<(), RootBootstrapError> {
+pub(super) fn matches_label(value: &Value, key: Id) -> Result<(), RootBootstrapError> {
     wire::ensure(
         Id(Sha256::digest(wire::s(value)?.as_bytes()).into()) == key,
         "label",
@@ -136,12 +140,12 @@ fn decode(
     Ok((request, expected_task))
 }
 
-fn check_descriptor(
-    request: &Value,
+fn check_descriptor<'a>(
+    request: &'a Value,
     child: Child,
     binding: &Binding,
     digits: [u8; 32],
-) -> Result<(Id, Id), RootBootstrapError> {
+) -> Result<(Id, &'a str), RootBootstrapError> {
     let report = &request["report"];
     let mut line = [b'\n'; 33];
     line[..32].copy_from_slice(&digits);
@@ -162,5 +166,5 @@ fn check_descriptor(
     hex::decode_to_slice(wire::digest(&report["contentDigest"])?, &mut head)
         .map_err(|_| RootBootstrapError("report digest"))?;
     let answer = wire::s(&report["findings"][0]["answer"])?;
-    Ok((Id(head), Id(Sha256::digest(answer.as_bytes()).into())))
+    Ok((Id(head), answer))
 }
