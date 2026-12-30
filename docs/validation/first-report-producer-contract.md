@@ -378,6 +378,49 @@ head/receipt protocols and earlier artifacts remain unchanged.
 
 ## First-report readiness on current main
 
+### Restart check on 2026-12-30
+
+**Durable first-report recovery remains unverified** at
+[56a327d5](https://github.com/Rambolarsen/orkworks/commit/56a327d58aebe21a5db953c5a4487212a5433145).
+The [production opener](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection.rs)
+still refuses the profile before path access. The
+[route preflight](../superpowers/specs/2026-11-30-first-research-report-cutoff-design.md#scoped-approval-and-qualification-plan)
+stops here. No production owner can reopen a report transaction for the
+original child and attempt.
+
+All 125 selected tests passed on macOS 27.2.1 arm64 with no skips.
+The suites exercise separate paths.
+
+| Tests | What survived or was refused |
+| --- | --- |
+| 3 admission | The opener refused a fresh path and preserved existing files on refusal. |
+| 55 [journal mechanics](../../crates/orkworksd/src/taskmaster/hierarchy_storage/mechanics/tests.rs) | Process exit inside the commit hook rolled back a configuration write. Exit after commit preserved the object, both quota charges and one new proof across reopen and exact retry. The [journal](../../crates/orkworksd/src/taskmaster/hierarchy_storage/mod.rs) compiles only in tests. |
+| 5 [waiter cutoff](../../crates/orkworksd/src/runtime/session_runtime/waiter/cutoff_tests.rs) | Stop or cancellation before the decision left no synthetic row. A winning commit preserved one row on reopen. |
+| 13 [ordinary bridge](../../crates/orkworksd/src/taskmaster/orchestration/tests/ordinary_cutoff.rs) | Publication and replay required the original cancellation handle. The [report decision](../../crates/orkworksd/src/taskmaster/orchestration.rs) installed state in memory. |
+| 49 [one-file trial](../../crates/orkworksd/src/taskmaster/orchestration/challenge/tests.rs) | The trial checked exact retries in memory. After dropping a trial that had read the file, a fresh trial could not use the file or request to reconstruct that read. |
+
+Run from the repository root at the pinned revision.
+
+```sh
+cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- \
+  taskmaster::hierarchy_storage::admission_tests:: \
+  taskmaster::hierarchy_storage::mechanics:: \
+  runtime::session_runtime::waiter::cutoff_tests:: \
+  taskmaster::orchestration::tests::ordinary_tests:: \
+  taskmaster::orchestration::challenge::tests::
+```
+
+The earlier name search below is historical. The [one-file decoder](../../crates/orkworksd/src/taskmaster/orchestration/challenge/submission.rs)
+now recognizes `submitResearchReport`. The [retained-row accounting](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/retained.rs)
+recognizes lineage, collections and expectations. Neither writes a transaction.
+Reopen qualification when the original assignment and current runtime can
+be tied to one owning transaction and its recovery reader. After restart,
+check the [complete effects](#complete-publication-responsibilities) and
+original receipt before retry. An [uncertain outcome](#classifying-a-storage-outcome)
+keeps the slot occupied.
+
+### Earlier source inspection
+
 Inspected main at [`52c49f47`](https://github.com/Rambolarsen/orkworks/commit/52c49f475bb124016385c438c2ead8d6559bdfbd).
 This checkpoint is limited to the accepted single retained-file research task
 and its first child report. Gate 2 remains **Investigate**.
