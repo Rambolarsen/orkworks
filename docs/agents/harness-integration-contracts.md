@@ -120,7 +120,9 @@ submission invalidates the match. Repeating the same submission cannot clear
 a dispute. Remember at most 256 distinct submission digests until tracker
 reset. Reject further bindings at capacity. Older reporters still contribute
 work observations. A late child stop can retire the child without clearing
-a different prompt's busy snapshot.
+a different prompt's busy snapshot. Ignore the task snapshot of a known
+earlier prompt while another prompt is bound. Missing or unseen digests
+can still signal possible work.
 
 Live hooks have no execution sequence within a prompt. After a parent Stop
 or matched child stop reports busy or unknown tasks, withhold Idle even on

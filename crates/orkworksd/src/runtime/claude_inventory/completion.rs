@@ -241,6 +241,60 @@ mod tests {
     }
 
     #[test]
+    fn claude_retired_snapshots_do_not_dispute_a_new_prompt() {
+        use ClaudeJobs::*;
+        use TaskPresence::*;
+        for busy in [true, false] {
+            let tasks = || if busy { Busy } else { Unknown };
+            let registry = PromptAuthorityRegistry::default();
+            registry.issue_with_native_id("s", "claude-code", "gen", Some("native"));
+            let a = ClaudePrompt::fixture(1);
+            let b = ClaudePrompt::fixture(2);
+            let report = |event, prompt, input| {
+                registry
+                    .observe_claude_jobs("s", "gen", "native", event, prompt, input)
+                    .unwrap()
+            };
+            registry.claude_submission("s", "gen", "native", 1, a);
+            let agent = "a".repeat(64);
+            assert!(
+                report(
+                    SubagentStart {
+                        agent: agent.clone()
+                    },
+                    a,
+                    1
+                )
+                .active
+            );
+            registry.claude_submission("s", "gen", "native", 2, b);
+            assert!(
+                !report(
+                    SubagentStop {
+                        agent,
+                        tasks: tasks()
+                    },
+                    a,
+                    2
+                )
+                .active
+            );
+            let ready = || {
+                report(Stop { tasks: Empty }, b, 2)
+                    .completion
+                    .unwrap()
+                    .empty_parent
+            };
+            assert!(ready());
+            assert!(!report(Stop { tasks: tasks() }, a, 2).active);
+            assert!(ready());
+            // A missing digest still carries possible current work.
+            report(Stop { tasks: tasks() }, None, 2);
+            assert!(!ready());
+        }
+    }
+
+    #[test]
     fn claude_late_child_can_finish_without_clearing_another_prompts_work() {
         use ClaudeJobs::*;
         use TaskPresence::*;

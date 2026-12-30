@@ -485,15 +485,23 @@ impl PromptAuthorityRegistry {
             ClaudeJobs::SubagentStop { agent, tasks } => jobs.stop(agent, tasks.busy()),
             ClaudeJobs::Stop { tasks } => jobs.parent_stop(tasks.busy()),
         };
-        // Record only incoming uncertainty. Retaining an older busy flag must
-        // not turn a delayed empty report into a new dispute.
-        if matches!(evidence, JobEvidence::ParentStop | JobEvidence::MatchedStop)
-            && jobs.tasks != Some(false)
-        {
-            prompts.uncertain_at_input = Some(committed_input);
-        }
-        if !current && !prompts.seen.is_empty() && prior_tasks == Some(true) {
+        // A known older prompt can settle its child, never the current
+        // snapshot. A missing or unseen digest can still mean live work.
+        let retired = prompts.current.is_some()
+            && prompt != prompts.current
+            && prompt.is_some_and(|id| prompts.seen.contains(&id));
+        if retired {
             jobs.tasks = prior_tasks;
+        } else {
+            if matches!(evidence, JobEvidence::ParentStop | JobEvidence::MatchedStop)
+                && jobs.tasks != Some(false)
+            {
+                prompts.uncertain_at_input = Some(committed_input);
+            }
+            // Retaining an older busy flag is not itself a new dispute.
+            if !current && !prompts.seen.is_empty() && prior_tasks == Some(true) {
+                jobs.tasks = prior_tasks;
+            }
         }
         let active = jobs.active();
         Some(JobObservation {
