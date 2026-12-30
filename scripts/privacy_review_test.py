@@ -659,6 +659,7 @@ class PrivacyReviewTest(unittest.TestCase):
             ("run.mjs", "  env,"),
             ("run.ts", "delete childEnv.PRIVATE;"),
             ("run.py", "    env=limited,"),
+            ("run.py", '    **{"env": limited},'),
             ("run.py", "options = {'env': clean}"),
             ("run.py", "env.pop('private', None)"),
             ("run.py", "del os.environ['private']"),

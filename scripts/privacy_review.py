@@ -424,7 +424,8 @@ _ENV_REMOVALS = {
 
 
 def removed_environment_control(path, line):
-    if line.lstrip().startswith(("//", "#", "/*", "*", "-- ")):
+    # Python **kwargs can carry the only explicit child environment.
+    if line.lstrip().startswith(("//", "#", "/*", "* ", "-- ")):
         return False
     return any(pattern.search(line) for suffixes, pattern in _ENV_REMOVALS.items()
                if path == "path-withheld" or path.endswith(suffixes))
