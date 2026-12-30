@@ -1,5 +1,6 @@
 use super::*;
 
+mod collection;
 #[path = "tests/ordinary.rs"]
 mod ordinary_tests;
 mod report_requests;
@@ -169,7 +170,7 @@ fn one_original_child_from_parent_attachment_to_research_only_finish() {
         (Phase::Complete, Some(3), Some(9)),
     ];
     for (i, (event, (phase, plan, task))) in sequence().into_iter().zip(expected).enumerate() {
-        let decision = run.apply(event).unwrap();
+        let decision = apply_step(&mut run, event).unwrap();
         assert_eq!(
             decision.versions,
             Versions {
@@ -193,12 +194,41 @@ fn one_original_child_from_parent_attachment_to_research_only_finish() {
     assert_eq!(run.state.summary.unwrap().request, id(27));
 }
 
-fn after(steps: usize) -> ResearchRun {
+pub(super) fn after(steps: usize) -> ResearchRun {
     let mut run = ResearchRun::new(BINDING).unwrap();
     for step in sequence().into_iter().take(steps) {
-        run.apply(step).unwrap();
+        apply_step(&mut run, step).unwrap();
     }
     run
+}
+
+fn read_parent(run: &mut ResearchRun) -> events::Snapshot {
+    run.parent_events(&BINDING, PARENT).snapshot().unwrap()
+}
+
+fn collected(read: &events::Snapshot, result: Coordination) -> Event<'_> {
+    event(
+        Evidence::Collected(PARENT, read),
+        Action::Coordinate(result),
+    )
+}
+
+// Only the successful fixture sequence collects automatically. Refusal and
+// replay cases control exactly which observation, if any, accompanies a call.
+fn apply_step(run: &mut ResearchRun, step: Event<'_>) -> Result<Decision, Refusal> {
+    if let (Evidence::Parent(parent), Action::Coordinate(_)) = (step.evidence, step.action) {
+        let read = run.parent_events(step.current, parent).snapshot()?;
+        return run.apply(Event {
+            evidence: Evidence::Collected(parent, &read),
+            ..step
+        });
+    }
+    run.apply(step)
+}
+
+fn refuse_result(run: &mut ResearchRun, result: Coordination) -> Refusal {
+    let read = read_parent(run);
+    refused(run, collected(&read, result))
 }
 
 fn refused(run: &mut ResearchRun, event: Event<'_>) -> Refusal {
@@ -412,7 +442,7 @@ fn every_step_rechecks_binding_and_authority_including_before_replay() {
                 refused(&mut run, Event { evidence, ..step });
             }
         }
-        run.apply(step).unwrap();
+        apply_step(&mut run, step).unwrap();
         refused(
             &mut run,
             Event {
@@ -629,7 +659,7 @@ fn first_report_and_result_require_current_authority_even_on_identical_retries()
     );
     let report = run.apply(steps[9]).unwrap();
     let ready = run.apply(steps[10]).unwrap();
-    let result = run.apply(steps[11]).unwrap();
+    let result = apply_step(&mut run, steps[11]).unwrap();
     run.apply(steps[12]).unwrap();
     replay(&mut run, steps[9], report);
     replay(&mut run, steps[10], ready);
@@ -726,7 +756,7 @@ fn readiness_can_precede_the_report_but_cannot_replace_it() {
     replay(&mut run, sequence()[10], ready);
     replay(&mut run, ui(shown), ready);
     assert_eq!(run.state.readiness.unwrap().request, Readiness::Ui(shown));
-    refused(&mut run, parent(Action::Coordinate(RESULT)));
+    assert_eq!(refuse_result(&mut run, RESULT), Refusal::Stale);
     let child = Evidence::Child(CHILD, Duration::ZERO);
     for expected_task in [1, ATTEMPT.frozen_task, 7] {
         refused(
@@ -749,7 +779,7 @@ fn readiness_can_precede_the_report_but_cannot_replace_it() {
     ))
     .unwrap();
     assert_eq!(run.state.versions.task, Some(8));
-    run.apply(parent(Action::Coordinate(RESULT))).unwrap();
+    apply_step(&mut run, parent(Action::Coordinate(RESULT))).unwrap();
     assert_eq!(run.state.phase, Phase::Synthesizing);
 }
 
@@ -767,7 +797,7 @@ fn a_report_alone_and_a_different_answer_cannot_complete_research() {
         expected_task: 7,
         ..RESULT
     };
-    refused(&mut run, parent(Action::Coordinate(unready)));
+    assert_eq!(refuse_result(&mut run, unready), Refusal::Stale);
     assert_eq!(run.state.phase, Phase::Researching);
     run.apply(sequence()[10]).unwrap();
     for request in [
@@ -791,7 +821,7 @@ fn a_report_alone_and_a_different_answer_cannot_complete_research() {
             ..RESULT
         },
     ] {
-        refused(&mut run, parent(Action::Coordinate(request)));
+        refuse_result(&mut run, request);
     }
     assert!(run.state.result.is_none());
     assert!(run.state.occupied());
@@ -874,7 +904,7 @@ fn terminal_reconciliation_releases_capacity_and_opens_only_the_result_gate() {
     refused(&mut run, ended);
     refused(&mut run, sequence()[9]);
     refused(&mut run, sequence()[10]);
-    refused(&mut run, sequence()[11]);
+    assert_eq!(refuse_result(&mut run, RESULT), Refusal::Stale);
     refused(
         &mut run,
         event(
@@ -887,10 +917,13 @@ fn terminal_reconciliation_releases_capacity_and_opens_only_the_result_gate() {
             },
         ),
     );
-    run.apply(parent(Action::Coordinate(Coordination {
-        outcome: Outcome::Failed,
-        ..RESULT
-    })))
+    apply_step(
+        &mut run,
+        parent(Action::Coordinate(Coordination {
+            outcome: Outcome::Failed,
+            ..RESULT
+        })),
+    )
     .unwrap();
     assert_eq!(run.state.phase, Phase::Blocked);
 }
@@ -904,11 +937,14 @@ fn exit_does_not_replace_readiness_or_erase_an_accepted_report() {
     assert_eq!(run.state.versions.task, Some(9));
     refused(&mut run, sequence()[9]);
     refused(&mut run, sequence()[10]);
-    refused(&mut run, sequence()[11]);
-    run.apply(parent(Action::Coordinate(Coordination {
-        expected_task: 9,
-        ..RESULT
-    })))
+    assert_eq!(refuse_result(&mut run, RESULT), Refusal::Stale);
+    apply_step(
+        &mut run,
+        parent(Action::Coordinate(Coordination {
+            expected_task: 9,
+            ..RESULT
+        })),
+    )
     .unwrap();
     assert_eq!(run.state.phase, Phase::Synthesizing);
     assert!(!run.state.occupied());
@@ -920,7 +956,7 @@ fn blocked_or_failed_results_fence_admission_but_do_not_end_the_child() {
         let mut run = after(9);
         run.apply(sequence()[10]).unwrap();
         let result = parent(Action::Coordinate(Coordination { outcome, ..RESULT }));
-        let receipt = run.apply(result).unwrap();
+        let receipt = apply_step(&mut run, result).unwrap();
         replay(&mut run, result, receipt);
         assert_eq!(run.state.phase, Phase::Blocked);
         assert_eq!(run.state.versions.plan, Some(2));
@@ -1093,17 +1129,14 @@ fn revision_and_live_counters_are_bounded_and_never_partially_advance() {
     assert_eq!(refused(&mut run, sequence()[9]), Refusal::Exhausted);
     let mut run = after(11);
     run.state.versions.plan = Some(limit);
-    assert_eq!(refused(&mut run, sequence()[11]), Refusal::Exhausted);
+    assert_eq!(refuse_result(&mut run, RESULT), Refusal::Exhausted);
     let mut run = after(11);
     run.state.versions.task = Some(limit);
     let request = Coordination {
         expected_task: limit,
         ..RESULT
     };
-    assert_eq!(
-        refused(&mut run, parent(Action::Coordinate(request))),
-        Refusal::Exhausted
-    );
+    assert_eq!(refuse_result(&mut run, request), Refusal::Exhausted);
 }
 
 #[test]

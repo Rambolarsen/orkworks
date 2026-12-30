@@ -328,6 +328,16 @@ async fn only_a_current_cancellation_closes_the_original_report_waiter() {
 async fn the_original_running_child_can_report_and_replay_through_research_finish() {
     let (f, mut run, mut peer) = running_child().await;
     let waiter = peer.start_waiter();
+    let parent = f.binding.parent;
+    let start = run.parent_events(&f.binding, parent).snapshot().unwrap();
+    assert!(start.report().is_none() && !start.ready());
+    let events::Reply::Pending(ticket) = run
+        .parent_events(&f.binding, parent)
+        .wait(start.cursor(), Duration::ZERO, 30)
+        .unwrap()
+    else {
+        panic!("expected a pending parent wait")
+    };
     let report = Report {
         child: f.child,
         ..REPORT
@@ -381,6 +391,23 @@ async fn the_original_running_child_can_report_and_replay_through_research_finis
     let receipt = run.state.report.unwrap().decision;
     assert_eq!(receipt.versions.run, 11);
     assert!(run.state.readiness.is_none() && run.state.result.is_none());
+    let events::Reply::Changed(hints) = run
+        .parent_events(&f.binding, parent)
+        .poll(ticket, Duration::from_secs(1))
+        .unwrap()
+    else {
+        panic!("expected one committed report")
+    };
+    assert_eq!(
+        hints,
+        [events::Hint {
+            cursor: 10,
+            run: 11,
+            notice: events::Notice::Report(report.head)
+        }]
+    );
+    let early = run.parent_events(&f.binding, parent).snapshot().unwrap();
+    assert!(!early.ready());
     run.apply(f.event(Evidence::CodexStop(f.child), Action::Ready))
         .unwrap();
     let ready = run.state.clone();
@@ -400,21 +427,43 @@ async fn the_original_running_child_can_report_and_replay_through_research_finis
     }
     assert_eq!(run.state, ready);
 
-    let parent = Evidence::Parent(f.binding.parent);
+    let events::Reply::Changed(hints) = run
+        .parent_events(&f.binding, parent)
+        .wait(early.cursor(), Duration::from_secs(2), 0)
+        .unwrap()
+    else {
+        panic!("expected readiness without duplicate reports")
+    };
+    assert_eq!(
+        hints,
+        [events::Hint {
+            cursor: 11,
+            run: 12,
+            notice: events::Notice::Ready(f.binding.plan.task)
+        }]
+    );
+    let read = run.parent_events(&f.binding, parent).snapshot().unwrap();
+    let delivered = read.report().unwrap();
+    assert!(read.ready());
     run.apply(f.event(
-        parent,
+        Evidence::Collected(parent, &read),
         Action::Coordinate(Coordination {
-            child: f.child,
-            ..RESULT
+            child: read.child().unwrap(),
+            expected_task: read.task_version().unwrap(),
+            request: RESULT.request,
+            outcome: Outcome::Completed {
+                head: delivered.head,
+                value: delivered.value,
+            },
         }),
     ))
     .unwrap();
     run.apply(f.event(
-        parent,
+        Evidence::Parent(parent),
         Action::Synthesize {
             expected_run: 13,
-            input: report.input,
-            head: report.head,
+            input: delivered.input,
+            head: delivered.head,
             summary: id(27),
         },
     ))

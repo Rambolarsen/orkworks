@@ -707,6 +707,16 @@ jobs:
             "session_application::research_bridge::start::tests::a_matching_start_cannot_replace_the_current_owner_or_spawn_check",
             "session_application::research_bridge::start::tests::every_report_observation_requires_the_original_live_runtime",
             "taskmaster::orchestration::tests::ordinary_tests::the_original_running_child_can_report_and_replay_through_research_finish",
+            "taskmaster::orchestration::tests::collection::knowing_the_answer_cannot_replace_the_original_parents_read",
+            "taskmaster::orchestration::tests::collection::hints_cannot_replace_a_current_read_even_when_task_version_is_unchanged",
+            "taskmaster::orchestration::tests::collection::reads_cursors_and_outstanding_waits_belong_to_one_live_owner",
+            "taskmaster::orchestration::tests::collection::one_wait_expires_or_drops_without_losing_a_later_event",
+            "taskmaster::orchestration::tests::collection::sixty_wait_requests_expire_individually_without_blocking_reads_or_control",
+            "taskmaster::orchestration::tests::collection::pending_waits_recheck_authority_before_disclosing_any_changes",
+            "taskmaster::orchestration::tests::collection::pending_revocation_survives_later_cancellation",
+            "taskmaster::orchestration::tests::collection::approval_blocker_and_capacity_hints_reference_committed_records",
+            "taskmaster::orchestration::events::tests::an_overwritten_cursor_requires_a_read_instead_of_partial_history",
+            "taskmaster::orchestration::events::tests::mismatched_counters_and_cursor_exhaustion_leave_the_run_readable",
             "session_application::research_bridge::start::tests::replacement_or_lease_loss_during_a_report_retires_the_original_observation",
             "session_application::research_bridge::start::tests::only_the_original_waiter_can_supply_a_report_observation",
             "taskmaster::orchestration::tests::ordinary_tests::a_running_child_without_an_active_waiter_cannot_report",
@@ -1033,6 +1043,16 @@ jobs:
           session_application::research_bridge::start::tests::a_matching_start_cannot_replace_the_current_owner_or_spawn_check
           session_application::research_bridge::start::tests::every_report_observation_requires_the_original_live_runtime
           taskmaster::orchestration::tests::ordinary_tests::the_original_running_child_can_report_and_replay_through_research_finish
+          taskmaster::orchestration::tests::collection::knowing_the_answer_cannot_replace_the_original_parents_read
+          taskmaster::orchestration::tests::collection::hints_cannot_replace_a_current_read_even_when_task_version_is_unchanged
+          taskmaster::orchestration::tests::collection::reads_cursors_and_outstanding_waits_belong_to_one_live_owner
+          taskmaster::orchestration::tests::collection::one_wait_expires_or_drops_without_losing_a_later_event
+          taskmaster::orchestration::tests::collection::sixty_wait_requests_expire_individually_without_blocking_reads_or_control
+          taskmaster::orchestration::tests::collection::pending_waits_recheck_authority_before_disclosing_any_changes
+          taskmaster::orchestration::tests::collection::pending_revocation_survives_later_cancellation
+          taskmaster::orchestration::tests::collection::approval_blocker_and_capacity_hints_reference_committed_records
+          taskmaster::orchestration::events::tests::an_overwritten_cursor_requires_a_read_instead_of_partial_history
+          taskmaster::orchestration::events::tests::mismatched_counters_and_cursor_exhaustion_leave_the_run_readable
           session_application::research_bridge::start::tests::replacement_or_lease_loss_during_a_report_retires_the_original_observation
           session_application::research_bridge::start::tests::only_the_original_waiter_can_supply_a_report_observation
           taskmaster::orchestration::tests::ordinary_tests::a_running_child_without_an_active_waiter_cannot_report

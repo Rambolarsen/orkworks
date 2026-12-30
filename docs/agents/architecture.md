@@ -1629,6 +1629,26 @@ preserves the report and withholds the reply. Only tests attach the waiter
 and follow a synthetic report through parent coordination and research-only
 finish. Live authentication, durable publication and recovery remain separate.
 
+The retained-input bridge and the separate one-file trial model
+[collection by the original parent](../superpowers/specs/2026-10-04-orchestrator-preparation-design.md#automatic-event-delivery)
+in memory. Each installed change advances the event cursor once. A rolled-back
+report leaves no hint. An installed report emits one head reference even if
+the child loses its reply. Replaying the receipt emits nothing. The last 256
+hints carry counters, kinds and opaque references. A gap returns
+`refresh_required` with the current run version and no partial history.
+At the run or cursor limit, the last change remains readable and a wait
+for another change returns `Exhausted`.
+
+The owner supplies monotonic time and current identity evidence for each wait
+and poll. One parent can have one pending wait for up to 30 seconds and start
+up to 60 requests per rolling minute. Dropping the ticket releases the wait.
+Closure or loss of authority withholds queued hints. The parent reads the
+current run to obtain its cursor, readiness and committed report. A new result
+requires that same owner's current read and the matching task version.
+Completion also checks the report head and value. An authorized exact retry
+returns the original receipt after versions advance. Tests supply these
+observations. No native parent receives events or resumes through this model.
+
 Both private paths apply the [report request limit](../superpowers/specs/2026-10-04-orchestrator-preparation-design.md#bounds-and-record-behavior)
 of ten requests per child in a rolling minute. The owner supplies monotonic
 elapsed time. After checking the current child, the model counts the attempt
