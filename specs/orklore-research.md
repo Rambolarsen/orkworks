@@ -7,6 +7,22 @@ Use synthetic fixtures until the pilot gates below are met.
 The [local measurement and consent design](orklore-local.md) works through
 the first study with synthetic inputs. It leaves live sources and transport closed.
 
+## Local desktop preference
+
+[Issue #4279](https://github.com/Rambolarsen/orkworks/issues/4279) covers
+only an expression of interest in **Settings → Privacy**. Show the current
+Git workspace and start off. Save immediately on explicit action. Never
+prompt on startup. Turning it off removes the matching local preference.
+Show save failures and keep the last confirmed state visible.
+
+The desktop profile stores a versioned marker keyed by a digest of the
+canonical workspace path. Match local checkout and Git metadata before
+displaying a saved choice. These checks can miss a restored backup or
+reused filesystem identity. This preference is never evidence of consent.
+Do not import demo choices or use this marker for eligibility, invitation
+analytics, collection, queues or transmission. Require a separate review
+and explicit agreement before any study begins.
+
 ## Shared repositories in the synthetic preview
 
 The [standalone preview](https://github.com/Rambolarsen/orkworks/blob/main/apps/desktop/tests/fixtures/orklorePreview.html)
@@ -24,9 +40,9 @@ Explain that the demo sends nothing. Distinguish clearing local study data
 from requesting erasure of linkable reports and retaining irreversibly
 anonymous totals. The demo cannot prove that any aggregation is anonymous.
 
-In the desktop development server, **Settings → Privacy** shows this same
+In the desktop development server, **Settings → Sharing demo** shows this same
 page in a sandbox without access to the desktop bridge or real workspaces.
-Leaving Privacy discards the simulation. Exclude this entry from builds.
+Leaving the demo discards the simulation. Exclude this entry from builds.
 
 An explicitly launched **restart demo** uses an isolated Electron profile
 outside the desktop app. Store only the last decision for each of the three

@@ -112,6 +112,7 @@ contextBridge.exposeInMainWorld("orkworks", {
   saveShellLayout: (preferences: ShellPreferences): Promise<ShellMemoryResult> => ipcRenderer.invoke("save-shell-layout", preferences),
   resetShellLayout: (): Promise<ShellMemoryResult> => ipcRenderer.invoke("reset-shell-layout"),
   rebuildShellLayout: (): Promise<ShellMemoryRebuildResult> => ipcRenderer.invoke("rebuild-shell-layout"),
+  workspaceInterest: (workspace: string, change?: { binding: string; interested: boolean }): Promise<{ binding: string; interested: boolean }> => ipcRenderer.invoke("workspace-interest", workspace, change),
   getWorkspaceNavigation: (): Promise<WorkspaceNavigationView> => ipcRenderer.invoke("get-workspace-navigation"),
   completeWorkspaceNavigation: (surface: LastCentralSurface): Promise<ShellMemoryResult> => ipcRenderer.invoke("complete-workspace-navigation", surface),
   deleteWorkspaceNavigation: (): Promise<ShellMemoryResult> => ipcRenderer.invoke("delete-workspace-navigation"),

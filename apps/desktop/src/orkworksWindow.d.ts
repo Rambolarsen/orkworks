@@ -182,6 +182,7 @@ declare global {
       saveShellLayout: (preferences: ShellPreferences) => Promise<ShellMemoryResult>;
       resetShellLayout: () => Promise<ShellMemoryResult>;
       rebuildShellLayout: () => Promise<ShellMemoryRebuildResult>;
+      workspaceInterest: (workspace: string, change?: { binding: string; interested: boolean }) => Promise<{ binding: string; interested: boolean }>;
       getWorkspaceNavigation: () => Promise<WorkspaceNavigationView>;
       completeWorkspaceNavigation: (surface: LastCentralSurface) => Promise<ShellMemoryResult>;
       deleteWorkspaceNavigation: () => Promise<ShellMemoryResult>;

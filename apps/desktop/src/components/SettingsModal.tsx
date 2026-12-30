@@ -42,6 +42,7 @@ import Button from "./Button";
 import Input from "./Input";
 import TaskmasterSettings from "./TaskmasterSettings";
 import type { TaskmasterHistory } from "../privacyAuthority";
+import WorkspaceInterest from "./WorkspaceInterest";
 import PrivacyAuthoritySettings from "./PrivacyAuthoritySettings";
 import BrainRetentionPreview from "./BrainRetentionPreview";
 import AppearanceSettingsSection from "./AppearanceSettingsSection";
@@ -56,12 +57,13 @@ type ToolSaveRequest =
 declare const __ORKLORE_PREVIEW_URL__: string | false;
 const previewUrl = typeof __ORKLORE_PREVIEW_URL__ !== "undefined" && __ORKLORE_PREVIEW_URL__;
 
-export type SettingsSection = "privacy" | "tools" | "providers" | "recommendations" | "appearance" | "hotkeys" | "retention" | "notifications" | "updates" | "debug";
+export type SettingsSection = "sharing-demo" | "privacy" | "tools" | "providers" | "recommendations" | "appearance" | "hotkeys" | "retention" | "notifications" | "updates" | "debug";
 
 const NAV_ITEMS: Array<{ key: SettingsSection; label: string }> = [
   { key: "tools", label: "Coding tools" },
   { key: "providers", label: "Model providers" },
-  ...(previewUrl ? [{ key: "privacy" as const, label: "Privacy" }] : []),
+  { key: "privacy", label: "Privacy" },
+  ...(previewUrl ? [{ key: "sharing-demo" as const, label: "Sharing demo" }] : []),
   { key: "recommendations", label: "Recommendations" },
   { key: "appearance", label: "Appearance" },
   { key: "hotkeys", label: "Hotkeys" },
@@ -1057,7 +1059,11 @@ export default function SettingsModal({ sessions, sessionsSourceStatus, initialS
           </nav>
 
           <div className="settings-content">
-            {previewUrl && activeSection === "privacy" && (
+            {activeSection === "privacy" && (
+              <WorkspaceInterest key={JSON.stringify([currentWorkspacePath, workspaceGeneration])}
+                workspace={workspaceGeneration === null ? null : currentWorkspacePath} />
+            )}
+            {previewUrl && activeSection === "sharing-demo" && (
               <iframe
                 title="OrkLore development preview"
                 src={`${previewUrl}#${appearance.resolvedTheme}/${appearance.palette}`}

@@ -17,6 +17,7 @@ mod proof_tests;
 mod recount;
 #[cfg(test)]
 mod recount_tests;
+mod report_consumers;
 mod retained;
 #[cfg(test)]
 mod retained_tests;

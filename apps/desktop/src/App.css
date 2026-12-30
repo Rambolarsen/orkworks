@@ -5253,19 +5253,30 @@ button.settings-config-item {
   min-height: 0; overflow: auto; margin: 10px 0 0; padding: 0; list-style: none;
   container: jump-results / scroll-state;
   --jump-fade: 16px;
-  scroll-padding-bottom: var(--jump-fade);
+  scroll-padding-block: var(--jump-fade);
+}
+/* Overlay the rows without increasing the scroll range or intercepting clicks. */
+.session-jump-dialog ul::before, .session-jump-dialog ul::after {
+  display: block;
+  position: sticky;
+  z-index: 1;
+  height: var(--jump-fade);
+  pointer-events: none;
+}
+@container jump-results scroll-state(scrollable: top) {
+  .session-jump-dialog ul::before {
+    content: "";
+    top: 0;
+    margin-bottom: calc(-1 * var(--jump-fade));
+    background: linear-gradient(var(--surface-1), transparent);
+  }
 }
 @container jump-results scroll-state(scrollable: bottom) {
   .session-jump-dialog ul::after {
     content: "";
-    display: block;
-    position: sticky;
     bottom: 0;
-    height: var(--jump-fade);
-    /* Overlay the rows without increasing the scroll range. */
     margin-top: calc(-1 * var(--jump-fade));
     background: linear-gradient(transparent, var(--surface-1));
-    pointer-events: none;
   }
 }
 .session-jump-dialog li {
