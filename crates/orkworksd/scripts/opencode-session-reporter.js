@@ -50,7 +50,14 @@ function instructionSelector() {
       typeof helper !== 'string' || !isAbsolute(helper) || helper.length > 4096 ||
       /[\x00-\x1f\x7f]/.test(helper) ||
       !env.ORKWORKS_SESSION_ID || !env.ORKWORKS_PORT || !env.ORKWORKS_REPORT_TOKEN) return null;
-  return {id, helper, env:{...env}};
+  // The pinned worktree-instructions command checks presence only. It renders
+  // text locally. Only the reporter and later tool invocation need credentials.
+  const rendererEnv = Object.create(null);
+  if (env.PATH) rendererEnv.PATH = env.PATH;
+  rendererEnv.ORKWORKS_SESSION_ID = 'present';
+  rendererEnv.ORKWORKS_PORT = 'present';
+  rendererEnv.ORKWORKS_REPORT_TOKEN = 'present';
+  return {id, helper, env:rendererEnv};
 }
 function helperMatches(path) {
   try {
