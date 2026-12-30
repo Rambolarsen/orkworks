@@ -653,6 +653,9 @@ class PrivacyReviewTest(unittest.TestCase):
     def test_environment_filters_on_both_sides_of_diff(self):
         for path, rule in (
             ("skillInstall.ts", "if (installKeys.has(key) || /^PRIVATE_PAT_[A-Z0-9_]+$/.test(key)) {"),
+            ("tool.ts", "if (/^PRIVATE/.test(key)) {"),
+            ("tool.js", "if (/PRIVATE$/.test(envKey)) {"),
+            ("test.py", "if re.match(r'^PRIVATE', key):"),
             ("main.ts", 'Object.entries(process.env).filter(([key]) => !key.startsWith("PRIVATE_"))'),
             ("tool.js", "key.toUpperCase().startsWith('PRIVATE_')"),
             ("probe.rs", '.starts_with("PRIVATE_")'),
@@ -693,7 +696,7 @@ class PrivacyReviewTest(unittest.TestCase):
                      'path.starts_with("refs/heads/")', 'name.startsWith("file-")',
                      'name.starts_with("test")', "fnmatch(name, '*.py')",
                      r'if (/^F([1-9]|1\d|2[0-4])$/.test(key)) return true;',
-                     'if (/^PRIVATE_/.test(filename)) return;', "fnmatch(path, '*.py')",
+                     'if (/^PRIVATE_/.test(filename)) return;', 'if (/^ENTER$/.test(key)) return;', "fnmatch(path, '*.py')",
                      'const setting = process.env.PRIVATE_KEY;'):
             with self.subTest(line=line):
                 self.assertFalse(source_report([

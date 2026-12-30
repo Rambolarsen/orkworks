@@ -497,7 +497,11 @@ def environment_filter(line):
             if not match[1] or "_" in match[1] or match[1].isupper():
                 return True
             continue
-        pattern = (match[2] or match[3] or match[4]).strip("^$")
+        literal = match[2] or match[3] or match[4]
+        # A single regex anchor selects a family even without a wildcard.
+        if not match[3] and re.fullmatch(r"\^[A-Z][A-Z0-9]*|[A-Z][A-Z0-9]*\$", literal):
+            return True
+        pattern = literal.strip("^$")
         # Skip ordinary keyboard shortcuts and extension globs.
         if "_" in pattern or pattern in ("*", ".*", ".+"):
             return True
