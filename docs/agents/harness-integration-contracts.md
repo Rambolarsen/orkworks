@@ -105,13 +105,30 @@ reuses a completed ID or exceeds the tracker limit also invalidates a
 pending read. Until the tracker resets, a later empty parent snapshot
 cannot establish Idle.
 
-Live hooks have no execution sequence. After a parent Stop or matched
-child stop reports busy or unknown tasks, an empty parent Stop can be
-a replay. Withhold Idle even on repeated empty reports. Within the same
-binding, resume considering empty stops only after an authenticated Claude
-`UserPromptSubmit` with newer committed terminal input at receipt. Invalidate
-the pending comparison on recovery. Keep tracked children and ambiguous
-starts across submissions. A pending prompt wins over work.
+The POSIX Claude submission and macOS job reporters can include
+`claudePromptDigest` on the attention and harness-session routes respectively.
+Use lowercase hex SHA-256 over three UTF-8 fields separated by one NUL each.
+The fields are `orkworks:claude-prompt:v1`, the launch generation and the
+lowercase hyphenated Claude prompt UUID. Never forward the raw prompt ID.
+The digest is a comparison hint. It grants no authority and never reaches
+storage, logs or the desktop.
+
+Require a bound submission and the same digest and committed input count
+on an empty parent Stop. At submission receipt, require exactly one more
+committed input than at the last submission. A gap, missing ID or conflicting
+submission invalidates the match. Repeating the same submission cannot clear
+a dispute. Remember at most 256 distinct submission digests until tracker
+reset. Reject further bindings at capacity. Older reporters still contribute
+work observations. A late child stop can retire the child without clearing
+a different prompt's busy snapshot. Ignore the task snapshot of a known
+earlier prompt while another prompt is bound. Missing or unseen digests
+can still signal possible work.
+
+Live hooks have no execution sequence within a prompt. After a parent Stop
+or matched child stop reports busy or unknown tasks, withhold Idle even on
+repeated empty reports. Recover only on a newly matched submission with
+newer committed input. Keep tracked children and ambiguous starts across
+submissions. A pending prompt wins over work.
 An idle candidate requires an empty parent Stop, no outstanding jobs and
 independent idle evidence. Unknown covers missing readiness. No candidate
 changes attention, retention eligibility or identity.

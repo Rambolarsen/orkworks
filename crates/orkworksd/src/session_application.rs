@@ -4991,21 +4991,23 @@ impl SessionApplication {
         &self,
         request: PromptAttentionRequest<'_>,
     ) -> Result<(), SessionError> {
-        self.report_prompt_attention_with_effect(request).0
+        self.report_prompt_attention_with_effect(request, None).0
     }
 
     pub(crate) fn report_prompt_attention_with_effect(
         &self,
         request: PromptAttentionRequest<'_>,
+        claude_prompt: Option<crate::runtime::prompt_authority::ClaudePrompt>,
     ) -> (Result<(), SessionError>, bool) {
         let mut write_attempted = false;
-        let result = self.apply_prompt_attention(request, &mut write_attempted);
+        let result = self.apply_prompt_attention(request, claude_prompt, &mut write_attempted);
         (result, write_attempted)
     }
 
     fn apply_prompt_attention(
         &self,
         request: PromptAttentionRequest<'_>,
+        claude_prompt: Option<crate::runtime::prompt_authority::ClaudePrompt>,
         write_attempted: &mut bool,
     ) -> Result<(), SessionError> {
         let ValidatedPromptAttention {
@@ -5022,6 +5024,7 @@ impl SessionApplication {
             ..
         } = request;
         let report = PromptReport {
+            claude_prompt,
             id: id.into(),
             harness_id,
             action,
@@ -6150,6 +6153,7 @@ fn publish_queued_prompt_wait(
 
 /// One validated prompt event, checked against the live session it names.
 struct PromptReport {
+    claude_prompt: Option<crate::runtime::prompt_authority::ClaudePrompt>,
     id: String,
     harness_id: &'static str,
     action: PromptEvent,
@@ -6230,6 +6234,7 @@ impl PromptReport {
                 &self.generation,
                 &self.native_session_id,
                 receipt.committed_input,
+                self.claude_prompt,
             );
         }
         // A turn event cannot establish prompt authority or suppress Peon's

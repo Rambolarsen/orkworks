@@ -47,3 +47,23 @@ overlap and lost or reordered events before publishing. Switch qualified
 launches and all consumers together under [ADR 0153](0153-harness-attention.md).
 Peon then supplies descriptions only. Until qualification, keep current
 attention ownership. Removing the observer requires no data migration.
+
+## Amendment 2026-12-30 — match Claude prompts
+
+Two empty Stop reports from different prompts can otherwise be identical.
+For #4058 the owner approved adding an optional launch-scoped digest of
+Claude's [prompt ID](https://code.claude.com/docs/en/hooks#common-input-fields)
+to the existing authenticated submission and job routes. Keep the raw ID
+in the reporter. Treat the digest as linkable within the launch. It supplies
+no authentication, execution order or authority over attention.
+
+Require a matching prompt and exactly one fresh committed input for
+positive Idle evidence. Keep prior child membership across submissions.
+Discard prompt evidence on tracker reset and withhold Idle when the bounded
+history fills. Older integrations still supply work evidence. Rollback
+requires no migration. A legitimate finish can remain Unknown after a
+permission answer or a same-prompt conflict.
+
+Implement both reporters and the receipt-time comparison together. Verify
+mixed versions, stale callbacks, SQLite admission, reset and child overlap.
+Keep publication disabled pending installed-version evidence.

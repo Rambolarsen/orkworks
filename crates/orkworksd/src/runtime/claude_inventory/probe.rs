@@ -239,7 +239,7 @@ mod tests {
     #[cfg(target_arch = "aarch64")]
     #[test]
     fn claude_escape_requires_standalone_input_and_never_confirms_parent_stop() {
-        use crate::runtime::prompt_authority::{ClaudeJobs::*, TaskPresence::Empty};
+        use crate::runtime::prompt_authority::{ClaudeJobs::*, ClaudePrompt, TaskPresence::Empty};
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("fixture");
         let registry = PromptAuthorityRegistry::default();
@@ -252,9 +252,10 @@ mod tests {
         let (generation, native, first) = escape().unwrap();
         assert_eq!((generation.as_str(), native.as_str()), ("gen", OLD));
         assert!(first.current() && !first.active && !first.empty_parent);
+        registry.claude_submission("s", "gen", OLD, 1, ClaudePrompt::fixture(1));
         let report = |event| {
             registry
-                .observe_claude_jobs("s", "gen", OLD, event, 0)
+                .observe_claude_jobs("s", "gen", OLD, event, ClaudePrompt::fixture(1), 1)
                 .unwrap()
         };
         report(SubagentStart {
@@ -276,14 +277,15 @@ mod tests {
     #[cfg(target_arch = "aarch64")]
     #[test]
     fn claude_completion_is_superseded_by_jobs_reset_and_replacement() {
-        use crate::runtime::prompt_authority::{ClaudeJobs::*, TaskPresence::Empty};
+        use crate::runtime::prompt_authority::{ClaudeJobs::*, ClaudePrompt, TaskPresence::Empty};
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("fixture");
         let registry = PromptAuthorityRegistry::default();
         let (_probe, mut child, _owner) = setup(&registry, dir.path(), &path);
+        registry.claude_submission("s", "gen", OLD, 1, ClaudePrompt::fixture(1));
         let report = |event| {
             registry
-                .observe_claude_jobs("s", "gen", OLD, event, 0)
+                .observe_claude_jobs("s", "gen", OLD, event, ClaudePrompt::fixture(1), 1)
                 .unwrap()
         };
         let parent = || report(Stop { tasks: Empty }).completion.unwrap();

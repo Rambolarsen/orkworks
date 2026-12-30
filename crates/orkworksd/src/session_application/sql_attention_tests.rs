@@ -164,24 +164,37 @@ impl Fixture {
     }
 
     async fn prompt(&self, event: &'static str, native: &'static str) -> Result<(), SessionError> {
+        self.prompt_with_digest(event, native, None).await
+    }
+
+    async fn prompt_with_digest(
+        &self,
+        event: &'static str,
+        native: &'static str,
+        prompt: Option<crate::runtime::prompt_authority::ClaudePrompt>,
+    ) -> Result<(), SessionError> {
         let id = self.id;
         let (kind, status) = match event {
             "Notification" => (Some("permission_prompt"), "waiting_for_input"),
             _ => (None, "working"),
         };
         self.blocking(move |app| {
-            app.report_prompt_attention(PromptAttentionRequest {
-                id,
-                source: "claude_hook",
-                event: Some(event),
-                notification_type: kind,
-                native_session_id: native,
-                status,
-                generation: Some(GENERATION),
-                observed_at: None,
-                cwd: None,
-                token: Some(TOKEN),
-            })
+            app.report_prompt_attention_with_effect(
+                PromptAttentionRequest {
+                    id,
+                    source: "claude_hook",
+                    event: Some(event),
+                    notification_type: kind,
+                    native_session_id: native,
+                    status,
+                    generation: Some(GENERATION),
+                    observed_at: None,
+                    cwd: None,
+                    token: Some(TOKEN),
+                },
+                prompt,
+            )
+            .0
         })
         .await
     }
@@ -1198,5 +1211,64 @@ async fn a_conversation_reset_retires_its_identity_and_then_shows_the_queued_pro
             Some(RuntimePromptKind::Permission)
         );
     });
+    withdraw_authority(f.id);
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claude_sql_submission_cannot_borrow_input_while_queued() {
+    use crate::runtime::prompt_authority::{ClaudeJobs, ClaudePrompt, TaskPresence};
+    let f = Fixture::new("sql-claude-prompt-order", "claude-code", Some("native-one")).await;
+    authorise(f.id, "native-one");
+    let first = ClaudePrompt::fixture(1);
+    let second = ClaudePrompt::fixture(2);
+    let empty = |prompt| {
+        let input = f.live(|h| h.runtime.committed_input_sequence);
+        registry()
+            .observe_claude_jobs(
+                f.id,
+                GENERATION,
+                "native-one",
+                ClaudeJobs::Stop {
+                    tasks: TaskPresence::Empty,
+                },
+                prompt,
+                input,
+            )
+            .unwrap()
+            .completion
+            .unwrap()
+            .has_empty_parent()
+    };
+    let mut held = test_worker::hold_next_internal(&f.store, f.id);
+    let delayed = async {
+        held.entered().await;
+        let seq = f.live(|h| h.runtime.hook_receipt_sequence);
+        let later = async {
+            tokio::time::timeout(Duration::from_secs(4), async {
+                while f.live(|h| h.runtime.hook_receipt_sequence) == seq {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            f.live(|h| h.runtime.committed_input_sequence += 1);
+            drop(held);
+        };
+        let (result, ()) = tokio::join!(
+            f.prompt_with_digest("UserPromptSubmit", "native-one", first),
+            later
+        );
+        result.unwrap();
+    };
+    let (opened, ()) = tokio::join!(f.prompt("Notification", "native-one"), delayed);
+    opened.unwrap();
+    f.settled().await;
+    assert!(!empty(first));
+    f.prompt_with_digest("UserPromptSubmit", "native-one", second)
+        .await
+        .unwrap();
+    assert!(!empty(first));
+    assert!(empty(second));
     withdraw_authority(f.id);
 }

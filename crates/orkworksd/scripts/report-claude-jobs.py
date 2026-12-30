@@ -77,11 +77,16 @@ def report():
     event = observation(sys.argv[4], data)
     if not identifier(native) or event is None:
         return
-    body = json.dumps(dict(harnessSessionId=native, source="claude_jobs",
-                           confidence=0.98, promptHookGeneration=generation, claudeJobs=event))
+    body = dict(harnessSessionId=native, source="claude_jobs",
+                confidence=0.98, promptHookGeneration=generation, claudeJobs=event)
+    prompt = data.get("prompt_id")
+    if isinstance(prompt, str) and re.fullmatch(
+            r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", prompt):
+        material = f"orkworks:claude-prompt:v1\0{generation}\0{prompt.lower()}"
+        body["claudePromptDigest"] = hashlib.sha256(material.encode()).hexdigest()
     client = http.client.HTTPConnection("127.0.0.1", port, timeout=1)
     try:
-        client.request("POST", f"/sessions/{sid}/harness-session", body, {
+        client.request("POST", f"/sessions/{sid}/harness-session", json.dumps(body), {
             "Authorization": "Bearer " + token, "Content-Type": "application/json"})
         client.getresponse().close()
     finally:
