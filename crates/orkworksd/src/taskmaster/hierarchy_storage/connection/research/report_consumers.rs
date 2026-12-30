@@ -1,16 +1,20 @@
-//! Supplied local preselection ranges at one predecessor. The reader owns
+//! Local membership at one predecessor and first selection. The reader owns
 //! physical completeness, plan dispositions and proof resolution. This join
 //! neither classifies non-collecting tasks nor grants publication authority.
 use super::{
-    commit, digest,
+    digest,
     discovery::{traverse, Budget, Page, View},
-    exact, id, identity, number,
-    prepared::advance,
+    exact,
+    first_report_codec::{input::Before, Binding},
+    id, identity,
+    ledger::{add_link, sequence},
+    number,
+    prepared::{advance, replace},
     ResearchPreparation,
 };
 use crate::taskmaster::root_bootstrap::wire::canonical;
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct Consumers {
     // Independent source rows and lookup results, scoped to the producer run.
@@ -21,24 +25,127 @@ pub(super) struct Consumers {
     pub(super) by_stream: Vec<Page<(Value, Value)>>, // (resolved stream, task)
 }
 
-fn at_view(origin: &Value, view: &View) -> Option<()> {
-    commit(origin).ok()?;
-    let sequence = |c: &Value| c["commitSequence"].as_str()?.parse::<u64>().ok();
-    let h = &view.predecessor;
-    (origin["storageEpoch"] == h["storageEpoch"]
-        && (origin == h || sequence(origin)? < sequence(h)?))
-    .then_some(())
+pub(super) struct Selection<'a> {
+    pub(super) before: Before<'a>,
+    pub(super) input: &'a Value,
+    pub(super) run: &'a Value,
+    pub(super) collection: &'a Value,
+    pub(super) expectation: &'a Value,
+}
+
+impl Consumers {
+    // Return the four local commitments together, in table order. The reader
+    // still owes all other effects, the original proofs and a complete history.
+    pub(super) fn selection_changes(
+        &self,
+        preparation: &ResearchPreparation,
+        report: &Binding,
+        selected: &Selection<'_>,
+        budget: &mut Budget,
+    ) -> Option<[Value; 4]> {
+        let before = &selected.before;
+        let plan = &preparation.approved.plan;
+        if *before.assignment != preparation.source
+            || plan["planDefinitionDigest"] != before.assignment["plan"]["planDefinitionDigest"]
+            || plan["parentPlanBinding"]["runDefinitionDigest"]
+                != before.root["runDefinitionDigest"]
+        {
+            return None;
+        }
+        let [input, run] = report.input_changes(before, selected.input, selected.run)?;
+        let view = View {
+            workspace: preparation.workspace_id.clone(),
+            predecessor: before.header.clone(),
+        };
+        let (collection, expectation) = self.local_pair(preparation, &view, budget)?;
+
+        check_origins(preparation, before, collection, expectation)?;
+
+        let mut group = collection["value"]["body"].clone();
+        group["collectionVersion"] = advance(&group["collectionVersion"])?;
+        let mut task = expectation["value"]["body"].clone();
+        task["expectationVersion"] = advance(&task["expectationVersion"])?;
+        task["selectedReport"] = report.source.clone();
+
+        // input_changes already compared this link with the bound report.
+        let origin = &selected.input["value"]["lastCommit"];
+        Some([
+            replacement(collection, selected.collection, group, origin)?,
+            input,
+            replacement(expectation, selected.expectation, task, origin)?,
+            run,
+        ])
+    }
+}
+
+// Two independently valid ranges can disagree about a single commit.
+// Register these links together before comparing their positions.
+fn check_origins(
+    preparation: &ResearchPreparation,
+    before: &Before<'_>,
+    collection: &Value,
+    expectation: &Value,
+) -> Option<()> {
+    let h = before.header;
+    let mut links = BTreeMap::from([(sequence(h)?, h)]);
+    add_link(&mut links, h, &before.assessment["value"]["lastCommit"])?;
+    add_link(&mut links, h, &preparation.approved.plan_commit)?;
+    let reserved = add_link(&mut links, h, &preparation.reservation_commit)?;
+    let prepared = add_link(&mut links, h, &preparation.commit)?;
+    let task = add_link(&mut links, h, &expectation["value"]["lastCommit"])?;
+    let group = add_link(&mut links, h, &collection["value"]["lastCommit"])?;
+    let run = add_link(&mut links, h, &before.run["value"]["lastCommit"])?;
+
+    // Preparation advanced the allocated run once. Spawn intent and actual
+    // spawn must then advance it separately, at most once per commit. This
+    // arithmetic cannot prove what happened in the intervening commits.
+    let controls = &preparation.authorization["body"]["intent"]["controls"];
+    let allocated = &controls["run"]["value"]["body"]["runVersion"];
+    let prepared_version = advance(allocated)?.as_u64()?;
+    let delta = before.run["value"]["body"]["runVersion"]
+        .as_u64()?
+        .checked_sub(prepared_version)?;
+    if !(2..=run.checked_sub(prepared)?).contains(&delta) {
+        return None;
+    }
+    // Binding the reservation changed the expectation, collection and run.
+    (reserved < prepared && reserved <= task && task <= group && group <= run).then_some(())
+}
+
+fn replacement(prior: &Value, actual: &Value, body: Value, origin: &Value) -> Option<Value> {
+    let table = prior["table"].as_str()?;
+    let key = &prior["key"];
+    let value = json!({"schemaVersion":1,"body":body,"lastCommit":origin});
+    if *actual != json!({"table":table,"key":key,"value":value}) {
+        return None;
+    }
+    bounded(actual)?;
+    replace(
+        table,
+        key,
+        json!({"schemaVersion":1,"body":prior["value"]["body"]}),
+        json!({"schemaVersion":1,"body":body}),
+    )
+}
+
+fn bounded(row: &Value) -> Option<()> {
+    let wrapper = json!({"key":row["key"], "value":row["value"]});
+    (canonical(&wrapper).ok()?.len() <= 16 * 1024).then_some(())
+}
+
+fn retained(origin: &Value, at: &Value) -> Option<()> {
+    let seq = sequence(origin)?;
+    let latest = sequence(at)?;
+    (origin["storageEpoch"] == at["storageEpoch"] && (origin == at || seq < latest)).then_some(())
 }
 
 fn control<'a>(row: &'a Value, table: &str, view: &View) -> Option<&'a Value> {
     exact(row, "table key value").ok()?;
     let value = &row["value"];
     exact(value, "schemaVersion body lastCommit").ok()?;
-    at_view(&value["lastCommit"], view)?;
-    (row["table"] == table
-        && value["schemaVersion"] == 1
-        && value["body"]["schemaVersion"] == 1
-        && canonical(value).ok()?.len() <= 16 * 1024)
+    retained(&value["lastCommit"], &view.predecessor)?;
+    bounded(row)?;
+    (row["table"] == table && value["schemaVersion"] == 1 && value["body"]["schemaVersion"] == 1)
         .then_some(&value["body"])
 }
 
@@ -65,8 +172,7 @@ impl Consumers {
         let intent = &preparation.authorization["body"]["intent"];
         let owner = &preparation.frozen;
         identity(owner).ok()?;
-        commit(&view.predecessor).ok()?;
-        at_view(&preparation.commit, view)?;
+        retained(&preparation.commit, &view.predecessor)?;
         if view.workspace != preparation.workspace_id
             || owner["workspaceId"] != view.workspace
             || !preparation.matches_reservation(intent)

@@ -18,7 +18,15 @@ fn pages<T>(view: &View, entries: Vec<T>) -> Vec<Page<T>> {
     ]
 }
 
+#[path = "report_selection_tests.rs"]
+mod selection;
+
 fn sample() -> (View, Consumers) {
+    let (prefix, registry) = vectors();
+    ranges(&prefix, &registry, 8)
+}
+
+fn vectors() -> (Value, Value) {
     let prefix: Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../docs/validation/research-prefix-components.json"
@@ -29,6 +37,10 @@ fn sample() -> (View, Consumers) {
         "/../../docs/validation/research-membership-components.json"
     )))
     .unwrap();
+    (prefix, registry)
+}
+
+fn ranges(prefix: &Value, registry: &Value, header: u64) -> (View, Consumers) {
     let rows = prefix["views"]
         .as_array()
         .unwrap()
@@ -43,7 +55,7 @@ fn sample() -> (View, Consumers) {
         predecessor: prefix["context"]["unqualifiedCommit"].clone(),
     };
     // The ledger fixture extends the example history through preparation at 7.
-    view.predecessor["commitSequence"] = json!("8");
+    view.predecessor["commitSequence"] = json!(header.to_string());
     view.predecessor["changeDigest"] = json!("a".repeat(64));
     let expectation = row("research_expectations");
     let task = expectation["key"].clone();

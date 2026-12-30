@@ -480,7 +480,7 @@ pub(super) fn sequence(link: &Value) -> Option<u64> {
     link["commitSequence"].as_str()?.parse().ok()
 }
 
-fn add_link<'a>(
+pub(super) fn add_link<'a>(
     links: &mut BTreeMap<u64, &'a Value>,
     predecessor: &Value,
     link: &'a Value,
