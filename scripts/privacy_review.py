@@ -356,6 +356,49 @@ def uses_environment_alias(line, aliases):
     return bool(aliases) and any((match[1] or match[2]) in aliases for match in _ENV_COPY.finditer(line))
 
 
+_PY_ENV_IMPORT = re.compile(r"from\s+os\s+import\s+environ\b(?:\s+as\s+(\w+))?")
+_PY_OS_IMPORT = re.compile(r"import\s+os\s+as\s+(\w+)")
+_PY_ASSIGNMENT = re.compile(r"(\w+)\s*=(?!=)\s*")
+_PY_MAPPING = r"\w+(?:\.environ)?"
+_PY_ALIAS = re.compile(
+    rf"({_PY_MAPPING})(?:\.copy\(\))?\s*(?:#|$)|"
+    rf"dict\(\s*({_PY_MAPPING})\s*(?:,|\)\s*(?:#|$))|"
+    rf"{{\s*\*\*({_PY_MAPPING})\s*(?:,|}}\s*(?:#|$))")
+_PY_COPY = re.compile(
+    rf"(?<![\w.])({_PY_MAPPING})\.copy\s*\("
+    r"""|(?:\*\*|\bdict\s*\(|\benv\s*=|['"]env['"]\s*:)\s*"""
+    rf"({_PY_MAPPING})(?=\s*(?:[,}})#]|$))")
+
+
+def uses_python_environment_alias(line, previous, aliases):
+    line = line.lstrip()
+    if line.startswith("#"):
+        return False
+    imported = _PY_ENV_IMPORT.match(line)
+    if imported:
+        aliases.add(imported[1] or "environ")
+        return False
+    module = _PY_OS_IMPORT.match(line)
+    if module:
+        aliases.add(module[1] + ".environ")
+        return False
+
+    copied = any((match[1] or match[2]) in aliases for match in _PY_COPY.finditer(line))
+    # A multiline keyword argument can resemble a local assignment. Check
+    # the argument itself for forwarding without losing the outer binding.
+    if previous.partition("#")[0].rstrip().endswith(("(", ",")) or line.partition("#")[0].rstrip().endswith(","):
+        return copied
+    binding = _PY_ASSIGNMENT.match(line)
+    if binding:
+        value = _PY_ALIAS.match(line, binding.end())
+        if value and (value[1] or value[2] or value[3]) in aliases:
+            aliases.add(binding[1])
+            return True
+        aliases.discard(binding[1])
+        aliases.discard(binding[1] + ".environ")
+    return copied
+
+
 def source_signals(line, previous=""):
     if line.lstrip().startswith(("//", "# ", "/*", "-- ")):
         return []
@@ -385,11 +428,15 @@ def source_report(lines):
             # Withholding a filename must not suppress the check.
             js = path == "path-withheld" or (path and path.endswith(
                 (".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".vue")))
-            aliases = set() if js else None
+            js_aliases = set() if js else None
+            python = path == "path-withheld" or (path and path.endswith(".py"))
+            python_aliases = {"os.environ"} if python else None
             hunk = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@", line)
             number = int(hunk[1]) if hunk else None
         elif number is not None and line.startswith(("+", " ")):
-            alias_copy = aliases is not None and uses_environment_alias(line[1:], aliases)
+            alias_copy = js_aliases is not None and uses_environment_alias(line[1:], js_aliases)
+            if python_aliases is not None and uses_python_environment_alias(line[1:], previous, python_aliases):
+                alias_copy = True
             if line.startswith("+"):
                 signals = source_signals(line[1:], previous)
                 if alias_copy and "Subprocess environment" not in signals:
