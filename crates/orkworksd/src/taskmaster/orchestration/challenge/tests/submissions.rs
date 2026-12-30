@@ -322,11 +322,12 @@ fn accepts_the_offline_javascript_producers_request_and_fingerprint() {
     f.binding.plan.configuration = digest(&canonical(&config).unwrap());
 
     let mut trial = after_read(&f);
-    let bytes = include_str!("../../../../../../../docs/validation/research-file-request.json")
-        .lines()
-        .next()
-        .unwrap()
-        .as_bytes();
+    let bytes =
+        include_str!("../../../../../../../docs/validation/fixtures/research-file-request.json")
+            .lines()
+            .next()
+            .unwrap()
+            .as_bytes();
     assert!(bytes == f.bytes(7));
     trial.submit(f.submission(bytes), Some(f.open())).unwrap();
     let report = f.snapshot(&mut trial).report().copied().unwrap();
