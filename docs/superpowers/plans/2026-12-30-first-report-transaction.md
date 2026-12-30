@@ -36,8 +36,11 @@ acceptance. Paths below are relative to `crates/orkworksd/src/`.
   Identify missing bindings by name. Stop at any missing owner or codec.
   A test fixture cannot supply missing authority.
   The [evidence inventory](../../validation/first-report-outcome-inventory.md)
-  stopped here at `c109d90f`. The report command codec, complete consumer
-  lookup and original publication proofs are still missing.
+  stopped here at `c109d90f`.
+- [x] Check the original descriptor, head and receipt bytes with the
+  [private codec](../../validation/first-report-outcome-inventory.md#offline-first-report-codec).
+  The command still needs complete consumer lookup, the remaining effect
+  codecs and original publication proofs.
 - [ ] With all bindings, add private `report_outcome.rs` and adjacent tests.
   Compare the effect set derived from the original request and captured
   reads at H with the supplied proof and retained origins at C. Require

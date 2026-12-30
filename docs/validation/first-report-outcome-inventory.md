@@ -69,6 +69,24 @@ detail snapshots before the next current read.
   uses an older child's projected receipt without a request digest. It
   checks run ownership and byte counts.
 
+## Offline first report codec
+
+The [Rust codec](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec.rs)
+checks supplied descriptor bytes and both original registry key/value pairs.
+Given the original task version, commit reference, stream, lineage, questions
+and captures, it reconstructs the canonical request, response and source
+identity. It compares both rows exactly, including the request digest and
+commit links. Use the original head at publication even after a correction.
+
+Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- first_report_codec`.
+The tests use the JavaScript registry sample for byte agreement only. They
+reject changed keys, lineage, author, version, digest, response and origin.
+A 32,768-byte request fits. One more byte fails even when the descriptor fits.
+
+The caller still needs independent evidence for those inputs, a complete
+history and consumer inventory, and the original proof of every change.
+The codec performs no storage lookup and grants no replay authority.
+
 ## Why the saved examples cannot form one history
 
 The [authorization](research-authorization-components.md#ordinary-member-and-supplied-original-command-lookup),

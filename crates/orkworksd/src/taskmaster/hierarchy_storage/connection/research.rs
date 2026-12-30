@@ -6,6 +6,7 @@ mod accounting;
 mod approval;
 mod command;
 mod discovery;
+mod first_report_codec;
 mod ledger;
 #[cfg(test)]
 mod ledger_tests;
