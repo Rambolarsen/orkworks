@@ -455,6 +455,13 @@ fn prepare_input_sensitivity(state: &Arc<AppState>, id: &str) -> InputSensitivit
     }
 }
 
+impl InputSensitivity {
+    fn current(&self, handle: &crate::SessionHandle) -> bool {
+        self.generation == handle.runtime.run_generation()
+            && self.revision == handle.output_buffer.revision()
+    }
+}
+
 fn validate_input_sensitivity(
     state: &Arc<AppState>,
     id: &str,
@@ -465,9 +472,7 @@ fn validate_input_sensitivity(
         .get(id)
         .map(|handle| {
             (
-                captured.sensitive
-                    || captured.generation != handle.runtime.run_generation()
-                    || captured.revision != handle.output_buffer.revision(),
+                captured.sensitive || !captured.current(handle),
                 handle.runtime.peon_output_revision,
             )
         })
@@ -477,6 +482,44 @@ fn validate_input_sensitivity(
 fn snapshot_input_context(state: &Arc<AppState>, id: &str) -> (bool, u64) {
     let captured = prepare_input_sensitivity(state, id);
     validate_input_sensitivity(state, id, &captured)
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+struct ClaudeEscape {
+    request: (String, String, super::prompt_authority::Completion),
+    review: Option<peon::SensitivitySnapshot>,
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+impl ClaudeEscape {
+    fn capture(state: &AppState, id: &str, data: &str, context: &InputSensitivity) -> Option<Self> {
+        if data != "\x1b" {
+            return None;
+        }
+        let review = {
+            let sessions = state.sessions.lock().unwrap();
+            let handle = sessions.get(id)?;
+            if !context.current(handle) {
+                return None;
+            }
+            context
+                .sensitive
+                .then(|| handle.output_buffer.sensitivity_snapshot())
+                .filter(|s| s.oversized())
+        };
+        let request = super::prompt_authority::registry().claude_escape(
+            id,
+            data,
+            context.sensitive && review.is_none(),
+        )?;
+        Some(Self { request, review })
+    }
+
+    fn checked(self) -> Option<(String, String, super::prompt_authority::Completion)> {
+        self.review
+            .is_none_or(|snapshot| snapshot.permits_claude_escape())
+            .then_some(self.request)
+    }
 }
 
 struct PendingTerminalInput {
@@ -549,7 +592,7 @@ fn capture_pending_terminal_input(
     let (is_sensitive, output_boundary) = validate_input_sensitivity(state, id, context);
     let mut pending = PendingTerminalInput {
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        claude_escape: super::prompt_authority::registry().claude_escape(id, &data, is_sensitive),
+        claude_escape: None,
         data,
         is_sensitive,
         output_boundary,
@@ -905,8 +948,14 @@ async fn submit_input_with_admission(
             #[cfg(test)]
             let _prep_guard = StageExitGuard::enter_preparation(&prep_diag);
             let context = prepare_input_sensitivity(&worker_state, &worker_id);
-            with_current_runtime_input(&worker_state, &worker_id, &worker_identity, || {
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            let mut escape = None;
+            let pending = with_current_runtime_input(&worker_state, &worker_id, &worker_identity, || {
                 let pending = capture_pending_terminal_input(&worker_state, &worker_id, data.clone(), &context);
+                #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                {
+                    escape = ClaudeEscape::capture(&worker_state, &worker_id, &data, &context);
+                }
                 let mut effect = Some((permit, crate::runtime::session_runtime::RuntimeCommand::Input {
                     data, accepted: Some(accepted_tx),
                 }));
@@ -925,7 +974,11 @@ async fn submit_input_with_admission(
                     tracing::warn!("input admission returned failure after enqueue");
                 }
                 Ok(pending)
-            }).ok_or(())?
+            }).ok_or(())??;
+            // After enqueue, outside both locks. Only the ticket crosses the writer await.
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            let pending = PendingTerminalInput { claude_escape: escape.and_then(ClaudeEscape::checked), ..pending };
+            Ok::<_, ()>(pending)
         }).await;
         let pending = match preparation {
             Ok(pending) => pending?,
@@ -3612,6 +3665,49 @@ mod tests {
         );
         assert_eq!(effect_identity, identity);
         assert!(with_current_runtime_input(&state, id, &identity, || ()).is_none());
+    }
+
+    #[test]
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn claude_escape_rechecks_only_current_oversized_snapshots() {
+        use std::process::{Command, Stdio};
+        let id = "claude-escape-redraw";
+        let (state, _dir) = prompted_session_state(id);
+        let registry = crate::runtime::prompt_authority::registry();
+        registry.issue_with_native_id(id, "claude-code", "gen", Some("native"));
+        let mut child = Command::new("/bin/cat")
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let _owner = registry.attach_claude_root(id, "gen", &child).unwrap();
+        let push = |line| {
+            state
+                .sessions
+                .lock()
+                .unwrap()
+                .get_mut(id)
+                .unwrap()
+                .output_buffer
+                .push(line)
+        };
+        let capture = |context| ClaudeEscape::capture(&state, id, "\x1b", context);
+        push("x".repeat(64 * 1024));
+        push("redraw".into());
+        let context = prepare_input_sensitivity(&state, id);
+        assert!(context.sensitive);
+        let escape = capture(&context).unwrap();
+        assert!(ClaudeEscape::capture(&state, id, "\x1b[A", &context).is_none());
+        push("Password:".into());
+        assert!(capture(&context).is_none());
+        assert!(escape.checked().is_some());
+        let protected = capture(&prepare_input_sensitivity(&state, id)).unwrap();
+        for _ in 0..5 {
+            push("ordinary".into());
+        }
+        assert!(protected.checked().is_none());
+        registry.revoke(id, "gen");
+        child.kill().unwrap();
+        child.wait().unwrap();
     }
 
     #[test]

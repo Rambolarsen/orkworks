@@ -153,6 +153,28 @@ row with the console. Without a qualifying parent Stop, expect Unknown
 for an idle row with no prompt or outstanding work. A new turn or job
 report can supersede the sample.
 
+## Fresh launch with the Escape observer on 2026-12-30
+
+On Apple silicon at commit `8bb007b8`, Claude Code 2.1.352 completed a
+short reply. The observer reported Jobs inactive followed by Idle.
+Immediate Escape restored the draft and produced Unknown. Two later
+interruptions stopped visible answers and returned the native row to
+idle without an observed comparison label. An idle Escape control also
+produced no label.
+
+Two overlapping background agents finished in about 2 and 29 seconds.
+The parent reported the first result while waiting for the other. The
+observer reported Working during the wait and Idle about 4.7 seconds after
+the row returned to idle. The visible badge still showed Working at the
+next check.
+
+The terminal history contained consecutive 64 KiB partial redraw records.
+Replaying the five records preceding each interruption record exceeded
+the aggregate metadata limit in both cases. The separate bounded Escape
+check allowed both samples while keeping metadata suppressed. This replay
+checks classification only. Repeat both streaming interruptions on a
+fresh build to verify delivery and comparison timing.
+
 ## Reproduce offline
 
 From the repository root with the [Rust test prerequisites](https://github.com/Rambolarsen/orkworks/blob/main/crates/orkworksd/AGENTS.md)

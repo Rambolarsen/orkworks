@@ -82,7 +82,12 @@ describe delivery order and omit child digests.
 On eligible Apple silicon launches a completion schedules a separate
 sandboxed foreground comparison. It never delays the hook for a listing.
 A standalone, non-sensitive Escape can request the same comparison once
-the PTY writer confirms delivery. Capture the binding before delivery
+the PTY writer confirms delivery. When the five most recent output records
+together exceed 64 KiB, keep input metadata suppressed. For this comparison
+alone, check the same pre-dispatch records after enqueue outside shared
+locks. Reject any record over 64 KiB and any password prompt within or
+across records. Discard the text before awaiting the writer.
+Capture the binding before delivery
 and drop the request if a newer job report supersedes it. Escape supplies
 no parent Stop evidence, even if the previous turn ended with one.
 An idle row alone therefore yields Unknown after Escape.
