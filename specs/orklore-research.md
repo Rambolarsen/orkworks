@@ -7,6 +7,41 @@ Use synthetic fixtures until the pilot gates below are met.
 The [local measurement and consent design](orklore-local.md) works through
 the first study with synthetic inputs. It leaves live sources and transport closed.
 
+## Reported workflow outcomes
+
+[ADR 0171](../docs/adr/0171-orklore-reported-outcomes.md) selects this
+offline exercise for new work. The first-attempt study and its report
+format below remain historical. Keep their results separate.
+
+Compare two fixed groups of invented recommendations in one simulated
+workspace before and after adopting scoped instructions. Include each
+recommendation once, even when it has no [completion packet](taskmaster.md).
+Represent its history by an ordered sequence of invented summaries. Assume
+Taskmaster already validated each packet. Keep only numeric revision and
+snapshot labels, verification result, independent review outcome and a
+flag for usable evidence. No actual packets or identifiers enter the exercise.
+
+- Use the latest revision. Ignore identical repeats. Reject conflicting
+  repeats and out-of-order histories. A missing, conflicting, ambiguous or
+  stale report leaves the recommendation in the denominator with unknown
+  outcomes. Never fall back to an older pass.
+- Show reported passes over passes plus failures. Show known verification,
+  explicit `not_run` and missing verification over all recommendations.
+  An empty denominator has no rate.
+- Count recommendations with findings among those with a usable independent
+  review. Count each at most once, even after repeated findings. Also show
+  how many of those have a later clean independent review on a different
+  snapshot. A new revision alone establishes no fix. Report review coverage.
+- Print local aggregates only. The synthetic flag cannot authorize real
+  observation. No file import, persistence, backfill, upload or execution of
+  commands from reports. Future live work requires separate review, explicit
+  workspace consent, withdrawal and deletion controls. Preserve the privacy
+  gates below.
+
+These observations describe reported outcomes within the selected groups.
+They cannot establish first-attempt success, completed fixes, comparable
+task difficulty or the causal effect of repository changes.
+
 ## Local desktop preference
 
 [Issue #4279](https://github.com/Rambolarsen/orkworks/issues/4279) covers

@@ -244,7 +244,8 @@ See [ADR 0001](./0001-record-architecture-decisions.md) for the rationale.
 - [Check Claude foreground readiness after completion](0164-claude-foreground-readiness.md) — Accepted asynchronous comparison and qualification for #4058.
 - [Bind temporary Codex diagnostics to a live session](0165-codex-diagnostics.md) — Accepted memory-only controls for #2173.
 - [Expose only fixed Claude comparisons in development](0166-development-claude-diagnostics.md) — Accepted local diagnostics for #4091.
-- [Keep OrkLore study permission separate from verification](0167-orklore-local-authority.md) — Accepted local qualification boundary for #4135. No participant activation.
+- [Keep OrkLore study permission separate from verification](0167-orklore-local-authority.md) — Historical runner decision superseded by [ADR 0171](0171-orklore-reported-outcomes.md).
 - [Keep native research execution in the harness](0168-native-research-adapter.md) — Accepted for offline qualification under #610. No launch authority.
 - [Remember OrkLore consent per workspace across ordinary restarts](0169-orklore-workspace-consent.md) — Earlier proposal replaced by [ADR 0170](0170-orklore-local-preference.md).
-- [Remember the OrkLore choice locally for each workspace](0170-orklore-local-preference.md) — Proposed for #4274. ADR 0167 remains in force.
+- [Remember the OrkLore choice locally for each workspace](0170-orklore-local-preference.md) — Proposed for #4274. Interest alone cannot authorize research.
+- [Compare reported workflow outcomes in OrkLore](0171-orklore-reported-outcomes.md) — Accepted for offline synthetic development in #4303.
