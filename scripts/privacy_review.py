@@ -361,15 +361,16 @@ _PY_OS_IMPORT = re.compile(r"import\s+os\s+as\s+(\w+)")
 _PY_ASSIGNMENT = re.compile(r"(\w+)\s*=(?!=)\s*")
 _PY_MAPPING = r"\w+(?:\.environ)?"
 _PY_ALIAS = re.compile(
-    rf"(?:({_PY_MAPPING})(?:\.copy\(\))?|dict\(\s*({_PY_MAPPING})\s*\)|"
-    rf"{{\s*\*\*({_PY_MAPPING})\s*}})\s*(?:#|$)")
+    rf"({_PY_MAPPING})(?:\.copy\(\))?\s*(?:#|$)|"
+    rf"dict\(\s*({_PY_MAPPING})\s*(?:,|\)\s*(?:#|$))|"
+    rf"{{\s*\*\*({_PY_MAPPING})\s*(?:,|}}\s*(?:#|$))")
 _PY_COPY = re.compile(
     rf"(?<![\w.])({_PY_MAPPING})\.copy\s*\("
     r"""|(?:\*\*|\bdict\s*\(|\benv\s*=|['"]env['"]\s*:)\s*"""
     rf"({_PY_MAPPING})(?=\s*(?:[,}})#]|$))")
 
 
-def uses_python_environment_alias(line, aliases):
+def uses_python_environment_alias(line, previous, aliases):
     line = line.lstrip()
     if line.startswith("#"):
         return False
@@ -383,6 +384,10 @@ def uses_python_environment_alias(line, aliases):
         return False
 
     copied = any((match[1] or match[2]) in aliases for match in _PY_COPY.finditer(line))
+    # A multiline keyword argument can resemble a local assignment. Check
+    # the argument itself for forwarding without losing the outer binding.
+    if previous.partition("#")[0].rstrip().endswith(("(", ",")) or line.partition("#")[0].rstrip().endswith(","):
+        return copied
     binding = _PY_ASSIGNMENT.match(line)
     if binding:
         value = _PY_ALIAS.match(line, binding.end())
@@ -430,7 +435,7 @@ def source_report(lines):
             number = int(hunk[1]) if hunk else None
         elif number is not None and line.startswith(("+", " ")):
             alias_copy = js_aliases is not None and uses_environment_alias(line[1:], js_aliases)
-            if python_aliases is not None and uses_python_environment_alias(line[1:], python_aliases):
+            if python_aliases is not None and uses_python_environment_alias(line[1:], previous, python_aliases):
                 alias_copy = True
             if line.startswith("+"):
                 signals = source_signals(line[1:], previous)

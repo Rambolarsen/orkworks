@@ -719,6 +719,8 @@ class PrivacyReviewTest(unittest.TestCase):
             ("parent = os.environ.copy()", "    env=parent,"),
             ("parent = dict(os.environ)", "    env=parent,"),
             ("parent = {**os.environ}", "    env=parent,"),
+            ("parent = {**os.environ, 'EXTRA': '1'}", "options = dict(env=parent)"),
+            ("parent = dict(os.environ, EXTRA='1')", "options = dict(env=parent)"),
             ("parent = os.environ", "options = {'env': parent}"),
             ("parent = os.environ", "subprocess.run(args, env=parent)"),
         ):
@@ -729,6 +731,15 @@ class PrivacyReviewTest(unittest.TestCase):
                 ])
                 self.assertIn("Subprocess environment (1): `run.py:3`", report)
                 self.assertNotIn("private", report)
+
+    def test_python_keyword_arguments_do_not_rebind_environment_aliases(self):
+        for argument in ("env=limited,", "env=limited", "env=limited,  # selected keys"):
+            with self.subTest(argument=argument):
+                report = source_report([
+                    "+++ b/run.py", "@@ -1,4 +1,5 @@", " env = os.environ.copy()",
+                    " run(", "     " + argument, " )", "+options = dict(env=env)",
+                ])
+                self.assertIn("Subprocess environment (1): `run.py:5`", report)
 
     def test_python_environment_alias_boundaries(self):
         prefix = ["+++ b/run.py", "@@ -1 +1,2 @@", " parent = os.environ"]

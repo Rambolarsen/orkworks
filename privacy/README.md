@@ -244,7 +244,9 @@ diff hunk.
 
 For Python, the check follows simple assignments such as `parent = os.environ`
 and imports such as `from os import environ as parent` or `import os as system`.
-Review added copies (`parent.copy()`, `dict(parent)`, `{**parent}`) and
+A leading environment copy with overrides, such as `dict(parent, MODE="test")`,
+still carries the other settings. Review added copies (`parent.copy()`,
+`dict(parent)`, `{**parent}`) and
 forwarding through `env=parent` or an `"env"` dictionary entry. Reading one
 key through `parent.get("HOME")` or `parent["HOME"]` alone does not count
 as copying the environment.
