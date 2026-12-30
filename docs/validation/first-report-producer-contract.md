@@ -477,6 +477,29 @@ The [registry check](first-report-outcome-inventory.md#registry-commitments-and-
 separately verifies the insertions and report charges at C. Neither check
 establishes other consumers, custody or durable recovery.
 
+### Comparing the registry with the selected report
+
+The [private publication check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/publication.rs)
+requires both projections to name the same H, C and original manifest.
+It rebuilds the request and receipt with the supplied original task
+version. Selection must then use that report. The [approved scope](../superpowers/specs/2026-11-12-research-source-codecs-design.md)
+fixes the complete question list and the exact excerpts a finding may cite.
+A source can support a finding if one of its questions names that source.
+
+Suppose the retained rows at H charge an older object for the same stream
+but the owner range is empty. Each projection can pass separately. The
+check compares every report key for the producer run in both directions.
+Other runs still count toward workspace usage. Both passes share the
+discovery budget, including both reads of the manifest.
+
+The [offline tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_publication_tests.rs)
+change each of the nine effects these projections cover and recompute the
+manifest digest. After a later parent assessment they read the same
+request, receipt and source twice. This exercises supplied records in
+memory. The reader still owes complete physical ranges, the original live
+task version, source custody and the remaining transaction effects.
+Durable acceptance and crash recovery remain open.
+
 ### Restart check on 2026-12-30
 
 **Durable first-report recovery remains unverified** at

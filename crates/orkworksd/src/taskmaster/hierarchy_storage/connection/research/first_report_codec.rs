@@ -8,6 +8,7 @@ use crate::taskmaster::root_bootstrap::wire::{canonical, decode};
 use serde_json::{json, Value};
 
 pub(super) mod input;
+pub(super) mod publication;
 pub(super) mod registry;
 
 pub(super) struct StoredReport<'a> {
