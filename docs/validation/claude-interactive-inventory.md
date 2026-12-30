@@ -172,8 +172,27 @@ The terminal history contained consecutive 64 KiB partial redraw records.
 Replaying the five records preceding each interruption record exceeded
 the aggregate metadata limit in both cases. The separate bounded Escape
 check allowed both samples while keeping metadata suppressed. This replay
-checks classification only. Repeat both streaming interruptions on a
-fresh build to verify delivery and comparison timing.
+checks classification only. The next check covered live delivery.
+
+## Escape and blocked stops on 2026-12-30
+
+On Apple silicon at `35515c74`, two measured interruptions during large
+redraws produced Unknown about 3.4 seconds after Claude Code 2.1.352
+returned to idle. A normal reply produced Jobs inactive then Idle.
+Escape at an idle prompt produced Unknown.
+
+In a separate disposable session on that build, a test hook blocked one
+parent Stop after six seconds. The comparison reported Working while the
+hook waited. With an immediate block, only Jobs inactive appeared. Both
+automatic continuations finished with an empty registry and
+`stop_hook_active: true`. Claude returned to idle each time. Neither
+finish produced another comparison. A normal user turn between the runs
+produced Idle.
+
+The reporter then skipped both continuing callbacks. Repeat both cases
+with the updated reporter. Expect Unknown for an independent idle sample
+after a continuing parent Stop, Working for busy evidence and no result
+for a superseded read. Check a subsequent ordinary completion separately.
 
 ## Reproduce offline
 
