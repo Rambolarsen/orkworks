@@ -17,7 +17,7 @@ charges, reverting current state or restoring child authority.
 This plan applies the [approved design](../specs/2026-12-30-first-report-transaction-design.md)
 to one retained-file task and one local collection under
 [#610](https://github.com/Rambolarsen/orkworks/issues/610). Keep the
-[Taskmaster milestone](../../../specs/taskmaster.md#first-milestone-one-codex-research-round-trip)
+[Taskmaster milestone](../../../specs/taskmaster.md#first-milestone--one-codex-research-round-trip)
 and its separate trial gates. No new API, store format, migration, native
 launch, fault run or production activation is authorized here.
 
@@ -28,14 +28,17 @@ the sidecar's `taskmaster/hierarchy_storage/connection/research/proof.rs`
 checks preparation effects. Its successful return cannot establish report
 acceptance. Paths below are relative to `crates/orkworksd/src/`.
 
-- [ ] In `taskmaster/hierarchy_storage/connection/research/`, map each
+- [x] In `taskmaster/hierarchy_storage/connection/research/`, map each
   [required effect](../specs/2026-12-30-first-report-transaction-design.md#what-commits-together)
   to its source codec, membership evidence, original proof and independent
   expected value. Start with the [publication contract](../../validation/first-report-producer-contract.md#complete-publication-responsibilities)
   and [physical catalog](../specs/2026-11-24-research-physical-profile-design.md).
   Identify missing bindings by name. Stop at any missing owner or codec.
   A test fixture cannot supply missing authority.
-- [ ] Once mapped, add private `report_outcome.rs` and adjacent tests.
+  The [evidence inventory](../../validation/first-report-outcome-inventory.md)
+  stopped here at `c109d90f`. The report command codec, complete consumer
+  lookup and original publication proofs are still missing.
+- [ ] With all bindings, add private `report_outcome.rs` and adjacent tests.
   Compare the effect set derived from the original request and captured
   reads at H with the supplied proof and retained origins at C. Require
   exact key membership and before/after commitments. Keep header and proof
