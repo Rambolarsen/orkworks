@@ -194,6 +194,30 @@ with the updated reporter. Expect Unknown for an independent idle sample
 after a continuing parent Stop, Working for busy evidence and no result
 for a superseded read. Check a subsequent ordinary completion separately.
 
+## Parent Stop ordering on 2026-12-30
+
+On `54361f22` with Claude Code 2.1.352 on Apple silicon, a disposable
+session repeated the six-second and immediate blocks. Both runs showed
+Jobs inactive, Working, then Jobs inactive and Unknown after Claude
+returned to idle. A subsequent ordinary turn produced Idle.
+
+A separate disposable reporter trial produced identical empty parent
+reports from different turns. A synthetic replay on that build exercised
+20 delivery patterns against five foreground and prompt conditions using
+the live registry and comparison code. With an idle foreground, no active
+footer and no tracked child, an empty Stop after busy or unknown tasks
+could produce false Idle. Replaying an earlier empty Stop after busy
+tasks did the same. Busy foreground, a pending prompt, an active footer
+or missing foreground evidence prevented that result. Losing a tracked
+child's finish kept the comparison Working.
+
+The regression tests now require Unknown for disputed empty stops with
+an idle foreground. A legitimate same-turn finish can also remain Unknown.
+Fresh committed input plus a bound submission allows another comparison
+to establish Idle. This boundary cannot prove the order of reports across
+submissions or recover work that left no evidence. Repeat the live trial
+with this guard before considering publication.
+
 ## Reproduce offline
 
 From the repository root with the [Rust test prerequisites](https://github.com/Rambolarsen/orkworks/blob/main/crates/orkworksd/AGENTS.md)

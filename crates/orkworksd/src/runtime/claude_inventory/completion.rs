@@ -206,7 +206,7 @@ mod tests {
             tasks: TaskPresence::Empty,
         };
         let event = registry
-            .observe_claude_jobs("s", "gen", "native", stop)
+            .observe_claude_jobs("s", "gen", "native", stop, 0)
             .unwrap()
             .completion
             .unwrap();
@@ -228,9 +228,9 @@ mod tests {
     fn claude_continuation_rechecks_foreground_without_reusing_an_empty_stop() {
         let registry = PromptAuthorityRegistry::default();
         registry.issue_with_native_id("s", "claude-code", "gen", Some("native"));
-        let stop = |tasks| {
+        let stop = |tasks, input| {
             registry
-                .observe_claude_jobs("s", "gen", "native", ClaudeJobs::Stop { tasks })
+                .observe_claude_jobs("s", "gen", "native", ClaudeJobs::Stop { tasks }, input)
                 .unwrap()
                 .completion
                 .unwrap()
@@ -246,16 +246,53 @@ mod tests {
                 Some(signal),
             )
         };
-        let first = stop(TaskPresence::Empty);
-        let continued = stop(TaskPresence::Unknown);
+        let first = stop(TaskPresence::Empty, 0);
+        let continued = stop(TaskPresence::Unknown, 0);
         assert_eq!(compare(&first, Signal::Idle), None);
         assert_eq!(compare(&continued, Signal::Idle), Some(None));
         assert_eq!(
             compare(&continued, Signal::Busy),
             Some(Some(Candidate::Working))
         );
-        let next = stop(TaskPresence::Empty);
+        let disputed = stop(TaskPresence::Empty, 0);
+        assert_eq!(compare(&disputed, Signal::Idle), Some(None));
+        assert_eq!(
+            compare(&disputed, Signal::Busy),
+            Some(Some(Candidate::Working))
+        );
+        registry.claude_submission("s", "gen", "native", 1);
+        assert!(!disputed.current());
+        let next = stop(TaskPresence::Empty, 1);
         assert_eq!(compare(&next, Signal::Idle), Some(Some(Candidate::Idle)));
+    }
+
+    #[test]
+    fn claude_unordered_parent_stops_do_not_restore_idle() {
+        use TaskPresence::*;
+        for evidence in [Busy, Unknown] {
+            let registry = PromptAuthorityRegistry::default();
+            registry.issue_with_native_id("s", "claude-code", "gen", Some("native"));
+            let stop = |tasks| {
+                registry
+                    .observe_claude_jobs("s", "gen", "native", ClaudeJobs::Stop { tasks }, 0)
+                    .unwrap()
+                    .completion
+                    .unwrap()
+            };
+            let first = stop(Empty);
+            let pending = stop(evidence);
+            assert!(!first.current());
+            registry.claude_submission("s", "gen", "native", 0);
+            registry.claude_submission("s", "other", "native", 1);
+            registry.claude_submission("s", "gen", "other", 1);
+            assert!(pending.current());
+            for _ in 0..2 {
+                let stale = stop(Empty);
+                assert!(!pending.current());
+                assert!(!stale.empty_parent);
+                assert!(!stale.active);
+            }
+        }
     }
 
     #[test]
@@ -267,7 +304,7 @@ mod tests {
         for count in [1, MAX_JOBS] {
             let registry = PromptAuthorityRegistry::default();
             registry.issue_with_native_id("s", "claude-code", "gen", Some("old"));
-            let report = |event| registry.observe_claude_jobs("s", "gen", "old", event);
+            let report = |event| registry.observe_claude_jobs("s", "gen", "old", event, 0);
             let parent = || report(Stop { tasks: Empty }).unwrap().completion.unwrap();
             for id in 0..count {
                 report(SubagentStop {
@@ -294,7 +331,7 @@ mod tests {
                 agent: format!("{id:064x}"),
             };
             assert!(registry
-                .observe_claude_jobs("s", "stale", "old", start())
+                .observe_claude_jobs("s", "stale", "old", start(), 0)
                 .is_none());
             assert!(pending.current());
             assert!(report(start()).is_none());
@@ -335,7 +372,7 @@ mod tests {
                 agent: "a".repeat(64),
             };
             registry
-                .observe_claude_jobs("s", "gen", "native", start)
+                .observe_claude_jobs("s", "gen", "native", start, 0)
                 .unwrap();
         });
     }

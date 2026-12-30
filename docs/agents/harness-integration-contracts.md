@@ -103,7 +103,15 @@ row and unchanged runtime input, output and attention across the read.
 Later job events supersede the result. A valid same-launch start that
 reuses a completed ID or exceeds the tracker limit also invalidates a
 pending read. Until the tracker resets, a later empty parent snapshot
-cannot establish Idle. Busy and prompt evidence still apply. A pending prompt wins over work.
+cannot establish Idle.
+
+Live hooks have no execution sequence. After a parent Stop or matched
+child stop reports busy or unknown tasks, an empty parent Stop can be
+a replay. Withhold Idle even on repeated empty reports. Within the same
+binding, resume considering empty stops only after an authenticated Claude
+`UserPromptSubmit` with newer committed terminal input at receipt. Invalidate
+the pending comparison on recovery. Keep tracked children and ambiguous
+starts across submissions. A pending prompt wins over work.
 An idle candidate requires an empty parent Stop, no outstanding jobs and
 independent idle evidence. Unknown covers missing readiness. No candidate
 changes attention, retention eligibility or identity.

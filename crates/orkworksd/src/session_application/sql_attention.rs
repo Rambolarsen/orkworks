@@ -493,13 +493,13 @@ impl SessionApplication {
                 .get_mut(&report.id)
                 .filter(|handle| handle_is_active_for_harness(handle, report.harness_id))
                 .ok_or(SessionError::EmptyBadRequest)?;
-            let receipt_sequence = report.receive(handle)?;
+            let receipt = report.receive(handle)?;
             let runtime = handle.runtime.identity();
             let committed_input_at = handle.runtime.committed_input_at;
             let (application, owner) = (Self::new(self.state.clone()), writes.clone());
             *write_attempted = true;
             writes.submit(&report.id.clone(), runtime, move |view| {
-                application.prompt_step(owner, report, receipt_sequence, committed_input_at, view)
+                application.prompt_step(owner, report, receipt, committed_input_at, view)
             })
         };
         ticket.wait()?
@@ -509,7 +509,7 @@ impl SessionApplication {
         self,
         writes: Arc<SessionWrites>,
         report: PromptReport,
-        receipt_sequence: u64,
+        receipt: PromptReportReceipt,
         committed_input_at: Option<chrono::DateTime<chrono::Utc>>,
         view: &mut View<'_>,
     ) -> Step<Result<(), SessionError>> {
@@ -518,7 +518,7 @@ impl SessionApplication {
         let admit = move |handle: &mut SessionHandle| {
             // Writes ahead of this one may have accepted something newer. Input
             // that arrived later has its own place behind this prompt.
-            let (observed_at, sequence) = (checked.observed_at, receipt_sequence);
+            let (observed_at, sequence) = (checked.observed_at, receipt.sequence);
             let answered_at = committed_input_at.max(handle.runtime.answered_in_lane_at);
             if prompt_stale(handle, observed_at, sequence, answered_at)
                 || !handle_is_active_for_harness(handle, checked.harness_id)
@@ -526,7 +526,7 @@ impl SessionApplication {
                 return Err(SessionError::EmptyBadRequest);
             }
             let native = native_id(handle).map(str::to_owned);
-            checked.admit(handle, native.as_deref(), receipt_sequence)
+            checked.admit(handle, native.as_deref(), receipt)
         };
         let next_kind = match admit(view.handle) {
             Ok(Some(next_kind)) => next_kind,
@@ -547,7 +547,7 @@ impl SessionApplication {
             }),
             publish: Box::new(move |view, stored, _| {
                 let published =
-                    report.publish(view.state, view.handle, stored, next_kind, receipt_sequence);
+                    report.publish(view.state, view.handle, stored, next_kind, receipt.sequence);
                 if published.is_err() && stored.is_some() {
                     if let Some(shown) = view.handle.runtime.attention_owner.snapshot() {
                         self.clear_prompt_sql(writes, report.id.clone(), view.handle, shown);

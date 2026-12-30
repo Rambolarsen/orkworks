@@ -254,7 +254,7 @@ mod tests {
         assert!(first.current() && !first.active && !first.empty_parent);
         let report = |event| {
             registry
-                .observe_claude_jobs("s", "gen", OLD, event)
+                .observe_claude_jobs("s", "gen", OLD, event, 0)
                 .unwrap()
         };
         report(SubagentStart {
@@ -283,7 +283,7 @@ mod tests {
         let (_probe, mut child, _owner) = setup(&registry, dir.path(), &path);
         let report = |event| {
             registry
-                .observe_claude_jobs("s", "gen", OLD, event)
+                .observe_claude_jobs("s", "gen", OLD, event, 0)
                 .unwrap()
         };
         let parent = || report(Stop { tasks: Empty }).completion.unwrap();
