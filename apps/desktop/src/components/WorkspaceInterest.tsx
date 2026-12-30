@@ -42,12 +42,12 @@ export default function WorkspaceInterest({ workspace }: Readonly<{ workspace: s
             Workspace · <bdi>{workspace}</bdi>
           </p>
           <p className="settings-section-copy">
-            OrkLore aims to learn which repository changes help coding agents pass project checks.
+            We want to learn which repository changes help coding agents pass your project’s checks.
           </p>
           <Toggle label="I’m interested in sharing verification results" describedById="interest-details"
             checked={choice?.interested ?? false} disabled={!choice || status === "saving"} onChange={() => void toggle()} />
           <p className="settings-section-copy" id="interest-details">
-            This saves your preference on this device only. No data is collected or sent.
+            Your choice stays on this device. No usage data is collected or sent.
             We’ll ask for your permission before sharing starts.
           </p>
           {status === "unavailable" && <div role="alert">

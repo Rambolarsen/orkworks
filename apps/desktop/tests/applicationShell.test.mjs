@@ -147,8 +147,9 @@ if (process.versions.electron) {
         await section("Privacy");
         await waitFor(preference + '?.getAttribute("aria-checked")==="false" && !' + preference + '.disabled');
         assert.equal(await evaluate('fixture.interestWrites'), 0);
+        await captureReplay('settings-workspace-interest');
         assert.equal(await evaluate('!!document.querySelector("iframe")'), false);
-        assert.match(await evaluate('document.querySelector(".settings-content").textContent'), /No data is collected or sent/);
+        assert.match(await evaluate('document.querySelector(".settings-content").textContent'), /No usage data is collected or sent/);
         await evaluate(preference + '.click()');
         await waitFor('fixture.interestWrites===1 && '+preference+'.getAttribute("aria-checked")==="true"');
         await section("Coding tools");
