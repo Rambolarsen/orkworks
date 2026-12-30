@@ -86,7 +86,10 @@ at most. Wait 750 ms for redraws, then allow up to four seconds for the
 foreground slot and four seconds for the read. The delay proves nothing.
 The worker requires the same owned child, launch, exact bound interactive
 row and unchanged runtime input, output and attention across the read.
-Later job events supersede the result. A pending prompt wins over work.
+Later job events supersede the result. A valid same-launch start that
+reuses a completed ID or exceeds the tracker limit also invalidates a
+pending read. Until the tracker resets, a later empty parent snapshot
+cannot establish Idle. Busy and prompt evidence still apply. A pending prompt wins over work.
 An idle candidate requires an empty parent Stop, no outstanding jobs and
 independent idle evidence. Unknown covers missing readiness. No candidate
 changes attention, retention eligibility or identity.

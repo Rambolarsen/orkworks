@@ -220,6 +220,66 @@ mod tests {
     }
 
     #[test]
+    fn claude_ambiguous_start_invalidates_ready_checks_until_reset() {
+        use crate::runtime::claude_membership::MAX_JOBS;
+        use ClaudeJobs::*;
+        use TaskPresence::Empty;
+
+        for count in [1, MAX_JOBS] {
+            let registry = PromptAuthorityRegistry::default();
+            registry.issue_with_native_id("s", "claude-code", "gen", Some("old"));
+            let report = |event| registry.observe_claude_jobs("s", "gen", "old", event);
+            let parent = || report(Stop { tasks: Empty }).unwrap().completion.unwrap();
+            for id in 0..count {
+                report(SubagentStop {
+                    agent: format!("{id:064x}"),
+                    tasks: Empty,
+                })
+                .unwrap();
+            }
+            let runtime = SessionRuntime::detached(24, 80);
+            let turn = Turn::capture(&runtime).unwrap();
+            let compare = |event: &Completion, signal| {
+                turn.compare(
+                    &runtime,
+                    event,
+                    runtime.peon_output_revision,
+                    Instant::now(),
+                    Some(signal),
+                )
+            };
+            let pending = parent();
+            assert_eq!(compare(&pending, Signal::Idle), Some(Some(Candidate::Idle)));
+            let id = if count == 1 { 0 } else { count };
+            let start = || SubagentStart {
+                agent: format!("{id:064x}"),
+            };
+            assert!(registry
+                .observe_claude_jobs("s", "stale", "old", start())
+                .is_none());
+            assert!(pending.current());
+            assert!(report(start()).is_none());
+            assert_eq!(compare(&pending, Signal::Idle), None);
+            let later = parent();
+            assert_eq!(compare(&later, Signal::Idle), Some(None));
+            assert_eq!(
+                compare(&later, Signal::Busy),
+                Some(Some(Candidate::Working))
+            );
+            assert_eq!(
+                compare(&later, Signal::Permission),
+                Some(Some(Candidate::NeedsYou))
+            );
+            assert!(registry.reserve_reset("s", "claude-code", "/clear"));
+            registry.cancel_reset("s");
+            assert_eq!(
+                compare(&parent(), Signal::Idle),
+                Some(Some(Candidate::Idle))
+            );
+        }
+    }
+
+    #[test]
     fn claude_completion_discards_idle_when_output_changes_during_read() {
         assert_stale_read_dropped(|runtime, _| runtime.peon_output_revision += 1);
     }

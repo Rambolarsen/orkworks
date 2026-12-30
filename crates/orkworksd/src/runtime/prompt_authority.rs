@@ -349,16 +349,17 @@ impl PromptAuthorityRegistry {
                 tasks: TaskPresence::Empty
             }
         );
+        // Even a valid start we cannot track supersedes a pending read.
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        {
+            entry.completion = stopped.then(|| Arc::new(()));
+        }
         let evidence = match event {
             ClaudeJobs::SubagentStart { agent } => jobs.start(agent)?,
             ClaudeJobs::SubagentStop { agent, tasks } => jobs.stop(agent, tasks.busy()),
             ClaudeJobs::Stop { tasks } => jobs.parent_stop(tasks.busy()),
         };
         let active = jobs.active();
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        {
-            entry.completion = stopped.then(|| Arc::new(()));
-        }
         Some(JobObservation {
             evidence,
             active,
@@ -366,7 +367,7 @@ impl PromptAuthorityRegistry {
             completion: entry.completion.as_ref().map(|marker| Completion {
                 marker: Arc::downgrade(marker),
                 active,
-                empty_parent,
+                empty_parent: empty_parent && !jobs.ambiguous_start,
             }),
         })
     }

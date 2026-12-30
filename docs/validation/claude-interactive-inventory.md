@@ -116,6 +116,22 @@ background shell had remained active. These observations establish a
 disagreement and the need for a separate foreground sample. They do not
 identify the type or ordering of each callback or exercise the new observer.
 
+## Resumed comparison on 2026-12-29
+
+On Apple silicon with Claude Code 2.1.352 and one live Claude session,
+the development console reported Jobs inactive followed by Idle after
+an ordinary turn. In a separate test the parent waited for one background
+agent. The console reported Jobs active three times, then Jobs inactive
+and Idle. The bound native status went from idle to busy and back to idle.
+Peon reported Working again 27 seconds after native idle. The stored
+attention still read Working after 60 seconds.
+
+This run exercised the comparison observer with the verified inventory
+image available. It does not establish whether preparation needed a retry.
+The labels do not identify individual callbacks. The test began with the
+badge already showing Working, so it cannot verify a visible transition
+from Idle to Working. See [the remaining checks](#before-activation).
+
 ## Reproduce offline
 
 From the repository root with the [Rust test prerequisites](https://github.com/Rambolarsen/orkworks/blob/main/crates/orkworksd/AGENTS.md)
