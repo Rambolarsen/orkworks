@@ -249,62 +249,27 @@ freshness record outside that rollback boundary before allowing continuation.
 Until it is qualified, treat a restart as ending the pair and require fresh
 enrollment. Never claim to erase external copies outside operator control.
 
-## Proposed clean restart qualification
+## Proposed local workspace preference
 
-[ADR 0169](../docs/adr/0169-orklore-workspace-consent.md) proposes one
-exception to the restart rule above for [#4260](https://github.com/Rambolarsen/orkworks/issues/4260).
-This section defines review cases only. The accepted notice and deletion
-rules still apply. No storage mechanism or build has qualified.
-
-Before any implementation, review the exact local freshness mechanism,
-account and checkout binding, exclusive ownership, supported restore sets,
-clock behavior, retention and failure handling. Identify how every writer
-and reader is fenced, including offline tools and older binaries. Reject a
-platform where the independent record can roll back with the profile.
-Neither a filesystem lock nor access to an OS credential store alone
-demonstrates these properties.
-
-Use invented state and two independent clients on each proposed macOS and
-Windows build. Record the checkpoint and permission transitions, reads,
-write outcomes, cleanup and visible status without real project data.
+[ADR 0170](../docs/adr/0170-orklore-local-preference.md) replaces the proposed
+clean restart exception. Test the preference separately from study recovery
+with invented workspaces and no live data. Keep the restart rule above and
+the deletion deadlines below in force.
 
 | Given | When | Then |
 | --- | --- | --- |
-| A has opted in and B has declined | The user reopens a window or applies a compatible update | A alone remains eligible. Neither workspace prompts again. |
-| A completed a verified clean handoff | Two clients try to resume the same checkpoint | Only one authority consumes it. Both clients see one generation and unchanged deadlines. |
-| An enrolled checkout moves | The binding proves continuity, or a different checkout reuses the old path | Only proven continuity can resume. A clone or replacement stays off. |
-| A runner reservation remains after the queue drains | A delayed, duplicate or reordered result arrives during close or after publication | Outstanding work prevents a clean handoff. Never double count. A contradiction invalidates the comparison before use. |
-| Two simulated grants exist in a future multi-workspace test | A and B open together and a stale client stops A | One owner serializes both. B keeps its decision, A stays blocked, and neither can overwrite the other. This does not expand pilot eligibility. |
-| A participant reviewed the local notice | The purpose, fields, recipient or retention changes, or the build cannot prove equivalence | Stop affected use before processing. Require new review from Settings. No automatic hosted enrollment. |
-| A previously opted in | A demo record, old grant, imported profile or restored pre-withdrawal backup appears | No grant migrates. No study payload is released. Recovery cannot roll back denial. |
-| The owner is closing or reopening | A stale window requests stop, including after publication | Test both orderings. Stop prevents consumption or blocks the successor before release. Stop all also blocks unopened workspaces. Ordinary checks finish. |
-| A stop is requested | The store rejects denial, a reply is lost or a client disconnects | Never claim success without durable proof. Block use, permit retry and reject a platform that cannot enforce the block. |
-| The owner is changing state | Kill it before and after every reservation, local flush, finalization and readback | No partial state authorizes use. Replaying a consumed checkpoint fails. Cleanup resumes without another grant. |
-| A valid decision exists | A task is missed during downtime, a runner changes or the owner crashes with an open interval | Discard the comparison. No history import, replacement baseline or new invitation. |
-| A deadline passes during sleep or the clock moves backward | The user requests a preview | Check elapsed limits before reading results. Uncertain time blocks use. Apply the original expiry and cleanup rules. |
-| The user stopped but deletion was interrupted | The service restarts with temporary copies still present | Show pending deletion, retry removal and verify it before allowing re-enrollment. |
+| A opted in and B declined | The app reopens or updates with the same scope | Remember both choices without prompting. Start no study from the preference. |
+| A opted in | A different checkout reuses its path or an exclusion applies | Sharing stays off. |
+| A opted in | The purpose, fields, recipient or retention changes | Keep sharing off until fresh agreement in Settings. |
+| A withdraws | The app restarts after a successful save | A stays off without a new prompt. B keeps its choice. |
+| Saving withdrawal fails | The user opens Settings | Show the failure, block use and offer retry. Do not promise the choice survived a restart. |
+| An older profile replaces the current one | The restore is detected | Ignore the imported opt-in. |
+| A restore goes undetected | The old record still matches the workspace and scope | Document that the old choice can reappear. Do not count this as proof of current consent. |
 
-If accepted, explicitly supersede the restart rule in ADR 0167 and amend
-**Restart** above and **Affirmative decision, binding and generation** below
-together. Retain the decision only through a verified clean handoff of the
-same unexpired comparison. Otherwise discard the comparison and delete its
-decision as today. Never use a restart to extend the study or begin another
-one. Until acceptance, the unconditional deletion rule remains in force.
-
-For a future accepted design, replace the restart sentence in the local
-notice before enrolling anyone. Candidate wording for review follows.
-
-> Your choice applies to this workspace for this study. Closing and reopening
-> OrkWorks normally keeps it. If we cannot verify your choice or account for
-> every task, we stop the study. You can stop and delete it at any time in
-> Settings → Privacy.
-
-Require separate approvals for the decision, an offline prototype and
-participant activation. Before activation, reconcile the notice and
-retention table with the accepted decision, verify evidence of agreement
-and ease of withdrawal against [GDPR Article 7](https://eur-lex.europa.eu/eli/reg/2016/679/oj/eng/),
-and satisfy the [pilot gates](orklore-research.md#conditions-for-a-pilot).
-A local recovery test cannot authorize upload.
+Before activation, review backup and failed-write risks, reconcile the
+notice and retention table with any approved change, and satisfy the
+[pilot gates](orklore-research.md#conditions-for-a-pilot). A preference
+test cannot authorize observation or upload.
 
 ## Local storage limits
 
