@@ -50,7 +50,7 @@ impl Charge {
         Some(())
     }
 
-    fn apply(&self, used: u64, cap: u64) -> Option<u64> {
+    pub(super) fn apply(&self, used: u64, cap: u64) -> Option<u64> {
         let next = used.checked_sub(self.before)?.checked_add(self.after)?;
         (used <= cap && next <= cap).then_some(next)
     }
