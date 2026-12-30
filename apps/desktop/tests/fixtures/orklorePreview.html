@@ -55,6 +55,11 @@ select { color:inherit; border-color:var(--border-default,#2e333d); background:v
 <body>
 <main>
   <header>OrkWorks / Privacy</header>
+  <aside id="recovery" hidden>
+    <p>Restart demo · Only your demo choices are saved on this device. Reopening the demo always starts with sharing off.</p>
+    <button id="resetDemo">Reset demo choices</button>
+    <p role="alert" id="storageError" hidden></p>
+  </aside>
   <section>
     <div class="row"><small>Optional sharing · Development preview</small><strong id="state" role="status">Sharing off</strong></div>
     <div id="invite">
@@ -80,7 +85,7 @@ select { color:inherit; border-color:var(--border-default,#2e333d); background:v
     </div>
     <div id="ended" hidden>
       <h1 id="outcome"></h1>
-      <p>Nothing was sent. This demo saves no choices.</p>
+      <p>Nothing was sent. <span class="temporary">This demo saves no choices.</span></p>
       <button id="restart">Try again</button>
     </div>
     <div class="actions" id="management" hidden>
@@ -102,7 +107,7 @@ select { color:inherit; border-color:var(--border-default,#2e333d); background:v
       <p>OrkLore would receive the study name and three counts per window. Unknown outcomes count toward eligibility only. No repository names, paths, code, prompts or commands are included.</p>
       <pre></pre>
     </details>
-    <p>Unusual combinations of counts could still identify someone. This demo saves no choices. Stopping sharing clears the selected demo data. The operator, retention period, privacy contact and process for requesting access or deletion must be confirmed before real participation.</p>
+    <p>Unusual combinations of counts could still identify someone. <span class="temporary">This demo saves no choices.</span> Stopping sharing clears the selected demo data. The operator, retention period, privacy contact and process for requesting access or deletion must be confirmed before real participation.</p>
   </section>
   <footer><span>Demo only · Nothing is collected or sent</span><label>Demo workspace <select id="workspace" autocomplete="off"></select></label></footer>
 </main>
@@ -119,7 +124,7 @@ select { color:inherit; border-color:var(--border-default,#2e333d); background:v
   <p id="scope"></p>
   <p id="localEffect">This would stop collection, cancel pending uploads and delete OrkLore data on this device. Your repositories, sessions and settings would stay intact.</p>
   <p id="aggregates">OrkWorks would request deletion of any reports OrkLore can still link to you. Irreversibly anonymized statistics would stay in the totals.</p>
-  <p><strong>Nothing was sent.</strong> This demo only clears your choices.</p>
+  <p><strong>Nothing was sent.</strong> This demo clears simulated participation.<span id="stopNote" hidden> It remembers that you stopped sharing.</span></p>
   <div class="actions"><button id="keep" autofocus>Cancel</button><button id="confirm">Stop sharing and delete</button></div>
 </dialog>
 <script>
@@ -189,6 +194,61 @@ function report(open) {
   byId("example").setAttribute("aria-expanded", String(open));
   byId("example").textContent = open ? "Show less" : "Learn more";
 }
+// The Settings iframe and ordinary standalone file remain memory-only.
+const restartDemo = window === top && location.protocol === "file:" && location.search === "?restartDemo=1";
+const decisionKey = "orklore-demo-v1";
+let decisions = {};
+function storageFailure(action) {
+  selection.replaceChildren();
+  decisions = {};
+  show("ended", "Sharing is off.");
+  byId("restart").hidden = true;
+  workspace.disabled = true;
+  byId("storageError").hidden = false;
+  byId("storageError").textContent = `Could not ${action} demo choices. Reset them to try again.`;
+}
+function remember(names, decision) {
+  if (!restartDemo) return true;
+  try {
+    for (const name of names) decisions[name] = decision;
+    localStorage.setItem(decisionKey, JSON.stringify(decisions));
+    return true;
+  } catch {
+    storageFailure("save");
+    return false;
+  }
+}
+function restoreDecisions() {
+  byId("recovery").hidden = false;
+  byId("stopNote").hidden = false;
+  for (const note of document.querySelectorAll(".temporary")) note.hidden = true;
+  byId("restart").textContent = "Review my choice";
+  byId("resetDemo").onclick = () => {
+    try {
+      localStorage.removeItem(decisionKey);
+    } catch {
+      return storageFailure("reset");
+    }
+    decisions = {};
+    selection.replaceChildren();
+    byId("storageError").hidden = true;
+    byId("restart").hidden = false;
+    workspace.disabled = false;
+    showWorkspace();
+  };
+  try {
+    const raw = localStorage.getItem(decisionKey);
+    if (raw === null) return;
+    if (raw.length > 256) return storageFailure("read");
+    const saved = JSON.parse(raw);
+    if (!saved || typeof saved !== "object" || Array.isArray(saved) ||
+        !Object.entries(saved).every(([name, value]) => Object.hasOwn(samples, name) &&
+          ["declined", "joined", "withdrawn"].includes(value))) return storageFailure("read");
+    decisions = saved;
+  } catch {
+    storageFailure("read");
+  }
+}
 for (const name of Object.keys(samples)) workspace.add(new Option(name, name));
 function currentOption() {
   return Array.from(selection.options).find(option => option.value === workspace.value);
@@ -205,8 +265,18 @@ function show(view, message = "") {
   report(view === "active");
 }
 function showWorkspace() {
-  show(currentOption() ? "current" : "invite");
+  if (workspace.disabled) return;
+  if (currentOption()) return show("current");
+  const name = workspace.value;
+  const previous = {
+    declined: `You declined sharing for ${name}.`,
+    withdrawn: `You stopped sharing for ${name}.`,
+    joined: `You previously opted in for ${name}. Review and confirm again to start a new demo.`,
+  }[decisions[name]];
+  if (previous) show("ended", previous);
+  else show("invite");
 }
+if (restartDemo) restoreDecisions();
 showWorkspace();
 workspace.onchange = showWorkspace;
 byId("manage").onclick = () => {
@@ -222,6 +292,7 @@ byId("choose").onclick = () => {
   byId("join").onclick = () => {
     dialog.close();
     if (workspace.value !== name || currentOption()) return;
+    if (!remember([name], "joined")) return;
     selection.add(new Option(name, name));
     selection.value = name;
     showWorkspace();
@@ -245,10 +316,11 @@ function confirmStop(target) {
   byId("confirm").onclick = () => {
     clearConfirmation();
     confirmation.close();
+    if (!remember(all ? names : [target.value], "withdrawn")) return;
     if (all) selection.replaceChildren();
     else target.remove();
     if (!selection.length) {
-      show("ended", "Sharing stopped and demo choices cleared.");
+      show("ended", restartDemo ? "Sharing stopped." : "Sharing stopped and demo choices cleared.");
       byId("restart").focus();
     } else if (!byId("active").hidden) {
       renderReport();
@@ -266,10 +338,11 @@ byId("stopCurrent").onclick = () => confirmStop(currentOption());
 byId("stop").onclick = () => confirmStop(selection.selectedOptions[0]);
 byId("withdraw").onclick = () => confirmStop("all");
 byId("decline").onclick = () => {
+  if (!remember([workspace.value], "declined")) return;
   show("ended", `Sharing is off for ${workspace.value}.`);
   byId("restart").focus();
 };
-byId("restart").onclick = () => { showWorkspace(); byId("example").focus(); };
+byId("restart").onclick = () => { show("invite"); byId("example").focus(); };
 </script>
 </body>
 </html>

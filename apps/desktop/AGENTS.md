@@ -119,6 +119,14 @@ It runs without a server, sidecar or real repository. Reload to reset the
 simulation. Run `node --test tests/orklorePreview.test.mjs` from the desktop
 directory to exercise the page in an isolated Electron window.
 
+To test local choices across process restarts, run
+`pnpm --dir apps/desktop preview:orklore` from the repository root, close
+the window and run it again. The dedicated OrkWorks OrkLore Demo profile
+remembers fictional decisions only. A previous opt-in requires confirmation
+again. Use **Reset demo choices** to clear the saved decisions. No sidecar
+or workspace is opened. Run `node --test tests/orkloreRestart.test.mjs`
+in the desktop directory for the isolated restart regression.
+
 ## Isolated workflow preview
 
 Run `pnpm --dir apps/desktop preview:workflow` from the repository root to inspect
