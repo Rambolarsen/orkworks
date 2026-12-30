@@ -1281,7 +1281,7 @@ exec "$FIXTURE_TEST_EXE" --exact runtime::codex_native::launch::tests::native_se
             let script = format!(
                 r#"#!/bin/sh
 for key in {}; do if printenv "$key" >/dev/null; then exit 9;fi;done
-test "$LC_ALL" = C && test -n "$PATH" || exit 10
+test "$LC_ALL" = C && test "$PATH" = /usr/bin:/bin:/usr/bin || exit 10
 case "$*" in
   --version) printf 'codex-cli 0.160.0\n' ;;
   --help) printf 'Codex CLI\n--remote\n--remote-auth-token-env\n' ;;
@@ -1313,6 +1313,8 @@ esac
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "runtime::codex_native::launch::tests::probes_filter_all_session_capabilities_and_native_secret_in_an_isolated_process", "--nocapture"])
             .env(CHILD, "1")
+            // Distinguish the inherited search path from a shell default.
+            .env("PATH", "/usr/bin:/bin:/usr/bin")
             .env("LC_ALL", "C")
             .envs(KEYS.iter().map(|k| (*k, "fixture-only")))
             .output()

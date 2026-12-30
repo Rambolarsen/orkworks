@@ -236,7 +236,7 @@ mod tests {
         ];
         if std::env::var_os(CHILD).is_some() {
             let script = format!(
-                "for key in {}; do if printenv \"$key\" >/dev/null; then exit 17; fi; done\ntest \"$LC_ALL\" = C && test -n \"$PATH\" || exit 18\nprintf '  --no-daemon\\n'",
+                "for key in {}; do if printenv \"$key\" >/dev/null; then exit 17; fi; done\ntest \"$LC_ALL\" = C && test \"$PATH\" = /usr/bin:/bin:/usr/bin || exit 18\nprintf '  --no-daemon\\n'",
                 BLOCKED.join(" ")
             );
             let args = prepare(&script, &[]).await.unwrap();
@@ -246,6 +246,8 @@ mod tests {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "runtime::codex_launch::tests::help_probe_filters_environment_in_an_isolated_process", "--nocapture"])
             .env(CHILD, "1")
+            // Distinguish the inherited search path from a shell default.
+            .env("PATH", "/usr/bin:/bin:/usr/bin")
             .env("LC_ALL", "C")
             .envs(BLOCKED.iter().map(|key| (*key, "fixture-only")))
             .output().unwrap();
