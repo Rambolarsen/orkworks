@@ -948,7 +948,7 @@ impl PrintedPlans {
 
 #[derive(Debug)]
 pub(crate) struct SessionRuntime {
-    waiter_state: Option<Arc<std::sync::atomic::AtomicU8>>,
+    waiter_state: Option<Arc<std::sync::atomic::AtomicU16>>,
     #[cfg(test)]
     driver_release: Option<Arc<tokio::sync::Notify>>,
     #[cfg(test)]

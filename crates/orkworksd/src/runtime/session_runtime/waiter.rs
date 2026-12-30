@@ -1,28 +1,30 @@
 //! A successful wait establishes exit, never its cause or permission to publish.
 use super::{ChildExitResult, SessionRuntime};
 use std::sync::{
-    atomic::{AtomicU8, Ordering},
+    atomic::{AtomicU16, Ordering},
     Arc,
 };
 
 #[cfg(test)]
-const ARMED: u8 = 0;
-const WAITING: u8 = 1;
-const EXITED: u8 = 2;
-const UNAVAILABLE: u8 = 4;
-const ACTIVE: u8 = 8;
-const RESERVED: u8 = 16;
-const REVOKED: u8 = 32;
-const DECIDED: u8 = 64;
-const DRIVER_FAILED: u8 = 128;
+const ARMED: u16 = 0;
+const WAITING: u16 = 1;
+const EXITED: u16 = 2;
+const UNAVAILABLE: u16 = 4;
+const ACTIVE: u16 = 8;
+const RESERVED: u16 = 16;
+const REVOKED: u16 = 32;
+const DECIDED: u16 = 64;
+const DRIVER_FAILED: u16 = 128;
+const INSTALLED: u16 = 256;
 
 // All changes set bits monotonically in one launch-local modification order.
 // Capturing startup alone does not mean a waiter has actually started.
-const OPEN: u8 = WAITING | ACTIVE;
-const ACCEPTED: u8 = OPEN | RESERVED | DECIDED;
+const OPEN: u16 = WAITING | ACTIVE;
+const ORDERED: u16 = OPEN | RESERVED | DECIDED;
+const ACCEPTED: u16 = ORDERED | INSTALLED;
 
 #[derive(Clone)]
-pub(crate) struct ReportRevoker(Arc<AtomicU8>);
+pub(crate) struct ReportRevoker(Arc<AtomicU16>);
 
 impl ReportRevoker {
     #[cfg(test)]
@@ -82,7 +84,7 @@ impl Drop for DriverGuard {
 #[cfg_attr(not(test), allow(dead_code))]
 pub(super) struct Reservation<T = Box<[u8]>> {
     identity: super::RuntimeIdentity,
-    launch: Arc<AtomicU8>,
+    launch: Arc<AtomicU16>,
     candidate: T,
 }
 
@@ -163,11 +165,24 @@ impl<T> OrderedReport<T> {
     // Install only under the original workspace and runtime guards. The
     // owner checks delivery separately after the in-memory state changes.
     pub(crate) fn settle(self, current: &SessionRuntime, target: &mut T) -> Option<()> {
-        let Self(decision) = self;
-        if decision.invalidated(current) {
+        let Self(CommitDecision(held)) = self;
+        if !held.original_launch(current) {
             return None;
         }
-        *target = decision.0.candidate;
+        // The exclusive borrow keeps the swap private until the atomic
+        // installation. Only stop and natural exit may follow the decision
+        // before this point. If waiter or driver loss won, restore the run.
+        let previous = std::mem::replace(target, held.candidate);
+        if held
+            .launch
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+                (state & !(REVOKED | EXITED) == ORDERED).then_some(state | INSTALLED)
+            })
+            .is_err()
+        {
+            *target = previous;
+            return None;
+        }
         Some(())
     }
 }
@@ -222,7 +237,7 @@ impl SessionRuntime {
 }
 
 #[derive(Debug)]
-pub(super) struct Waiter(Arc<AtomicU8>);
+pub(super) struct Waiter(Arc<AtomicU16>);
 
 impl Waiter {
     pub(super) fn revoker(&self) -> ReportRevoker {
@@ -302,7 +317,7 @@ impl SimulatedWaiter {
 impl SessionRuntime {
     pub(crate) fn observe_waiter(&mut self) {
         assert!(!self.commands_closed() && !self.startup_spawned() && self.waiter_state.is_none());
-        self.waiter_state = Some(Arc::new(AtomicU8::new(ARMED)));
+        self.waiter_state = Some(Arc::new(AtomicU16::new(ARMED)));
     }
 
     pub(super) fn waiter_exited(&self, expected: &super::RuntimeIdentity) -> Option<bool> {
@@ -323,6 +338,46 @@ mod tests {
     use portable_pty::ExitStatus;
 
     #[test]
+    fn only_an_installed_report_opens_replay_and_survives_later_failure() {
+        for driver in [false, true] {
+            for failure_first in [false, true] {
+                let (mut runtime, _rx) = SessionRuntime::live(24, 80);
+                runtime.observe_waiter();
+                let waiter = Waiter::capture(&runtime).unwrap();
+                waiter.begin();
+                let owner = waiter.revoker();
+                let mut held = Some(waiter);
+                let mut fail = || {
+                    if driver {
+                        drop(DriverGuard(Some(owner.clone())));
+                    } else {
+                        drop(held.take().unwrap());
+                    }
+                };
+                let mut state = "original";
+                let ordered = runtime
+                    .reserve_model_report(&runtime.identity(), "candidate")
+                    .unwrap()
+                    .decide(&runtime)
+                    .unwrap();
+                assert!(!owner.replay_open(), "a decision is not an installation");
+                assert!(!owner.open());
+                if failure_first {
+                    fail();
+                }
+                let installed = ordered.settle(&runtime, &mut state).is_some();
+                assert_eq!(installed, !failure_first);
+                assert_eq!(owner.replay_open(), installed);
+                if !failure_first {
+                    fail();
+                }
+                assert!(!owner.open() && !owner.replay_open());
+                assert_eq!(state, if installed { "candidate" } else { "original" });
+            }
+        }
+    }
+
+    #[test]
     fn waiter_records_result_before_delivery() {
         for result in [
             Ok(ExitStatus::with_exit_code(0)),
@@ -331,7 +386,7 @@ mod tests {
         ] {
             let expected = result.as_ref().map(|s| s.exit_code()).map_err(Clone::clone);
             let mut delivered = false;
-            let state = Arc::new(AtomicU8::new(WAITING));
+            let state = Arc::new(AtomicU16::new(WAITING));
             wait_and_deliver(
                 Some(Waiter(state.clone())),
                 || result,
@@ -353,7 +408,7 @@ mod tests {
 
     #[test]
     fn waiter_lost_before_start_or_during_wait_is_unavailable() {
-        let state = Arc::new(AtomicU8::new(WAITING));
+        let state = Arc::new(AtomicU16::new(WAITING));
         let guard = Waiter(state.clone());
         let (tx, mut rx) = super::super::make_child_exit_channel();
         let task = move || {
@@ -372,7 +427,7 @@ mod tests {
             Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
         ));
 
-        let state = Arc::new(AtomicU8::new(WAITING));
+        let state = Arc::new(AtomicU16::new(WAITING));
         let guard = Waiter(state.clone());
         let result = std::panic::catch_unwind(move || {
             wait_and_deliver(Some(guard), || panic!("wait failed"), |_| unreachable!());

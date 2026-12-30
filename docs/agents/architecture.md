@@ -1620,9 +1620,11 @@ releasing the child's slot. A stale cancellation leaves the path open.
 The [first-report cutoff](../validation/first-report-producer-contract.md#ordering-a-reserved-candidate-against-stop-and-cancellation)
 applies to one staged in-memory outcome. Natural exit after reservation
 allows that outcome to settle. If stop or cancellation wins the later
-atomic decision, the bridge discards the report. A lost waiter, failed driver or
-replaced runtime still prevents installation. The bridge checks delivery
-again before returning a new or replayed receipt. Closure after installation
+atomic decision, the bridge discards the report. Installation has its own
+atomic step under the original runtime guards. If waiter or driver loss wins
+that step, the bridge restores the previous run before releasing it. Only an
+installed report can be replayed. The bridge checks delivery again before
+returning a new or replayed receipt. Closure after installation
 preserves the report and withholds the reply. Only tests attach the waiter
 and follow a synthetic report through parent coordination and research-only
 finish. Live authentication, durable publication and recovery remain separate.
