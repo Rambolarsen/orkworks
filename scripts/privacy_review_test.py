@@ -662,6 +662,54 @@ class PrivacyReviewTest(unittest.TestCase):
                 ])
                 self.assertIn(f"Subprocess environment (1): `{path}:2`", report)
 
+    def test_environment_alias_copy_in_unchanged_context(self):
+        for declaration, use in (
+            ("const env = process.env;", "return {id, helper, env:{...env}};"),
+            ("let parent = process.env", "const options = {env: parent};"),
+            ("const parent: NodeJS.ProcessEnv = process.env;", "const options = { ...parent };"),
+            ("const host = process.env // from node", "spawn(tool, [], {env: host});"),
+            ("const { env: inherited } = process;", "return Object.assign({}, inherited);"),
+            ("const {env} = process;", "return {env};"),
+            ("const $base = process.env;", "return { ...$base, ...$base };"),
+        ):
+            with self.subTest(use=use):
+                report = source_report([
+                    "+++ b/render.ts", "@@ -1,3 +1,4 @@", " " + declaration,
+                    " const key = 'private sentinel';", "+" + use, " start(options);",
+                ])
+                self.assertIn("Subprocess environment (1): `render.ts:3`", report)
+                self.assertNotIn("sentinel", report)
+
+    def test_multiline_shorthand_in_existing_launch(self):
+        for addition in ("+  env,", "+  env"):
+            report = source_report([
+                "+++ b/render.js", "@@ -1,3 +1,4 @@", " const {env} = process;",
+                " spawn(tool, args, {", addition, " });",
+            ])
+            self.assertIn("Subprocess environment (1): `render.js:3`", report)
+
+    def test_hidden_path_still_checks_environment_aliases(self):
+        report = source_report([
+            '+++ b/private file.ts', '@@ -1 +1,2 @@',
+            ' const parent = process.env;', '+return {...parent};',
+        ])
+        self.assertIn("Subprocess environment (1): `path-withheld:2`", report)
+        self.assertNotIn("private", report)
+
+    def test_environment_alias_boundaries(self):
+        prefix = ["+++ b/render.js", "@@ -1 +1,2 @@", " const env = process.env;"]
+        for addition in ("+return {...env.HOME};", "+return {env:env['PATH']};",
+                         "+return {...envFiltered};", "+// return {...env};",
+                         "+return {...env?.PATH};", "+return {env: allowed};"):
+            with self.subTest(addition=addition):
+                self.assertFalse(source_report(prefix + [addition]))
+        for context in (["@@ -90 +91 @@"], ["diff --git a/b.js b/b.js", "+++ b/b.js", "@@ -1 +1 @@"],
+                        [" const env = limited;"]):
+            self.assertFalse(source_report(prefix + context + ["+return {...env};"]))
+        for declaration in ("-const env = process.env;", " // const env = process.env;",
+                            " const env = process.env.HOME;", " const env = process.env['HOME'];"):
+            self.assertFalse(source_report(prefix[:2] + [declaration, "+return {...env};"]))
+
     def test_subprocess_environment_review(self):
         for line in (
             "spawn(tool, args)", "child_process.spawnSync(tool)", "childProcess.exec(command)",
@@ -675,6 +723,7 @@ class PrivacyReviewTest(unittest.TestCase):
             "env = os.environ.copy()", "env = {**os.environ, 'MODE': 'test'}",
             "os.system(command)", "asyncio.create_subprocess_exec(tool)",
             "env: { ...process.env, EXTRA: value },", "env: process.env,",
+            "Object.assign({}, process.env, extras)",
             ".envs(std::env::vars_os())", "env=dict(os.environ, LC_ALL='C')",
         ):
             with self.subTest(line=line):
@@ -921,6 +970,22 @@ class PrivacyReviewTest(unittest.TestCase):
                 self.assertIn("Subprocess environment (1): `launch.ts:1`", report)
                 self.assertIn("inherited", report)
                 self.assertNotIn("private", report + result.stdout + result.stderr)
+
+            # The alias and launch are outside one-line diff context.
+            launch = root / "launch.ts"
+            lines = "const inherited = process.env;\n" + "// unchanged\n" * 12
+            for options in ("{}", "{env:{...inherited, KEY:'private'}}"):
+                launch.write_text(lines + f"const options = {options};\n\nspawn(tool, args, options);\n")
+                git("add", "launch.ts")
+                git("commit", "-qm", "alias fixture")
+            for explanation in ("", assessment):
+                pr["body"] = original + explanation
+                event.write_text(json.dumps({"pull_request": pr}))
+                summary.write_text("")
+                result = subprocess.run(command, env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0 if explanation else 1)
+                self.assertIn("Subprocess environment (1): `launch.ts:14`", summary.read_text())
+                self.assertNotIn("private", summary.read_text() + result.stdout + result.stderr)
 
             # New handler and outbound call, unchanged register. Check all declaration modes.
             source = root / "apps/desktop/electron/new.ts"
