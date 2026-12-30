@@ -41,6 +41,8 @@ acceptance. Paths below are relative to `crates/orkworksd/src/`.
   [private codec](../../validation/first-report-outcome-inventory.md#offline-first-report-codec).
 - [x] Check [registry commitments and report charges](../../validation/first-report-outcome-inventory.md#registry-commitments-and-report-charges)
   against supplied balances and the original publication manifest.
+- [x] Recount the original report balances from supplied workspace rows
+  and an independent owner index at H, including other runs.
 - [x] Check [local collection membership](../../validation/first-report-outcome-inventory.md#local-collection-membership)
   against the original reservation and supplied expectation indexes.
 - [x] Check [retained input consumers](../../validation/first-report-outcome-inventory.md#retained-input-consumers)

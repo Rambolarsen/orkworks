@@ -98,10 +98,20 @@ replace both existing report balances with that exact increase and zero
 reserved bytes. Both supplied snapshots must fit the individual pools and
 the shared 32 MiB run limit.
 
+The [retained row check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/retained.rs)
+recounts the report balances at H from two supplied workspace ranges.
+Each projected object, head and receipt must match one independent index
+entry by table, canonical key, run and row digest. Rows from other families
+must also match their index entries and contribute zero report bytes.
+Both ranges must end
+with an empty page at H, even for zero usage. Other runs contribute only
+to workspace usage. An existing key cannot be inserted again at C.
+
 Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- registry_tests`.
-The synthetic proof covers these five changes only. The reader still has
-to prove stream absence at H, establish complete balances for the correct
-owners, verify the other charges and join all effects at the same C.
+The synthetic proof covers these five changes only. Matching supplied
+ranges cannot expose an omission common to both. The reader still has to
+establish physical coverage, validate the prior report sources and ledger
+origins, verify the other charges and join all effects at the same C.
 This check cannot authorize recovery or publication.
 
 ## Local collection membership

@@ -1,11 +1,13 @@
 use super::super::super::{
     accounting::{Pool, RetainedUsage},
-    discovery::Budget,
+    discovery::{Budget, Page, View},
+    retained::{Entry, Retained, Row},
 };
 use super::super::registry::RegistryProof;
 use super::*;
 
 struct Packet {
+    retained: Retained,
     rows: Value,
     object_key: Value,
     object: Value,
@@ -23,7 +25,7 @@ fn commitment(table: &str, key: &Value, body: &Value) -> String {
 }
 
 fn packet(alter: impl FnOnce(&mut Value)) -> Packet {
-    with_usage(30, 50, alter)
+    with_usage(0, 0, alter)
 }
 
 fn with_usage(run: u64, workspace: u64, alter: impl FnOnce(&mut Value)) -> Packet {
@@ -97,7 +99,15 @@ fn with_usage(run: u64, workspace: u64, alter: impl FnOnce(&mut Value)) -> Packe
             workspace: workspace + delta,
         },
     };
+    let view = View {
+        workspace: "workspace-1".into(),
+        predecessor: h.clone(),
+    };
     Packet {
+        retained: Retained {
+            index: pages(&view, vec![]),
+            rows: pages(&view, vec![]),
+        },
         rows,
         object_key,
         object,
@@ -126,6 +136,7 @@ impl Packet {
             receipt: &canonical(&rows["receiptRow"]["value"]).unwrap(),
         };
         RegistryProof {
+            retained: &self.retained,
             object_key: &canonical(&self.object_key).unwrap(),
             object_value: &canonical(&self.object).unwrap(),
             manifest: &canonical(&self.manifest).unwrap(),
@@ -180,23 +191,212 @@ fn registry_shares_the_read_budget_and_allows_other_owners() {
 
 #[test]
 fn shared_run_and_workspace_limits_include_every_stored_occurrence() {
-    let bytes = packet(|_| {}).after.report.run - 30;
+    use super::super::registry::check_limits;
+    // A full 256 MiB inventory cannot be captured within the discovery budget.
+    // Exercise the arithmetic independently at the exact boundary.
+    let bytes = packet(|_| {}).after.report.run;
     let mib = 1024 * 1024;
     let mut p = with_usage(32 * mib - bytes - 1, 256 * mib - bytes, |_| {});
     p.after.control = Pool {
         run: 1,
         workspace: 1,
     };
-    assert!(p.verify().is_some());
+    assert!(check_limits(&p.after).is_some());
     p.after.control = Pool {
         run: 2,
         workspace: 2,
     };
+    assert!(check_limits(&p.after).is_none());
+    assert!(check_limits(&with_usage(30, 256 * mib - bytes + 1, |_| {}).after).is_none());
+    assert!(check_limits(&with_usage(51, 50, |_| {}).before).is_none());
+}
+
+fn pages<T>(view: &View, entries: Vec<T>) -> Vec<Page<T>> {
+    let count = entries.len();
+    let mut pages = vec![];
+    if count > 0 {
+        pages.push(Page {
+            view: view.clone(),
+            offset: 0,
+            entries,
+        });
+    }
+    pages.push(Page {
+        view: view.clone(),
+        offset: count,
+        entries: vec![],
+    });
+    pages
+}
+
+// Independently total the original projected rows. The source reader owns
+// descriptor validation, so the previous reports here use synthetic bodies.
+fn occupied() -> Packet {
+    with_prior_keys(|_, _| {})
+}
+
+fn with_prior_keys(alter: impl Fn(&str, &mut Value)) -> Packet {
+    let sample = sample();
+    let mut rows = vec![];
+    let mut index = vec![];
+    let mut totals = [0u64; 2];
+    for local in [true, false] {
+        let mut stream = sample["request"]["stream"].clone();
+        stream["childSessionId"] = json!("older-child");
+        if !local {
+            stream["runId"] = json!("other-run");
+        }
+        let run = json!({"workspaceId":stream["workspaceId"],"runId":stream["runId"]});
+        let mut identity = stream.clone();
+        for field in [
+            "sidecarGeneration",
+            "launchGeneration",
+            "reportId",
+            "reportVersion",
+        ] {
+            identity[field] = sample["request"]["report"][field].clone();
+        }
+        for (table, mut key) in [
+            (
+                "objects",
+                json!({"kind":"research-report","identity":identity}),
+            ),
+            ("report_heads", stream.clone()),
+            (
+                "report_receipts",
+                json!({"stream":stream,"reportVersion":1}),
+            ),
+        ] {
+            if local {
+                alter(table, &mut key);
+            }
+            let committed = json!({"schemaVersion":1,"value":table});
+            let bytes = canonical(&key).unwrap();
+            let size = (bytes.len() + canonical(&committed).unwrap().len()) as u64;
+            totals[1] += size;
+            if local {
+                totals[0] += size;
+            }
+            index.push(Entry {
+                table,
+                key: bytes,
+                run: run.clone(),
+                digest: commitment(table, &key, &committed),
+            });
+            rows.push(Row {
+                table,
+                key,
+                run: run.clone(),
+                committed,
+            });
+        }
+    }
+    index.reverse();
+    let mut p = with_usage(totals[0], totals[1], |_| {});
+    let view = &p.retained.index[0].view;
+    p.retained = Retained {
+        index: pages(view, index),
+        rows: pages(view, rows),
+    };
+    p
+}
+
+#[test]
+fn other_retained_families_still_require_index_matches_but_add_no_report_bytes() {
+    let mut p = occupied();
+    let retained = &mut p.retained;
+    let run = retained.rows[0].entries[0].run.clone();
+    for (table, key) in [
+        ("research_run_controls", run.clone()),
+        ("objects", json!({"kind":"evaluation","identity":run})),
+    ] {
+        let committed = json!({"schemaVersion":1,"value":table});
+        retained.index[0].entries.push(Entry {
+            table,
+            key: canonical(&key).unwrap(),
+            run: run.clone(),
+            digest: commitment(table, &key, &committed),
+        });
+        retained.rows[0].entries.push(Row {
+            table,
+            run: run.clone(),
+            key,
+            committed,
+        });
+        retained.index[1].offset += 1;
+        retained.rows[1].offset += 1;
+    }
+    assert!(p.verify().is_some());
+    p.retained.index[0].entries.pop();
+    p.retained.index[1].offset -= 1;
     assert!(p.verify().is_none());
-    assert!(with_usage(30, 256 * mib - bytes + 1, |_| {})
-        .verify()
-        .is_none());
-    assert!(with_usage(51, 50, |_| {}).verify().is_none());
+}
+
+#[test]
+fn matching_index_and_quota_cannot_hide_conflicting_keys() {
+    let original = sample();
+    for target in ["objects", "report_heads", "report_receipts"] {
+        let p = with_prior_keys(|table, key| {
+            if table == target {
+                let owner = match table {
+                    "objects" => &mut key["identity"],
+                    "report_receipts" => &mut key["stream"],
+                    _ => key,
+                };
+                owner["childSessionId"] = original["request"]["stream"]["childSessionId"].clone();
+            }
+        });
+        assert!(p.verify().is_none(), "{target}");
+    }
+    let foreign = with_prior_keys(|table, key| {
+        if table == "report_receipts" {
+            key["stream"]["runId"] = json!("foreign");
+        }
+    });
+    assert!(foreign.verify().is_none());
+}
+
+#[test]
+fn balances_require_both_complete_cursors_even_at_zero() {
+    assert!(occupied().verify().is_some());
+    assert!(with_usage(30, 50, |_| {}).verify().is_none());
+    let mut p = packet(|_| {});
+    p.retained.rows.clear();
+    assert!(p.verify().is_none());
+}
+
+#[test]
+fn rejects_missing_mismatched_or_repeated_occurrences() {
+    for case in 0..8 {
+        let mut p = occupied();
+        let r = &mut p.retained;
+        match case {
+            0 => {
+                r.index.pop();
+            }
+            1 => r.rows[1].offset -= 1,
+            2 => r.rows[0].view.predecessor = p.after.predecessor.clone(),
+            3 => r.index[0].entries[0].digest = "a".repeat(64),
+            4 => r.rows[0].entries[0].committed["lastCommit"] = p.before.predecessor.clone(),
+            5 => r.index[0].entries[0].key.push(b' '),
+            6 => {
+                r.rows[0].entries.pop();
+                r.rows[1].offset -= 1;
+            }
+            _ => {
+                let entry = &r.index[0].entries[0];
+                let copy = Entry {
+                    table: entry.table,
+                    key: entry.key.clone(),
+                    run: entry.run.clone(),
+                    digest: entry.digest.clone(),
+                };
+                r.index[0].entries.push(copy);
+                r.index[1].offset += 1;
+            }
+        }
+        assert!(p.verify().is_none(), "case {case}");
+    }
 }
 
 #[test]
