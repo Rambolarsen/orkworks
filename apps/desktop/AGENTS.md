@@ -115,8 +115,13 @@ Production builds omit the demo. **Settings → Privacy** is separate and
 stores local interest for the open Git workspace. Never use this preference
 to authorize measurement or transmission.
 
+Open **Compare sample Taskmaster reports** for the
+[reported workflow example](../../scripts/orklore/README.md#check-the-desktop-example).
+Only aggregate counts enter the demo. The offline comparison test needs the
+repository's Node version and Python 3.9 or newer.
+
 Alternatively, open `apps/desktop/tests/fixtures/orklorePreview.html` directly in a browser.
-Open **Learn more** for `atlas-cli` to see the [measured synthetic example](../../scripts/orklore/README.md#measure-executed-checks-locally).
+Open **Learn more** for `atlas-cli` to see the [historical first-attempt example](../../scripts/orklore/README.md#measure-executed-checks-locally).
 The page embeds the aggregate counts. The offline measurement test compares
 them with a fresh run. Other demo workspaces use illustrative counts.
 It runs without a server, sidecar or real repository. Reload to reset the

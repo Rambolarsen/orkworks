@@ -33,6 +33,15 @@ if (process.versions.electron) {
       assert.match(invitation, /code, prompts and repository names/);
       assert.doesNotMatch(invitation, /Study 01|first-pass|instruction-scoping-v1/i);
       assert.equal(await read('document.querySelector("#example").textContent'), "Learn more");
+      assert.equal(await read('document.querySelector("#workflow").open'), false);
+      await read('document.querySelector("#workflow summary").click()');
+      const workflow = await read('document.querySelector("#workflow").innerText');
+      assert.match(workflow, /Reported passes\s+3 of 5\s+3 of 3/);
+      assert.match(workflow, /Verification coverage\s+5 of 6\s+3 of 6/);
+      assert.match(workflow, /Reviews with findings\s+2 of 3\s+1 of 3/);
+      assert.equal(await read('document.documentElement.scrollWidth <= innerWidth'), true);
+      await off();
+      await read('document.querySelector("#workflow summary").click()');
       await click("example");
       assert.match(await read("document.body.innerText"), /Only share statistics from projects where you have permission to do so/i);
       assert.equal(await read('document.querySelector("#example").getAttribute("aria-expanded")'), "true");

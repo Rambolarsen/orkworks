@@ -19,6 +19,25 @@ to 3/6. This illustrates why the rate alone can mislead. A later clean
 review follows findings on a different revision of the work. It cannot
 prove that a fix occurred. See the [counting rules](../../specs/orklore-research.md#reported-workflow-outcomes).
 
+### Check the desktop example
+
+With the repository's Node version on PATH and Python 3.9 or newer, run
+
+```sh
+python3 -B -S scripts/orklore/taskmaster_demo.py --synthetic
+```
+
+The development script starts Node to project fixed examples of the desktop
+`CompletionPacket` type into the observer's five fields. It assumes upstream
+packet validation. The examples have invented fingerprints and no real
+session or workspace source. Independent reviews apply only to their own
+snapshot. Missing or conflicting evidence prevents credit for a pass.
+
+In a development build open **Settings → Sharing demo → Compare sample
+Taskmaster reports**. The page embeds counts checked against this command.
+Opening the comparison leaves sharing off and starts no process. The
+offline Python test suite also needs Node for this comparison.
+
 ## Historical first-attempt experiments
 
 The exercises below remain for reproducibility. Keep their results separate
