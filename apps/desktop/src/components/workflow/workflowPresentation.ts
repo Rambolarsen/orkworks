@@ -15,6 +15,12 @@ export interface WorkflowTask {
   phase: "planned" | "starting" | "session" | "remembered" | "unavailable";
   status: string;
   result: "Meets requirements" | "Needs rework" | "Unassessed";
+  // Coordination is independent of both the session phase and its evaluation.
+  research?: {
+    report: "Received" | "Waiting";
+    readiness: "Ready" | "Waiting";
+    coordination: "Answer matched" | "Pending";
+  };
   blockedReason?: string;
   dependencies?: readonly string[];
   gitReference?: string;
@@ -37,6 +43,7 @@ export interface Workflow {
   inspectFirstTask?: boolean;
   id: string;
   goal: string;
+  status?: string;
   parentUnavailable?: boolean;
   stages: readonly WorkflowStage[];
 }

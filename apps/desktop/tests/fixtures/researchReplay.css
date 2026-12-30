@@ -1,0 +1,65 @@
+.research-replay {
+  margin-top: 1.25rem;
+  padding: 1rem 1.15rem;
+  background: var(--surface-1);
+  border: 1px solid var(--border-default);
+  border-radius: 8px;
+  color: var(--text-secondary);
+  font-size: .85rem;
+  overflow-wrap: anywhere;
+}
+.research-controls, .research-controls label, .research-steps, .research-observation, .research-counters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .65rem;
+  min-width: 0;
+}
+.research-controls, .research-observation { justify-content: space-between; }
+.research-controls label { color: var(--text-muted); }
+.research-controls select { min-width: 0; }
+.research-steps button {
+  font: inherit;
+  color: var(--text-primary);
+  background: var(--surface-2);
+  border: 1px solid var(--border-default);
+  border-radius: 6px;
+  padding: .55rem .85rem;
+  cursor: pointer;
+  max-width: 100%;
+}
+.research-steps button:disabled { opacity: .55; cursor: default; }
+.research-steps button:focus-visible { outline: var(--focus-ring); outline-offset: 3px; }
+.research-steps [data-next]:enabled {
+  background: var(--accent-bg);
+  color: var(--text-on-accent);
+  border-color: transparent;
+  font-weight: 600;
+}
+.research-steps [data-next]:enabled:hover { background: var(--accent-bg-hover); }
+.research-progress { display: flex; align-items: center; gap: .25rem; margin: 1rem 0 .8rem; }
+.research-progress span { flex: 1; height: 3px; border-radius: 2px; background: var(--border-default); }
+.research-progress [data-reached=true] { background: var(--accent); }
+.research-progress [data-current=true] { height: 6px; }
+.research-observation p { flex: 1 1 26rem; margin: 0; line-height: 1.55; }
+.research-observation strong { color: var(--text-primary); }
+.research-counters { font-variant-numeric: tabular-nums; font-size: .8rem; }
+.research-counters span + span { border-left: 1px solid var(--border-default); padding-left: .65rem; }
+@media (min-width: 35rem) {
+  .research-replay + .workflow-overview .workflow-details dl {
+    display: grid;
+    grid-template-columns: fit-content(45%) minmax(0, 1fr);
+    align-items: baseline;
+    gap: .55rem .85rem;
+  }
+  .research-replay + .workflow-overview .workflow-details :is(dd, dt) { margin: 0; }
+}
+@media (max-width: 35rem) {
+  .workflow-preview:has(.research-replay) { padding-inline: .6rem; }
+  .workflow-preview:has(.research-replay) select { padding-inline: .35em; }
+  .research-steps, .research-controls label { width: 100%; }
+  .research-controls label select { flex: auto; }
+  .research-steps select { flex-basis: 100%; }
+  .research-steps button { flex: 1 1 auto; white-space: nowrap; padding-inline: .5em; }
+  .research-replay { padding: .85rem; }
+}

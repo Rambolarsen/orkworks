@@ -177,6 +177,14 @@ through finish, original-owner reads and independent retry lifetimes.
 These tests cannot prove that a real allocator, tool or session supplied
 the observations.
 
+The [workflow test](../../../crates/orkworksd/src/taskmaster/orchestration/challenge/tests/workflow.rs)
+compares two fresh trials with the [synthetic steps](../../validation/fixtures/research-file-workflow.json)
+in the [isolated preview](../../../apps/desktop/AGENTS.md#isolated-workflow-preview).
+The second trial refuses the first trial's accepted report even when the
+task versions match. In both orders the child holds its slot through
+research finish and releases it on observed exit. Only step names, counters,
+child phases and state flags appear in the fixture.
+
 ## Review and recovery
 
 Dependencies 3/5 for two existing interfaces.

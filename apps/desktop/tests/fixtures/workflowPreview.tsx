@@ -2,6 +2,7 @@ import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import WorkflowOverview from "../../src/components/workflow/WorkflowOverview";
 import type { Workflow, WorkflowTask } from "../../src/components/workflow/workflowPresentation";
+import ResearchReplay from "./researchReplay";
 import "../../src/styles/tokens.css";
 
 const research: WorkflowTask = { id: "research", role: "Research", label: "Find the parser boundary", phase: "session", status: "Working", result: "Unassessed", gitReference: "preview/research", skills: [
@@ -46,11 +47,14 @@ const agents: Workflow = { id: "preview-agents", inspectFirstTask: true, goal: "
 ] };
 const scenarios = { mixed, agents, edge, dense };
 function Preview() {
-  const [scenario, setScenario] = useState<keyof typeof scenarios>("mixed");
+  const [scenario, setScenario] = useState<keyof typeof scenarios | "research">("mixed");
   return <main className="workflow-preview"><div className="workflow-preview-banner"><strong>Synthetic workflow preview</strong>
-    <label>Scenario <select data-scenario value={scenario} onChange={event => setScenario(event.target.value as keyof typeof scenarios)}>
-      <option value="mixed">Research → execution</option><option value="agents">Subagent activity</option>
+    <label>Scenario <select data-scenario value={scenario} onChange={event => setScenario(event.target.value as typeof scenario)}>
+      <option value="mixed">Research → execution</option><option value="research">Codex research</option>
+      <option value="agents">Subagent activity</option>
       <option value="edge">Missing sessions & revisions</option><option value="dense">Many tasks & long labels</option>
-    </select></label></div><WorkflowOverview workflow={scenarios[scenario]} /></main>;
+    </select></label></div>
+    {scenario === "research" ? <ResearchReplay /> : <WorkflowOverview workflow={scenarios[scenario]} />}
+  </main>;
 }
 createRoot(document.getElementById("root")!).render(<Preview />);

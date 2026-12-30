@@ -18,16 +18,18 @@ function reportLabel(child: SubagentReport) {
   return labels.join(" · ");
 }
 
-function outlineNodeAccessibleName(row: OutlineNode): string {
+function outlineNodeAccessibleName(row: OutlineNode, runStatus?: string): string {
   if (row.task) {
     const reports = row.task.subagents?.map(reportLabel);
     const activity = reports?.length ? `. ${activityHeading}. ${reports.join(". ")}` : "";
-    return `${row.task.role}: ${row.label}. ${phaseLabel[row.task.phase]}. ${row.task.status}. ${row.task.result}${activity}`;
+    const research = row.task.research;
+    const evidence = research ? `Report ${research.report}. Turn readiness ${research.readiness}. Coordination ${research.coordination}. Quality ` : "";
+    return `${row.task.role}: ${row.label}. ${phaseLabel[row.task.phase]}. ${row.task.status}. ${evidence}${row.task.result}${activity}`;
   }
   if (row.stage) {
     return `Stage: ${row.label}, revision ${row.stage.revision}. ${row.stage.approval}`;
   }
-  return `Orchestrator: ${row.label}`;
+  return `Orchestrator: ${row.label}${runStatus ? `. ${runStatus}` : ""}`;
 }
 
 function outlineNodeGlyph(row: OutlineNode, isCollapsed: boolean): string {
@@ -146,6 +148,7 @@ function Overview({ workflow }: Readonly<{ workflow: Workflow }>) {
     if (target) focus(target);
   };
   const task = inspected.task;
+  const taskCount = workflow.stages.reduce((sum, stage) => sum + stage.tasks.length, 0);
   return <section className="workflow-overview" data-view={view} aria-label="Workflow overview">
     <header className="workflow-header">
       <div><p className="workflow-eyebrow">WORKFLOW / SYNTHETIC DATA</p><h1>{workflow.goal}</h1>
@@ -155,7 +158,7 @@ function Overview({ workflow }: Readonly<{ workflow: Workflow }>) {
         <button data-view="tree" aria-pressed={view === "tree"} onClick={() => setView("tree")}>Tree</button>
       </fieldset>
     </header>
-    <div className="workflow-summary"><span>{workflow.stages.length} {workflow.stages.length === 1 ? "stage" : "stages"}</span><span>{workflow.stages.reduce((sum, stage) => sum + stage.tasks.length, 0)} tasks</span>
+    <div className="workflow-summary"><span>{workflow.stages.length} {workflow.stages.length === 1 ? "stage" : "stages"}</span><span>{taskCount} {taskCount === 1 ? "task" : "tasks"}</span>
       <strong>{rows[0].blockerCount} blocker{rows[0].blockerCount === 1 ? "" : "s"}</strong>
       {workflow.parentUnavailable && <span>Parent session unavailable</span>}</div>
     <div className="workflow-layout">
@@ -163,7 +166,7 @@ function Overview({ workflow }: Readonly<{ workflow: Workflow }>) {
         <div role="tree" aria-label="Workflow tasks" className="workflow-outline">
           {rows.map(row => <div key={row.key} ref={element => { if (element) elements.current.set(row.key, element); else elements.current.delete(row.key); }}
             role="treeitem" aria-level={row.level} aria-posinset={row.position} aria-setsize={row.setSize}
-            aria-label={outlineNodeAccessibleName(row)} aria-selected={row.key === inspected.key}
+            aria-label={outlineNodeAccessibleName(row, workflow.status)} aria-selected={row.key === inspected.key}
             aria-expanded={row.kind === "task" ? undefined : !state.collapsed.includes(row.key)}
             tabIndex={row.key === focused.key ? 0 : -1} data-kind={row.kind} className="workflow-node"
             onFocus={() => send({ type: "focus", key: row.key })}
@@ -172,7 +175,8 @@ function Overview({ workflow }: Readonly<{ workflow: Workflow }>) {
             <div className="workflow-node-body">
               <span className="workflow-node-role">{row.task?.role ?? (row.stage ? `Stage · revision ${row.stage.revision}` : "Orchestrator")}</span>
               <span className="workflow-node-label">{row.label}</span>
-              <span className="workflow-node-status">{row.task ? `${phaseLabel[row.task.phase]} · ${row.task.status}` : row.stage?.approval ?? "Run overview"}</span>
+              <span className="workflow-node-status">{row.task ? `${phaseLabel[row.task.phase]} · ${row.task.status}` : row.stage?.approval ?? workflow.status ?? "Run overview"}</span>
+              {row.task?.research && <span className="workflow-node-status">Coordination · {row.task.research.coordination}</span>}
               {!!row.task?.subagents?.length && <div className="workflow-subagents">
                 <strong>{activityHeading}</strong>
                 <ul>{row.task.subagents.map((child, index) => <li key={index}>{reportLabel(child)}</li>)}</ul>
@@ -197,8 +201,13 @@ function Overview({ workflow }: Readonly<{ workflow: Workflow }>) {
         <p className="workflow-eyebrow">INSPECTING {inspectedKindHeading(inspected)}</p>
         <h2 ref={detailsHeading} data-details-heading tabIndex={-1}>{inspected.label}</h2>
         <dl><dt>Role</dt><dd>{task?.role ?? (inspected.stage ? "Non-agent stage" : "Orchestrator")}</dd>
-          <dt>Status</dt><dd>{task ? `${phaseLabel[task.phase]} · ${task.status}` : inspected.stage?.approval ?? "Synthetic run"}</dd>
-          <dt>Result</dt><dd>{task?.result ?? "Unassessed"}</dd>
+          <dt>Status</dt><dd>{task ? `${phaseLabel[task.phase]} · ${task.status}` : inspected.stage?.approval ?? workflow.status ?? "Synthetic run"}</dd>
+          {task?.research && <>
+            <dt>Report</dt><dd>{task.research.report}</dd>
+            <dt>Turn readiness</dt><dd>{task.research.readiness}</dd>
+            <dt>Coordination</dt><dd>{task.research.coordination}</dd>
+          </>}
+          <dt>{task?.research ? "Quality" : "Result"}</dt><dd>{task?.result ?? "Unassessed"}</dd>
           {task?.blockedReason && <><dt>Blocker</dt><dd>{task.blockedReason}</dd></>}
           {task?.dependencies?.length ? <><dt>Declared dependencies</dt><dd>{task.dependencies.join(", ")}</dd></> : null}
           <dt>Git reference</dt><dd>{task?.gitReference ?? "Unavailable"}</dd>
