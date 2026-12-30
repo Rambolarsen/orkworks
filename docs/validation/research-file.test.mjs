@@ -121,13 +121,22 @@ function completionFor({ stream, report }) {
   };
 }
 
-test('the private Rust trial consumes the same report, parent result, summary and finish', () => {
+test('the private Rust trial uses the same report, receipt, parent result, summary and finish', () => {
   const answer = '0123456789abcdef0123456789abcdef';
   const plan = { ...binding, root: 'fixture', digest: digest(answer + '\n') };
   const submitted = submission(plan, afterSpawn, answer);
   const bytes = canonical(submitted);
   const fixture = new URL('./fixtures/research-file-request.json', import.meta.url);
   assert.deepEqual(fs.readFileSync(fixture, 'utf8').split(/\r?\n/), [bytes, '']);
+
+  const captures = [{ reference: reference(plan), bytesBase64: Buffer.from(answer + '\n').toString('base64') }];
+  const profile = { ...profileFor(plan), captures };
+  const state = emptyCapturedState([profile]);
+  state.runVersion = afterSpawn.runVersion;
+  state.taskVersions[0].version = afterSpawn.taskVersion;
+  const { acceptedHead } = applyCaptured(state, submitted, profile);
+  const receipt = new URL('./fixtures/research-file-receipt.json', import.meta.url);
+  assert.deepEqual(fs.readFileSync(receipt, 'utf8').split(/\r?\n/), [canonical({ schemaVersion: 1, acceptedHead }), '']);
 
   const { workspaceId, runId, planId, planRevision, taskId, reservationId, childSessionId } = submitted.stream;
   const task = { workspaceId, runId, planId, planRevision, taskId };
@@ -182,10 +191,9 @@ posix('fresh reads advance once each and a replay cannot advance the next genera
     }
     assert.deepEqual(run.state(), { version: 0, cursor: 0 });
     const receipt = run.accept(request);
-    assert.ok(!JSON.stringify(receipt).includes(answer));
-    assert.deepEqual(receipt, {
-      reportId: 'original', reportVersion: 1, contentDigest: request.report.contentDigest,
-    });
+    const acceptedHead = { reportId: 'original', reportVersion: 1, contentDigest: request.report.contentDigest };
+    assert.ok(receipt === canonical({ schemaVersion: 1, acceptedHead }));
+    assert.ok(!receipt.includes(answer));
     assert.deepEqual(run.accept(structuredClone(request)), receipt);
     assert.throws(() => run.accept({ ...request, limitations: ['Changed'] }), denied);
     assert.throws(() => run.accept(submission(plan, context, answer, { limitations: ['Changed'] })), denied);
@@ -196,6 +204,23 @@ posix('fresh reads advance once each and a replay cannot advance the next genera
     assert.deepEqual(run.context(), context);
     stale = request;
   }
+});
+
+posix('the report identifier cannot echo the answer into a child receipt', t => {
+  const { plan, run } = fixture(t);
+  const answer = run.start(true)();
+  for (const reportId of [answer, 'id-' + answer.toUpperCase() + '-1']) {
+    const request = submission(plan, run.context(), answer, { reportId });
+    assert.throws(() => run.accept(request), denied);
+    assert.deepEqual(run.state(), { version: 0, cursor: 0 });
+  }
+  const reportId = 'r'.repeat(128);
+  const request = submission(plan, run.context(), answer, { reportId });
+  const body = run.accept(request);
+  assert.equal(Buffer.byteLength(body), 279);
+  assert.ok(JSON.parse(body).acceptedHead.reportId === reportId);
+  assert.ok(run.accept(request) === body);
+  assert.deepEqual(run.state(), { version: 1, cursor: 1 });
 });
 
 posix('a valid answer cannot replace current report authority or evidence', t => {
@@ -384,6 +409,8 @@ function prepare(t, plan, launch, allowRead) {
       const captures = [{ reference: reference(plan), bytesBase64: line.toString('base64') }];
       try {
         const result = applyCaptured(reports, request, { ...profile, captures });
+        const receipt = canonical({ schemaVersion: 1, acceptedHead: result.acceptedHead });
+        requireValid(!receipt.toLowerCase().includes(finding.answer));
         if (result.kind === 'accepted') {
           // Recheck both held identities and all bytes before publishing.
           // Exact retries only look up the original receipt.
@@ -391,7 +418,7 @@ function prepare(t, plan, launch, allowRead) {
           cursor++;
         }
         reports = result.state;
-        return result.acceptedHead;
+        return receipt;
       } catch (error) {
         // Assertion diffs can contain the generated answer and source bytes.
         if (error.code !== 'ERR_ASSERTION') throw error;

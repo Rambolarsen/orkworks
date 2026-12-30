@@ -361,7 +361,17 @@ fn two_fresh_reads_reach_the_same_parents_result_in_either_order() {
         else {
             panic!("expected a pending parent wait")
         };
-        let published = trial.submit(f.submission(&bytes), Some(f.open())).unwrap();
+        let receipt = first_receipt(&mut trial, f.submission(&bytes), f.open());
+        let expected = canonical(&json!({
+            "schemaVersion": 1,
+            "acceptedHead": {
+                "reportId": "original", "reportVersion": 1,
+                "contentDigest": request["report"]["contentDigest"]
+            }
+        }))
+        .unwrap();
+        assert!(receipt == expected);
+        let published = trial.run.state.report.unwrap().decision;
         assert_eq!(published.versions.task, Some(expected_task));
         let report = trial.run.state.report.unwrap().request;
         assert_ne!(report.value, digest(&f.line));
@@ -424,9 +434,24 @@ fn deny_read(trial: &mut Trial, admission: ReadAdmission<'_>) -> Refusal {
     reason
 }
 
+fn first_receipt(trial: &mut Trial, request: Submission<'_>, root: HeldDir) -> Vec<u8> {
+    let reply = trial.submit(request, Some(root)).unwrap();
+    assert!(!reply.replayed);
+    reply.body.to_vec()
+}
+
+fn expect_replay(trial: &mut Trial, request: Submission<'_>, original: &[u8]) {
+    let before = trial.run.state.clone();
+    let reply = trial.submit(request, None).unwrap();
+    assert!(reply.replayed && reply.body == original);
+    assert_eq!(trial.run.state, before);
+}
+
 fn deny_report(trial: &mut Trial, request: Submission<'_>, root: Option<HeldDir>) -> Refusal {
     let before = trial.run.state.clone();
-    let reason = trial.submit(request, root).unwrap_err();
+    let Err(reason) = trial.submit(request, root) else {
+        panic!("unexpected report receipt");
+    };
     assert_eq!(trial.run.state, before);
     reason
 }
@@ -824,9 +849,9 @@ fn a_report_rejected_by_the_file_check_still_uses_one_request() {
         now: Duration::from_secs(60),
         ..report
     };
-    let receipt = trial.submit(later, Some(f.open())).unwrap();
-    assert_eq!(receipt.versions.run, 11);
-    assert_eq!(trial.submit(later, None), Ok(receipt));
+    let receipt = first_receipt(&mut trial, later, f.open());
+    assert_eq!(trial.run.state.versions.run, 11);
+    expect_replay(&mut trial, later, &receipt);
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -850,9 +875,9 @@ fn the_report_needs_the_read_and_the_parent_still_needs_readiness() {
     let other = Fixture::fresh();
     let foreign = other.bytes(7);
     deny_report(&mut trial, f.submission(&foreign), Some(f.open()));
-    let receipt = trial.submit(submission, Some(f.open())).unwrap();
+    let receipt = first_receipt(&mut trial, submission, f.open());
     assert!(
-        matches!(&trial.source, Source::Accepted(bytes) if bytes.as_ref() == submission.request)
+        matches!(&trial.source, Source::Accepted { request, .. } if request.as_ref() == submission.request)
     );
     let unready = f.collect(&mut trial);
     let early = f.completion(&unready);
@@ -883,9 +908,7 @@ fn the_report_needs_the_read_and_the_parent_still_needs_readiness() {
     // An exact replay is a receipt lookup after authority checks. The entry
     // no longer exists, and the live task version has advanced.
     fs::remove_file(f.file()).unwrap();
-    let accepted = trial.run.state.clone();
-    assert_eq!(trial.submit(submission, None), Ok(receipt));
-    assert_eq!(trial.run.state, accepted);
+    expect_replay(&mut trial, submission, &receipt);
     let mut changed = f.request(7);
     changed["report"]["limitations"] = json!(["changed"]);
     seal(&mut changed);
