@@ -115,6 +115,11 @@ Production builds omit the demo. **Settings → Privacy** is separate and
 stores local interest for the open Git workspace. Never use this preference
 to authorize measurement or transmission.
 
+In development, use **Settings → Privacy → Start sample trial** with a
+connected workspace. Add sample completions to exercise local counts.
+**Stop and clear** or leaving Privacy resets the trial. The trial uses
+invented reports and never changes the workspace interest preference.
+
 Open **Compare sample Taskmaster reports** for the
 [reported workflow example](../../scripts/orklore/README.md#check-the-desktop-example).
 Only aggregate counts enter the demo. The offline comparison test needs the

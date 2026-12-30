@@ -42,6 +42,28 @@ These observations describe reported outcomes within the selected groups.
 They cannot establish first-attempt success, completed fixes, comparable
 task difficulty or the causal effect of repository changes.
 
+## Local development trial
+
+[ADR 0172](../docs/adr/0172-orklore-local-trial.md) adds a separate
+development-only exercise under Settings → Privacy. Keep it off by default
+and unavailable without a connected, admitted workspace. Identify the
+workspace using the existing Privacy view. Only an explicit start creates
+an empty trial. Never treat that action as consent for real collection.
+
+Use a finite sequence of invented Taskmaster completions. Advance only on
+request after start. Count each completed recommendation once. Use the
+latest applicable verification result and the independent review history
+under the counting rules above. Show passes, failures, explicit skips,
+missing verification, reviewed recommendations and findings. No event
+source may read real sessions or stored recommendations.
+
+**Stop and clear** immediately discards the run and its totals. A new start
+begins at zero. Leaving Privacy, closing Settings, switching workspace or
+generation, losing admission, disconnecting or restarting also ends the
+run. Never backfill or restore counts. A stale action from a previous run
+cannot advance its successor. Leave existing preferences and ordinary
+Taskmaster data untouched. Exclude the feature from production builds.
+
 ## Local desktop preference
 
 [Issue #4279](https://github.com/Rambolarsen/orkworks/issues/4279) covers

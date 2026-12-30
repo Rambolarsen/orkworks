@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
 import type { ActionsSourceStatus } from "../actionsOverview";
 import ModalBackdrop from "./ModalBackdrop";
 import { ChevronRight } from "lucide-react";
@@ -56,6 +56,8 @@ type ToolSaveRequest =
 
 declare const __ORKLORE_PREVIEW_URL__: string | false;
 const previewUrl = typeof __ORKLORE_PREVIEW_URL__ !== "undefined" && __ORKLORE_PREVIEW_URL__;
+
+const LocalTrial = previewUrl ? lazy(() => import("./LocalTrial")) : null;
 
 export type SettingsSection = "sharing-demo" | "privacy" | "tools" | "providers" | "recommendations" | "appearance" | "hotkeys" | "retention" | "notifications" | "updates" | "debug";
 
@@ -1062,6 +1064,11 @@ export default function SettingsModal({ sessions, sessionsSourceStatus, initialS
             {activeSection === "privacy" && (
               <WorkspaceInterest key={JSON.stringify([currentWorkspacePath, workspaceGeneration])}
                 workspace={workspaceGeneration === null ? null : currentWorkspacePath} />
+            )}
+            {LocalTrial && activeSection === "privacy" && currentWorkspacePath && workspaceGeneration !== null && (
+              <Suspense fallback={null}>
+                <LocalTrial key={JSON.stringify([currentWorkspacePath, workspaceGeneration])} />
+              </Suspense>
             )}
             {previewUrl && activeSection === "sharing-demo" && (
               <iframe
