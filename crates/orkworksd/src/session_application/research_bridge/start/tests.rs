@@ -44,18 +44,20 @@ async fn only_the_original_waiter_can_supply_a_report_observation() {
     let mut other = simulate(|_| Some(())).await.unwrap();
     let _wait = peer.start_waiter();
     let _independent = other.start_waiter();
+    let owner = peer.launch.1.clone().unwrap();
+    let independent = other.launch.1.clone().unwrap();
 
     // Busy is not proof of replacement. A new observation can still qualify.
     let state = peer.state.clone();
     peer.observe_report(|mut observed| {
         let _busy = state.sessions.lock().unwrap();
-        assert!(observed.parts().is_none());
+        assert!(observed.parts(&owner).is_none());
         Some(())
     })
     .await
     .unwrap();
     peer.observe_report(|mut observed| {
-        observed.parts()?;
+        observed.parts(&owner)?;
         Some(())
     })
     .await
@@ -64,7 +66,7 @@ async fn only_the_original_waiter_can_supply_a_report_observation() {
     // Keep every child, generation and runtime identifier unchanged.
     std::mem::swap(&mut peer.launch.1, &mut other.launch.1);
     peer.observe_report(|mut observed| {
-        assert!(observed.parts().is_none());
+        assert!(observed.parts(&owner).is_none());
         Some(())
     })
     .await
@@ -76,7 +78,7 @@ async fn only_the_original_waiter_can_supply_a_report_observation() {
         .is_none());
     other
         .observe_report(|mut observed| {
-            observed.parts()?;
+            observed.parts(&independent)?;
             Some(())
         })
         .await
@@ -93,6 +95,7 @@ async fn replacement_or_lease_loss_during_a_report_retires_the_original_observat
         for replace in [false, true] {
             let mut peer = simulate(|_| Some(())).await.unwrap();
             let _waiter = peer.start_waiter();
+            let owner = peer.launch.1.clone().unwrap();
             let id = peer.launch.0.original.id.clone();
             let state = peer.state.clone();
             let lease = state
@@ -119,7 +122,7 @@ async fn replacement_or_lease_loss_during_a_report_retires_the_original_observat
                         state.workspace.try_lock().unwrap().as_mut().unwrap().lease = None;
                     }
                 });
-                assert!(observed.parts().is_some());
+                assert!(observed.parts(&owner).is_some());
                 let outcome = observed.install(1, &mut installed);
                 if at == Checkpoint::Installed {
                     assert_eq!(outcome, Some(false));
