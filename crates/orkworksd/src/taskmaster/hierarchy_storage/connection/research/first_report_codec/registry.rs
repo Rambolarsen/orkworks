@@ -1,12 +1,13 @@
 //! Verify the report registry projection at its original commit. The reader
-//! still owns absence at H, complete balances for this run and workspace,
+//! still owns physical coverage at H, the original quota ledger reads,
 //! and the non-report effects contributing to the shared run limit.
 use super::super::{
     accounting::{Charge, RetainedUsage},
-    discovery::Budget,
+    discovery::{Budget, View},
     ledger::{add_link, check_manifest},
     prepared::replace,
     proof::{change_key, insertion},
+    retained::Retained,
 };
 use super::{canonical, decode, json, Binding, StoredReport, Value};
 use std::collections::BTreeMap;
@@ -15,6 +16,7 @@ const MIB: u64 = 1024 * 1024;
 const REPORT: &str = "report-retained-bytes";
 
 pub(in super::super) struct RegistryProof<'a> {
+    pub(in super::super) retained: &'a Retained,
     pub(in super::super) object_key: &'a [u8],
     pub(in super::super) object_value: &'a [u8],
     pub(in super::super) manifest: &'a [u8],
@@ -71,6 +73,17 @@ impl RegistryProof<'_> {
             value.as_object_mut()?.remove("lastCommit")?;
             charge.record(&key, None, &value)?;
             expected.push(insertion(table, &key, value)?);
+        }
+        let view = View {
+            workspace: stream["workspaceId"].as_str()?.into(),
+            predecessor: self.before.predecessor.clone(),
+        };
+        if self
+            .retained
+            .report_pool(&view, &stream["runId"], &expected, budget)?
+            != self.before.report
+        {
+            return None;
         }
         self.quota_changes(stream, charge, &mut expected)?;
         self.check_publication(stream["workspaceId"].as_str()?, expected, budget)?;
@@ -149,7 +162,7 @@ impl RegistryProof<'_> {
     }
 }
 
-fn check_limits(usage: &RetainedUsage) -> Option<()> {
+pub(super) fn check_limits(usage: &RetainedUsage) -> Option<()> {
     let mut total = 0u64;
     for (pool, run, workspace) in [
         (&usage.preparation, 8, 128),

@@ -4,7 +4,7 @@
 //! committed rows being counted. These are private logical ranges, not SQL.
 use super::{
     accounting::Pool,
-    discovery::{traverse, Budget, Inventory, Page},
+    discovery::{traverse, Budget, Inventory, Page, View},
     domain, exact, id,
     proof::ROW_DOMAIN,
     ResearchPreparation,
@@ -95,6 +95,21 @@ impl Balances {
 }
 
 impl Row {
+    fn check_registry_owner(&self) -> Option<()> {
+        let owner = match self.table {
+            "objects" => &self.key["identity"],
+            "report_heads" => &self.key,
+            "report_receipts" => &self.key["stream"],
+            _ => return None,
+        };
+        self.check_run(owner)
+    }
+
+    fn check_run(&self, owner: &Value) -> Option<()> {
+        (owner["workspaceId"] == self.run["workspaceId"] && owner["runId"] == self.run["runId"])
+            .then_some(())
+    }
+
     // The qualified owner validates full source codecs, report histories,
     // artifact reference sets and links. Join their accounting owners here.
     fn check_owner(&self, local: bool, parent: &Value) -> Option<()> {
@@ -130,23 +145,36 @@ impl Row {
                 }
                 body
             }
-            "preparation_artifacts" | "report_heads" => key,
-            "report_receipts" => &key["stream"],
-            "objects" => &key["identity"],
+            "preparation_artifacts" => key,
+            "report_heads" | "report_receipts" | "objects" => return self.check_registry_owner(),
             _ => return Some(()),
         };
-        (owner["workspaceId"] == self.run["workspaceId"] && owner["runId"] == self.run["runId"])
-            .then_some(())
+        self.check_run(owner)
     }
 }
 
-impl ResearchPreparation {
-    pub(super) fn check_retained(&self, inventory: &Inventory, budget: &mut Budget) -> Option<()> {
-        let view = &inventory.view;
-        let retained = &inventory.retained;
-        let usage = self.retained_usage.as_ref()?;
+impl Pool {
+    fn record_occurrence(&mut self, local: bool, key_len: usize, body: &Value) -> Option<()> {
+        let bytes = (key_len as u64).checked_add(canonical(body).ok()?.len() as u64)?;
+        self.workspace = self.workspace.checked_add(bytes)?;
+        if local {
+            self.run = self.run.checked_add(bytes)?;
+        }
+        Some(())
+    }
+}
+
+impl Retained {
+    // Both projections must end at the same snapshot, with exactly one
+    // independently indexed owner and commitment per occurrence.
+    fn paired(
+        &self,
+        view: &View,
+        budget: &mut Budget,
+        mut visit: impl FnMut(&Row, Vec<u8>) -> Option<()>,
+    ) -> Option<()> {
         let mut index = BTreeMap::new();
-        traverse(&retained.index, view, budget, |entry, b| {
+        traverse(&self.index, view, budget, |entry, b| {
             b.charge(entry.table.len())?;
             b.charge(entry.key.len())?;
             // The lookup owns a second copy of each captured index key.
@@ -163,6 +191,83 @@ impl ResearchPreparation {
                 .is_none()
                 .then_some(())
         })?;
+        traverse(&self.rows, view, budget, |row, b| {
+            b.charge(row.table.len())?;
+            b.json(&row.run)?;
+            b.json(&row.key)?;
+            b.json(&row.key)?;
+            b.json(&row.committed)?;
+            let key = canonical(&row.key).ok()?;
+            let ((_, key), entry) = index.remove_entry(&(row.table, key))?;
+            if row.run != entry.run
+                || !row.committed.is_object()
+                || row.committed.get("lastCommit").is_some()
+            {
+                return None;
+            }
+            // Compare explicit run keys as well as the owner resolved by
+            // source validation for indirect identities (e.g. session IDs).
+            for key in [
+                &row.key,
+                &row.key["task"],
+                &row.key["plan"],
+                &row.key["run"],
+                &row.key["identity"],
+            ] {
+                for field in ["workspaceId", "runId"] {
+                    if key.get(field).is_some_and(|v| v != &entry.run[field]) {
+                        return None;
+                    }
+                }
+            }
+            let digest = domain(
+                ROW_DOMAIN,
+                &json!({"table":row.table,"key":row.key,"body":row.committed}),
+            )
+            .ok()?;
+            if digest != entry.digest {
+                return None;
+            }
+            visit(row, key)
+        })?;
+        index.is_empty().then_some(())
+    }
+
+    // Pair the complete ranges before selecting report charges. Other runs
+    // contribute to the workspace even if this run has no earlier reports.
+    pub(super) fn report_pool(
+        &self,
+        view: &View,
+        run_id: &Value,
+        inserts: &[Value],
+        budget: &mut Budget,
+    ) -> Option<Pool> {
+        let mut pool = Pool::default();
+        self.paired(view, budget, |row, key| {
+            match row.table {
+                "objects" if row.key["kind"].as_str()? == "research-report" => (),
+                "report_heads" | "report_receipts" => (),
+                _ => return Some(()),
+            }
+            row.check_registry_owner()?;
+            if inserts
+                .iter()
+                .any(|change| change["table"] == row.table && change["key"] == row.key)
+            {
+                return None;
+            }
+            let local = row.run["runId"] == *run_id;
+            pool.record_occurrence(local, key.len(), &row.committed)
+        })?;
+        Some(pool)
+    }
+}
+
+impl ResearchPreparation {
+    pub(super) fn check_retained(&self, inventory: &Inventory, budget: &mut Budget) -> Option<()> {
+        let view = &inventory.view;
+        let retained = &inventory.retained;
+        let usage = self.retained_usage.as_ref()?;
         let mut required = BTreeMap::new();
         for (table, key, body) in [
             (
@@ -198,42 +303,9 @@ impl ResearchPreparation {
             "parent_attachments",
         ]);
         let mut sums = Balances::default();
-        traverse(&retained.rows, view, budget, |row, b| {
-            b.charge(row.table.len())?;
-            b.json(&row.run)?;
-            b.json(&row.key)?;
-            b.json(&row.key)?;
-            b.json(&row.committed)?;
-            let key = canonical(&row.key).ok()?;
-            let ((_, key), entry) = index.remove_entry(&(row.table, key))?;
-            if row.run != entry.run
-                || !row.committed.is_object()
-                || row.committed.get("lastCommit").is_some()
-            {
-                return None;
-            }
-            // Compare explicit run keys as well as the owner resolved by
-            // source validation for indirect identities (e.g. session IDs).
-            for key in [
-                &row.key,
-                &row.key["task"],
-                &row.key["plan"],
-                &row.key["run"],
-                &row.key["identity"],
-            ] {
-                for field in ["workspaceId", "runId"] {
-                    if key.get(field).is_some_and(|v| v != &entry.run[field]) {
-                        return None;
-                    }
-                }
-            }
-            let digest = domain(
-                ROW_DOMAIN,
-                &json!({"table":row.table,"key":row.key,"body":row.committed}),
-            )
-            .ok()?;
+        retained.paired(view, budget, |row, key| {
             let local = row.run["runId"] == self.frozen["runId"];
-            if digest != entry.digest || self.fresh_row(row) {
+            if self.fresh_row(row) {
                 return None;
             }
             row.check_owner(local, &self.frozen["parentSessionId"])?;
@@ -241,12 +313,7 @@ impl ResearchPreparation {
                 roots.remove(row.table);
             }
             let pool = sums.pool(row)?;
-            let bytes =
-                (key.len() as u64).checked_add(canonical(&row.committed).ok()?.len() as u64)?;
-            pool.workspace = pool.workspace.checked_add(bytes)?;
-            if local {
-                pool.run = pool.run.checked_add(bytes)?;
-            }
+            pool.record_occurrence(local, key.len(), &row.committed)?;
             if let Some(body) = required.remove(&(row.table, key)) {
                 if !local || row.committed != body {
                     return None;
@@ -254,8 +321,7 @@ impl ResearchPreparation {
             }
             Some(())
         })?;
-        (index.is_empty()
-            && required.is_empty()
+        (required.is_empty()
             && roots.is_empty()
             && usage.preparation == sums.preparation
             && usage.report == sums.report
