@@ -3,6 +3,8 @@ import { readFile, mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { after, test } from 'node:test';
 
 // OpenCode 2 plugin shape: the file default-exports a definition whose
@@ -530,6 +532,46 @@ test('launch-selected root gets actual narrow helper text without metadata side 
   });
 });
 
+test('only the reporter keeps the session capability while Python renders worktree text', async t => {
+  const original = process.env;
+  const launch = t.mock.method(childProcess, 'execFile');
+  t.after(() => {
+    process.env = original;
+    launch.mock.restore();
+    syncBuiltinESMExports();
+  });
+  syncBuiltinESMExports();
+  process.env = {
+    PATH: original.PATH, PYTHONPATH: '/synthetic', HTTP_PROXY: 'http://invalid.invalid',
+    GITHUB_TOKEN: 'synthetic', ORKWORKS_OTHER: 'unrelated', OrkWorks_Report_Token: 'spoof',
+  };
+  const posts = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    posts.push({url, options});
+    return {ok:true, status:204};
+  });
+  await withContext(async x => {
+    const root = x.event();
+    await x.context(root);
+    assert.equal(launch.mock.callCount(), 1);
+    const [executable, args, {env}] = launch.mock.calls[0].arguments;
+    assert.equal(executable, 'python3');
+    assert.deepEqual(args, [x.helper, 'worktree-instructions']);
+    assert.deepEqual(Object.keys(env).sort(), [
+      'ORKWORKS_PORT', 'ORKWORKS_REPORT_TOKEN', 'ORKWORKS_SESSION_ID', 'PATH',
+    ]);
+    assert.ok(env.PATH === original.PATH);
+    for (const key of ['ORKWORKS_PORT', 'ORKWORKS_REPORT_TOKEN', 'ORKWORKS_SESSION_ID']) {
+      assert.equal(env[key], 'present');
+    }
+    assert.match(root.system[0].text, /worktree/);
+    assert.equal(posts.length, 0);
+    await x.push(created('ses_root'));
+    assert.ok(posts.some(post => post.url.endsWith('/sessions/fixture-session/harness-session')));
+    assert.ok(posts.every(post => post.options.headers.Authorization === 'Bearer fixture-only'));
+  });
+});
+
 test('child and peer context never trigger native lookups or instructions', async () => {
   await withContext(async x => {
     for(const id of ['ses_child','ses_peer']) {const e=x.event(id); await x.context(e); assert.deepEqual(e.system,[]);}
@@ -576,7 +618,7 @@ test('missing or unsupported instruction environment yields no context', async (
   for(const overrides of [
     {ORKWORKS_WORKTREE_INSTRUCTION_PROTOCOL:''}, {ORKWORKS_WORKTREE_INSTRUCTION_PROTOCOL:'2'},
     {ORKWORKS_WORKTREE_INSTRUCTION_ROOT_ID:'bad\nID'}, {ORKWORKS_WORKTREE_INSTRUCTION_ROOT_ID:'ses_root\n'}, {ORKWORKS_WORKTREE_INSTRUCTION_HELPER:'relative.py'},
-    {ORKWORKS_REPORT_TOKEN:''},
+    {ORKWORKS_REPORT_TOKEN:''}, {ORKWORKS_PORT:''}, {ORKWORKS_SESSION_ID:''},
   ]) await withContext(async x => {const e=x.event(overrides.ORKWORKS_WORKTREE_INSTRUCTION_ROOT_ID || 'ses_root'); await x.context(e); assert.deepEqual(e.system,[]); assert.equal(x.calls,0);},overrides);
 });
 

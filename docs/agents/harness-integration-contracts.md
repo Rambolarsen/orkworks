@@ -1230,7 +1230,12 @@ Owner approval on 2026-11-05 covers the [concrete design](../superpowers/specs/2
 A private launch selector admits only source-owned OpenCode commands with current
 owned assets and qualified 2.2.5/macOS arm64 evidence. Its context hook checks the
 selected ID and absent parent through exact native read-back, then renders the
-shared narrow helper with fixed argv and bounded time/output. New-launch argv
+shared narrow helper with fixed argv and bounded time/output. The reporter
+checks for the session ID, port and report token before selection. It passes
+only the executable search path (when set) and three constant presence markers
+to the pinned text renderer. Recheck this assumption whenever the helper pin
+changes. Event reporting and later worktree commands use their own original
+session environment. New-launch argv
 and env select the same OS-random ID; exact resume preserves its requested argv;
 latest/custom/unqualified launches remain unscoped. Inherited selector names
 are stripped case-insensitively. Legacy identity/attention capture, public APIs,
