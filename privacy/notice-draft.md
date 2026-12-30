@@ -28,6 +28,12 @@ Local debug output can include counts of idle turns and suggested prompts
 received or shown, plus flags for prompt validation and availability. These
 entries omit the prompt text and session identifiers.
 
+In **Settings → Privacy** you can remember interest in OrkLore for the
+current Git workspace. The app saves a local marker derived from the path
+and filesystem details. Turn the switch off to remove it. Restoring a
+backup may bring the preference back. This choice never starts a study
+or sends data.
+
 Settings, temporary files, diagnostics and recovery copies can also contain
 information about your workspace. The [local data guide](../docs/user/privacy-requests.md)
 describes where to inspect these records.

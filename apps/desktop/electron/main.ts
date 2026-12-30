@@ -1,3 +1,4 @@
+import { workspaceInterest } from "./orklorePreference";
 import { installPrivacyAuthorityIpc, revokePeonBeforePreferenceChange } from "./privacyAuthority";
 import { installTaskmasterIpc } from "./taskmasterIpc";
 import { homedir, release as osRelease } from "node:os";
@@ -977,6 +978,19 @@ async function startDesktopApp(): Promise<void> {
   ipcMain.handle("reset-shell-layout", () => shellLayoutMemory.reset());
   ipcMain.handle("rebuild-shell-layout", async () => confirmShellMemoryRebuild("layout", mainWindow,
     (owner, options) => dialog.showMessageBox(owner, options), () => shellLayoutMemory.rebuild(true)));
+
+  ipcMain.handle("workspace-interest", async (event, expected: unknown, change?: unknown) => {
+    if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents
+        || event.senderFrame !== mainWindow.webContents.mainFrame) {
+      throw new Error("Invalid settings request.");
+    }
+    try {
+      const ready = runtime.getReadyNavigationIdentity();
+      return await enqueueSettingsWrite(() => workspaceInterest(app.getPath("userData"), ready, expected, change));
+    } catch {
+      throw new Error("Workspace preference unavailable.");
+    }
+  });
 
   ipcMain.handle("get-workspace-navigation", () => {
     const { workspaceIdentity } = runtime.getReadyNavigationIdentity();

@@ -142,6 +142,23 @@ if (process.versions.electron) {
         win.webContents.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,...settingsHeading});
         await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
         assert.equal(await evaluate('!!document.querySelector(".shell-inspector-host--overlay")'),true,'a pointer click inside Settings leaves the inspector open');
+        const section = name => evaluate('Array.from(document.querySelectorAll(".settings-nav-button")).find(button=>button.textContent==='+JSON.stringify(name)+').click()');
+        const preference = 'document.querySelector(".settings-content [role=switch]")';
+        await section("Privacy");
+        await waitFor(preference + '?.getAttribute("aria-checked")==="false" && !' + preference + '.disabled');
+        assert.equal(await evaluate('fixture.interestWrites'), 0);
+        assert.equal(await evaluate('!!document.querySelector("iframe")'), false);
+        assert.match(await evaluate('document.querySelector(".settings-content").textContent'), /No data is collected or sent/);
+        await evaluate(preference + '.click()');
+        await waitFor('fixture.interestWrites===1 && '+preference+'.getAttribute("aria-checked")==="true"');
+        await section("Coding tools");
+        await section("Privacy");
+        await waitFor(preference + '?.getAttribute("aria-checked")==="true"');
+        await evaluate('fixture.rejectInterest=true;'+preference+'.click()');
+        await waitFor('document.querySelector(".settings-content [role=alert]")');
+        assert.equal(await evaluate('fixture.interested'), true);
+        await evaluate('fixture.rejectInterest=false;'+preference+'.click()');
+        await waitFor('fixture.interestWrites===2 && '+preference+'.getAttribute("aria-checked")==="false"');
         const openPrivacy = async () => {
           const loaded = new Promise(resolve => {
             const onLoad = (_event, main, processId, routingId) => {
@@ -153,7 +170,7 @@ if (process.versions.electron) {
             };
             win.webContents.on('did-frame-finish-load', onLoad);
           });
-          await evaluate('Array.from(document.querySelectorAll(".settings-nav-button")).find(button=>button.textContent==="Privacy").click()');
+          await evaluate('Array.from(document.querySelectorAll(".settings-nav-button")).find(button=>button.textContent==="Sharing demo").click()');
           return loaded;
         };
         const preview = await openPrivacy();
@@ -8224,6 +8241,16 @@ if (process.versions.electron) {
             Object.assign(window.orkworks,{
               onBackendLifecycle:callback=>{fixture.lifecycle=callback;queueMicrotask(()=>callback(${['app-workspace-picker-connecting','app-getting-started'].includes(scenario)}?{state:'picker'}:{state:'ready',workspace:${javascriptLiteral(scenario)}==='app-skills-picker'?null:{path:'/tmp/test',workspaceIdentity:'/tmp/test',lastActiveSessionId:${javascriptLiteral(scenario)}.startsWith('app-review') || ${alertScenario}?'created':null,activeHarnessIds:${javascriptLiteral(activeHarnessIds)}},historyDiagnostic:null}));return ()=>{}},
               onUpdateStatus:()=>()=>{},onMenuCommand:callback=>{fixture.menu=callback;return ()=>{}},
+              workspaceInterest: async (path, change) => {
+                if (path !== "/tmp/test") throw Error("wrong workspace");
+                fixture.interestWrites ??= 0;
+                if (change) {
+                  if (fixture.rejectInterest || change.binding !== "current") throw Error("save failed");
+                  fixture.interestWrites++;
+                  fixture.interested = change.interested;
+                }
+                return { binding:"current", interested:fixture.interested ?? false };
+              },
               getInitialWorkspace:async()=>({workspace:null,historyDiagnostic:null}),
               openWorkspace:async()=>new Promise(resolve=>{fixture.cancelWorkspacePicker=resolve}),
               openRememberedWorkspace:async path=>{fixture.openedRememberedPaths=fixture.openedRememberedPaths||[];fixture.openedRememberedPaths.push(path);return new Promise((resolve,reject)=>{fixture.resolveRememberedWorkspace=resolve;fixture.rejectRememberedWorkspace=reject})},

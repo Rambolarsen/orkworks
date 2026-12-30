@@ -54,6 +54,15 @@ Use **Settings → Model providers → Workspace permissions** to review or
 revoke each use. Private copies of the verified tools are temporary and
 abandoned copies are reclaimed on the next verification.
 
+In current source, **Settings → Privacy** remembers interest in OrkLore
+for the open Git workspace. It starts off. Turning it on saves a small
+`orklore-interest-*` file under Electron `userData` using digests of the
+path and checkout metadata. This never starts collection or sharing.
+Turn it off in that workspace to remove the preference. If the checkout
+has moved or disappeared, quit OrkWorks and remove only the
+`orklore-interest-*` files to clear all such preferences. Check restored
+backups separately. Older installers may lack this control.
+
 Every workspace gets an isolated storage root under `~/.orkworks/workspaces/<workspace-hash>/`
 (mapped back to its canonical workspace path by the `canonical_path` field in
 `origin.json`). Search only the authorized workspace hash rather than sweeping
