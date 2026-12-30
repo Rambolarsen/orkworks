@@ -109,7 +109,12 @@ pub(crate) fn schedule(
         native: native.to_owned(),
         ready_at,
     };
-    if !enqueue(&mut QUEUE.lock().unwrap(), id, work) {
+    // A delayed writer acknowledgement must not replace a newer hook.
+    let spawn = {
+        let mut queue = QUEUE.lock().unwrap();
+        work.event.current() && enqueue(&mut queue, id, work)
+    };
+    if !spawn {
         return;
     }
     let id = id.to_owned();

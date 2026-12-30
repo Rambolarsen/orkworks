@@ -81,7 +81,12 @@ describe delivery order and omit child digests.
 
 On eligible Apple silicon launches a completion schedules a separate
 sandboxed foreground comparison. It never delays the hook for a listing.
-Keep the latest pending completion per session, with eight pending sessions
+A standalone, non-sensitive Escape can request the same comparison once
+the PTY writer confirms delivery. Capture the binding before delivery
+and drop the request if a newer job report supersedes it. Escape supplies
+no parent Stop evidence, even if the previous turn ended with one.
+An idle row alone therefore yields Unknown after Escape.
+Keep the latest pending comparison per session, with eight pending sessions
 at most. Wait 750 ms for redraws, then allow up to four seconds for the
 foreground slot and four seconds for the read. The delay proves nothing.
 The worker requires the same owned child, launch, exact bound interactive

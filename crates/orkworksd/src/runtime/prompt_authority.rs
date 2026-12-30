@@ -132,6 +132,7 @@ pub(crate) struct JobObservation {
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[derive(Clone)]
 pub(crate) struct Completion {
     marker: std::sync::Weak<()>,
     pub(super) active: bool,
@@ -308,6 +309,40 @@ impl PromptAuthorityRegistry {
             native != bound
                 && pending.is_some_and(|r| r.inventory_start.is_some() && sample.at >= r.at)
         }
+    }
+
+    // Snapshot before dispatch so a hook during PTY delivery supersedes
+    // this request. Escape itself never certifies an empty parent Stop.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(super) fn claude_escape(
+        &self,
+        session: &str,
+        data: &str,
+        sensitive: bool,
+    ) -> Option<(String, String, Completion)> {
+        if sensitive || data != "\x1b" {
+            return None;
+        }
+        let mut sessions = self.sessions.lock().unwrap();
+        let entry = sessions.get_mut(session)?;
+        if entry.revoked
+            || entry.harness_id != "claude-code"
+            || entry.reset.is_some()
+            || entry.claude_root.is_none()
+        {
+            return None;
+        }
+        let native = entry.native_session_id.clone()?;
+        let marker = entry.completion.get_or_insert_with(|| Arc::new(()));
+        Some((
+            entry.generation.clone(),
+            native,
+            Completion {
+                marker: Arc::downgrade(marker),
+                active: entry.claude_jobs.active(),
+                empty_parent: false,
+            },
+        ))
     }
 
     // Arrival order is not a trusted execution sequence. This can only

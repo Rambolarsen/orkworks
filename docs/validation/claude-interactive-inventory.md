@@ -132,6 +132,27 @@ The labels do not identify individual callbacks. The test began with the
 badge already showing Working, so it cannot verify a visible transition
 from Idle to Working. See [the remaining checks](#before-activation).
 
+## Resumed interruptions on 2026-12-30
+
+On Apple silicon with Claude Code 2.1.352, the resumed parent reported
+one background result while still waiting for the second. The console
+showed Jobs active five times, Jobs inactive twice and Idle. The bound
+row was busy for 16 seconds. Peon reported Working again 17 seconds
+after native idle.
+
+An ordinary answer finished before Escape. The console showed Jobs
+inactive and Idle. An immediate interruption restored the draft and
+the row returned to idle within the same second. After resubmission,
+Escape interrupted a visible answer and the row returned to idle after
+11 seconds. Neither interruption produced a distinct additional comparison
+label. This does not establish whether Claude sent a completion hook.
+
+This build predates the ambiguous-start guard and the independent Escape
+check. Repeat both interruptions on a fresh build and compare the bound
+row with the console. Without a qualifying parent Stop, expect Unknown
+for an idle row with no prompt or outstanding work. A new turn or job
+report can supersede the sample.
+
 ## Reproduce offline
 
 From the repository root with the [Rust test prerequisites](https://github.com/Rambolarsen/orkworks/blob/main/crates/orkworksd/AGENTS.md)
