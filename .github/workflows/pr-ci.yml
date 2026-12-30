@@ -429,6 +429,23 @@ jobs:
           echo "rust_changed=${{ steps.filter.outputs.rust }}"
           echo "windows_ownership_changed=${{ steps.filter.outputs.windows_ownership }}"
 
+  windows-file-replacement:
+    name: Windows file replacement
+    needs: changes
+    if: needs.changes.outputs.desktop_changed == 'true'
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - run: node --experimental-strip-types --test apps/desktop/tests/windowsFileReplacement.test.ts
+
   desktop:
     name: Desktop
     needs: changes

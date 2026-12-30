@@ -243,7 +243,7 @@
       "people": "Operators and people referenced in workspace data",
       "fields": "Workspace paths, whether a workspace has opened, an optional OrkLore interest marker using digests of the workspace path and checkout filesystem metadata, provider choices and grants, including opt-in Codex or Claude Code update policy, install prefix, release version and package digest in version 2",
       "trigger": "Configuration and startup. Opening Privacy checks the current checkout. Only the workspace switch in Privacy saves or removes local interest. Explicit verified Codex or Claude Code reviews can create version 2 grants. Approved launches can advance the release floor. Settings recovery removes the retired Aider provider and clears its selection without choosing a replacement",
-      "route": "Electron userData, local provider authority and Taskmaster settings",
+      "route": "Electron userData, local provider authority and Taskmaster settings. For existing workspace history, layout and signed knowledge cache files on Windows, Electron passes local temporary, target and backup paths and limited system and temporary directory settings to PowerShell for replacement",
       "access": "Device user and authorized local processes",
       "recipient": "local",
       "retention": "settings",

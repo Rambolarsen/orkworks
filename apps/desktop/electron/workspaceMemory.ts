@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { replaceWindowsFile } from "./windowsFileReplacement.ts";
 import {
   closeSync,
   existsSync,
@@ -354,31 +354,9 @@ function acquireHistoryLock(userDataPath: string): number | null {
   return null;
 }
 
-function replaceExistingWorkspaceHistoryOnWindows(temporary: string, target: string): void {
-  // PowerShell's [System.IO.File]::Replace delegates to ReplaceFileW, which
-  // atomically replaces an existing file on Windows. Passing paths as
-  // environment values keeps arbitrary workspace paths out of the command
-  // parser and preserves the error if the native operation fails.
-  execFileSync("powershell.exe", [
-    "-NoLogo",
-    "-NoProfile",
-    "-NonInteractive",
-    "-Command",
-    "$ErrorActionPreference = 'Stop'; [System.IO.File]::Replace($env:ORKWORKS_HISTORY_TEMPORARY, $env:ORKWORKS_HISTORY_TARGET, $env:ORKWORKS_HISTORY_BACKUP, $true); try { [System.IO.File]::Delete($env:ORKWORKS_HISTORY_BACKUP) } catch {}",
-  ], {
-    env: {
-      ...process.env,
-      ORKWORKS_HISTORY_TEMPORARY: temporary,
-      ORKWORKS_HISTORY_TARGET: target,
-      ORKWORKS_HISTORY_BACKUP: `${temporary}.bak`,
-    },
-    stdio: "ignore",
-  });
-}
-
 const replaceWorkspaceHistoryFile: WorkspaceHistoryReplacer = (temporary, target, targetExists) => {
   if (process.platform === "win32" && targetExists) {
-    replaceExistingWorkspaceHistoryOnWindows(temporary, target);
+    replaceWindowsFile(temporary, target, "settings");
     return;
   }
   // POSIX rename and the new-target Windows path both publish the fully
