@@ -1,4 +1,4 @@
-// Fixed development examples only. The desktop never calls this module.
+// Fixed development examples only. Used only by the offline exercise and development trial.
 import type { CompletionPacket, CompletionReviewOutcome, CompletionVerificationResult } from "../../src/api.ts";
 import { completionPacket as base } from "./completionPacket.ts";
 
@@ -28,7 +28,7 @@ export function project(history: CompletionPacket[]) {
   });
 }
 
-function packet(result: CompletionVerificationResult, outcome?: CompletionReviewOutcome, revision = 1): CompletionPacket {
+export function packet(result: CompletionVerificationResult, outcome?: CompletionReviewOutcome, revision = 1): CompletionPacket {
   const snapshot = `snapshot-${revision}`;
   return {
     ...base, revision,

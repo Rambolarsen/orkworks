@@ -249,3 +249,4 @@ See [ADR 0001](./0001-record-architecture-decisions.md) for the rationale.
 - [Remember OrkLore consent per workspace across ordinary restarts](0169-orklore-workspace-consent.md) — Earlier proposal replaced by [ADR 0170](0170-orklore-local-preference.md).
 - [Remember the OrkLore choice locally for each workspace](0170-orklore-local-preference.md) — Proposed for #4274. Interest alone cannot authorize research.
 - [Compare reported workflow outcomes in OrkLore](0171-orklore-reported-outcomes.md) — Accepted for offline synthetic development in #4303.
+- [Exercise a workspace trial in development Privacy settings](0172-orklore-local-trial.md) — Accepted for synthetic testing in #4313. Live capture stays disabled.

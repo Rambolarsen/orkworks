@@ -177,3 +177,16 @@ test("only the development server exposes the offline OrkLore preview with Setti
     await server.close();
   }
 });
+
+test("the headless shell can bundle Settings without the development trial fixtures", async () => {
+  const { build } = await import("esbuild");
+  const root = fileURLToPath(new URL("../", import.meta.url));
+  const result = await build({
+    absWorkingDir: root,
+    entryPoints: ["src/components/SettingsModal.tsx"],
+    define: { __ORKLORE_PREVIEW_URL__: "false" },
+    bundle: true, write: false, metafile: true, format: "iife", platform: "browser",
+    packages: "external", loader: { ".svg": "text" },
+  });
+  assert.deepEqual(Object.keys(result.metafile.inputs).filter(file => file.startsWith("tests/fixtures/")), []);
+});
