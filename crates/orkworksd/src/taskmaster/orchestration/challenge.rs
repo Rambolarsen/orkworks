@@ -40,6 +40,25 @@ enum Source {
 }
 
 impl Trial {
+    // A changed host observation ends custody even on a failed read or
+    // pending poll. A wrong caller alone cannot close the original file.
+    fn observe_binding(&mut self, current: &Binding) -> bool {
+        if *current != self.run.state.binding {
+            self.source = Source::Closed;
+            return false;
+        }
+        true
+    }
+
+    pub(super) fn parent_events<'a>(
+        &'a mut self,
+        current: &'a Binding,
+        parent: Runtime,
+    ) -> events::ParentEvents<'a> {
+        self.observe_binding(current);
+        self.run.parent_events(current, parent)
+    }
+
     pub(super) fn new(scope: ChallengeScope) -> Result<Self, Refusal> {
         check_platform(std::env::consts::OS)?;
         Ok(Self {
@@ -53,10 +72,7 @@ impl Trial {
         event: Event<'_>,
         root: Option<HeldDir>,
     ) -> Result<Decision, Refusal> {
-        // A changed host observation ends custody even though the ordinary
-        // transition rejects it without changing any counters.
-        if *event.current != self.run.state.binding {
-            self.source = Source::Closed;
+        if !self.observe_binding(event.current) {
             return Err(Refusal::Stale);
         }
         // This trial has its own input and custody contract. A delivered

@@ -183,12 +183,19 @@ impl Fixture {
         self.event(Evidence::CodexStop(self.child), Action::Ready)
     }
 
-    fn result(&self, report: Report) -> Event<'_> {
+    fn snapshot(&self, trial: &mut Trial) -> events::Snapshot {
+        trial
+            .parent_events(&self.binding, self.binding.parent)
+            .snapshot()
+            .unwrap()
+    }
+
+    fn result<'a>(&'a self, read: &'a events::Snapshot, report: &Report) -> Event<'a> {
         self.event(
-            Evidence::Parent(self.binding.parent),
+            Evidence::Collected(self.binding.parent, read),
             Action::Coordinate(Coordination {
-                child: self.child,
-                expected_task: 8,
+                child: read.child().unwrap(),
+                expected_task: read.task_version().unwrap(),
                 request: id(25),
                 outcome: Outcome::Completed {
                     head: report.head,
@@ -208,22 +215,62 @@ fn two_fresh_reads_reach_the_same_parents_result_in_either_order() {
     for (f, ready_first) in [(&first, false), (&second, true)] {
         let mut trial = f.after(9);
         let before = trial.run.state.clone();
+        let wrong_parent = Runtime {
+            session: f.child.assignment.attempt.child_session,
+            ..f.binding.parent
+        };
+        assert_eq!(
+            trial
+                .parent_events(&f.binding, wrong_parent)
+                .snapshot()
+                .unwrap_err(),
+            Refusal::Unauthorized
+        );
         let digits = trial.read(f.admission(&f.open())).unwrap();
         assert!(digits == f.line[..32]);
         assert_eq!(trial.run.state, before);
-        let report = f.report(if ready_first { 8 } else { 7 });
-        assert_eq!(report.value, digest(&digits));
+        let report = Report {
+            value: digest(&digits),
+            ..f.report(if ready_first { 8 } else { 7 })
+        };
         assert_ne!(report.value, digest(&f.line));
         if ready_first {
             trial.apply(f.ready(), None).unwrap();
         }
+        let start = f.snapshot(&mut trial);
+        assert!(start.report().is_none());
+        let events::Reply::Pending(ticket) = trial
+            .parent_events(&f.binding, f.binding.parent)
+            .wait(start.cursor(), Duration::ZERO, 30)
+            .unwrap()
+        else {
+            panic!("expected a pending parent wait")
+        };
         let published = trial.apply(f.publish(report), Some(f.open())).unwrap();
         assert_eq!(published.versions.task, Some(report.expected_task));
         assert!(trial.run.state.occupied());
+        let events::Reply::Changed(hints) = trial
+            .parent_events(&f.binding, f.binding.parent)
+            .poll(ticket, Duration::from_secs(1))
+            .unwrap()
+        else {
+            panic!("expected one committed report")
+        };
+        assert_eq!(
+            hints,
+            [events::Hint {
+                cursor: published.versions.run - 1,
+                run: published.versions.run,
+                notice: events::Notice::Report(report.head),
+            }]
+        );
         if !ready_first {
             trial.apply(f.ready(), None).unwrap();
         }
-        let result = trial.apply(f.result(report), None).unwrap();
+        let read = f.snapshot(&mut trial);
+        let delivered = read.report().unwrap();
+        assert!(read.ready() && delivered.value == digest(&digits));
+        let result = trial.apply(f.result(&read, delivered), None).unwrap();
         assert_eq!(result.phase, Phase::Synthesizing);
         assert_eq!(
             result.versions,
@@ -237,8 +284,8 @@ fn two_fresh_reads_reach_the_same_parents_result_in_either_order() {
             Evidence::Parent(f.binding.parent),
             Action::Synthesize {
                 expected_run: 13,
-                input: report.input,
-                head: report.head,
+                input: delivered.input,
+                head: delivered.head,
                 summary: id(26),
             },
         );
@@ -246,7 +293,7 @@ fn two_fresh_reads_reach_the_same_parents_result_in_either_order() {
         let finish = f.main(Review {
             context: id(27),
             expected_run: 14,
-            input: report.input,
+            input: delivered.input,
             target: Target::FinishResearch(id(26)),
         });
         assert_eq!(trial.apply(finish, None).unwrap().phase, Phase::Complete);
@@ -553,9 +600,73 @@ fn a_missing_directory_observation_never_falls_back_to_the_held_directory() {
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
+fn parent_collection_cannot_ignore_a_changed_file_trial_binding() {
+    #[derive(Debug)]
+    enum Operation {
+        Read,
+        Wait,
+        Poll,
+    }
+    let f = Fixture::fresh();
+    let changed = Binding {
+        lease: id(90),
+        ..f.binding
+    };
+    let parent = f.binding.parent;
+    for read in [false, true] {
+        for operation in [Operation::Read, Operation::Wait, Operation::Poll] {
+            let mut trial = f.after(9);
+            let before = trial.run.state.clone();
+            if read {
+                trial.read(f.admission(&f.open())).unwrap();
+            }
+            let start = f.snapshot(&mut trial);
+            match operation {
+                Operation::Read => assert_eq!(
+                    trial
+                        .parent_events(&changed, parent)
+                        .snapshot()
+                        .unwrap_err(),
+                    Refusal::Stale
+                ),
+                Operation::Wait => assert_eq!(
+                    trial
+                        .parent_events(&changed, parent)
+                        .wait(start.cursor(), Duration::ZERO, 1)
+                        .unwrap_err(),
+                    Refusal::Stale
+                ),
+                Operation::Poll => {
+                    let events::Reply::Pending(ticket) = trial
+                        .parent_events(&f.binding, parent)
+                        .wait(start.cursor(), Duration::ZERO, 1)
+                        .unwrap()
+                    else {
+                        panic!("expected a pending parent wait")
+                    };
+                    assert!(matches!(
+                        trial
+                            .parent_events(&changed, parent)
+                            .poll(ticket, Duration::ZERO),
+                        Ok(events::Reply::Revoked)
+                    ));
+                }
+            }
+            assert!(matches!(trial.source, Source::Closed), "{operation:?}");
+            assert_eq!(trial.run.state, before);
+            deny_read(&mut trial, f.admission(&f.open()));
+            deny_step(&mut trial, f.publish(f.report(7)), Some(f.open()));
+            assert!(trial.run.state.occupied());
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
 fn a_report_rejected_by_the_file_check_still_uses_one_request() {
     let f = Fixture::fresh();
     let mut trial = f.after(9);
+    let start = f.snapshot(&mut trial);
     let report = f.publish(f.report(7));
     for _ in 0..10 {
         assert_eq!(
@@ -568,6 +679,13 @@ fn a_report_rejected_by_the_file_check_still_uses_one_request() {
         deny_step(&mut trial, report, Some(f.open())),
         Refusal::RateLimited
     );
+
+    assert!(matches!(
+        trial
+            .parent_events(&f.binding, f.binding.parent)
+            .wait(start.cursor(), Duration::ZERO, 0),
+        Ok(events::Reply::NoChange)
+    ));
 
     // A second child in the same workspace has its own allowance.
     let other = Fixture::fresh();
@@ -619,9 +737,17 @@ fn the_report_needs_the_read_and_the_parent_still_needs_readiness() {
     deny_step(&mut trial, f.publish(other.report(7)), Some(f.open()));
     let receipt = trial.apply(f.publish(report), Some(f.open())).unwrap();
     assert!(matches!(trial.source, Source::Closed));
-    deny_step(&mut trial, f.result(report), None);
+    let unready = f.snapshot(&mut trial);
+    assert_eq!(
+        deny_step(&mut trial, f.result(&unready, &report), None),
+        Refusal::Stale
+    );
     trial.apply(f.ready(), None).unwrap();
-    deny_step(&mut trial, f.result(wrong), None);
+    let read = f.snapshot(&mut trial);
+    assert_eq!(
+        deny_step(&mut trial, f.result(&read, &wrong), None),
+        Refusal::Stale
+    );
 
     // An exact replay is a receipt lookup after authority checks. The entry
     // no longer exists, and the live task version has advanced.
@@ -641,7 +767,9 @@ fn the_report_needs_the_read_and_the_parent_still_needs_readiness() {
         deny_step(&mut trial, stale_child, None),
         Refusal::Unauthorized
     );
-    trial.apply(f.result(report), None).unwrap();
+    trial
+        .apply(f.result(&read, read.report().unwrap()), None)
+        .unwrap();
     assert!(trial.run.state.occupied());
     trial
         .apply(f.event(Evidence::Owner, Action::Ended(f.child)), None)
@@ -677,7 +805,11 @@ fn readiness_alone_and_a_report_from_another_trial_cannot_finish() {
     let mut trial = f.after(9);
     trial.apply(f.ready(), None).unwrap();
     let report = f.report(8);
-    deny_step(&mut trial, f.result(report), None);
+    let read = f.snapshot(&mut trial);
+    assert_eq!(
+        deny_step(&mut trial, f.result(&read, &report), None),
+        Refusal::Stale
+    );
     deny_step(&mut trial, f.publish(report), Some(f.open()));
     trial.read(f.admission(&f.open())).unwrap();
     let replay = other.publish(other.report(8));
@@ -728,16 +860,17 @@ fn a_blocked_result_closes_the_file_and_keeps_cancellation_available() {
     let mut trial = f.after(9);
     trial.read(f.admission(&f.open())).unwrap();
     trial.apply(f.ready(), None).unwrap();
+    let read = f.snapshot(&mut trial);
     let result = Coordination {
-        child: f.child,
-        expected_task: 8,
+        child: read.child().unwrap(),
+        expected_task: read.task_version().unwrap(),
         request: id(32),
         outcome: Outcome::Blocked,
     };
     trial
         .apply(
             f.event(
-                Evidence::Parent(f.binding.parent),
+                Evidence::Collected(f.binding.parent, &read),
                 Action::Coordinate(result),
             ),
             None,

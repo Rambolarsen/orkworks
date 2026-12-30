@@ -45,6 +45,10 @@ async fn interrupt_report(cause: Interruption, at: Option<Checkpoint>) {
         .unwrap();
     }
 
+    let start = run
+        .parent_events(&f.binding, f.binding.parent)
+        .snapshot()
+        .unwrap();
     let interrupt: Box<dyn FnOnce()> = match cause {
         Interruption::Stop => Box::new(peer.stop()),
         Interruption::Cancel => {
@@ -85,7 +89,22 @@ async fn interrupt_report(cause: Interruption, at: Option<Checkpoint>) {
     .await
     .unwrap();
 
+    let delivery = run
+        .parent_events(&f.binding, f.binding.parent)
+        .wait(start.cursor(), Duration::ZERO, 0)
+        .unwrap();
     if settle && !replay {
+        let events::Reply::Changed(hints) = delivery else {
+            panic!("missing installed report")
+        };
+        assert_eq!(
+            hints,
+            [events::Hint {
+                cursor: 10,
+                run: 11,
+                notice: events::Notice::Report(REPORT.head)
+            }]
+        );
         let recorded = run.state.report.unwrap();
         assert_eq!(
             recorded.request,
@@ -104,6 +123,7 @@ async fn interrupt_report(cause: Interruption, at: Option<Checkpoint>) {
         assert_eq!(run.state.input, REPORT.input);
         assert!(run.state.readiness.is_none() && run.state.result.is_none());
     } else {
+        assert!(matches!(delivery, events::Reply::NoChange));
         assert_eq!(run.state, before);
     }
     assert!(run.state.occupied());

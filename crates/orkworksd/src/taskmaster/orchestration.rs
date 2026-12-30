@@ -7,6 +7,7 @@
 use std::{collections::VecDeque, time::Duration};
 
 mod challenge;
+mod events;
 mod ordinary;
 mod strategy;
 
@@ -89,6 +90,7 @@ enum Target {
 enum Evidence<'a> {
     Owner,
     Parent(Runtime),
+    Collected(Runtime, &'a events::Snapshot),
     Main(&'a Binding, Review),
     Grant { approved: &'a Binding, approval: Id },
     // The owner supplies elapsed monotonic time, never a report field.
@@ -204,6 +206,10 @@ enum Launch {
 }
 
 impl Launch {
+    fn occupied(self) -> bool {
+        !matches!(self, Self::None | Self::Ended(_))
+    }
+
     fn attached_child(self) -> Option<Child> {
         match self {
             Self::Running(child) | Self::Ended(child) => Some(child),
@@ -255,16 +261,19 @@ enum Refusal {
 // request window and revocation stay outside staged changes to the run.
 struct ResearchRun {
     state: RunState,
+    parent_waits: events::Waits,
     report_requests: ReportRequests,
     report_revoker: Option<ordinary::ReportRevoker>,
 }
 
+type ReportRequests = RequestWindow<10>;
+
 #[derive(Default)]
-struct ReportRequests {
+struct RequestWindow<const LIMIT: usize> {
     admitted: VecDeque<Duration>,
 }
 
-impl ReportRequests {
+impl<const LIMIT: usize> RequestWindow<LIMIT> {
     fn admit(&mut self, now: Duration) -> Result<(), Refusal> {
         if self.admitted.back().is_some_and(|&last| now < last) {
             return Err(Refusal::Stale);
@@ -276,7 +285,7 @@ impl ReportRequests {
         {
             self.admitted.pop_front();
         }
-        if self.admitted.len() >= 10 {
+        if self.admitted.len() >= LIMIT {
             return Err(Refusal::RateLimited);
         }
         self.admitted.push_back(now);
@@ -287,6 +296,9 @@ impl ReportRequests {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct RunState {
     binding: Binding,
+    events: events::History,
+    // A later cancellation changes the phase, but cannot restore a lost parent.
+    parent_present: bool,
     workspace_lost: bool,
     versions: Versions,
     phase: Phase,
@@ -309,6 +321,8 @@ impl RunState {
         }
         Ok(Self {
             binding,
+            events: events::History::default(),
+            parent_present: false,
             workspace_lost: false,
             versions: Versions {
                 run: 1,
@@ -329,7 +343,7 @@ impl RunState {
     }
 
     fn occupied(&self) -> bool {
-        !matches!(self.launch, Launch::None | Launch::Ended(_))
+        self.launch.occupied()
     }
 
     fn grant_eligible(&self) -> bool {
@@ -346,6 +360,7 @@ impl ResearchRun {
     fn new(binding: Binding) -> Result<Self, Refusal> {
         Ok(Self {
             state: RunState::new(binding)?,
+            parent_waits: events::Waits::default(),
             report_requests: ReportRequests::default(),
             report_revoker: None,
         })
@@ -398,6 +413,12 @@ impl ResearchRun {
     ) -> Result<(RunState, Decision), Refusal> {
         let mut next = self.state.clone();
         let decision = next.transition(evidence, action, &mut self.report_requests)?;
+        // Stage the hint with the decision. A refused file check or a lost
+        // installation drops both. Exact retries leave the cursor untouched.
+        if next.versions.run != self.state.versions.run {
+            next.events
+                .record(next.versions.run, action, &next.binding.plan)?;
+        }
         Ok((next, decision))
     }
 }
@@ -421,6 +442,11 @@ impl RunState {
             }
             (Evidence::Owner, action) => self.observe(action),
             _ if self.closed() => Err(Refusal::Unauthorized),
+            (Evidence::Collected(parent, read), Action::Coordinate(result))
+                if self.has_parent(parent) =>
+            {
+                self.coordinate(result, Some(read))
+            }
             (Evidence::Parent(parent), action) if self.has_parent(parent) => self.parent(action),
             (Evidence::Grant { approved, approval }, action)
                 if *approved == self.binding && self.has_grant(approval) =>
@@ -452,13 +478,14 @@ impl RunState {
     }
 
     fn has_parent(&self, parent: Runtime) -> bool {
-        parent == self.binding.parent && !matches!(self.phase, Phase::Unattached | Phase::Paused)
+        self.parent_present && parent == self.binding.parent
     }
 
     fn observe(&mut self, action: Action) -> Result<Decision, Refusal> {
         match action {
             // Loss fences lookups too. Neither loss nor ordinary end reopens a closed run.
             Action::WorkspaceLost => {
+                self.parent_present = false;
                 self.workspace_lost = true;
                 if !self.closed() {
                     self.phase = Phase::Paused;
@@ -476,10 +503,12 @@ impl RunState {
             Action::AttachParent(parent)
                 if self.phase == Phase::Unattached && parent == self.binding.parent =>
             {
+                self.parent_present = true;
                 self.phase = Phase::Assessing;
                 self.advance(Change::Run)
             }
             Action::ParentLost(parent) if self.has_parent(parent) => {
+                self.parent_present = false;
                 self.phase = Phase::Paused;
                 self.advance(Change::Run)
             }
@@ -507,9 +536,7 @@ impl RunState {
                 self.input = self.binding.plan.input;
                 self.advance(Change::PlanAndTask)
             }
-            Action::Coordinate(result) if self.launch.attached_child() == Some(result.child) => {
-                self.coordinate(result)
-            }
+            Action::Coordinate(result) => self.coordinate(result, None),
             Action::Synthesize {
                 expected_run,
                 input,
@@ -667,16 +694,31 @@ impl RunState {
         Ok(decision)
     }
 
-    fn coordinate(&mut self, request: Coordination) -> Result<Decision, Refusal> {
+    fn coordinate(
+        &mut self,
+        request: Coordination,
+        read: Option<&events::Snapshot>,
+    ) -> Result<Decision, Refusal> {
+        if self.launch.attached_child() != Some(request.child)
+            || read.is_some_and(|snapshot| !snapshot.issued_by(self))
+        {
+            return Err(Refusal::Unauthorized);
+        }
+        // A current parent can recover its exact receipt after the live
+        // version advances. Only a new result needs a fresh collection.
         if let Some(result) = self.result {
             return result.replay(request);
         }
-        if self.readiness.is_none() || self.versions.task != Some(request.expected_task) {
+        let read = read.ok_or(Refusal::Unauthorized)?;
+        if !read.current(self)
+            || !read.ready()
+            || read.task_version() != Some(request.expected_task)
+        {
             return Err(Refusal::Stale);
         }
         let change = match request.outcome {
             Outcome::Completed { head, value } => {
-                if self.report.map(|r| (r.request.head, r.request.value)) != Some((head, value)) {
+                if read.report().map(|r| (r.head, r.value)) != Some((head, value)) {
                     return Err(Refusal::Stale);
                 }
                 self.phase = Phase::Synthesizing;
@@ -714,8 +756,10 @@ enum Change {
     PlanAndTask,
 }
 
+const COUNTER_MAX: u32 = i32::MAX as u32;
+
 fn increment(n: u32) -> Result<u32, Refusal> {
-    if n >= i32::MAX as u32 {
+    if n >= COUNTER_MAX {
         return Err(Refusal::Exhausted);
     }
     Ok(n + 1)
