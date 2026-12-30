@@ -428,18 +428,9 @@ async fn probe_fenced(
     if !current() {
         return None;
     }
-    let mut command = Command::new(executable);
+    let mut command = crate::harness::detect::discovery_command(executable, args);
     command
-        .args(args)
         .current_dir(cwd)
-        .env_clear()
-        .envs(std::env::vars_os().filter(|(key, _)| {
-            key.to_str().is_some_and(|key| {
-                let key = key.to_ascii_uppercase();
-                !key.starts_with("ORKWORKS_")
-                    && super::super::terminal_runtime::should_forward_terminal_env(&key)
-            })
-        }))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -1277,6 +1268,11 @@ exec "$FIXTURE_TEST_EXE" --exact runtime::codex_native::launch::tests::native_se
             "ORKWORKS_SESSION_ID",
             "ORKWORKS_CODEX_NATIVE_AUTH",
             "OrKwOrKs_SeCrEt",
+            "GH_TOKEN",
+            "OPENAI_API_KEY",
+            "AWS_SECRET_ACCESS_KEY",
+            "CODEX_HOME",
+            "UNRELATED_SECRET",
             "NODE_OPTIONS",
         ];
         if std::env::var_os(CHILD).is_some() {
@@ -1285,8 +1281,13 @@ exec "$FIXTURE_TEST_EXE" --exact runtime::codex_native::launch::tests::native_se
             let script = format!(
                 r#"#!/bin/sh
 for key in {}; do if printenv "$key" >/dev/null; then exit 9;fi;done
-test "$NATIVE_PROBE_ALLOWED" = kept || exit 10
-printf 'codex-cli 0.160.0\n'
+test "$LC_ALL" = C && test "$PATH" = /usr/bin:/bin:/usr/bin || exit 10
+case "$*" in
+  --version) printf 'codex-cli 0.160.0\n' ;;
+  --help) printf 'Codex CLI\n--remote\n--remote-auth-token-env\n' ;;
+  'app-server --help') printf 'Usage: codex app-server\n--listen\n--ws-auth\n--ws-token-sha256\n' ;;
+  *) exit 11 ;;
+esac
 "#,
                 KEYS.join(" ")
             );
@@ -1306,9 +1307,18 @@ printf 'codex-cli 0.160.0\n'
                 .as_deref(),
                 Some("0.160.0")
             );
+            assert!(features(&executable, dir.path().to_str().unwrap()).await);
             return;
         }
-        let output=std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact","runtime::codex_native::launch::tests::probes_filter_all_session_capabilities_and_native_secret_in_an_isolated_process","--nocapture"]).env(CHILD,"1").env("NATIVE_PROBE_ALLOWED","kept").envs(KEYS.iter().map(|k|(*k,"fixture-only"))).output().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "runtime::codex_native::launch::tests::probes_filter_all_session_capabilities_and_native_secret_in_an_isolated_process", "--nocapture"])
+            .env(CHILD, "1")
+            // Distinguish the inherited search path from a shell default.
+            .env("PATH", "/usr/bin:/bin:/usr/bin")
+            .env("LC_ALL", "C")
+            .envs(KEYS.iter().map(|k| (*k, "fixture-only")))
+            .output()
+            .unwrap();
         assert!(
             output.status.success(),
             "{}{}",

@@ -258,7 +258,8 @@ path selector use one private native process owner. Unix probes have a fresh
 process group, signaled before direct-child reaping; Windows children enter an
 unnamed kill-on-close Job while suspended, before configured code runs. Cleanup
 also follows successful output. Argument, working directory, cache, output
-and exit policies remain caller-owned. Common version and image probes use
+and exit policies remain caller-owned. Common version and image probes, Codex isolation help
+and Unix native Codex version and help checks use
 the [approved environment allowlist](../superpowers/specs/2026-11-07-probe-process-ownership-design.md#common-detection-environment).
 Keep separate login and path-selection environments scoped to their callers.
 

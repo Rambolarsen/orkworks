@@ -71,8 +71,9 @@ copies can remain. These timers do not describe every copy.
 In current source builds, opening a workspace, returning to the app or
 opening Settings or New Session can check installed tools and integrations.
 The app may repeat checks while a hook warning remains. It can run version
-or help commands, even before you attach an image. For these version and
-image checks, the app passes a limited set of environment settings such as
+or help commands, even before you attach an image. Starting or resuming
+Codex can also run compatibility checks, including app-server help.
+For these checks the app passes a limited set of environment settings such as
 your home folder, executable search path, temporary folders and language.
 Tools still run as you and can access your files and account services.
 A custom tool that relies on other variables may fail a check.

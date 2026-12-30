@@ -159,9 +159,9 @@ Windows final Job-handle close retains its native kill-on-close behavior.
 
 ## Authority and caller compatibility
 
-Keep existing environment filtering independently per caller. Codex isolation
-and OpenCode path selection retain the terminal filter and removal of every
-case-insensitive `ORKWORKS_` key; OpenCode still keeps its path selectors.
+Use the common detection environment below for Codex isolation help.
+OpenCode path selection retains the terminal filter and removes every
+case-insensitive `ORKWORKS_` key while keeping its path selectors.
 Never copy a session or approval token into new request fields, logs or
 diagnostic records.
 
@@ -172,6 +172,14 @@ image capability commands in `harness/detect.rs`. This supersedes the earlier
 decision to inherit the ambient environment for these commands. Apply the
 same rule to callers such as startup diagnostics and worktree instruction
 qualification.
+
+On 2026-12-30 the owner extended this rule to Codex session isolation
+`--help` and the Unix native capability checks for `--version`, `--help`
+and `app-server --help`. These checks share the command constructor.
+Only the environment policy is shared. Preserve the native process owner,
+identity checks, strict banner parsing and feature gates. Omit `CODEX_HOME`,
+API keys, runtime overrides and session capabilities from the probes.
+Keep the interactive session and actual app-server environment separate.
 
 Clear the child environment. Copy only present values, preserving native
 path encoding. On all platforms copy `PATH`, `HOME`, `TMPDIR`, `TMP`, `TEMP`,
@@ -187,7 +195,7 @@ new key separately. Revert through a reviewed change if necessary.
 
 This change does not isolate the filesystem, network or OS credentials.
 Interactive launches, provider verification, model discovery, quota reads,
-APM, native Codex qualification and OpenCode path selection keep their
+APM, native Codex execution and OpenCode path selection keep their
 existing policies.
 
 Map private runner failures back to existing APIs: common detect returns None;
