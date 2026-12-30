@@ -650,6 +650,60 @@ class PrivacyReviewTest(unittest.TestCase):
         self.assertNotIn("sentinel", report)
         self.assertNotIn("process.env", report)
 
+    def test_environment_filters_on_both_sides_of_diff(self):
+        for path, rule in (
+            ("skillInstall.ts", "if (installKeys.has(key) || /^PRIVATE_PAT_[A-Z0-9_]+$/.test(key)) {"),
+            ("tool.ts", "if (/^PRIVATE/.test(key)) {"),
+            ("tool.js", "if (/PRIVATE$/.test(envKey)) {"),
+            ("test.py", "if re.match(r'^PRIVATE', key):"),
+            ("main.ts", 'Object.entries(process.env).filter(([key]) => !key.startsWith("PRIVATE_"))'),
+            ("tool.js", "key.toUpperCase().startsWith('PRIVATE_')"),
+            ("probe.rs", '.starts_with("PRIVATE_")'),
+            ("provider.rs", 'if !normalized.starts_with("PRIVATE_")'),
+            ("runtime.rs", '&& !key.starts_with("PRIVATE_") && !key.starts_with("OTHER_")'),
+            ("test.py", "any(key.startswith('PRIVATE_') for key in os.environ)"),
+            ("test.py", "fnmatch.fnmatchcase(name, 'PRIVATE_*')"),
+            ("test.py", "re.fullmatch(r'PRIVATE_.*', key)"),
+            ("test.py", "key.endswith('_PRIVATE')"),
+        ):
+            with self.subTest(rule=rule):
+                report = source_report([
+                    f"--- a/{path}", f"+++ b/{path}", "@@ -8,2 +21,2 @@",
+                    " unchanged", "-" + rule, "+" + rule.replace("PRIVATE", "WIDER"),
+                ])
+                self.assertIn(f"Environment filter removals (1): `{path}:9`", report)
+                self.assertIn(f"Environment filter additions (1): `{path}:22`", report)
+                self.assertNotIn("PRIVATE", report)
+                self.assertNotIn("WIDER", report)
+
+    def test_environment_filter_additions_and_removals_stand_alone(self):
+        for sign, label, line in (
+            ("+", "additions", "if (/^.*$/.test(key)) {"),
+            ("+", "additions", "if (/^GITHUB.*/i.test(key)) {"),
+            ("+", "additions", "fnmatch(key, 'GITHUB*')"),
+            ("+", "additions", "fnmatch(key, '*TOKEN')"),
+            ("+", "additions", "if (key.startsWith(`TOKEN_`)) {"),
+            ("+", "additions", "if (key.startsWith('')) {"),
+            ("-", "removals", "if (!key.startsWith('PRIVATE_')) {"),
+        ):
+            report = source_report(["--- a/private file.ts", "+++ b/private file.ts",
+                                    "@@ -1 +1 @@", sign + line])
+            self.assertIn(f"Environment filter {label} (1): `path-withheld:1`", report)
+            self.assertNotIn("private", report.lower())
+
+    def test_environment_filters_ignore_unrelated_code_and_context(self):
+        for line in ('// key.startsWith("PRIVATE_")', '# key.startswith("PRIVATE_")',
+                     'path.starts_with("refs/heads/")', 'name.startsWith("file-")',
+                     'name.starts_with("test")', "fnmatch(name, '*.py')",
+                     r'if (/^F([1-9]|1\d|2[0-4])$/.test(key)) return true;',
+                     'if (/^PRIVATE_/.test(filename)) return;', 'if (/^ENTER$/.test(key)) return;', "fnmatch(path, '*.py')",
+                     'const setting = process.env.PRIVATE_KEY;'):
+            with self.subTest(line=line):
+                self.assertFalse(source_report([
+                    "+++ b/run.ts", "@@ -1,2 +1,2 @@", " key.startsWith('PRIVATE_')",
+                    "-" + line, "+" + line,
+                ]))
+
     def test_allowlist_edits_in_existing_collections(self):
         for path, opening, closing in (
             ("skillInstall.ts", "const probeKeys = new Set([", "]);"),
@@ -661,6 +715,8 @@ class PrivacyReviewTest(unittest.TestCase):
             ("probe.rs", "for key in [", "] {"),
             ("probe.rs", "const ENV_ALLOWLIST: &[&str] = &[", "];"),
             ("probe.py", "SAFE_ENV_KEYS = (", ")"),
+            ("probe.py", "ENV_PREFIXES = (", ")"),
+            ("probe.ts", "const allowedEnvPatterns = [", "];"),
             ("probe.py", "ALLOWED_ENV = {", "}"),
         ):
             with self.subTest(path=path, opening=opening):
@@ -1192,6 +1248,13 @@ class PrivacyReviewTest(unittest.TestCase):
                 git("add", "keys.ts")
                 git("commit", "-qm", "allowlist fixture")
             check_environment_assessment("Environment allowlist additions (1): `keys.ts:3`", "PRIVATE_TEST_TOKEN")
+
+            # Only the credential-family rule changes.
+            for pattern in ("PRIVATE_PAT_[A-Z0-9_]+", "PRIVATE_.*"):
+                keys.write_text("function admit(key) {\n  return /^" + pattern + "$/.test(key);\n}\n")
+                git("add", "keys.ts")
+                git("commit", "-qm", "credential rule fixture")
+            check_environment_assessment("Environment filter additions (1): `keys.ts:2`", "PRIVATE_")
 
             # New handler and outbound call, unchanged register. Check all declaration modes.
             source = root / "apps/desktop/electron/new.ts"
