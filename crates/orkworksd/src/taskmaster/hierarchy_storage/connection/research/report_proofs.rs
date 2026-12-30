@@ -182,7 +182,11 @@ impl Evidence<'_> {
     }
 }
 
-fn covered_history(table: &str, key: &Value, selection: &Selection<'_>) -> bool {
+pub(in super::super) fn covered_history(
+    table: &str,
+    key: &Value,
+    selection: &Selection<'_>,
+) -> bool {
     let before = &selection.before;
     if key["runId"] != before.root["runId"] {
         return false;

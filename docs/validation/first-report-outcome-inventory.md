@@ -114,6 +114,26 @@ establish physical coverage, validate the prior report sources and ledger
 origins, verify the other charges and join all effects at the same C.
 This check cannot authorize recovery or publication.
 
+## Control charges at publication
+
+The [control accounting check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/control_charges.rs)
+uses the four verified selection changes and validated history. At H it
+recounts control usage for the run and workspace from the same paired
+ranges used for report usage. It matches the collection, expectation and
+run before-images by commitment. Earlier immutable inputs and producer
+attachments must still be present. The new input key must be absent.
+
+At C the new input adds its entire key and committed value. Each mutable
+replacement contributes its final size less its original size. The same
+manifest must replace both control balances by this net amount, within
+8 MiB per run and 64 MiB per workspace. A further control change requires
+its own accounting and makes this narrow check unavailable.
+
+Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- report_proofs::charges`.
+The synthetic publication covers eleven changes across the registry,
+local controls and four balances. It cannot establish physical coverage,
+shared custody, dependent consumers or authorization to recover.
+
 ## Local collection membership
 
 The [private Rust check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_consumers.rs)

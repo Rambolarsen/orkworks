@@ -1,19 +1,29 @@
 //! Verify the report registry projection at its original commit. The reader
 //! still owns physical coverage at H, the original quota ledger reads,
-//! and the non-report effects contributing to the shared run limit.
+//! and the other effects contributing to the shared run limit.
 use super::super::{
     accounting::{Charge, RetainedUsage},
     discovery::{Budget, View},
     ledger::{add_link, check_manifest},
     prepared::replace,
     proof::{change_key, insertion},
-    retained::Retained,
+    report_consumers::Selection,
+    retained::{control_table, Retained},
 };
 use super::{canonical, decode, json, Binding, StoredReport, Value};
 use std::collections::BTreeMap;
 
 const MIB: u64 = 1024 * 1024;
 const REPORT: &str = "report-retained-bytes";
+const CONTROL: &str = "child-control-retained-bytes";
+
+// Supply the selection verifier's original effects and validated history.
+// This accounting projection cannot establish their authority or completeness.
+pub(in super::super) struct ControlInputs<'a> {
+    pub(in super::super) changes: [Value; 4],
+    pub(in super::super) history: &'a super::input::history::History,
+    pub(in super::super) selection: Selection<'a>,
+}
 
 pub(in super::super) struct RegistryProof<'a> {
     pub(in super::super) retained: &'a Retained,
@@ -25,11 +35,33 @@ pub(in super::super) struct RegistryProof<'a> {
 }
 
 impl RegistryProof<'_> {
+    pub(in super::super) fn verify_charges(
+        &self,
+        stored: &StoredReport<'_>,
+        profile: &Value,
+        task_version: u32,
+        local: &ControlInputs<'_>,
+        budget: &mut Budget,
+    ) -> Option<Binding> {
+        self.verify_with(stored, profile, task_version, Some(local), budget)
+    }
+
     pub(in super::super) fn verify(
         &self,
         stored: &StoredReport<'_>,
         profile: &Value,
         task_version: u32,
+        budget: &mut Budget,
+    ) -> Option<Binding> {
+        self.verify_with(stored, profile, task_version, None, budget)
+    }
+
+    fn verify_with(
+        &self,
+        stored: &StoredReport<'_>,
+        profile: &Value,
+        task_version: u32,
+        local: Option<&ControlInputs<'_>>,
         budget: &mut Budget,
     ) -> Option<Binding> {
         let origin = &self.after.predecessor;
@@ -78,41 +110,66 @@ impl RegistryProof<'_> {
             workspace: stream["workspaceId"].as_str()?.into(),
             predecessor: self.before.predecessor.clone(),
         };
-        if self
-            .retained
-            .report_pool(&view, &stream["runId"], &expected, budget)?
-            != self.before.report
-        {
+        let mut controls = match local {
+            Some(proof) => Some(proof.controls(&binding, &view, budget)?),
+            None => None,
+        };
+        let (reports, prior) = self.retained.publication_pools(
+            &view,
+            &stream["runId"],
+            &expected,
+            budget,
+            |row, key, digest| {
+                if let Some((inputs, c)) = local.zip(controls.as_mut()) {
+                    c.observe(&inputs.selection, row, key, digest)?;
+                }
+                Some(())
+            },
+        )?;
+        if reports != self.before.report {
             return None;
         }
-        self.quota_changes(stream, charge, &mut expected)?;
-        self.check_publication(stream["workspaceId"].as_str()?, expected, budget)?;
+        check_limits(self.before)?;
+        check_limits(self.after)?;
+        self.quota_changes(stream, REPORT, charge, &mut expected)?;
+        if let Some(c) = controls {
+            if prior != self.before.control || !c.pending.is_empty() {
+                return None;
+            }
+            self.quota_changes(stream, CONTROL, c.charge, &mut expected)?;
+            expected.extend(c.changes);
+        }
+        self.check_publication(&view.workspace, expected, local.is_some(), budget)?;
         Some(binding)
     }
 
     fn quota_changes(
         &self,
         stream: &Value,
+        resource: &str,
         charge: Charge,
         expected: &mut Vec<Value>,
     ) -> Option<()> {
-        check_limits(self.before)?;
-        check_limits(self.after)?;
+        let (before, after, run_cap, workspace_cap) = match resource {
+            REPORT => (&self.before.report, &self.after.report, 32, 256),
+            CONTROL => (&self.before.control, &self.after.control, 8, 64),
+            _ => return None,
+        };
         let run = json!({"kind":"run","workspaceId":stream["workspaceId"],"runId":stream["runId"]});
         let workspace = json!({"kind":"workspace","workspaceId":stream["workspaceId"]});
         for (owner, old, new, cap) in [
-            (run, self.before.report.run, self.after.report.run, 32 * MIB),
+            (run, before.run, after.run, run_cap * MIB),
             (
                 workspace,
-                self.before.report.workspace,
-                self.after.report.workspace,
-                256 * MIB,
+                before.workspace,
+                after.workspace,
+                workspace_cap * MIB,
             ),
         ] {
             if charge.apply(old, cap)? != new {
                 return None;
             }
-            let key = json!({"owner":owner,"resource":REPORT});
+            let key = json!({"owner":owner,"resource":resource});
             let counters = |n: u64| json!({"used":n.to_string(),"reserved":"0"});
             expected.push(replace("quota_usage", &key, counters(old), counters(new))?);
         }
@@ -123,6 +180,7 @@ impl RegistryProof<'_> {
         &self,
         workspace: &str,
         mut expected: Vec<Value>,
+        controls: bool,
         budget: &mut Budget,
     ) -> Option<()> {
         budget.observe()?;
@@ -149,8 +207,11 @@ impl RegistryProof<'_> {
             let owned = match key.0 {
                 "objects" => change["key"]["kind"] == "research-report",
                 "report_heads" | "report_receipts" => true,
-                "quota_usage" => change["key"]["resource"] == REPORT,
-                _ => false,
+                "quota_usage" => {
+                    change["key"]["resource"] == REPORT
+                        || (controls && change["key"]["resource"] == CONTROL)
+                }
+                table => controls && control_table(table),
             };
             if owned {
                 let index = expected.iter().position(|effect| effect == change)?;
@@ -161,6 +222,9 @@ impl RegistryProof<'_> {
         expected.is_empty().then_some(())
     }
 }
+
+#[path = "control_charges.rs"]
+mod control_charges;
 
 pub(super) fn check_limits(usage: &RetainedUsage) -> Option<()> {
     let mut total = 0u64;

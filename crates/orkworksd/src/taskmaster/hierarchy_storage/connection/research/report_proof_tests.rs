@@ -4,6 +4,8 @@ use super::super::super::super::{
 use super::super::super::proofs::{stream::PriorReports, Evidence};
 use super::*;
 
+#[path = "report_charge_tests.rs"]
+mod charges;
 #[path = "report_proposal_tests.rs"]
 mod replacement;
 #[path = "report_stream_tests.rs"]

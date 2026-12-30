@@ -41,6 +41,30 @@ struct Balances {
     report: Pool,
 }
 
+pub(super) fn control_table(table: &str) -> bool {
+    matches!(
+        table,
+        "research_control_inputs"
+            | "research_runtime_attachments"
+            | "research_run_controls"
+            | "research_plan_controls"
+            | "research_task_controls"
+            | "research_launch_controls"
+            | "research_session_states"
+            | "research_collections"
+            | "research_expectations"
+            | "research_turn_completions"
+            | "research_coordination_receipts"
+            | "research_recovery_decisions"
+            | "research_lifecycle_state"
+            | "research_summaries"
+            | "research_lifecycle_records"
+            | "research_reviews"
+            | "research_clarification_requests"
+            | "research_clarification_answers"
+    )
+}
+
 impl Balances {
     fn pool(&mut self, row: &Row) -> Option<&mut Pool> {
         match row.table {
@@ -71,24 +95,7 @@ impl Balances {
             | "research_preparation_authorizations"
             | "research_execution_plan_approvals"
             | "research_execution_reservations" => Some(&mut self.source),
-            "research_control_inputs"
-            | "research_runtime_attachments"
-            | "research_run_controls"
-            | "research_plan_controls"
-            | "research_task_controls"
-            | "research_launch_controls"
-            | "research_session_states"
-            | "research_collections"
-            | "research_expectations"
-            | "research_turn_completions"
-            | "research_coordination_receipts"
-            | "research_recovery_decisions"
-            | "research_lifecycle_state"
-            | "research_summaries"
-            | "research_lifecycle_records"
-            | "research_reviews"
-            | "research_clarification_requests"
-            | "research_clarification_answers" => Some(&mut self.control),
+            table if control_table(table) => Some(&mut self.control),
             _ => None,
         }
     }
@@ -171,7 +178,7 @@ impl Retained {
         &self,
         view: &View,
         budget: &mut Budget,
-        mut visit: impl FnMut(&Row, Vec<u8>) -> Option<()>,
+        mut visit: impl FnMut(&Row, Vec<u8>, &str) -> Option<()>,
     ) -> Option<()> {
         let mut index = BTreeMap::new();
         traverse(&self.index, view, budget, |entry, b| {
@@ -228,22 +235,29 @@ impl Retained {
             if digest != entry.digest {
                 return None;
             }
-            visit(row, key)
+            visit(row, key, &digest)
         })?;
         index.is_empty().then_some(())
     }
 
     // Pair the complete ranges before selecting report charges. Other runs
     // contribute to the workspace even if this run has no earlier reports.
-    pub(super) fn report_pool(
+    pub(super) fn publication_pools(
         &self,
         view: &View,
         run_id: &Value,
         inserts: &[Value],
         budget: &mut Budget,
-    ) -> Option<Pool> {
+        mut inspect: impl FnMut(&Row, Vec<u8>, &str) -> Option<()>,
+    ) -> Option<(Pool, Pool)> {
         let mut pool = Pool::default();
-        self.paired(view, budget, |row, key| {
+        let mut controls = Pool::default();
+        self.paired(view, budget, |row, key, digest| {
+            let local = row.run["runId"] == *run_id;
+            if control_table(row.table) {
+                controls.record_occurrence(local, key.len(), &row.committed)?;
+                return inspect(row, key, digest);
+            }
             match row.table {
                 "objects" if row.key["kind"].as_str()? == "research-report" => (),
                 "report_heads" | "report_receipts" => (),
@@ -256,10 +270,9 @@ impl Retained {
             {
                 return None;
             }
-            let local = row.run["runId"] == *run_id;
             pool.record_occurrence(local, key.len(), &row.committed)
         })?;
-        Some(pool)
+        Some((pool, controls))
     }
 }
 
@@ -303,7 +316,7 @@ impl ResearchPreparation {
             "parent_attachments",
         ]);
         let mut sums = Balances::default();
-        retained.paired(view, budget, |row, key| {
+        retained.paired(view, budget, |row, key, _| {
             let local = row.run["runId"] == self.frozen["runId"];
             if self.fresh_row(row) {
                 return None;
