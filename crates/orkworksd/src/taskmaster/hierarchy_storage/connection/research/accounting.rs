@@ -39,12 +39,18 @@ pub(super) struct Charge {
 }
 
 impl Charge {
+    pub(super) fn remove_original(&mut self, key: &Value, body: &Value) -> Option<()> {
+        let size =
+            (canonical(key).ok()?.len() as u64).checked_add(canonical(body).ok()?.len() as u64)?;
+        self.before = self.before.checked_add(size)?;
+        Some(())
+    }
     // Count each stored occurrence, including repeated keys and embedded copies.
     pub(super) fn record(&mut self, key: &Value, old: Option<&Value>, new: &Value) -> Option<()> {
         let key_len = canonical(key).ok()?.len() as u64;
         let bytes = |v: &Value| key_len.checked_add(canonical(v).ok()?.len() as u64);
         if let Some(old) = old {
-            self.before = self.before.checked_add(bytes(old)?)?;
+            self.remove_original(key, old)?;
         }
         self.after = self.after.checked_add(bytes(new)?)?;
         Some(())

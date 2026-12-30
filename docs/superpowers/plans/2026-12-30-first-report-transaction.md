@@ -43,6 +43,8 @@ acceptance. Paths below are relative to `crates/orkworksd/src/`.
   against supplied balances and the original publication manifest.
 - [x] Recount the original report balances from supplied workspace rows
   and an independent owner index at H, including other runs.
+- [x] Verify [control charges at publication](../../validation/first-report-outcome-inventory.md#control-charges-at-publication)
+  alongside the original registry, selection and report balances.
 - [x] Check [local collection membership](../../validation/first-report-outcome-inventory.md#local-collection-membership)
   against the original reservation and supplied expectation indexes.
 - [x] Check [retained input consumers](../../validation/first-report-outcome-inventory.md#retained-input-consumers)
