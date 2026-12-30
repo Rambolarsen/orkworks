@@ -2,11 +2,16 @@
 //! Identity labels are supplied by the fixture, not reconstructed from a path.
 use super::*;
 use crate::taskmaster::{
-    child_sources::reports::validate_descriptor,
+    child_sources::reports::{evidence_source, validate_descriptor},
     root_bootstrap::{wire, RootBootstrapError},
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
+
+pub(super) struct Publication {
+    pub(super) answer: [u8; 32],
+    pub(super) citation: Value,
+}
 
 impl Source {
     pub(super) fn project(
@@ -15,7 +20,7 @@ impl Source {
         scope: &ReportScope,
         submission: Submission<'_>,
         root: Option<&HeldDir>,
-    ) -> Result<(Report, Option<[u8; 32]>), Refusal> {
+    ) -> Result<(Report, Option<Publication>), Refusal> {
         // Exact bytes already passed validation under this same binding.
         // Authentication and the rate check precede even a receipt lookup.
         if let Some(saved) = state.report {
@@ -65,7 +70,11 @@ impl Source {
                 value,
                 input: submission.input,
             },
-            Some(digits),
+            Some(Publication {
+                answer: digits,
+                citation: evidence_source(&request["report"], &request["stream"]["workspaceId"])
+                    .map_err(|_| Refusal::Unauthorized)?,
+            }),
         ))
     }
 }

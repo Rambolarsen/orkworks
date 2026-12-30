@@ -90,7 +90,38 @@ function submission(plan, { taskVersion }, answer, changes = {}) {
   };
 }
 
-test('the private Rust trial consumes the same synthetic report and parent result', () => {
+function completionFor({ stream, report }) {
+  const { workspaceId, runId, planId, planRevision } = stream;
+  const { reportId, reportVersion, sidecarGeneration, launchGeneration, contentDigest } = report;
+  const run = { workspaceId, runId };
+  const researchPlan = { ...run, planId, planRevision, planDefinitionDigest: digest('plan-definition') };
+  const input = { ...run, preparationRevision: 3, inputRevision: 3, inputDigest: '18'.repeat(32) };
+  const summary = {
+    schemaVersion: 1, run, researchPlan, input, summaryVersion: 1,
+    producer: {
+      ...run, kind: 'parent', sessionId: 'parent-1', sidecarGeneration,
+      launchGeneration: digest('parent-launch'), attachmentDigest: digest('parent-attachment'),
+    },
+    findings: ['The child answered the assigned question.'],
+    uncertainties: [], assignmentChoices: [], reviewReferences: [],
+    reportReferences: [{
+      schemaVersion: 1, sourceKind: 'research-report',
+      reportIdentity: { ...stream, reportId, reportVersion, sidecarGeneration, launchGeneration },
+      sizeBytes: Buffer.byteLength(canonical(report)), contentDigest,
+    }],
+  };
+  const summaryDigest = digest('orkworks.research-summary.v1\n' + canonical(summary));
+  return {
+    publication: { schemaVersion: 1, expectedRunVersion: 13, summary },
+    finish: {
+      schemaVersion: 1, kind: 'finish-research', run, input, researchPlan, sidecarGeneration,
+      decisionId: 'finish-1', disposition: 'research-only', expectedRunVersion: 14,
+      reviewContextId: digest('shown-finish'), summary: { ...run, summaryVersion: 1, summaryDigest },
+    },
+  };
+}
+
+test('the private Rust trial consumes the same report, parent result, summary and finish', () => {
   const answer = '0123456789abcdef0123456789abcdef';
   const plan = { ...binding, root: 'fixture', digest: digest(answer + '\n') };
   const submitted = submission(plan, afterSpawn, answer);
@@ -108,6 +139,9 @@ test('the private Rust trial consumes the same synthetic report and parent resul
   });
   const returned = new URL('./fixtures/research-file-result.json', import.meta.url);
   assert.deepEqual(fs.readFileSync(returned, 'utf8').split(/\r?\n/), [result, '']);
+
+  const completion = new URL('./fixtures/research-file-completion.json', import.meta.url);
+  assert.deepEqual(fs.readFileSync(completion, 'utf8').split(/\r?\n/), [canonical(completionFor(submitted)), '']);
 });
 
 posix('fresh reads advance once each and a replay cannot advance the next generation', t => {
