@@ -58,9 +58,13 @@ no qualified ordering, final stop or job completeness guarantee.
 
 The reporter checks its configured event against the payload, limits input
 to 256 KiB, rejects duplicate JSON keys and omits nested Stop callbacks,
-blank agent types and stop callbacks marked as continuing. It hashes the
-child ID. It recognizes up to 256 distinct running shell and subagent tasks
-and reduces the list to busy, empty or unknown. It sends no command,
+blank agent types and continuing SubagentStop callbacks. Stop callbacks
+require a boolean `stop_hook_active`. A parent Stop with this flag set
+requests another foreground comparison. Report a busy registry as busy,
+and an empty or uncertain registry as unknown. This replaces the parent
+snapshot without settling tracked children or qualifying for Idle.
+The reporter hashes the child ID. It recognizes up to 256 distinct running
+shell and subagent tasks and reduces the list to busy, empty or unknown. It sends no command,
 description, message, transcript, directory or task ID. Delivery is one
 loopback request with a one-second socket timeout.
 

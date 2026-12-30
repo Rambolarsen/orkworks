@@ -51,9 +51,12 @@ def observation(event, data):
     else:
         return None
     if event != "SubagentStart":
-        if data.get("stop_hook_active") is not False:
+        continuing = data.get("stop_hook_active")
+        if not isinstance(continuing, bool) or (continuing and event != "Stop"):
             return None
-        result["tasks"] = registry(data.get("background_tasks"))
+        tasks = registry(data.get("background_tasks"))
+        # Recheck the foreground after a continuation, but never certify an empty parent.
+        result["tasks"] = "unknown" if continuing and tasks == "empty" else tasks
     return result
 
 

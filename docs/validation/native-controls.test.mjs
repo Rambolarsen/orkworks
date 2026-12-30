@@ -93,14 +93,15 @@ with patch.object(http.client, "HTTPConnection") as transport:
         else:
             output.write("null")
 `;
-  return function observe(event, answer, continuing = false) {
+  return function observe(event, answer, continuing = false, overrides = {}) {
     const body = join(env.HOME, 'body');
     const python = process.platform === 'win32' ? 'python' : 'python3';
     invoke(python, ['-I', '-c', capture, join(scripts, 'report-claude-jobs.py'),
       '--marker', 'orkworks:harness-integration:v2:claude-code', '--event', event],
     env, {
-      session_id: 'parent', hook_event_name: event, agent_id: 'child', agent_type: 'Explore',
-      stop_hook_active: continuing, background_tasks: [], last_assistant_message: answer,
+      session_id: 'parent', hook_event_name: event,
+      ...(event === 'Stop' ? {} : { agent_id: 'child', agent_type: 'Explore' }),
+      stop_hook_active: continuing, background_tasks: [], last_assistant_message: answer, ...overrides,
     });
     const report = JSON.parse(readFileSync(body));
     rmSync(body);
@@ -110,6 +111,20 @@ with patch.object(http.client, "HTTPConnection") as transport:
     return report;
   };
 }
+
+test('Claude parent continuations request comparison without proving readiness', t => {
+  const observe = claudeObserver(fixture(t));
+  const stop = (flag, fields) => observe('Stop', 'private answer', flag, fields);
+  assert.deepEqual(stop(false).claudeJobs, { kind: 'Stop', tasks: 'empty' });
+  assert.deepEqual(stop(true).claudeJobs, { kind: 'Stop', tasks: 'unknown' });
+  const running = { type: 'shell', id: 'build', status: 'running', command: 'private' };
+  assert.deepEqual(stop(true, { background_tasks: [running] }).claudeJobs,
+    { kind: 'Stop', tasks: 'busy' });
+  assert.equal(stop(true, { agent_id: 'nested' }), null);
+  assert.equal(stop(true, { stop_hook_active: undefined }), null);
+  assert.equal(stop(1), null);
+  assert.equal(observe('SubagentStop', 'private answer', true), null);
+});
 
 test('Claude lifecycle observations cannot distinguish two assignments on one agent', t => {
   const observe = claudeObserver(fixture(t));

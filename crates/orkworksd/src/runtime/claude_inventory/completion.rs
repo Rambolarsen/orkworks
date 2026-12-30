@@ -225,6 +225,40 @@ mod tests {
     }
 
     #[test]
+    fn claude_continuation_rechecks_foreground_without_reusing_an_empty_stop() {
+        let registry = PromptAuthorityRegistry::default();
+        registry.issue_with_native_id("s", "claude-code", "gen", Some("native"));
+        let stop = |tasks| {
+            registry
+                .observe_claude_jobs("s", "gen", "native", ClaudeJobs::Stop { tasks })
+                .unwrap()
+                .completion
+                .unwrap()
+        };
+        let runtime = SessionRuntime::detached(24, 80);
+        let turn = Turn::capture(&runtime).unwrap();
+        let compare = |event: &Completion, signal| {
+            turn.compare(
+                &runtime,
+                event,
+                runtime.peon_output_revision,
+                Instant::now(),
+                Some(signal),
+            )
+        };
+        let first = stop(TaskPresence::Empty);
+        let continued = stop(TaskPresence::Unknown);
+        assert_eq!(compare(&first, Signal::Idle), None);
+        assert_eq!(compare(&continued, Signal::Idle), Some(None));
+        assert_eq!(
+            compare(&continued, Signal::Busy),
+            Some(Some(Candidate::Working))
+        );
+        let next = stop(TaskPresence::Empty);
+        assert_eq!(compare(&next, Signal::Idle), Some(Some(Candidate::Idle)));
+    }
+
+    #[test]
     fn claude_ambiguous_start_invalidates_ready_checks_until_reset() {
         use crate::runtime::claude_membership::MAX_JOBS;
         use ClaudeJobs::*;
