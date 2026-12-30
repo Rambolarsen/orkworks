@@ -1,15 +1,18 @@
 use super::super::super::super::{
     domain, first_report_codec::input::history::History, proof::CHANGE_DOMAIN,
 };
-use super::super::super::proofs::Evidence;
+use super::super::super::proofs::{stream::PriorReports, Evidence};
 use super::*;
 
 #[path = "report_proposal_tests.rs"]
 mod replacement;
+#[path = "report_stream_tests.rs"]
+mod stream;
 
 struct Packet {
     p: ResearchPreparation,
     consumers: Consumers,
+    prior: PriorReports,
     rows: Value,
     history: History,
     view: View,
@@ -24,6 +27,7 @@ impl Packet {
     fn verify_with(&self, budget: &mut Budget) -> Option<[Value; 4]> {
         Evidence {
             history: &self.history,
+            prior: &self.prior,
             view: &self.view,
             manifests: &self.proofs,
         }
@@ -192,6 +196,7 @@ fn with_history(replaced: bool, alter: impl Fn(u64, &mut Value)) -> Packet {
     Packet {
         p,
         consumers,
+        prior: stream::empty(&rows),
         rows,
         history,
         view,
@@ -411,8 +416,8 @@ fn proposal_and_reservation_are_not_claim_commands() {
 
 #[test]
 fn one_discovery_budget_covers_the_last_direct_proof() {
-    // Selection 43/55, history 11/12, distinct proofs 5/6.
-    for (replaced, needed) in [(false, 59), (true, 73)] {
+    // Selection 43/55, prior report ranges 8, history 11/12, distinct proofs 5/6.
+    for (replaced, needed) in [(false, 67), (true, 81)] {
         let p = with_history(replaced, |_, _| {});
         let mut exact = Budget::new();
         for _ in 0..4096 - needed {

@@ -451,6 +451,32 @@ compares the supplied proposal, retirement and reservation changes with
 these owners and the original inputs. The storage owner still has to
 authenticate those commits and prove complete ranges and other consumers.
 
+### Checking an empty stream before publication
+
+A report with a different ID, version or runtime generation can occupy
+the same stream. The [private stream check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_stream.rs)
+uses the eight fields of the original reservation and assignment. At the
+[predecessor H](../superpowers/specs/2026-12-30-first-report-transaction-design.md#what-commits-together)
+it checks report keys for the producer run independently of the exact
+stream lookup. Both ranges need a final empty probe for each of the four
+families. These are the immutable objects, compact heads, receipts and
+any competing generic heads. Every page, row and final probe shares the
+selection budget. Selectors and owned key copies count toward the byte limit.
+
+An older retained row or direct change for this stream defeats even two
+empty answers. At publication C, inserting a report can agree with absence.
+Replacing one proves it was already present at H. The
+[tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_stream_tests.rs)
+change only the reservation to distinguish a different stream. A
+[later parent assessment](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_proof_tests.rs)
+still uses the original H.
+
+This checks supplied evidence offline. A storage owner must still prove
+complete ranges, authenticate the history and recheck it through commit.
+The [registry check](first-report-outcome-inventory.md#registry-commitments-and-report-charges)
+separately verifies the insertions and report charges at C. Neither check
+establishes other consumers, custody or durable recovery.
+
 ### Restart check on 2026-12-30
 
 **Durable first-report recovery remains unverified** at

@@ -1,5 +1,6 @@
 //! Direct format-7 membership for the retained inputs, runtimes and local
-//! selection. Other effects and operation authorization belong to the command
+//! selection, including the empty stream at its original predecessor.
+//! Other effects and operation authorization belong to the command
 //! owner. These projections cannot establish a complete publication.
 use super::super::{
     first_report_codec::input::history::History,
@@ -12,9 +13,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "report_proposals.rs"]
 mod proposals;
+#[path = "report_stream.rs"]
+pub(in super::super) mod stream;
 
 pub(in super::super) struct Evidence<'a> {
     pub(in super::super) history: &'a History,
+    pub(in super::super) prior: &'a stream::PriorReports,
     pub(in super::super) view: &'a View,
     pub(in super::super) manifests: &'a BTreeMap<u64, Vec<u8>>,
 }
@@ -29,6 +33,7 @@ impl Evidence<'_> {
         budget: &mut Budget,
     ) -> Option<[Value; 4]> {
         let local = consumers.selection_changes(preparation, report, selection, budget)?;
+        stream::check(self.prior, preparation, &local.view, budget)?;
         let before = &selection.before;
         let retired = proposals::retired_inputs(&local.proposals)?;
         let [input, run] =
@@ -109,6 +114,13 @@ impl Evidence<'_> {
             for change in changes {
                 budget.json(&change["key"])?;
                 let key = change_key(change)?;
+                // A replacement or deletion at C proves occupancy at H.
+                // A generic report head cannot coexist with the compact one.
+                let occupied =
+                    seq < publication || (seq == publication && !change["beforeDigest"].is_null());
+                if occupied || key.0 == "heads" {
+                    stream::disjoint(key.0, &change["key"], &preparation.frozen)?;
+                }
                 if previous.as_ref().is_some_and(|last| last >= &key)
                     || (seq == 1 && !change["beforeDigest"].is_null())
                 {
