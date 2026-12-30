@@ -61,10 +61,12 @@ one count after a clean close without extending its 24 simulated hours. A
 second process must consume the single ready record and check the snapshot,
 workspace, study scope, eligibility, coverage and time before using the count.
 An interrupted transition without a matching ready record blocks recovery.
-Withdrawal sets a stop marker, records denial and then removes local counts.
+A separate SQLite lock orders stop requests against the final decision to
+record or reveal a count. Withdrawal sets a stop marker, records denial
+and then removes local counts.
 If cleanup fails, retry withdrawal before confirming again.
 
-The restore tests replace only the JSON profile. They assume the SQLite record
+The backup scenario restores only the JSON profile. The tests assume the SQLite record
 and stop marker stay current outside that backup. Restoring all files together
 can revive an old decision. The experiment cannot provide independent rollback
 protection, establish real clock or workspace continuity, or test power loss.

@@ -104,6 +104,20 @@ class HandoffTests(unittest.TestCase):
         with self.assertRaises(Blocked):
             self.other.inspect()
 
+    def test_stop_during_verification_blocks_release_and_recording(self):
+        for action in (self.first.inspect, self.first.record):
+            with self.subTest(action=action.__name__):
+                def interrupt(stage):
+                    if stage == "checked":
+                        with self.assertRaises(Blocked):
+                            self.other.withdraw()
+                self.first.checkpoint = interrupt
+                with self.assertRaises(Blocked):
+                    action()
+                self.assertTrue(self.first.stop.exists())
+                self.other.withdraw()
+                self.first.confirm()
+
     def test_locked_denial_blocks_owner_until_explicit_retry(self):
         with closing(sqlite3.connect(self.first.witness)) as lock:
             lock.execute("BEGIN IMMEDIATE")

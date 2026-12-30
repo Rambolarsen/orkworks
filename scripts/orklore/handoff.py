@@ -42,6 +42,7 @@ class Handoff:
         if root.resolve().parent != Path(gettempdir()).resolve():
             raise ValueError("Expected a disposable fixture directory")
         self.directory = root / "handoff"
+        self.gate = self.directory / "gate.sqlite"
         self.witness = self.directory / "witness.sqlite"
         self.snapshot = self.directory / "profile.json"
         self.staging = self.directory / "pending.json"
@@ -53,17 +54,22 @@ class Handoff:
     def create(cls, root):
         owner = cls(root)
         owner.directory.mkdir(mode=0o700)
+        with closing(sqlite3.connect(owner.gate)) as gate:
+            gate.execute("CREATE TABLE mutex (unused INTEGER)")
         with closing(sqlite3.connect(owner.witness)) as db, db:
             db.execute("CREATE TABLE current (phase TEXT, revision TEXT, digest TEXT)")
             db.execute("INSERT INTO current VALUES ('empty', ?, '')", (uuid4().hex,))
         return owner
 
     @contextmanager
-    def _locked(self):
+    def _locked(self, *, gate=False):
         # Never create an absent witness. Serialize reads and writes across processes.
         try:
-            uri = self.witness.absolute().as_uri() + "?mode=rw"
-            with closing(sqlite3.connect(uri, uri=True, timeout=0)) as db, db:
+            # A separate, short lock lets stop register while the witness is busy.
+            # Never wait for the witness while holding this lock.
+            path = self.gate if gate else self.witness
+            uri = path.absolute().as_uri() + "?mode=rw"
+            with closing(sqlite3.connect(uri, uri=True, timeout=5 if gate else 0)) as db, db:
                 db.execute("BEGIN IMMEDIATE")
                 yield db
         except (sqlite3.Error, OSError) as error:
@@ -134,7 +140,7 @@ class Handoff:
                 os.fsync(target.fileno())
             self.staging.replace(self.snapshot)
         self.checkpoint("replaced")
-        with self._locked() as db:
+        with self._locked(gate=True), self._locked() as db:
             self._expect(db, "reserved", revision)
             self._verified_bytes(digest)
             db.execute("UPDATE current SET phase=?, digest=?", (phase, digest))
@@ -145,7 +151,7 @@ class Handoff:
             self._verified_bytes(digest)
         self.checkpoint("verified")
         if phase == "active":
-            with self._locked() as db:
+            with self._locked(gate=True), self._locked() as db:
                 self._expect(db, phase, revision)
                 self._lease = (revision, study, hour)
 
@@ -181,10 +187,13 @@ class Handoff:
         revision, study, hour = self._live(context)
         with self._locked() as db:
             self._verified_bytes(self._expect(db, "active", revision))
-            if increment:
-                study = replace(study, count=study.count + 1)
-            self._lease = (revision, study, hour)
-            return study
+            self.checkpoint("checked")
+            with self._locked(gate=True):
+                self._expect(db, "active", revision)
+                if increment:
+                    study = replace(study, count=study.count + 1)
+                self._lease = (revision, study, hour)
+                return study
 
     def inspect(self, context=None):
         return self._access(context, False)
@@ -200,15 +209,13 @@ class Handoff:
     def withdraw(self):
         """Register a stop outside the restorable file even if SQLite is busy."""
         self._lease = None
-        try:
+        with self._locked(gate=True):
             self.stop.touch()
-        except OSError as error:
-            raise Blocked("Stop not confirmed") from error
         with self._locked() as db:
             self._current(db)
             db.execute("UPDATE current SET phase='denied', revision=?, digest=''", (uuid4().hex,))
         self.checkpoint("denied")
-        with self._locked() as db:
+        with self._locked(gate=True), self._locked() as db:
             if self._current(db)[0] != "denied":
                 raise Blocked("Cleanup superseded")
             self.snapshot.unlink(missing_ok=True)
