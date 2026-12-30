@@ -1,5 +1,8 @@
 # Local measurement and consent for OrkLore
 
+> Historical first-attempt exercise. Follow the [reported workflow outcomes](orklore-research.md#reported-workflow-outcomes)
+> for new development. Existing restrictions on live use and runner execution remain in place.
+
 **Proposed design · [#4080](https://github.com/Rambolarsen/orkworks/issues/4080)**
 
 A maintainer wants to know whether moving instructions closer to the code

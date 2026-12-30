@@ -1,5 +1,29 @@
 # OrkLore offline exercise
 
+## Compare reported workflow outcomes
+
+From the repository root with Python 3.9 or newer, run
+
+```sh
+python3 -B -S scripts/orklore/observer.py --synthetic
+```
+
+This development command compares invented recommendations before and after
+a change to repository instructions. It accepts only the flag shown. It
+uses the result and review vocabulary from Taskmaster without reading real
+packets, starting checks, saving data or contacting a service.
+
+Both groups have three reported passes among six recommendations. The pass
+rate among known results rises from 3/5 to 3/3 as coverage drops from 5/6
+to 3/6. This illustrates why the rate alone can mislead. A later clean
+review follows findings on a different revision of the work. It cannot
+prove that a fix occurred. See the [counting rules](../../specs/orklore-research.md#reported-workflow-outcomes).
+
+## Historical first-attempt experiments
+
+The exercises below remain for reproducibility. Keep their results separate
+from the current comparison.
+
 From the repository root, run the [worked example](../../specs/orklore-local.md#worked-synthetic-case)
 and tests with Python 3.9 or newer.
 

@@ -1,5 +1,8 @@
 # First local verification producer for OrkLore
 
+> Historical first-attempt exercise. Follow the [reported workflow outcomes](orklore-research.md#reported-workflow-outcomes)
+> for new development. Existing restrictions on live use and runner execution remain in place.
+
 **Local design accepted for qualification in [#4135](https://github.com/Rambolarsen/orkworks/issues/4135).**
 The scope, local notice, measurement limits and isolation architecture apply
 to synthetic qualification only. No runner build or participant deployment

@@ -1,5 +1,8 @@
 # Evidence for an OrkLore verification study
 
+> Historical first-attempt exercise. Follow the [reported workflow outcomes](orklore-research.md#reported-workflow-outcomes)
+> for new development. Existing restrictions on live use and runner execution remain in place.
+
 **Proposed for review in [#4103](https://github.com/Rambolarsen/orkworks/issues/4103).**
 No live source is qualified. This design grants no authority to observe work,
 run checks, change repository settings, persist records or transmit data.

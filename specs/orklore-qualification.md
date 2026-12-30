@@ -1,5 +1,8 @@
 # OrkLore runner inventory and local recovery contract
 
+> Historical first-attempt exercise. Follow the [reported workflow outcomes](orklore-research.md#reported-workflow-outcomes)
+> for new development. Existing restrictions on live use and runner execution remain in place.
+
 **Blocked for prototypes · [#4147](https://github.com/Rambolarsen/orkworks/issues/4147)**
 
 The [local producer](orklore-producer.md) needs one independently installed

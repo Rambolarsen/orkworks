@@ -8,7 +8,7 @@ status: stable
 
 # Keep OrkLore study permission separate from verification
 
-- Status: accepted for synthetic qualification only
+- Status: superseded by [ADR 0171](0171-orklore-reported-outcomes.md) for new work. The historical runner remains blocked.
 - Deciders: Repository owner
 - Date: 2026-12-28
 
