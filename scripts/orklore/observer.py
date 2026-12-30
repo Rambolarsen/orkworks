@@ -44,7 +44,6 @@ def summarize(group):
             reviewed = True
             if report.review == "findings":
                 finding = report.snapshot
-                cleared = False
             elif finding is not None and report.snapshot != finding:
                 cleared = True
 

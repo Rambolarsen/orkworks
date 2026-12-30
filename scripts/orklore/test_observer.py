@@ -23,6 +23,14 @@ class ObserverTests(unittest.TestCase):
         self.assertEqual(result, dict(total=1, known=1, passed=0, not_run=0, missing=0,
                                       reviewed=1, findings=1, cleared=1))
 
+    def test_new_findings_do_not_erase_an_earlier_clean_follow_up(self):
+        history = (Report(1, 1, "passed", "findings"),
+                   Report(2, 2, "passed", "no_findings"),
+                   Report(3, 3, "passed", "findings"))
+        result = summarize((history,))
+        self.assertEqual(result["findings"], 1)
+        self.assertEqual(result["cleared"], 1)
+
     def test_no_credit_for_revised_metadata_or_unusable_evidence(self):
         a = Report(1, 1, "passed", "findings")
         same = Report(2, 1, "passed", "no_findings")
