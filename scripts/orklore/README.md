@@ -17,6 +17,22 @@ The example has 24 first passes among 40 known baseline outcomes and 30
 among 40 known follow-up outcomes. Coverage falls from 40/42 to 40/44.
 The difference of 15 percentage points illustrates the calculation only.
 
+## Test task ownership in development
+
+```sh
+python3 -B -S scripts/orklore/track.py --synthetic
+```
+
+Only this exact flag is accepted. The command repeats the exercise below
+with a same-session resume and a handoff to a new synthetic session before
+each retry. Each transfer invalidates the previous handle. A dispatched
+check stays linked to its original submission. A new task in the same
+session gets a separate start, even if it is abandoned before submission.
+
+The aggregate counts should match the uninterrupted exercise. Task handles
+stay in memory. This command has no connection to the desktop app, real
+workspaces or sharing preferences.
+
 ## Measure executed checks locally
 
 Run the fixed [Python verification exercise](../../specs/orklore-producer.md#pilot-decision)
