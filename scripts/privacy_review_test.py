@@ -650,6 +650,74 @@ class PrivacyReviewTest(unittest.TestCase):
         self.assertNotIn("sentinel", report)
         self.assertNotIn("process.env", report)
 
+    def test_allowlist_edits_in_existing_collections(self):
+        for path, opening, closing in (
+            ("skillInstall.ts", "const probeKeys = new Set([", "]);"),
+            ("skillInstall.ts", "const windowsProbeKeys = new Set([", "]);"),
+            ("skillInstall.ts", "const installKeys = new Set([", "]);"),
+            ("helper.js", "const allowedEnvKeys = [", "];"),
+            ("crates/orkworksd/src/harness/detect.rs", "const COMMON: &[&str] = &[", "];"),
+            ("crates/orkworksd/src/harness/detect.rs", "const WINDOWS: &[&str] = &[", "];"),
+            ("probe.rs", "for key in [", "] {"),
+            ("probe.rs", "const ENV_ALLOWLIST: &[&str] = &[", "];"),
+            ("probe.py", "SAFE_ENV_KEYS = (", ")"),
+            ("probe.py", "ALLOWED_ENV = {", "}"),
+        ):
+            with self.subTest(path=path, opening=opening):
+                report = source_report([
+                    f"--- a/{path}", f"+++ b/{path}", "@@ -7,4 +12,5 @@", " " + opening,
+                    '     "PATH",', '-    "HOME",', '+    "PRIVATE_API_TOKEN",',
+                    '+    "TMPDIR", "LANG",', " " + closing,
+                ])
+                self.assertIn(f"Environment allowlist additions (2): `{path}:14`, `{path}:15`", report)
+                self.assertIn(f"Environment allowlist removals (1): `{path}:9`", report)
+                self.assertNotIn("PRIVATE_API_TOKEN", report)
+                self.assertNotIn("HOME", report)
+
+    def test_single_line_environment_admission(self):
+        for path, line in (
+            ("tool.ts", "const probeKeys = new Set(['PRIVATE_KEY']);"),
+            ("tool.js", "childEnv.PRIVATE_KEY = input.PRIVATE_KEY;"),
+            ("tool.py", "env['PRIVATE_KEY'] = source['PRIVATE_KEY']"),
+            ("tool.rs", 'probe.env("PRIVATE_KEY", value);'),
+            ("tool.rs", 'for key in ["HOME", "PRIVATE_KEY"] {'),
+            ("tool.py", "SAFE_ENV_KEYS = ('HOME', 'PRIVATE_KEY')"),
+        ):
+            with self.subTest(line=line):
+                report = source_report([f"+++ b/{path}", "@@ -1 +1 @@", "+" + line])
+                self.assertIn("Environment allowlist additions (1)", report)
+                self.assertNotIn("PRIVATE_KEY", report)
+
+    def test_allowlist_state_is_separate_for_each_side_and_hunk(self):
+        report = source_report([
+            "--- a/unsafe name.ts", "+++ b/unsafe name.ts", "@@ -2,3 +2,3 @@",
+            "-const installKeys = new Set([", "+const other = new Set([",
+            '-  "PRIVATE_KEY",', '+  "UNRELATED",', " ]);",
+        ])
+        self.assertIn("Environment allowlist removals (1): `path-withheld:3`", report)
+        self.assertNotIn("Environment allowlist additions (", report)
+        self.assertNotIn("unsafe", report)
+        self.assertNotIn("PRIVATE_KEY", report)
+        for boundary in ([" ]);"], ["@@ -101 +102 @@"],
+                         ["diff --git a/b b/b", "+++ b/b.ts", "@@ -1 +1 @@"]):
+            self.assertFalse(source_report([
+                "+++ b/tool.ts", "@@ -1 +1 @@", " const installKeys = new Set([",
+                *boundary, '+ "SECRET_TOKEN",',
+            ]))
+
+    def test_allowlist_ignores_unrelated_names_reads_and_comments(self):
+        for path, opening, addition in (
+            ("tool.ts", "const ALLOWED_MANIFEST_KEYS = new Set([", '"TOKEN",'),
+            ("tool.ts", "const probeKeys = new Set([", '// "SECRET_TOKEN",'),
+            ("tool.py", "SAFE_ENV_KEYS = (", "# 'PRIVATE_KEY',"),
+            ("tool.rs", "for key in [", '"databaseEpoch",'),
+            ("tool.js", "const config = {};", "const value = process.env.API_TOKEN;"),
+            ("tool.py", "config = {}", "value = env['SECRET_TOKEN']"),
+        ):
+            with self.subTest(addition=addition):
+                self.assertFalse(source_report([f"+++ b/{path}", "@@ -1 +1,2 @@",
+                                                " " + opening, "+" + addition]))
+
     def test_removed_environment_controls_use_base_coordinates(self):
         for path, removed in [
             ("probe.rs", "command.env_clear();"),
@@ -1097,22 +1165,33 @@ class PrivacyReviewTest(unittest.TestCase):
                 "options = dict(env=limited)", "options = dict(env=private_parent)",
                 "subprocess.run(args, **options)")
 
+            def check_environment_assessment(expected, marker):
+                for explanation in ("", assessment.replace(sha, "f" * 40), assessment):
+                    pr["body"] = original + explanation
+                    event.write_text(json.dumps({"pull_request": pr}))
+                    summary.write_text("")
+                    result = subprocess.run(command, env=env, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0 if explanation == assessment else 1)
+                    if result.returncode:
+                        self.assertIn("Privacy assessment", result.stderr)
+                    self.assertIn(expected, summary.read_text())
+                    self.assertNotIn(marker, summary.read_text() + result.stdout + result.stderr)
+
             # No added line can signal that the existing command now inherits its environment.
             probe = root / "probe.rs"
             for control in ('    cmd.env_remove("private");\n', ''):
                 probe.write_text("fn probe() {\n" + control + "    cmd.spawn();\n}\n")
                 git("add", "probe.rs")
                 git("commit", "-qm", "removal fixture")
-            for explanation in ("", assessment.replace(sha, "f" * 40), assessment):
-                pr["body"] = original + explanation
-                event.write_text(json.dumps({"pull_request": pr}))
-                summary.write_text("")
-                result = subprocess.run(command, env=env, capture_output=True, text=True)
-                self.assertEqual(result.returncode, 0 if explanation == assessment else 1)
-                if result.returncode:
-                    self.assertIn("Privacy assessment", result.stderr)
-                self.assertIn("Removed environment controls (1): `probe.rs:2`", summary.read_text())
-                self.assertNotIn("private", summary.read_text() + result.stdout + result.stderr)
+            check_environment_assessment("Removed environment controls (1): `probe.rs:2`", "private")
+
+            # Only the list contents change.
+            keys = root / "keys.ts"
+            for extra in ("", '  "PRIVATE_TEST_TOKEN",\n'):
+                keys.write_text('const probeKeys = new Set([\n  "PATH",\n' + extra + ']);\n')
+                git("add", "keys.ts")
+                git("commit", "-qm", "allowlist fixture")
+            check_environment_assessment("Environment allowlist additions (1): `keys.ts:3`", "PRIVATE_TEST_TOKEN")
 
             # New handler and outbound call, unchanged register. Check all declaration modes.
             source = root / "apps/desktop/electron/new.ts"

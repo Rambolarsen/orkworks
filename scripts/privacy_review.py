@@ -423,6 +423,55 @@ _ENV_REMOVALS = {
 }
 
 
+_ALLOW_ADDED = "Environment allowlist additions"
+_ALLOW_REMOVED = "Environment allowlist removals"
+_LIST_DECLARATION = re.compile(
+    r"^(?:(?:export|pub)\s+)?(?:(?:const|let|var|static)\s+)?(\w+)"
+    r"(?:\s*:[^=]{1,100})?\s*=\s*(?:new\s+Set\s*\(\s*)?&?([\[({])")
+_LIST_NAME = re.compile(
+    r"(?:windowsProbeKeys|probeKeys|installKeys|\w*env(?:ironment)?_?(?:keys|allowlist|vars)"
+    r"|(?:allowed|safe)_?env(?:ironment)?)", re.IGNORECASE)
+_FORWARD_KEY = re.compile(
+    r"""\b\w*env(?:\.\w+|\[\s*["']\w+["']\s*\])\s*=(?!=)|\.\s*env\(\s*"\w+"\s*,""",
+    re.IGNORECASE)
+
+
+class EnvironmentAllowlist:
+    """Track simple literal collections on one side of one diff hunk."""
+
+    def __init__(self, path):
+        self.discovery = path == "path-withheld" or path.endswith("harness/detect.rs")
+        self.closing = None
+        self.key_loop = False
+
+    def observe(self, line):
+        code = line.strip()
+        if not code or code.startswith(("//", "#", "/*", "* ")):
+            return False
+        if not self.closing:
+            declaration = _LIST_DECLARATION.match(code)
+            loop = re.match(r"for\s+key\s+in\s+&?\[", code)
+            if loop:
+                self.closing = "]"
+                self.key_loop = True
+                code = code[loop.end():]
+            elif declaration and (_LIST_NAME.fullmatch(declaration[1]) or
+                                  (self.discovery and declaration[1] in ("COMMON", "WINDOWS"))):
+                self.closing = {"[": "]", "(": ")", "{": "}"}[declaration[2]]
+                self.key_loop = False
+                code = code[declaration.end():]
+            else:
+                return bool(_FORWARD_KEY.search(code))
+
+        entries, end, _ = code.partition(self.closing)
+        if end:
+            self.closing = None
+        # Generic Rust key loops also iterate ordinary schema fields.
+        if self.key_loop:
+            return bool(re.search(r'"[A-Z_][A-Z0-9_]*"', entries))
+        return bool(entries.strip(" \t,")) and not entries.lstrip().startswith(("//", "#"))
+
+
 def removed_environment_control(path, line):
     # Python **kwargs can carry the only explicit child environment.
     if line.lstrip().startswith(("//", "#", "/*", "* ", "-- ")):
@@ -433,7 +482,7 @@ def removed_environment_control(path, line):
 
 def source_report(lines):
     counts = dict.fromkeys(SOURCE_PATTERNS, 0)
-    counts[_REMOVED_ENV] = 0
+    counts[_REMOVED_ENV] = counts[_ALLOW_ADDED] = counts[_ALLOW_REMOVED] = 0
     samples = {kind: [] for kind in counts}
 
     def record(kind, path, number):
@@ -458,6 +507,9 @@ def source_report(lines):
                 path = location
         elif line.startswith("@@ "):
             previous = ""
+            old_path = base_path or path or "path-withheld"
+            old_list = EnvironmentAllowlist(old_path)
+            new_list = EnvironmentAllowlist(path or "path-withheld")
             # Withholding a filename must not suppress the check.
             js = path == "path-withheld" or (path and path.endswith(_JS_SUFFIXES))
             js_aliases = set() if js else None
@@ -467,21 +519,26 @@ def source_report(lines):
             base_number = int(hunk[1]) if hunk else None
             number = int(hunk[2]) if hunk else None
         elif number is not None and line.startswith("-"):
-            old_path = base_path or path or "path-withheld"
+            if old_list.observe(line[1:]):
+                record(_ALLOW_REMOVED, old_path, base_number)
             if removed_environment_control(old_path, line[1:]):
                 record(_REMOVED_ENV, old_path, base_number)
             base_number += 1
         elif number is not None and line.startswith(("+", " ")):
+            entry = new_list.observe(line[1:])
             alias_copy = js_aliases is not None and uses_environment_alias(line[1:], js_aliases)
             if python_aliases is not None and uses_python_environment_alias(line[1:], previous, python_aliases):
                 alias_copy = True
             if line.startswith("+"):
                 signals = source_signals(line[1:], previous)
+                if entry:
+                    signals.append(_ALLOW_ADDED)
                 if alias_copy and "Subprocess environment" not in signals:
                     signals.append("Subprocess environment")
                 for kind in signals:
                     record(kind, path, number)
             else:
+                old_list.observe(line[1:])
                 base_number += 1
             previous = line[1:]
             number += 1
@@ -491,6 +548,9 @@ def source_report(lines):
     rows = ["## Potential processing changes", "",
             "Check these changes against the declared activities and recipients.",
             "Counts include tests and local calls. Up to 10 locations per category.", ""]
+    if counts[_ALLOW_ADDED] or counts[_ALLOW_REMOVED]:
+        rows.append("Compare permitted child settings, especially credentials. "
+                    "Allowlist removals use base revision lines and additions use new lines.")
     if counts[_REMOVED_ENV]:
         rows.append("Removed environment controls use base revision line numbers. "
                     "Check whether surviving launches now inherit credentials.")
