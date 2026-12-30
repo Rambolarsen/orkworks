@@ -13,6 +13,9 @@ use crate::taskmaster::{
 };
 use std::collections::BTreeSet;
 
+#[path = "history.rs"]
+pub(in super::super) mod history;
+
 pub(in super::super) struct Before<'a> {
     pub(in super::super) header: &'a Value,
     pub(in super::super) root: &'a Value,
@@ -311,12 +314,20 @@ impl Before<'_> {
         // Before the first selection this prefix has a fresh parent assessment
         // at k/k. In the new manifest the decision still names k, never k+1.
         let decision = &self.assessment["value"]["body"]["decision"];
+        let k = self.assessment_revision(decision, 63)?;
+        let mut records = self.records(frozen)?;
+        let old = Input::derive(self.root, k, decision, records.clone(), self.parent)?;
+        records.push(json!({"kind":"research-report","source":source}));
+        let new = Input::derive(self.root, k + 1, decision, records, self.child)?;
+        Some((old, new))
+    }
+
+    fn assessment_revision(&self, decision: &Value, max: u64) -> Option<u64> {
         exact(
             decision,
             "schemaVersion inputRevision clarificationNeeded researchNeeded reasons scope",
         )
         .ok()?;
-        let k = number(&decision["inputRevision"], 2, 63).ok()?;
         if decision["schemaVersion"] != 1
             || decision["clarificationNeeded"] != false
             || decision["researchNeeded"] != true
@@ -327,11 +338,7 @@ impl Before<'_> {
         for reason in list(&decision["reasons"], 16, 1).ok()? {
             text(reason, 2048, 1).ok()?;
         }
-        let mut records = self.records(frozen)?;
-        let old = Input::derive(self.root, k, decision, records.clone(), self.parent)?;
-        records.push(json!({"kind":"research-report","source":source}));
-        let new = Input::derive(self.root, k + 1, decision, records, self.child)?;
-        Some((old, new))
+        number(&decision["inputRevision"], 2, max).ok()
     }
 
     fn runtime(&self, reference: &Value, kind: &str, session: &Value) -> Option<()> {

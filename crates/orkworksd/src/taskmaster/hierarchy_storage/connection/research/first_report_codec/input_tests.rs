@@ -2,6 +2,9 @@ use super::super::{canonical, domain, input::Before};
 use super::{bind, sample};
 use serde_json::{json, Value};
 
+#[path = "history_tests.rs"]
+mod history;
+
 fn runtime(row: &Value) -> Value {
     let mut key = row["key"].clone();
     key["attachmentDigest"] = row["value"]["digest"].clone();
@@ -45,8 +48,8 @@ fn set_origin(rows: &mut Value, next: &Value) {
     }
 }
 
-fn changes(rows: &Value) -> Option<[Value; 2]> {
-    let before = Before {
+fn before(rows: &Value) -> Before<'_> {
+    Before {
         header: &rows["header"],
         root: &rows["root"],
         assignment: &rows["assignment"],
@@ -55,8 +58,11 @@ fn changes(rows: &Value) -> Option<[Value; 2]> {
         child: &rows["child"],
         assessment: &rows["assessment"],
         run: &rows["run"],
-    };
-    bind(&rows["registry"])?.input_changes(&before, &rows["inserted"], &rows["updated"])
+    }
+}
+
+fn changes(rows: &Value) -> Option<[Value; 2]> {
+    bind(&rows["registry"])?.input_changes(&before(rows), &rows["inserted"], &rows["updated"])
 }
 
 #[test]
