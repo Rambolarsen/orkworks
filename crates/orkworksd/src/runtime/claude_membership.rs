@@ -33,6 +33,7 @@ pub(super) struct Membership {
     agents: HashSet<String>,
     finished: HashSet<String>,
     pub(super) tasks: Option<bool>,
+    pub(super) ambiguous_start: bool,
 }
 
 impl Membership {
@@ -41,6 +42,9 @@ impl Membership {
             return Some(JobEvidence::RepeatedStart);
         }
         if self.finished.contains(&id) || self.agents.len() + self.finished.len() >= MAX_JOBS {
+            // A reused ID or an untracked child leaves a gap that a later
+            // empty task snapshot cannot repair. Reset with the membership.
+            self.ambiguous_start = true;
             return None;
         }
         self.agents.insert(id);
