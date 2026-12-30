@@ -36,9 +36,11 @@ button:disabled { opacity:.6; cursor:not-allowed }
 :focus-visible { outline:2px solid var(--accent-focus,#9dc520); outline-offset:2px }
 #example { padding:4px 0; background:none; border:0; text-decoration:underline; text-underline-offset:3px }
 #report,details,footer { border-top:1px solid var(--border-default,#2e333d); margin-top:16px; padding-top:12px }
-.metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr)); gap:12px; margin:12px 0 }
+.metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr)); gap:12px; margin:12px 0 }
 .metric { font-size:var(--text-md,13px) }
 .metric b { display:block; color:var(--text-primary,#eceef1); font-size:18px; font-variant-numeric:tabular-nums }
+.comparison { border-left:3px solid var(--border-default,#2e333d); padding-left:12px; font-variant-numeric:tabular-nums }
+.comparison strong { color:var(--text-primary,#eceef1) }
 .track { background:var(--surface-3,#21252e); margin:6px 0; border-radius:4px; overflow:hidden }
 .track div { height:5px; background:var(--accent,#9dc520) }
 .metric:first-child .track div { background:var(--text-muted,#8a909c) }
@@ -94,14 +96,17 @@ select { color:inherit; border-color:var(--border-default,#2e333d); background:v
     </div>
   </section>
   <section id="report" hidden aria-label="Sample report">
-    <small>Invented results · Two 28-day windows</small>
-    <h2>What would we learn?</h2>
-    <p>Do coding agents pass more checks on the first try when instructions sit closer to the code? For this workspace, OrkWorks would compare tasks before and after you move those instructions.</p>
-    <p>Only share statistics from projects where you have permission to do so. OrkWorks would count only your own agent tasks on this device. Other contributors’ activity stays out of the report.</p>
-    <p>Sharing is optional. You keep every feature if you decline. You could review the summary for 24 hours before automatic submission and stop sharing in Settings → Privacy.</p>
-    <h2>Tasks that passed every check on the first try</h2>
+    <small id="source"></small>
+    <h2>First-try passes before and after moving instructions</h2>
+    <p>Would more tasks pass every check on the first try if instructions sat closer to the code?</p>
     <div class="metrics" id="metrics"></div>
-    <p><strong id="difference"></strong> among tasks with known outcomes. Task difficulty or selection could explain the change, so this example cannot establish cause.</p>
+    <div class="comparison" aria-live="polite">
+      <p><strong id="difference"></strong> among tasks with known outcomes.</p>
+      <p id="sensitivity"></p>
+    </div>
+    <p>Task difficulty and selection can also change. This comparison can’t tell us what caused the difference.</p>
+    <p>Only share statistics from projects where you have permission to do so. Only your own tasks would count.</p>
+    <p>Sharing is optional. You keep every feature if you decline. You could review the summary for 24 hours before automatic submission and stop sharing in Settings → Privacy.</p>
     <details>
       <summary>See the exact data</summary>
       <p>OrkLore would receive the study name and three counts per window. Unknown outcomes count toward eligibility only. No repository names, paths, code, prompts or commands are included.</p>
@@ -127,6 +132,21 @@ select { color:inherit; border-color:var(--border-default,#2e333d); background:v
   <p><strong>Nothing was sent.</strong> This demo clears simulated participation.<span id="stopNote" hidden> It remembers that you stopped sharing.</span></p>
   <div class="actions"><button id="keep" autofocus>Cancel</button><button id="confirm">Stop sharing and delete</button></div>
 </dialog>
+<script id="measured-example" type="application/json">
+{
+  "study": "instruction-scoping-v1",
+  "before": {
+    "eligible": 22,
+    "known": 20,
+    "passed_first": 12
+  },
+  "after": {
+    "eligible": 24,
+    "known": 20,
+    "passed_first": 15
+  }
+}
+</script>
 <script>
 // The fragment carries only the two appearance identifiers, never workspace data.
 function applyAppearance() {
@@ -142,12 +162,12 @@ const dialog = byId("picker");
 const confirmation = byId("confirmStop");
 const workspace = byId("workspace");
 const selection = byId("selection");
-const example = {
-  study: "instruction-scoping-v1",
-  before: { eligible: 42, known: 40, passed_first: 24 },
-  after: { eligible: 44, known: 40, passed_first: 30 }
-};
+const example = JSON.parse(byId("measured-example").textContent);
 const rate = windowData => 100 * windowData.passed_first / windowData.known;
+// Use opposite extremes for missing results in the two windows.
+const minimum = data => 100 * data.passed_first / data.eligible;
+const maximum = data => 100 * (data.passed_first + data.eligible - data.known) / data.eligible;
+const signed = value => (value < 0 ? "−" : value > 0 ? "+" : "") + Number(Math.abs(value).toFixed(1));
 const samples = {
   "atlas-cli": example,
   "fern-notes": {
@@ -168,6 +188,9 @@ function renderReport() {
   byId("stop").hidden = count < 2;
   byId("withdraw").textContent = count > 1 ? "Stop sharing and delete local data for all workspaces…" : "Stop sharing and delete local data…";
 
+  byId("source").textContent = sample === example
+    ? "Measured with synthetic tasks · Two simulated 28-day windows"
+    : "Illustrative counts · Two simulated 28-day windows";
   byId("metrics").replaceChildren();
   document.querySelector("pre").textContent = JSON.stringify(sample, null, 2);
   for (const [label, data] of [["Before", sample.before], ["After", sample.after]]) {
@@ -175,11 +198,17 @@ function renderReport() {
     metric.className = "metric";
     metric.innerHTML = `${label}<b>${rate(data)}%</b>${data.passed_first} of ${data.known} known tasks passed
       <div class="track"><div style="width:${rate(data)}%"></div></div>
-      Coverage · ${data.known} of ${data.eligible} (${(100*data.known/data.eligible).toFixed(1)}%)`;
+      Coverage · ${data.known} of ${data.eligible} (${(100*data.known/data.eligible).toFixed(1)}%) · ${data.eligible - data.known} unknown`;
     byId("metrics").append(metric);
   }
   const delta = rate(sample.after) - rate(sample.before);
-  byId("difference").textContent = `${delta > 0 ? "+" : ""}${delta} percentage points`;
+  byId("difference").textContent = `${signed(delta)} percentage points`;
+  const low = minimum(sample.after) - maximum(sample.before);
+  const high = maximum(sample.after) - minimum(sample.before);
+  const warning = low < 0 && high > 0 && delta !== 0
+    ? " Missing results could reverse the trend." : "";
+  byId("sensitivity").textContent =
+    `Including unknown outcomes, the change could range from ${signed(low)} to ${signed(high)} percentage points.${warning}`;
 }
 
 function report(open) {
@@ -187,6 +216,8 @@ function report(open) {
   else {
     byId("metrics").replaceChildren();
     byId("difference").textContent = "";
+    byId("source").textContent = "";
+    byId("sensitivity").textContent = "";
     document.querySelector("pre").textContent = "";
   }
   byId("report").hidden = !open;

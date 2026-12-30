@@ -185,6 +185,10 @@ if (process.versions.electron) {
         assert.equal(await preview.executeJavaScript('document.documentElement.dataset.theme'),
           await evaluate('document.documentElement.dataset.theme'));
         await captureReplay('settings-privacy-invite');
+        await preview.executeJavaScript('document.getElementById("example").click(); document.getElementById("report").scrollIntoView()');
+        assert.match(await preview.executeJavaScript('document.querySelector("#sensitivity").textContent'), /could reverse/);
+        await captureReplay('settings-measured-report');
+        await preview.executeJavaScript('document.getElementById("example").click(); window.scrollTo(0,0)');
         await evaluate('fixture.appearance("light", "primer")');
         await waitFor('document.querySelector("iframe").src.endsWith("#light/primer")');
         await preview.executeJavaScript(`if (document.documentElement.dataset.theme !== 'light') {

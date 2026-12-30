@@ -40,13 +40,24 @@ if (process.versions.electron) {
       await read('document.querySelector("#report summary").click()');
       assert.deepEqual(await read('JSON.parse(document.querySelector("pre").textContent)'), {
         study: "instruction-scoping-v1",
-        before: { eligible: 42, known: 40, passed_first: 24 },
-        after: { eligible: 44, known: 40, passed_first: 30 },
+        before: { eligible: 22, known: 20, passed_first: 12 },
+        after: { eligible: 24, known: 20, passed_first: 15 },
       });
-      assert.match(await read("document.body.innerText"), /15 percentage points/);
+      const reportText = () => read('document.querySelector("#report").innerText');
+      assert.match(await reportText(), /Measured with synthetic tasks/);
+      assert.match(await reportText(), /12 of 20.*passed/);
+      assert.match(await reportText(), /15 of 20.*passed/);
+      assert.match(await reportText(), /20 of 22.*90\.9%.*2 unknown/);
+      assert.match(await reportText(), /20 of 24.*83\.3%.*4 unknown/);
+      assert.match(await reportText(), /\+15 percentage points/);
+      assert.match(await reportText(), /−1\.1 to \+24\.6 percentage points/);
+      assert.match(await reportText(), /could reverse/);
+      assert.equal(await read('document.documentElement.scrollWidth <= innerWidth'), true);
       await off();
       await click("example");
       assert.equal(await read('document.querySelector("#report").hidden'), true);
+      assert.equal(await read('document.querySelector("#sensitivity").textContent'), "");
+      assert.equal(await read('document.querySelector("#source").textContent'), "");
       assert.equal(await read('document.querySelector("#example").textContent'), "Learn more");
       await click("decline");
       await off();
@@ -97,8 +108,12 @@ if (process.versions.electron) {
       await read('document.querySelector("#selection").selectedIndex = 0; document.querySelector("#selection").dispatchEvent(new Event("change"))');
       assert.equal(await read('document.querySelector("#workspace").value'), "studio-api");
       const first = await payload();
+      assert.match(await reportText(), /−1\.1 to \+24\.6 percentage points/);
       await read('document.querySelector("#selection").selectedIndex = 1; document.querySelector("#selection").dispatchEvent(new Event("change"))');
       const second = await payload();
+      assert.doesNotMatch(await reportText(), /Measured with synthetic tasks|24\.6 percentage points/);
+      assert.match(await reportText(), /\+2 percentage points/);
+      assert.match(await reportText(), /−8\.4 to \+11\.4 percentage points/);
       assert.notEqual(first, second);
       assert.doesNotMatch(first + second, /atlas-cli|studio-api/);
       const confirmation = () => read('document.querySelector("#confirmStop:modal")?.innerText');

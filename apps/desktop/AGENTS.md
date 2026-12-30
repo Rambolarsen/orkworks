@@ -116,7 +116,9 @@ stores local interest for the open Git workspace. Never use this preference
 to authorize measurement or transmission.
 
 Alternatively, open `apps/desktop/tests/fixtures/orklorePreview.html` directly in a browser.
-The standalone page uses the [synthetic case](../../specs/orklore-local.md#worked-synthetic-case).
+Open **Learn more** for `atlas-cli` to see the [measured synthetic example](../../scripts/orklore/README.md#measure-executed-checks-locally).
+The page embeds the aggregate counts. The offline measurement test compares
+them with a fresh run. Other demo workspaces use illustrative counts.
 It runs without a server, sidecar or real repository. Reload to reset the
 simulation. Run `node --test tests/orklorePreview.test.mjs` from the desktop
 directory to exercise the page in an isolated Electron window.

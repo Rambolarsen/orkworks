@@ -1,5 +1,6 @@
 """End-to-end measurement uses only disposable, fixed Python examples."""
 
+import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -19,6 +20,12 @@ class MeasureTests(unittest.TestCase):
             "before": {"eligible": 22, "known": 20, "passed_first": 12},
             "after": {"eligible": 24, "known": 20, "passed_first": 15},
         })
+        # The offline desktop demo ships no runner. Verify its embedded snapshot
+        # against these executed checks without reading any desktop settings.
+        preview = Path(__file__).resolve().parents[2] / "apps/desktop/tests/fixtures/orklorePreview.html"
+        page = preview.read_text(encoding="utf-8")
+        snapshot = page.split('<script id="measured-example" type="application/json">', 1)[1].split("</script>", 1)[0]
+        self.assertEqual(json.loads(snapshot), report)
         summary = describe(report)
         self.assertIn("12/20", summary)
         self.assertIn("20/22", summary)
