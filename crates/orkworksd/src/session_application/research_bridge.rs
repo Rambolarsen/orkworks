@@ -1,5 +1,5 @@
-//! Process-local admission and original assignment binding. Report authority
-//! and the report cutoff are separate and remain unavailable.
+//! Process-local admission and original assignment binding. The private
+//! report model can check an attached waiter. It grants no report authority.
 mod delivery;
 pub(crate) mod start;
 use super::{
@@ -198,22 +198,34 @@ impl OriginalSession {
     }
 
     fn matches_at(&self, state: &AppState, spawned: Option<bool>) -> Option<bool> {
+        self.inspect_at(state, spawned, |runtime| runtime.is_some())
+    }
+
+    // Only short in-memory checks under the original workspace and session
+    // guards. Never wait for either lock, run a peer callback or perform I/O.
+    fn inspect_at<T>(
+        &self,
+        state: &AppState,
+        spawned: Option<bool>,
+        inspect: impl FnOnce(Option<&SessionRuntime>) -> T,
+    ) -> Option<T> {
         let workspace = state.workspace.try_lock().ok()?;
         if !workspace
             .as_ref()
             .is_some_and(|ws| self.matches_workspace(ws))
         {
-            return Some(false);
+            return Some(inspect(None));
         }
         let sessions = state.sessions.try_lock().ok()?;
-        Some(sessions.get(&self.id).is_some_and(|handle| {
+        let current = sessions.get(&self.id).filter(|handle| {
             self.matches_session(&handle.info)
                 && !handle.resume_in_progress
                 && !matches!(handle.info.lifecycle_phase.as_str(), "ending" | "ended")
                 && !handle.runtime.commands_closed()
                 && handle.runtime.matches_identity(&self.runtime)
                 && spawned.is_none_or(|expected| handle.runtime.startup_spawned() == expected)
-        }))
+        });
+        Some(inspect(current.map(|handle| &handle.runtime)))
     }
 }
 

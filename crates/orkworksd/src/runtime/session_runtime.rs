@@ -1,4 +1,7 @@
 mod waiter;
+pub(crate) use waiter::ReportRevoker;
+#[cfg(test)]
+pub(crate) use waiter::SimulatedWaiter;
 #[cfg(windows)]
 #[path = "session_runtime/windows_cwd.rs"]
 mod windows_cwd;

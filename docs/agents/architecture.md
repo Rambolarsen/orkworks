@@ -1613,9 +1613,19 @@ spawn holds the slot and blocks late success, reports, readiness and retry.
 Before first publication or receipt replay, the retained-input model
 rechecks the original running session, runtime, workspace and executable.
 Each decision consumes a fresh observation for that assignment and launch
-generation. The disposable test follows a synthetic report through parent
-coordination and research-only finish. These checks grant no report access.
-Live authentication, atomic publication and receipt storage remain separate.
+generation. The runtime must have the same active exit waiter captured at
+start. A current UI cancellation closes that waiter's report path without
+releasing the child's slot. A stale cancellation leaves the path open.
+
+The [first-report cutoff](../validation/first-report-producer-contract.md#ordering-a-reserved-candidate-against-stop-and-cancellation)
+applies to one staged in-memory outcome. Natural exit after reservation
+allows that outcome to settle. If stop or cancellation wins the later
+atomic decision, the bridge discards the report. A lost waiter, failed driver or
+replaced runtime still prevents installation. The bridge checks delivery
+again before returning a new or replayed receipt. Closure after installation
+preserves the report and withholds the reply. Only tests attach the waiter
+and follow a synthetic report through parent coordination and research-only
+finish. Live authentication, durable publication and recovery remain separate.
 
 Both private paths apply the [report request limit](../superpowers/specs/2026-10-04-orchestrator-preparation-design.md#bounds-and-record-behavior)
 of ten requests per child in a rolling minute. The owner supplies monotonic

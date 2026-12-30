@@ -39,6 +39,120 @@ async fn every_report_observation_requires_the_original_live_runtime() {
 }
 
 #[tokio::test]
+async fn only_the_original_waiter_can_supply_a_report_observation() {
+    let mut peer = simulate(|_| Some(())).await.unwrap();
+    let mut other = simulate(|_| Some(())).await.unwrap();
+    let _wait = peer.start_waiter();
+    let _independent = other.start_waiter();
+
+    // Busy is not proof of replacement. A new observation can still qualify.
+    let state = peer.state.clone();
+    peer.observe_report(|mut observed| {
+        let _busy = state.sessions.lock().unwrap();
+        assert!(observed.parts().is_none());
+        Some(())
+    })
+    .await
+    .unwrap();
+    peer.observe_report(|mut observed| {
+        observed.parts()?;
+        Some(())
+    })
+    .await
+    .unwrap();
+
+    // Keep every child, generation and runtime identifier unchanged.
+    std::mem::swap(&mut peer.launch.1, &mut other.launch.1);
+    peer.observe_report(|mut observed| {
+        assert!(observed.parts().is_none());
+        Some(())
+    })
+    .await
+    .unwrap();
+    std::mem::swap(&mut peer.launch.1, &mut other.launch.1);
+    assert!(peer
+        .observe_report(|_| panic!("rebound waiter"))
+        .await
+        .is_none());
+    other
+        .observe_report(|mut observed| {
+            observed.parts()?;
+            Some(())
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn replacement_or_lease_loss_during_a_report_retires_the_original_observation() {
+    for at in [
+        Checkpoint::Reserved,
+        Checkpoint::Decided,
+        Checkpoint::Installed,
+    ] {
+        for replace in [false, true] {
+            let mut peer = simulate(|_| Some(())).await.unwrap();
+            let _waiter = peer.start_waiter();
+            let id = peer.launch.0.original.id.clone();
+            let state = peer.state.clone();
+            let lease = state
+                .workspace
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .lease
+                .clone();
+            let mut installed = 0;
+            let child = id.clone();
+            peer.observe_report(|observed| {
+                let mut observed = observed.interrupt(at, move || {
+                    if replace {
+                        let mut sessions = state.sessions.try_lock().unwrap();
+                        sessions
+                            .get_mut(&child)
+                            .unwrap()
+                            .runtime
+                            .runtime_instance_id
+                            .push('x');
+                    } else {
+                        state.workspace.try_lock().unwrap().as_mut().unwrap().lease = None;
+                    }
+                });
+                assert!(observed.parts().is_some());
+                let outcome = observed.install(1, &mut installed);
+                if at == Checkpoint::Installed {
+                    assert_eq!(outcome, Some(false));
+                    assert_eq!(installed, 1);
+                } else {
+                    assert_eq!(outcome, None);
+                    assert_eq!(installed, 0);
+                }
+                Some(())
+            })
+            .await
+            .unwrap();
+
+            if replace {
+                let mut sessions = peer.state.sessions.lock().unwrap();
+                sessions
+                    .get_mut(&id)
+                    .unwrap()
+                    .runtime
+                    .runtime_instance_id
+                    .pop();
+            } else {
+                peer.state.workspace.lock().unwrap().as_mut().unwrap().lease = lease;
+            }
+            assert!(peer
+                .observe_report(|_| panic!("retired report owner"))
+                .await
+                .is_none());
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_start_before_intent_or_a_refused_intent_cannot_arm_confirmation() {
     let (_root, state, _admitted, launch) = delivered().await;
     state

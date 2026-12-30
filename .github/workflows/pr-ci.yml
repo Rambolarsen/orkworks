@@ -707,6 +707,15 @@ jobs:
             "session_application::research_bridge::start::tests::a_matching_start_cannot_replace_the_current_owner_or_spawn_check",
             "session_application::research_bridge::start::tests::every_report_observation_requires_the_original_live_runtime",
             "taskmaster::orchestration::tests::ordinary_tests::the_original_running_child_can_report_and_replay_through_research_finish",
+            "session_application::research_bridge::start::tests::replacement_or_lease_loss_during_a_report_retires_the_original_observation",
+            "session_application::research_bridge::start::tests::only_the_original_waiter_can_supply_a_report_observation",
+            "taskmaster::orchestration::tests::ordinary_tests::a_running_child_without_an_active_waiter_cannot_report",
+            "taskmaster::orchestration::tests::ordinary_tests::only_a_current_cancellation_closes_the_original_report_waiter",
+            "taskmaster::orchestration::tests::ordinary_tests::cutoff::closure_before_admission_denies_the_report_without_spending_a_request",
+            "taskmaster::orchestration::tests::ordinary_tests::cutoff::after_reservation_only_natural_exit_can_precede_the_decision",
+            "taskmaster::orchestration::tests::ordinary_tests::cutoff::a_winning_decision_preserves_the_report_but_never_masks_waiter_loss",
+            "taskmaster::orchestration::tests::ordinary_tests::cutoff::closure_after_install_keeps_the_receipt_and_withholds_the_response",
+            "taskmaster::orchestration::tests::ordinary_tests::cutoff::closing_after_a_receipt_lookup_suppresses_the_replay_response",
             "taskmaster::orchestration::tests::report_requests::report_attempts_expire_individually_before_receipt_lookup",
             "taskmaster::orchestration::tests::report_requests::only_the_authenticated_child_is_charged_for_rejected_reports",
             "taskmaster::orchestration::tests::report_requests::a_full_report_window_cannot_block_control_or_outlive_revocation",
@@ -1022,6 +1031,15 @@ jobs:
           session_application::research_bridge::start::tests::a_matching_start_cannot_replace_the_current_owner_or_spawn_check
           session_application::research_bridge::start::tests::every_report_observation_requires_the_original_live_runtime
           taskmaster::orchestration::tests::ordinary_tests::the_original_running_child_can_report_and_replay_through_research_finish
+          session_application::research_bridge::start::tests::replacement_or_lease_loss_during_a_report_retires_the_original_observation
+          session_application::research_bridge::start::tests::only_the_original_waiter_can_supply_a_report_observation
+          taskmaster::orchestration::tests::ordinary_tests::a_running_child_without_an_active_waiter_cannot_report
+          taskmaster::orchestration::tests::ordinary_tests::only_a_current_cancellation_closes_the_original_report_waiter
+          taskmaster::orchestration::tests::ordinary_tests::cutoff::closure_before_admission_denies_the_report_without_spending_a_request
+          taskmaster::orchestration::tests::ordinary_tests::cutoff::after_reservation_only_natural_exit_can_precede_the_decision
+          taskmaster::orchestration::tests::ordinary_tests::cutoff::a_winning_decision_preserves_the_report_but_never_masks_waiter_loss
+          taskmaster::orchestration::tests::ordinary_tests::cutoff::closure_after_install_keeps_the_receipt_and_withholds_the_response
+          taskmaster::orchestration::tests::ordinary_tests::cutoff::closing_after_a_receipt_lookup_suppresses_the_replay_response
           taskmaster::orchestration::tests::report_requests::report_attempts_expire_individually_before_receipt_lookup
           taskmaster::orchestration::tests::report_requests::only_the_authenticated_child_is_charged_for_rejected_reports
           taskmaster::orchestration::tests::report_requests::a_full_report_window_cannot_block_control_or_outlive_revocation
