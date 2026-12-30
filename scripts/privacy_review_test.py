@@ -680,6 +680,14 @@ class PrivacyReviewTest(unittest.TestCase):
                 self.assertIn("Subprocess environment (1): `render.ts:3`", report)
                 self.assertNotIn("sentinel", report)
 
+    def test_multiline_shorthand_in_existing_launch(self):
+        for addition in ("+  env,", "+  env"):
+            report = source_report([
+                "+++ b/render.js", "@@ -1,3 +1,4 @@", " const {env} = process;",
+                " spawn(tool, args, {", addition, " });",
+            ])
+            self.assertIn("Subprocess environment (1): `render.js:3`", report)
+
     def test_hidden_path_still_checks_environment_aliases(self):
         report = source_report([
             '+++ b/private file.ts', '@@ -1 +1,2 @@',

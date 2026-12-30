@@ -340,7 +340,7 @@ _ENV_VALUE = re.compile(r"process\.env\s*(?:;|//|$)")
 _PROCESS_VALUE = re.compile(r"process\s*(?:;|//|$)")
 _ENV_COPY = re.compile(
     rf"(?:\.\.\.|\benv\s*:|\bObject\.assign\(\s*{{\s*}}\s*,)\s*({_JS_NAME})(?=\s*[,}});]|\s*$)"
-    r"|[{,]\s*(env)(?=\s*[,}])")
+    r"|(?:^|[{,])\s*(env)(?=\s*(?:[,}]|$))")
 
 
 def uses_environment_alias(line, aliases):
