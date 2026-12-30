@@ -217,8 +217,13 @@ case "$marker" in
     claude_fields="$(
       printf '%s' "$payload" |
       python3 -c '
-import json, sys
-data = json.load(sys.stdin)
+import hashlib, json, os, re, sys
+def fields(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        result.pop("prompt_id", None)
+    return result
+data = json.load(sys.stdin, object_pairs_hook=fields)
 event = sys.argv[1]
 def safe(value):
     return value if isinstance(value, str) and not any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in value) else ""
@@ -228,11 +233,18 @@ clear = (matches and event == "SessionStart" and data.get("source") == "clear"
          and not any(key in data for key in ("agent_id", "agent_type", "reason")))
 valid = matches and event in ("Notification", "UserPromptSubmit")
 notification = safe(data.get("notification_type")) if event == "Notification" and valid else ""
+digest = ""
+prompt = safe(data.get("prompt_id"))
+if matches and event == "UserPromptSubmit" and re.fullmatch(
+        r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", prompt):
+    generation = os.environ.get("ORKWORKS_PROMPT_HOOK_GENERATION", "")
+    material = f"orkworks:claude-prompt:v1\0{generation}\0{prompt.lower()}"
+    digest = hashlib.sha256(material.encode()).hexdigest()
 print("\x1f".join((safe(data.get("cwd")), safe(data.get("session_id")).strip(),
-                   "clear" if clear else "", notification, "yes" if valid else "no")))
+                   "clear" if clear else "", notification, "yes" if valid else "no", digest)))
 ' "$event" 2>/dev/null
     )" || true
-    IFS=$'\x1f' read -r reported_cwd harness_session_id session_start_source prompt_notification_type claude_prompt_event_valid <<< "$claude_fields"
+    IFS=$'\x1f' read -r reported_cwd harness_session_id session_start_source prompt_notification_type claude_prompt_event_valid claude_prompt_digest <<< "$claude_fields"
     if [ "$event" = "SessionStart" ] && [ "$session_start_source" = "clear" ]; then
       session_start_event="SessionStart"
     fi
@@ -635,7 +647,10 @@ elif [ "$session_source" = "copilot_hook" ] && [ "$event" = "userPromptSubmitted
   prompt_status="working"
 fi
 if [ "$native_registration_accepted" = "yes" ] && [ "$prompt_notification_allowed" = "yes" ]; then
-  attention_payload="$(python3 -c 'import json,sys; d={"status":sys.argv[8],"source":sys.argv[1],"event":sys.argv[2],"harnessSessionId":sys.argv[5],"promptHookGeneration":sys.argv[4]};
+  attention_payload="$(printf '%s' "${claude_prompt_digest:-}" | python3 -c 'import json,sys; d={"status":sys.argv[8],"source":sys.argv[1],"event":sys.argv[2],"harnessSessionId":sys.argv[5],"promptHookGeneration":sys.argv[4]};
+if sys.argv[1] == "claude_hook" and sys.argv[2] == "UserPromptSubmit":
+    digest = sys.stdin.read()
+    if digest: d["claudePromptDigest"] = digest
 if sys.argv[3]: d["notificationType"]=sys.argv[3]
 if sys.argv[1] == "copilot_hook" and sys.argv[6]: d["observedAt"]=sys.argv[6]
 if sys.argv[7]: d["cwd"]=sys.argv[7]

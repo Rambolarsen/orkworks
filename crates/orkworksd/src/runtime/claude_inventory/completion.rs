@@ -195,18 +195,19 @@ fn log_result(result: Option<Candidate>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::prompt_authority::{ClaudeJobs, TaskPresence};
+    use crate::runtime::prompt_authority::{ClaudeJobs, ClaudePrompt, TaskPresence};
 
     fn assert_stale_read_dropped(
         change: impl FnOnce(&mut SessionRuntime, &PromptAuthorityRegistry),
     ) {
         let registry = PromptAuthorityRegistry::default();
         registry.issue_with_native_id("s", "claude-code", "gen", Some("native"));
+        registry.claude_submission("s", "gen", "native", 1, ClaudePrompt::fixture(1));
         let stop = ClaudeJobs::Stop {
             tasks: TaskPresence::Empty,
         };
         let event = registry
-            .observe_claude_jobs("s", "gen", "native", stop, 0)
+            .observe_claude_jobs("s", "gen", "native", stop, ClaudePrompt::fixture(1), 1)
             .unwrap()
             .completion
             .unwrap();
@@ -225,12 +226,92 @@ mod tests {
     }
 
     #[test]
+    fn claude_stop_without_prompt_identity_cannot_certify_idle() {
+        let registry = PromptAuthorityRegistry::default();
+        registry.issue_with_native_id("s", "claude-code", "gen", Some("native"));
+        let stop = ClaudeJobs::Stop {
+            tasks: TaskPresence::Empty,
+        };
+        let event = registry
+            .observe_claude_jobs("s", "gen", "native", stop, None, 1)
+            .unwrap()
+            .completion
+            .unwrap();
+        assert!(!event.empty_parent);
+    }
+
+    #[test]
+    fn claude_late_child_can_finish_without_clearing_another_prompts_work() {
+        use ClaudeJobs::*;
+        use TaskPresence::*;
+        let registry = PromptAuthorityRegistry::default();
+        registry.issue_with_native_id("s", "claude-code", "gen", Some("native"));
+        let a = ClaudePrompt::fixture(1);
+        let b = ClaudePrompt::fixture(2);
+        let report = |event, prompt, input| {
+            registry
+                .observe_claude_jobs("s", "gen", "native", event, prompt, input)
+                .unwrap()
+        };
+        let empty = |prompt, input| {
+            report(Stop { tasks: Empty }, prompt, input)
+                .completion
+                .unwrap()
+        };
+        registry.claude_submission("s", "gen", "native", 1, a);
+        let first = empty(a, 1);
+        assert!(first.empty_parent);
+        registry.claude_submission("s", "gen", "native", 2, b);
+        assert!(!first.current());
+        assert!(!empty(a, 2).empty_parent);
+        assert!(empty(b, 2).empty_parent);
+        assert!(!empty(b, 3).empty_parent);
+        let agent = "a".repeat(64);
+        assert!(
+            report(
+                SubagentStart {
+                    agent: agent.clone()
+                },
+                a,
+                2
+            )
+            .active
+        );
+        assert!(empty(b, 2).active);
+        assert!(report(Stop { tasks: Busy }, b, 2).active);
+        assert!(
+            report(
+                SubagentStop {
+                    agent,
+                    tasks: Empty
+                },
+                a,
+                2
+            )
+            .active
+        );
+        assert!(empty(a, 2).active);
+        let disputed = empty(b, 2);
+        assert!(!disputed.active && !disputed.empty_parent);
+        registry.claude_submission("s", "gen", "native", 3, a);
+        assert!(!empty(a, 3).empty_parent);
+    }
+
+    #[test]
     fn claude_continuation_rechecks_foreground_without_reusing_an_empty_stop() {
         let registry = PromptAuthorityRegistry::default();
         registry.issue_with_native_id("s", "claude-code", "gen", Some("native"));
-        let stop = |tasks, input| {
+        registry.claude_submission("s", "gen", "native", 1, ClaudePrompt::fixture(1));
+        let stop = |tasks, input: u8| {
             registry
-                .observe_claude_jobs("s", "gen", "native", ClaudeJobs::Stop { tasks }, input)
+                .observe_claude_jobs(
+                    "s",
+                    "gen",
+                    "native",
+                    ClaudeJobs::Stop { tasks },
+                    ClaudePrompt::fixture(input),
+                    u64::from(input),
+                )
                 .unwrap()
                 .completion
                 .unwrap()
@@ -246,23 +327,23 @@ mod tests {
                 Some(signal),
             )
         };
-        let first = stop(TaskPresence::Empty, 0);
-        let continued = stop(TaskPresence::Unknown, 0);
+        let first = stop(TaskPresence::Empty, 1);
+        let continued = stop(TaskPresence::Unknown, 1);
         assert_eq!(compare(&first, Signal::Idle), None);
         assert_eq!(compare(&continued, Signal::Idle), Some(None));
         assert_eq!(
             compare(&continued, Signal::Busy),
             Some(Some(Candidate::Working))
         );
-        let disputed = stop(TaskPresence::Empty, 0);
+        let disputed = stop(TaskPresence::Empty, 1);
         assert_eq!(compare(&disputed, Signal::Idle), Some(None));
         assert_eq!(
             compare(&disputed, Signal::Busy),
             Some(Some(Candidate::Working))
         );
-        registry.claude_submission("s", "gen", "native", 1);
+        registry.claude_submission("s", "gen", "native", 2, ClaudePrompt::fixture(2));
         assert!(!disputed.current());
-        let next = stop(TaskPresence::Empty, 1);
+        let next = stop(TaskPresence::Empty, 2);
         assert_eq!(compare(&next, Signal::Idle), Some(Some(Candidate::Idle)));
     }
 
@@ -272,9 +353,17 @@ mod tests {
         for evidence in [Busy, Unknown] {
             let registry = PromptAuthorityRegistry::default();
             registry.issue_with_native_id("s", "claude-code", "gen", Some("native"));
+            registry.claude_submission("s", "gen", "native", 1, ClaudePrompt::fixture(1));
             let stop = |tasks| {
                 registry
-                    .observe_claude_jobs("s", "gen", "native", ClaudeJobs::Stop { tasks }, 0)
+                    .observe_claude_jobs(
+                        "s",
+                        "gen",
+                        "native",
+                        ClaudeJobs::Stop { tasks },
+                        ClaudePrompt::fixture(1),
+                        1,
+                    )
                     .unwrap()
                     .completion
                     .unwrap()
@@ -282,9 +371,9 @@ mod tests {
             let first = stop(Empty);
             let pending = stop(evidence);
             assert!(!first.current());
-            registry.claude_submission("s", "gen", "native", 0);
-            registry.claude_submission("s", "other", "native", 1);
-            registry.claude_submission("s", "gen", "other", 1);
+            registry.claude_submission("s", "gen", "native", 1, ClaudePrompt::fixture(1));
+            registry.claude_submission("s", "other", "native", 2, ClaudePrompt::fixture(2));
+            registry.claude_submission("s", "gen", "other", 2, ClaudePrompt::fixture(2));
             assert!(pending.current());
             for _ in 0..2 {
                 let stale = stop(Empty);
@@ -304,7 +393,12 @@ mod tests {
         for count in [1, MAX_JOBS] {
             let registry = PromptAuthorityRegistry::default();
             registry.issue_with_native_id("s", "claude-code", "gen", Some("old"));
-            let report = |event| registry.observe_claude_jobs("s", "gen", "old", event, 0);
+            let bind =
+                || registry.claude_submission("s", "gen", "old", 1, ClaudePrompt::fixture(1));
+            bind();
+            let report = |event| {
+                registry.observe_claude_jobs("s", "gen", "old", event, ClaudePrompt::fixture(1), 1)
+            };
             let parent = || report(Stop { tasks: Empty }).unwrap().completion.unwrap();
             for id in 0..count {
                 report(SubagentStop {
@@ -331,7 +425,7 @@ mod tests {
                 agent: format!("{id:064x}"),
             };
             assert!(registry
-                .observe_claude_jobs("s", "stale", "old", start(), 0)
+                .observe_claude_jobs("s", "stale", "old", start(), None, 0)
                 .is_none());
             assert!(pending.current());
             assert!(report(start()).is_none());
@@ -348,6 +442,8 @@ mod tests {
             );
             assert!(registry.reserve_reset("s", "claude-code", "/clear"));
             registry.cancel_reset("s");
+            assert!(!parent().empty_parent);
+            bind();
             assert_eq!(
                 compare(&parent(), Signal::Idle),
                 Some(Some(Candidate::Idle))
@@ -372,7 +468,7 @@ mod tests {
                 agent: "a".repeat(64),
             };
             registry
-                .observe_claude_jobs("s", "gen", "native", start, 0)
+                .observe_claude_jobs("s", "gen", "native", start, None, 0)
                 .unwrap();
         });
     }

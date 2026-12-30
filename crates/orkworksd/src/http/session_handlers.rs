@@ -1,4 +1,5 @@
 use crate::http::session_read_protocol::{ClientSessionReadCapability, StorageFormatVersion};
+use crate::runtime::prompt_authority::ClaudePrompt;
 use crate::session_application::saved_record::{ReadFailure, SavedRecord};
 #[cfg(test)]
 use crate::session_application::try_install_claimed_resume_handle;
@@ -53,6 +54,8 @@ pub(crate) use crate::session_application::harness_reporting::HarnessSessionRepo
 
 #[derive(Deserialize)]
 pub(crate) struct HarnessSessionReportEnvelope {
+    #[serde(default, rename = "claudePromptDigest")]
+    claude_prompt_digest: Option<String>,
     #[serde(default, rename = "claudeJobs")]
     claude_jobs: Option<crate::runtime::prompt_authority::ClaudeJobs>,
     #[serde(flatten)]
@@ -90,6 +93,8 @@ pub(crate) const MAX_ATTENTION_BODY_BYTES: usize = 64 * 1024;
 
 #[derive(Deserialize)]
 struct RawAttentionRouteRequest {
+    #[serde(default, rename = "claudePromptDigest")]
+    claude_prompt_digest: Option<String>,
     status: String,
     #[serde(default)]
     message: Option<String>,
@@ -942,6 +947,9 @@ pub(crate) async fn report_attention_route(
                     cwd: cwd.as_deref(),
                     token: token.as_deref(),
                 },
+                raw.claude_prompt_digest
+                    .as_deref()
+                    .and_then(ClaudePrompt::parse),
             );
             match result {
                 Ok(()) => MutationImpact::Status.annotate(axum::http::StatusCode::OK),
@@ -1147,7 +1155,15 @@ pub(crate) async fn report_harness_session_envelope_with_headers(
         headers,
         envelope.report,
         envelope.cwd,
-        envelope.claude_jobs,
+        envelope.claude_jobs.map(|event| {
+            (
+                event,
+                envelope
+                    .claude_prompt_digest
+                    .as_deref()
+                    .and_then(ClaudePrompt::parse),
+            )
+        }),
     )
     .await
 }
@@ -1168,7 +1184,10 @@ async fn report_harness_session_http(
     headers: HeaderMap,
     req: HarnessSessionReportRequest,
     reported_cwd: Option<String>,
-    claude_jobs: Option<crate::runtime::prompt_authority::ClaudeJobs>,
+    claude_jobs: Option<(
+        crate::runtime::prompt_authority::ClaudeJobs,
+        Option<ClaudePrompt>,
+    )>,
 ) -> axum::response::Response {
     use crate::session_application::harness_reporting::{
         report_harness_session, HarnessReportOutcome, HarnessSessionReportCommand,
@@ -2648,6 +2667,7 @@ mod tests {
                     Path(session_id.clone()),
                     headers.clone(),
                     Json(HarnessSessionReportEnvelope {
+                        claude_prompt_digest: None,
                         claude_jobs: None,
                         report: report(),
                         cwd: Some("/identity-reported/worktree".into()),
@@ -2870,31 +2890,42 @@ mod tests {
         use crate::session_application::{PromptAttentionRequest, SessionApplication};
         let (_dir, state, id, generation, token) = claude_reset_fixture();
         let native = "claude-before-clear";
-        let stop = |tasks, input| {
+        let stop = |tasks, input, prompt| {
             registry()
-                .observe_claude_jobs(&id, &generation, native, ClaudeJobs::Stop { tasks }, input)
+                .observe_claude_jobs(
+                    &id,
+                    &generation,
+                    native,
+                    ClaudeJobs::Stop { tasks },
+                    prompt,
+                    input,
+                )
                 .unwrap()
                 .completion
                 .unwrap()
         };
         let app = SessionApplication::new(state.clone());
-        let submit = || {
-            app.report_prompt_attention(PromptAttentionRequest {
-                id: &id,
-                source: "claude_hook",
-                event: Some("UserPromptSubmit"),
-                notification_type: None,
-                native_session_id: native,
-                status: "working",
-                generation: Some(&generation),
-                observed_at: None,
-                cwd: None,
-                token: Some(&token),
-            })
+        let submit = |prompt| {
+            app.report_prompt_attention_with_effect(
+                PromptAttentionRequest {
+                    id: &id,
+                    source: "claude_hook",
+                    event: Some("UserPromptSubmit"),
+                    notification_type: None,
+                    native_session_id: native,
+                    status: "working",
+                    generation: Some(&generation),
+                    observed_at: None,
+                    cwd: None,
+                    token: Some(&token),
+                },
+                prompt,
+            )
+            .0
         };
-        stop(TaskPresence::Busy, 0);
-        submit().unwrap();
-        assert!(!stop(TaskPresence::Empty, 0).has_empty_parent());
+        stop(TaskPresence::Busy, 0, None);
+        submit(ClaudePrompt::fixture(1)).unwrap();
+        assert!(!stop(TaskPresence::Empty, 0, ClaudePrompt::fixture(1)).has_empty_parent());
         state
             .sessions
             .lock()
@@ -2903,9 +2934,11 @@ mod tests {
             .unwrap()
             .runtime
             .committed_input_sequence += 1;
-        assert!(!stop(TaskPresence::Empty, 1).has_empty_parent());
-        submit().unwrap();
-        assert!(stop(TaskPresence::Empty, 1).has_empty_parent());
+        assert!(!stop(TaskPresence::Empty, 1, ClaudePrompt::fixture(2)).has_empty_parent());
+        submit(ClaudePrompt::fixture(2)).unwrap();
+        assert!(!stop(TaskPresence::Empty, 1, ClaudePrompt::fixture(1)).has_empty_parent());
+        assert!(!stop(TaskPresence::Empty, 1, None).has_empty_parent());
+        assert!(stop(TaskPresence::Empty, 1, ClaudePrompt::fixture(2)).has_empty_parent());
         assert!(!registry().is_active(&id));
     }
 
@@ -2918,7 +2951,21 @@ mod tests {
         let (_dir, state, id, generation, token) = claude_reset_fixture();
         let registry = crate::runtime::prompt_authority::registry();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        const PROMPT: &str = "01234567-89ab-4cde-8123-456789abcdef";
+        const OLD: &str = "ffffffff-89ab-4cde-8123-456789abcdef";
+        state
+            .sessions
+            .lock()
+            .unwrap()
+            .get_mut(&id)
+            .unwrap()
+            .runtime
+            .committed_input_sequence = 1;
         let router = axum::Router::new()
+            .route(
+                "/sessions/:id/attention",
+                axum::routing::post(report_attention_route),
+            )
             .route(
                 "/sessions/:id/harness-session",
                 axum::routing::post(
@@ -2927,6 +2974,8 @@ mod tests {
                           headers: HeaderMap,
                           Json(body): Json<serde_json::Value>| async move {
                         assert!(!body.to_string().contains("private"));
+                        assert!(!body.to_string().contains(PROMPT));
+                        assert!(!body.to_string().contains(OLD));
                         let envelope = serde_json::from_value(body).unwrap();
                         let response = report_harness_session_envelope_with_headers(
                             state,
@@ -2947,9 +2996,11 @@ mod tests {
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let reporter =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/report-claude-jobs.py");
+        let submission = reporter.with_file_name("report-harness-event.sh");
         let accepted = Some(StatusCode::ACCEPTED);
         let rejected = Some(StatusCode::BAD_REQUEST);
         for (name, agent, tasks, response, active) in [
+            ("UserPromptSubmit", None, false, Some(StatusCode::OK), false),
             ("SubagentStart", Some("private-one"), false, accepted, true),
             ("SubagentStart", Some("private-one"), false, accepted, true),
             ("SubagentStart", Some("private-two"), false, accepted, true),
@@ -2961,13 +3012,27 @@ mod tests {
             // Neither a repeated nor an unmatched stop can clear the busy snapshot.
             ("SubagentStop", Some("private-two"), false, accepted, true),
             ("SubagentStop", Some("private-out"), false, accepted, true),
+            // Only the matching reporter digest can replace the busy snapshot.
+            ("OldStop", None, false, accepted, true),
+            ("LegacyStop", None, false, accepted, true),
             ("Stop", None, false, accepted, false),
             // Late deliveries cannot revive finished work or its old busy snapshot.
             ("SubagentStart", Some("private-out"), false, rejected, false),
             ("SubagentStop", Some("private-two"), true, accepted, false),
         ] {
+            let (name, prompt) = match name {
+                "OldStop" => ("Stop", Some(OLD)),
+                "LegacyStop" => ("Stop", None),
+                other => (other, Some(PROMPT)),
+            };
             let mut body = serde_json::json!({"session_id":"claude-before-clear","hook_event_name":name,
                 "cwd":"private","last_assistant_message":"private","stop_hook_active":false,"background_tasks":[]});
+            if let Some(prompt) = prompt {
+                body["prompt_id"] = prompt.into();
+            }
+            if name == "UserPromptSubmit" {
+                body.as_object_mut().unwrap().remove("cwd");
+            }
             if let Some(agent) = agent {
                 body["agent_id"] = agent.into();
                 body["agent_type"] = "private-kind".into();
@@ -2975,24 +3040,28 @@ mod tests {
             if tasks {
                 body["background_tasks"] = serde_json::json!([{"type":"shell","id":"private-build","status":"running","command":"private"}]);
             }
-            let mut child = tokio::process::Command::new(&reporter)
-                .env_clear()
-                .env("PATH", "/usr/bin:/bin")
-                .env("ORKWORKS_PORT", port.to_string())
-                .env("ORKWORKS_SESSION_ID", &id)
-                .env("ORKWORKS_PROMPT_HOOK_GENERATION", &generation)
-                .env("ORKWORKS_REPORT_TOKEN", &token)
-                .args([
-                    "--marker",
-                    "orkworks:harness-integration:v2:claude-code",
-                    "--event",
-                    name,
-                ])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap();
+            let mut child = tokio::process::Command::new(if name == "UserPromptSubmit" {
+                &submission
+            } else {
+                &reporter
+            })
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("ORKWORKS_PORT", port.to_string())
+            .env("ORKWORKS_SESSION_ID", &id)
+            .env("ORKWORKS_PROMPT_HOOK_GENERATION", &generation)
+            .env("ORKWORKS_REPORT_TOKEN", &token)
+            .args([
+                "--marker",
+                "orkworks:harness-integration:v2:claude-code",
+                "--event",
+                name,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
             child
                 .stdin
                 .take()

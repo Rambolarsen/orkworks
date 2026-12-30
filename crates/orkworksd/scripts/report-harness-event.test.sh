@@ -304,7 +304,7 @@ for kind in permission_prompt elicitation_dialog elicitation_url_dialog idle_pro
   printf '{"hook_event_name":"Notification","session_id":"claude-native","notification_type":"%s","message":"private-question"}' "$kind" |
     TEST_HTTP_STATUS=200 TEST_CURL_BODIES_FILE="$claude_bodies" run_reporter Notification claude-code
 done
-printf '%s' '{"hook_event_name":"UserPromptSubmit","session_id":"claude-native","prompt":"private-submission"}' |
+printf '%s' '{"hook_event_name":"UserPromptSubmit","session_id":"claude-native","prompt":"private-submission","prompt_id":"01234567-89AB-4CDE-8123-456789ABCDEF"}' |
   TEST_HTTP_STATUS=200 TEST_CURL_BODIES_FILE="$claude_bodies" run_reporter UserPromptSubmit claude-code
 python3 - "$claude_bodies" <<'CLAUDE'
 import json, pathlib, sys
@@ -318,6 +318,12 @@ for i in range(0,len(bodies),2):
     assert bodies[i+1]['promptHookGeneration'] == 'generation-secret'
 assert 'private-question' not in json.dumps(bodies)
 assert 'private-submission' not in json.dumps(bodies)
+import hashlib
+prompt = '01234567-89ab-4cde-8123-456789abcdef'
+digest = hashlib.sha256(b'orkworks:claude-prompt:v1\0generation-secret\0' + prompt.encode()).hexdigest()
+assert prompt not in json.dumps(bodies).lower()
+assert bodies[-1]['claudePromptDigest'] == digest
+assert all('claudePromptDigest' not in b for b in bodies[:-1])
 CLAUDE
 for payload in \
   '{"session_id":"claude-native","notification_type":"permission_prompt"}' \

@@ -218,6 +218,30 @@ to establish Idle. This boundary cannot prove the order of reports across
 submissions or recover work that left no evidence. Repeat the live trial
 with this guard before considering publication.
 
+## Prompt identity replay on 2026-12-30
+
+On `e3de9383` a disposable comparison trial ran 32 synthetic scenarios
+against five foreground conditions. An empty parent Stop after busy or
+unknown tasks yielded Unknown with idle foreground, as did a repeated
+empty report after busy tasks. A genuine finish in that turn also yielded
+Unknown. After a fresh submission, a delayed empty Stop from the previous
+prompt still yielded Idle. Two synthetic prompt UUIDs produced identical
+outgoing reports for each of UserPromptSubmit, Stop, SubagentStart and
+SubagentStop.
+
+An offline model then checked 20 directed cases and 360 distinct delivery
+orders after binding a second prompt. Only its matching empty Stop could
+support Idle. The model used symbolic IDs, without hook transport or live
+inventory. Two inputs before a delayed submission exposed ambiguity.
+Requiring a single input increment can also withhold a legitimate finish
+after a permission answer.
+
+Verify the [prompt digest contract](../agents/harness-integration-contracts.md)
+with fresh and resumed Claude sessions before publication. Check that the
+installed version supplies the same prompt UUID through delegated work.
+A never-seen delayed submission can still be mistaken for a newer input.
+The UUID alone cannot order stops within the same prompt.
+
 ## Reproduce offline
 
 From the repository root with the [Rust test prerequisites](https://github.com/Rambolarsen/orkworks/blob/main/crates/orkworksd/AGENTS.md)

@@ -1,7 +1,7 @@
 //! Application-layer harness session reporting used by HTTP routes and the local Codex relay.
 
 use crate::metadata;
-use crate::runtime::prompt_authority::JobEvidence;
+use crate::runtime::prompt_authority::{ClaudeJobs, ClaudePrompt, JobEvidence};
 use crate::runtime::terminal_runtime::verify_workflow_report_token;
 use crate::session_application::sql_runtime::IdentityFailure;
 use crate::session_application::{self, SessionApplication};
@@ -28,7 +28,7 @@ pub(crate) struct HarnessSessionReportRequest {
 }
 
 pub(crate) struct HarnessSessionReportCommand {
-    pub(crate) claude_jobs: Option<crate::runtime::prompt_authority::ClaudeJobs>,
+    pub(crate) claude_jobs: Option<(ClaudeJobs, Option<ClaudePrompt>)>,
     pub(crate) id: String,
     pub(crate) auth_token: Option<String>,
     pub(crate) req: HarnessSessionReportRequest,
@@ -276,12 +276,13 @@ pub(crate) async fn report_harness_session(
             }
             _ => return HarnessReportOutcome::BadRequest,
         }
-        if let Some(event) = claude_jobs {
+        if let Some((event, prompt)) = claude_jobs {
             let Some(observed) = crate::runtime::prompt_authority::registry().observe_claude_jobs(
                 &id,
                 generation.expect("authorized generation exists"),
                 &native_session_id,
                 event,
+                prompt,
                 committed_input,
             ) else {
                 return HarnessReportOutcome::BadRequest;

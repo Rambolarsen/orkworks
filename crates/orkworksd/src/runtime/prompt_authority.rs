@@ -1,7 +1,7 @@
 pub(crate) use super::claude_membership::JobEvidence;
 use super::claude_process::{Owner, Root, Sample};
 use super::observed_status::AttentionWriteToken;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,6 +151,56 @@ impl Completion {
     }
 }
 
+// Linkable only within the launch. No Debug, serialization or persistence.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct ClaudePrompt([u8; 32]);
+
+impl ClaudePrompt {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        if value.len() != 64 || value.bytes().any(|b| b.is_ascii_uppercase()) {
+            return None;
+        }
+        let mut digest = [0; 32];
+        hex::decode_to_slice(value, &mut digest).ok()?;
+        Some(Self(digest))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture(n: u8) -> Option<Self> {
+        Some(Self([n; 32]))
+    }
+}
+
+#[derive(Default)]
+struct ClaudePrompts {
+    seen: HashSet<ClaudePrompt>,
+    current: Option<ClaudePrompt>,
+    input: u64,
+    uncertain_at_input: Option<u64>,
+}
+
+impl ClaudePrompts {
+    fn matches(&self, prompt: Option<ClaudePrompt>, input: u64) -> bool {
+        prompt.is_some() && self.current == prompt && self.input == input
+    }
+
+    // Only a fresh, unambiguous submission can recover a disputed comparison.
+    // Remember even rejected IDs so they cannot be replayed against later input.
+    fn submit(&mut self, prompt: Option<ClaudePrompt>, input: u64) -> bool {
+        if self.matches(prompt, input) {
+            return false;
+        }
+        let fresh = prompt.is_some_and(|id| self.seen.len() < 256 && self.seen.insert(id));
+        let adjacent = self.input.checked_add(1) == Some(input);
+        self.input = self.input.max(input);
+        self.current = prompt.filter(|_| fresh && adjacent);
+        if self.current.is_some() && self.uncertain_at_input.is_some_and(|prior| input > prior) {
+            self.uncertain_at_input = None;
+        }
+        true
+    }
+}
+
 #[derive(Default)]
 struct SessionAuthority {
     instance: AuthorityInstance,
@@ -163,6 +213,7 @@ struct SessionAuthority {
     reset: Option<ResetReservation>,
     // Comparison only. Never included in authority or persistence decisions.
     claude_jobs: super::claude_membership::Membership,
+    claude_prompts: ClaudePrompts,
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     completion: Option<Arc<()>>,
     claude_root: Option<Root>,
@@ -366,6 +417,7 @@ impl PromptAuthorityRegistry {
         generation: &str,
         native: &str,
         input: u64,
+        prompt: Option<ClaudePrompt>,
     ) {
         let mut sessions = self.sessions.lock().unwrap();
         let Some(entry) = sessions.get_mut(session) else {
@@ -374,12 +426,7 @@ impl PromptAuthorityRegistry {
         if !entry.matches_claude_launch(generation, native) {
             return;
         }
-        if entry
-            .claude_jobs
-            .uncertain_at_input
-            .is_some_and(|prior| input > prior)
-        {
-            entry.claude_jobs.uncertain_at_input = None;
+        if entry.claude_prompts.submit(prompt, input) {
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             {
                 entry.completion = None;
@@ -395,6 +442,7 @@ impl PromptAuthorityRegistry {
         generation: &str,
         native: &str,
         event: ClaudeJobs,
+        prompt: Option<ClaudePrompt>,
         committed_input: u64,
     ) -> Option<JobObservation> {
         let mut sessions = self.sessions.lock().unwrap();
@@ -403,6 +451,8 @@ impl PromptAuthorityRegistry {
             return None;
         }
         let jobs = &mut entry.claude_jobs;
+        let prompts = &mut entry.claude_prompts;
+        let current = prompts.matches(prompt, committed_input);
         if let ClaudeJobs::SubagentStart { agent } | ClaudeJobs::SubagentStop { agent, .. } = &event
         {
             if agent.len() != 64
@@ -427,17 +477,23 @@ impl PromptAuthorityRegistry {
         {
             entry.completion = stopped.then(|| Arc::new(()));
         }
+        // Old child finishes still retire the child, but their snapshot cannot
+        // clear work from another prompt. Legacy launches retain job tracking.
+        let prior_tasks = jobs.tasks;
         let evidence = match event {
             ClaudeJobs::SubagentStart { agent } => jobs.start(agent)?,
             ClaudeJobs::SubagentStop { agent, tasks } => jobs.stop(agent, tasks.busy()),
             ClaudeJobs::Stop { tasks } => jobs.parent_stop(tasks.busy()),
         };
-        // A matched child can also replace the parent snapshot. Do not let a
-        // later empty report silently erase uncertainty, even on repetition.
+        // Record only incoming uncertainty. Retaining an older busy flag must
+        // not turn a delayed empty report into a new dispute.
         if matches!(evidence, JobEvidence::ParentStop | JobEvidence::MatchedStop)
             && jobs.tasks != Some(false)
         {
-            jobs.uncertain_at_input = Some(committed_input);
+            prompts.uncertain_at_input = Some(committed_input);
+        }
+        if !current && !prompts.seen.is_empty() && prior_tasks == Some(true) {
+            jobs.tasks = prior_tasks;
         }
         let active = jobs.active();
         Some(JobObservation {
@@ -449,7 +505,8 @@ impl PromptAuthorityRegistry {
                 active,
                 empty_parent: empty_parent
                     && !jobs.ambiguous_start
-                    && jobs.uncertain_at_input.is_none(),
+                    && current
+                    && prompts.uncertain_at_input.is_none(),
             }),
         })
     }
@@ -670,6 +727,7 @@ impl PromptAuthorityRegistry {
         });
         entry.claude_clear_end = None;
         entry.claude_jobs = Default::default();
+        entry.claude_prompts = Default::default();
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         {
             entry.completion = None;
@@ -1088,6 +1146,7 @@ impl PromptAuthorityRegistry {
                 entry.claude_root = None;
                 entry.claude_clear_end = None;
                 entry.claude_jobs = Default::default();
+                entry.claude_prompts = Default::default();
                 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
                 {
                     entry.completion = None;
@@ -1132,11 +1191,42 @@ mod tests {
     use super::{BindResult, PromptAuthorityRegistry};
 
     #[test]
+    fn claude_prompt_history_withholds_idle_on_gaps_conflicts_and_exhaustion() {
+        use super::{ClaudePrompt, ClaudePrompts};
+        let mut prompts = ClaudePrompts::default();
+        let a = ClaudePrompt::fixture(1);
+        let b = ClaudePrompt::fixture(2);
+        assert!(ClaudePrompt::parse(&"A".repeat(64)).is_none());
+        assert!(ClaudePrompt::parse(&"g".repeat(64)).is_none());
+        assert!(ClaudePrompt::parse("abc").is_none());
+        prompts.submit(a, 2);
+        assert!(!prompts.matches(a, 2));
+        prompts.submit(b, 3);
+        assert!(prompts.matches(b, 3));
+        prompts.submit(None, 3);
+        assert!(!prompts.matches(b, 3));
+        prompts.submit(a, 4);
+        assert!(!prompts.matches(a, 4));
+        let mut prompts = ClaudePrompts::default();
+        for n in 0..=255u8 {
+            let id = ClaudePrompt::fixture(n);
+            let input = u64::from(n) + 1;
+            prompts.submit(id, input);
+            assert!(prompts.matches(id, input));
+        }
+        let other = ClaudePrompt::parse(&"ab01".repeat(16));
+        assert!(other.is_some());
+        prompts.submit(other, 257);
+        assert!(!prompts.matches(other, 257));
+        assert_eq!(prompts.seen.len(), 256);
+    }
+
+    #[test]
     fn claude_jobs_distinguish_replays_from_a_matched_stop() {
         use super::{ClaudeJobs::*, JobEvidence::*, TaskPresence::*};
         let registry = PromptAuthorityRegistry::default();
         registry.issue_with_native_id("s", "claude-code", "gen", Some("old"));
-        let report = |event| registry.observe_claude_jobs("s", "gen", "old", event, 0);
+        let report = |event| registry.observe_claude_jobs("s", "gen", "old", event, None, 0);
         let start = |id: &str| SubagentStart {
             agent: id.repeat(64),
         };
