@@ -87,6 +87,14 @@ provider request, repository edit or change to signed guidance.
 
 ## What the participant chooses
 
+On a qualified platform, the proposal would ask once per workspace for
+the same study and scope. A routine update or restart alone would never
+trigger another prompt.
+[ADR 0169](../docs/adr/0169-orklore-workspace-consent.md) proposes how to
+verify a clean restart without reviving a withdrawn choice. It does not
+change the [current recovery rule](orklore-producer.md#durable-consent-and-recovery)
+or authorize production use.
+
 Offer one locally rendered invitation during onboarding or the first eligible
 upgrade. Give both choices equal prominence, with neither preselected.
 

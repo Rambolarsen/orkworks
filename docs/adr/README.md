@@ -246,3 +246,4 @@ See [ADR 0001](./0001-record-architecture-decisions.md) for the rationale.
 - [Expose only fixed Claude comparisons in development](0166-development-claude-diagnostics.md) — Accepted local diagnostics for #4091.
 - [Keep OrkLore study permission separate from verification](0167-orklore-local-authority.md) — Accepted local qualification boundary for #4135. No participant activation.
 - [Keep native research execution in the harness](0168-native-research-adapter.md) — Accepted for offline qualification under #610. No launch authority.
+- [Remember OrkLore consent per workspace across ordinary restarts](0169-orklore-workspace-consent.md) — Proposed for #4260. ADR 0167 remains in force.
