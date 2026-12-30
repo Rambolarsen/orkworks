@@ -56,7 +56,7 @@ select { color:inherit; border-color:var(--border-default,#2e333d); background:v
 <main>
   <header>OrkWorks / Privacy</header>
   <aside id="recovery" hidden>
-    <p>Restart demo · Only your demo choices are saved on this device. Reopening the demo always starts with sharing off.</p>
+    <p>Restart demo · This device remembers your choice for each demo workspace. You can stop at any time.</p>
     <button id="resetDemo">Reset demo choices</button>
     <p role="alert" id="storageError" hidden></p>
   </aside>
@@ -114,7 +114,7 @@ select { color:inherit; border-color:var(--border-default,#2e333d); background:v
 <dialog id="picker" aria-labelledby="title">
   <small>Simulation only</small>
   <h2 id="title"></h2>
-  <p>Only your own agent tasks in this workspace would count. Sharing for other workspaces stays unchanged.</p>
+  <p><span id="rememberNote" hidden>This demo remembers your opt-in for this workspace across restarts. </span>Only your own agent tasks in this workspace would count. Sharing for other workspaces stays unchanged.</p>
   <p>OrkLore would receive counts of eligible tasks, known results and first-try passes before and after an instruction change. You’d have 24 hours to review them before automatic sharing. This demo sends nothing.</p>
   <div class="actions"><button id="cancel">Cancel</button><button id="join">Simulate opt-in</button></div>
 </dialog>
@@ -197,15 +197,18 @@ function report(open) {
 // The Settings iframe and ordinary standalone file remain memory-only.
 const restartDemo = window === top && location.protocol === "file:" && location.search === "?restartDemo=1";
 const decisionKey = "orklore-demo-v1";
+// Bump for a material purpose, recipient or data change, never for an app update.
+const currentOptIn = "joined:v1";
 let decisions = {};
-function storageFailure(action) {
+function storageFailure(action, message) {
   selection.replaceChildren();
   decisions = {};
   show("ended", "Sharing is off.");
   byId("restart").hidden = true;
   workspace.disabled = true;
   byId("storageError").hidden = false;
-  byId("storageError").textContent = `Could not ${action} demo choices. Reset them to try again.`;
+  byId("storageError").textContent = message ?? `Could not ${action} demo choices. Reset them to try again.`;
+  return false;
 }
 function remember(names, decision) {
   if (!restartDemo) return true;
@@ -214,13 +217,20 @@ function remember(names, decision) {
     localStorage.setItem(decisionKey, JSON.stringify(decisions));
     return true;
   } catch {
-    storageFailure("save");
-    return false;
+    if (decision !== "withdrawn") return storageFailure("save");
+    // Try to prevent a stale opt-in from returning after a failed withdrawal.
+    try {
+      localStorage.removeItem(decisionKey);
+    } catch {
+      return storageFailure("remove", "Could not remove saved choices. A previous demo choice may return on restart. Reset demo choices to retry.");
+    }
+    return storageFailure("save", "Could not save the change. All local demo choices were cleared. Reset to continue.");
   }
 }
 function restoreDecisions() {
   byId("recovery").hidden = false;
   byId("stopNote").hidden = false;
+  byId("rememberNote").hidden = false;
   for (const note of document.querySelectorAll(".temporary")) note.hidden = true;
   byId("restart").textContent = "Review my choice";
   byId("resetDemo").onclick = () => {
@@ -241,9 +251,18 @@ function restoreDecisions() {
     if (raw === null) return;
     if (raw.length > 256) return storageFailure("read");
     const saved = JSON.parse(raw);
-    if (!saved || typeof saved !== "object" || Array.isArray(saved) ||
-        !Object.entries(saved).every(([name, value]) => Object.hasOwn(samples, name) &&
-          ["declined", "joined", "withdrawn"].includes(value))) return storageFailure("read");
+    if (!saved || typeof saved !== "object" || Array.isArray(saved)) return storageFailure("read");
+    for (const [name, value] of Object.entries(saved)) {
+      if (!Object.hasOwn(samples, name) || typeof value !== "string") return storageFailure("read");
+      if (value === currentOptIn) {
+        selection.add(new Option(name, name));
+      } else if (/^joined(?::v[0-9]+)?$/.test(value)) {
+        // Older demos promised to start off, so never upgrade their choices.
+        saved[name] = "joined";
+      } else if (value !== "declined" && value !== "withdrawn") {
+        return storageFailure("read");
+      }
+    }
     decisions = saved;
   } catch {
     storageFailure("read");
@@ -271,7 +290,7 @@ function showWorkspace() {
   const previous = {
     declined: `You declined sharing for ${name}.`,
     withdrawn: `You stopped sharing for ${name}.`,
-    joined: `You previously opted in for ${name}. Review and confirm again to start a new demo.`,
+    joined: `Review the updated sharing terms for ${name} before opting in again.`,
   }[decisions[name]];
   if (previous) show("ended", previous);
   else show("invite");
@@ -292,7 +311,7 @@ byId("choose").onclick = () => {
   byId("join").onclick = () => {
     dialog.close();
     if (workspace.value !== name || currentOption()) return;
-    if (!remember([name], "joined")) return;
+    if (!remember([name], currentOptIn)) return;
     selection.add(new Option(name, name));
     selection.value = name;
     showWorkspace();
