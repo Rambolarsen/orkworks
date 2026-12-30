@@ -1,0 +1,154 @@
+---
+type: Validation Evidence
+title: Evidence for the first research report
+description: Maps the required publication effects to the available Rust checks and shows why the saved examples cannot establish a single committed report.
+tags: [orkworks, taskmaster, research, storage, recovery]
+---
+
+# Evidence for the first research report
+
+**First-report recovery is unavailable at [c109d90f](https://github.com/Rambolarsen/orkworks/tree/c109d90faf9024d2a7acf79b567c3eea37310c3a).**
+The [first step for #610](../superpowers/plans/2026-12-30-first-report-transaction.md)
+stops before `report_outcome.rs`. No reader supplies the original report rows,
+complete membership and direct proofs for one attempt. The
+[production opener](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection.rs)
+refuses the profile before inspecting the path.
+
+## What the writer would have to prove
+
+Use the [publication contract](first-report-producer-contract.md#complete-publication-responsibilities),
+[report registry](../superpowers/specs/2026-10-29-report-publication-profile-design.md#report-head-and-receipt-registry)
+and [research keys](../superpowers/specs/2026-11-23-research-catalog-closure-design.md#metadata-families-24).
+H is the captured `header.latest` before publication. C is its checked
+successor in the same workspace and epoch. Derive the stream S from the
+original assignment and reservation, then join the allocated child and
+runtime generations. Resolve `ordinary_child_lineage`, the original
+`research_preparation_authorizations` record and assignment source at
+their preparation commit. Verify the live task version, ordinary producer
+revision and current runtime separately at H.
+
+| Logical key or control | Independent expectation from the request and reads at H | Evidence still needed |
+| --- | --- | --- |
+| `objects` with kind `research-report` and full `ReportIdentity` | Validate the exact descriptor, evidence and author against the original capture and runtime. Derive the object key and content digest. | The object reader must prove empty stream history across all IDs and versions at H, then resolve the immutable body and its insertion at C. |
+| `report_heads[S]` | Derive the compact head from the descriptor's report ID, version 1 and digest. | Prove absence at H and the exact inserted value at C. A later head cannot identify the original acceptance. |
+| `report_receipts[{stream:S,reportVersion:1}]` | Bind `submitResearchReport`, live `expectedTaskVersion`, null `expectedRunVersion` and `expectedReportHead`, the canonical request digest and the closed `{schemaVersion:1,acceptedHead}` response. | Prove absence at H, resolve `lastCommit` to C and join the original object to recover the exact request bytes. A live retry must compare bytes after authority and rate checks. |
+| `research_control_inputs` keyed by `RunKey` plus `preparationRevision` and `inputRevision` | Increment both revisions once. Derive records and input digest with the selected source. Bind the child's `RuntimeRef` as producer. | Prove the new key was absent. Resolve the retained assessment at its own revision and parent origin, preserving the decision unchanged. |
+| `research_run_controls[RunKey]` | Point `currentInput` at that input and advance `runVersion` once. | Verify the original run, pointer and versions. Preserve unrelated state, gates and plan references. |
+| `research_collections[RunKey]` and `research_expectations[TaskKey]` | Set the collecting task's null `selectedReport` to the derived source and increment both versions once. | Prove one active local collection and one collecting expectation for S across all owners, including retired expectations. Check both collection and stream lookups. |
+| Consumers, custody, protection and indexes | Derive summary, proposal, tracking and protection changes from the [complete membership](../superpowers/specs/2026-11-12-research-membership-publication-design.md#complete-discovery-and-the-positive-first-report-slice). Preserve historical inputs and exact references. | Check both lookup directions, empty ranges, #744 evidence, #741/#742 consumers, #745 repository custody and #746 dependent runs. Reject unsupported consumers and pre-existing dangling references. Verify final indexes and count their physical costs. |
+| `quota_usage[{owner,resource}]` | Charge object, head and receipt to run and workspace `report-retained-bytes`. Charge the new input and net control replacements to both `child-control-retained-bytes` ledgers. Coalesce each affected key once. | Resolve original balances and retained occurrences, including actual source and custody effects. Enforce shared and individual limits. A missing ledger stays unavailable. The #744 `reporting-receipt-bytes` pool is separate. |
+| Header and complete proof | Compare the independently derived changes with C's [manifest](../superpowers/specs/2026-11-23-research-command-proof-design.md#original-proof-closure-retries-and-uncertain-disposition). Require each key once with exact original and final commitments and a null prior value for each insert. | Resolve C's predecessor H, registration, original preparation and all retained links under their own codecs. Keep the header and proof outside their own manifest. |
+
+The writer must revalidate the full read set and membership at the decision.
+Report arrival alone preserves the ordinary revision, task version and
+outcome, plan, launch rights and slot. After commit, invalidate affected
+detail snapshots before the next current read.
+
+## Where the Rust checks end
+
+- The [one-file decoder](../../crates/orkworksd/src/taskmaster/orchestration/challenge/submission.rs)
+  verifies a held file and calls the [descriptor checker](../../crates/orkworksd/src/taskmaster/child_sources/reports.rs).
+  Its `Report.head` holds a digest. The [trial](../../crates/orkworksd/src/taskmaster/orchestration/challenge.rs)
+  keeps exact request bytes in `Source::Accepted`. [RunState::publish](../../crates/orkworksd/src/taskmaster/orchestration.rs)
+  records a decision in memory and uses a supplied input ID. Neither path
+  produces the durable registry rows or a producer-bound input revision.
+- [ResearchPreparation::matches_proof](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/proof.rs)
+  accepts only `research-source-attach`. Its [control changes](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/prepared.rs)
+  describe attachment. The test journal's [command list](../../crates/orkworksd/src/taskmaster/hierarchy_storage/mechanics/reload.rs)
+  includes `report-publication`. Its [object kinds](../../crates/orkworksd/src/taskmaster/hierarchy_storage/mechanics/rows.rs)
+  omit research reports. The [format 7 profile](../superpowers/specs/2026-11-24-research-physical-profile-design.md#scoped-owner-acceptance--2026-11-24)
+  leaves the executable report command codec open.
+- [Retained accounting](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/retained.rs)
+  compares projected rows and index entries at the attachment predecessor.
+  It relies on the reader to validate codecs, report histories and origins.
+  [Discovery](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/discovery.rs)
+  requires complete ranges from that reader. [Attachment accounting](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/accounting.rs)
+  leaves report usage unchanged. None supplies the report's before and
+  after balances or proves the absence of other consumers. For example,
+  the [retained-row test](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/retained_tests.rs)
+  uses an older child's projected receipt without a request digest. It
+  checks run ownership and byte counts.
+
+## Why the saved examples cannot form one history
+
+The [authorization](research-authorization-components.md#ordinary-member-and-supplied-original-command-lookup),
+[prefix](research-prefix-components.md#producer-and-historical-assessment-joins)
+and [membership](research-membership-components.md#synthetic-registry-and-finite-effect-comparison)
+examples agree on the frozen assignment. Each example supplies its
+own assumptions. Run this read-only comparison from the repository root
+to see why combining them would give misleading evidence.
+
+1. The supplied preparation has sequence **4**. The receipt has sequence
+   **1** in the same example epoch. Both sides of every replacement and
+   the new input, head and receipt share one placeholder link. A first
+   report cannot precede the preparation that authorized its child.
+2. The sample request has **2 questions, 0 findings and 0 evidence references**.
+   The one-file decoder requires one of each, including the exact file
+   reference. This sample cannot demonstrate the one-file round trip.
+
+```sh
+node --input-type=module <<'JS'
+import { readFileSync } from 'node:fs'
+import { deepStrictEqual, notDeepStrictEqual } from 'node:assert'
+function read(name) {
+  const path = 'docs/validation/research-' + name + '-components.json'
+  return JSON.parse(readFileSync(path, 'utf8'))
+}
+const member = read('authorization').ordinaryMember
+const prefix = read('prefix')
+const { registryComponents, effectComparison } = read('membership')
+const { request, headRow, receiptRow } = registryComponents
+deepStrictEqual(member.assignmentIdentity, prefix.chain.assignment.assignmentIdentity)
+for (const [key, value] of Object.entries(request.stream)) {
+  deepStrictEqual(member.assignmentIdentity[key], value)
+}
+deepStrictEqual(headRow.key, request.stream)
+deepStrictEqual(receiptRow.key, { stream: request.stream, reportVersion: 1 })
+const example = prefix.context.unqualifiedCommit
+for (const row of [headRow, receiptRow]) deepStrictEqual(row.value.lastCommit, example)
+deepStrictEqual(member.preparationCommit.storageEpoch, receiptRow.value.lastCommit.storageEpoch)
+console.log(member.preparationCommit.commitSequence, receiptRow.value.lastCommit.commitSequence)
+const { questionIds, findings, evidenceReferences } = request.report
+console.log(questionIds.length, findings.length, evidenceReferences.length)
+const bytes = x => Buffer.byteLength(JSON.stringify(x))
+function size(key, value) {
+  if (!value) return 0
+  const { lastCommit, ...body } = value
+  return bytes(key) + bytes(body)
+}
+for (const { location, before, after } of effectComparison.changes) {
+  if (before) deepStrictEqual(before.lastCommit, example)
+  deepStrictEqual(after.lastCommit, example)
+  notDeepStrictEqual(before, after)
+  console.log(location.table, size(location.key, before), size(location.key, after))
+}
+JS
+```
+
+The last four lines measure UTF-8 bytes of each sample key plus its value
+with only the outer `lastCommit` removed. Changing field order leaves
+these lengths unchanged. The run (2,061 bytes) and collection (470 bytes)
+both change without growing. The expectation grows from 1,485 to 2,193
+bytes and the input adds 3,503 bytes. The **4,211-byte increase** covers
+only those four control examples. Comparing lengths alone would miss two
+required replacements. The comparison omits report inserts, ledger changes
+and the complete proof, so it establishes no transaction budget.
+
+## Checks and restart condition
+
+At the pinned revision the [baseline command](first-report-producer-contract.md#restart-check-on-2026-12-30)
+passed 126 tests, including 50 one-file cases. The first command below
+passed 88 more. The `report_outcome` filter selected **zero** tests.
+
+```sh
+cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- \
+  taskmaster::hierarchy_storage::connection::research:: taskmaster::child_sources::
+cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- report_outcome
+```
+
+Start the verifier when the storage owner can supply the missing codecs,
+independent reads and complete proofs from one attempt. The
+[recovery check](../superpowers/specs/2026-12-30-first-report-transaction-design.md#recovery-after-an-interrupted-reply)
+must resolve C twice after a later change D, preserve D and all charges,
+and leave the child without inherited authority. Only the writer can
+establish rollback. Missing evidence keeps the attempt and capacity fenced.

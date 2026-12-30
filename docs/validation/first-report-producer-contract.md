@@ -419,6 +419,10 @@ check the [complete effects](#complete-publication-responsibilities) and
 original receipt before retry. An [uncertain outcome](#classifying-a-storage-outcome)
 keeps the slot occupied.
 
+The [first-report evidence inventory](first-report-outcome-inventory.md)
+traces each required effect at a later revision and checks whether the
+saved examples can establish one original acceptance.
+
 ### Earlier source inspection
 
 Inspected main at [`52c49f47`](https://github.com/Rambolarsen/orkworks/commit/52c49f475bb124016385c438c2ead8d6559bdfbd).
