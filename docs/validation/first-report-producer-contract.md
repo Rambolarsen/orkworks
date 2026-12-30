@@ -500,6 +500,26 @@ memory. The reader still owes complete physical ranges, the original live
 task version, source custody and the remaining transaction effects.
 Durable acceptance and crash recovery remain open.
 
+### Retained report evidence
+
+The [custody check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/custody.rs)
+starts with retained assignment evidence sources at H, including sources
+that no evaluation cites. For a report source it resolves the full report
+identity and validates the immutable descriptor against its original
+profile. It checks the canonical byte count, content digest and source
+key, then derives the exact `evaluation-evidence` dependency. Both lookup
+directions must return that same set. The profiles and both lookups share
+the original discovery budget and each requires an end probe.
+
+A reference to the first report before publication cannot resolve at H.
+Publication cannot create or delete report evidence to repair that gap.
+Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- report_proofs::stream::publication`.
+
+This verifies the [source-to-report mapping](../superpowers/specs/2026-10-29-report-publication-profile-design.md#complete-consumer-discovery-and-retained-edges)
+within supplied workspace projections. It cannot establish physical
+coverage, evaluation-to-source membership, repository-wide shared custody
+or which dependent runs require invalidation.
+
 ### Restart check on 2026-12-30
 
 **Durable first-report recovery remains unverified** at

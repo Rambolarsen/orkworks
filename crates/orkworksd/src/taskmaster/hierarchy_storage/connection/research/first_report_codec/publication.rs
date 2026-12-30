@@ -10,7 +10,11 @@ use super::{decode, registry::RegistryProof, Binding, StoredReport, Value};
 use crate::taskmaster::root_bootstrap::wire::list;
 use std::collections::{BTreeMap, HashSet};
 
+#[path = "custody.rs"]
+pub(in super::super) mod custody;
+
 pub(in super::super) struct Publication<'a> {
+    pub(in super::super) custody: &'a custody::Custody,
     pub(in super::super) registry: RegistryProof<'a>,
     pub(in super::super) stored: StoredReport<'a>,
     pub(in super::super) profile: &'a Value,
@@ -48,6 +52,8 @@ impl Publication<'_> {
             selection.before.scope,
         )?;
         self.check_keys(&preparation.frozen["runId"], evidence)?;
+        self.custody
+            .check(&self.registry, &preparation.workspace_id, budget)?;
         Some(binding)
     }
 

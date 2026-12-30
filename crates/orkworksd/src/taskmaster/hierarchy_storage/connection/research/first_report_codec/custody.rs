@@ -1,0 +1,123 @@
+//! Report evidence retained at the original predecessor. Source owners
+//! supply historical descriptor profiles and both dependency projections,
+//! including uncited evidence. No current head is used to select a version.
+use super::super::super::discovery::{traverse, Budget, Page, View};
+use super::super::{domain, json, reports};
+use super::{RegistryProof, Value};
+use crate::taskmaster::root_bootstrap::wire::exact;
+use std::collections::{HashMap, HashSet};
+
+pub(in super::super::super) struct Custody {
+    // One original (ReportIdentity, source profile) per protected version.
+    pub(in super::super::super) profiles: Vec<Page<(Value, Value)>>,
+    // Full dependency keys from report evidence and to retained reports.
+    pub(in super::super::super) forward: Vec<Page<Value>>,
+    pub(in super::super::super) reverse: Vec<Page<Value>>,
+}
+
+impl Custody {
+    pub(super) fn check(
+        &self,
+        proof: &RegistryProof<'_>,
+        workspace: &str,
+        budget: &mut Budget,
+    ) -> Option<()> {
+        let view = View {
+            workspace: workspace.into(),
+            predecessor: proof.before.predecessor.clone(),
+        };
+        let mut profiles = HashMap::new();
+        traverse(&self.profiles, &view, budget, |pair, b| {
+            b.json(pair)?;
+            profiles.insert(&pair.0, &pair.1).is_none().then_some(())
+        })?;
+        // Registry verification already paired and charged these rows with
+        // their independent owner index. Do not infer edges from citations.
+        let objects = proof
+            .retained
+            .rows
+            .iter()
+            .flat_map(|p| &p.entries)
+            .filter(|row| row.table == "objects");
+        let mut targets = HashMap::new();
+        for row in objects
+            .clone()
+            .filter(|row| row.key["kind"] == "research-report")
+        {
+            exact(&row.key, "kind identity").ok()?;
+            if targets.insert(&row.key["identity"], row).is_some() {
+                return None;
+            }
+        }
+        let mut expected = HashSet::new();
+        for row in objects.filter(|row| row.key["kind"] == "assignment-evidence-source") {
+            exact(&row.key, "kind identity").ok()?;
+            exact(&row.committed, "body digest").ok()?;
+            let source = &row.key["identity"];
+            let digest = domain("orkworks.assignment-evidence-source.v1", source).ok()?;
+            if source != &row.committed["body"] || row.committed["digest"] != digest {
+                return None;
+            }
+            match source["sourceKind"].as_str()? {
+                "research-report" => (),
+                // The assignment output owner verifies this distinct variant.
+                "assignment-result-output" => {
+                    exact(source,"schemaVersion sourceKind assignmentIdentity resultRevision resultDigest declarationId declarationKind source sizeBytes contentDigest").ok()?;
+                    continue;
+                }
+                _ => return None,
+            }
+            let identity = &source["reportIdentity"];
+            let target = targets.get(identity)?;
+            let profile = profiles.remove(identity)?;
+            exact(&target.committed, "body digest").ok()?;
+            let report = &target.committed["body"];
+            reports::validate_descriptor(report, profile).ok()?;
+            if profile["stream"]["workspaceId"] != workspace
+                || &reports::evidence_source(report, &profile["stream"]["workspaceId"]).ok()?
+                    != source
+                || target.committed["digest"] != source["contentDigest"]
+            {
+                return None;
+            }
+            let edge = json!({"consumer":{"key":row.key,"digest":digest},
+                "target":{"key":target.key,"digest":target.committed["digest"]},
+                "purpose":"evaluation-evidence"});
+            budget.json(&edge)?;
+            if !expected.insert(edge) {
+                return None;
+            }
+        }
+        if !profiles.is_empty() {
+            return None;
+        }
+        for pages in [&self.forward, &self.reverse] {
+            let mut seen = HashSet::new();
+            traverse(pages, &view, budget, |edge, b| {
+                b.json(edge)?;
+                (expected.contains(edge) && seen.insert(edge)).then_some(())
+            })?;
+            if seen.len() != expected.len() {
+                return None;
+            }
+        }
+        Some(())
+    }
+}
+
+// Accepting the first report neither creates an evaluation nor changes
+// custody of a retained report. A different operation must own those writes.
+pub(in super::super::super) fn changes_custody(table: &str, key: &Value) -> bool {
+    let evidence = |k: &Value| {
+        k["kind"] == "assignment-evidence-source"
+            && k["identity"]["sourceKind"] == "research-report"
+    };
+    match table {
+        "objects" => evidence(key),
+        "dependencies" => ["consumer", "target"].iter().any(|end| {
+            let k = &key[*end]["key"];
+            k["kind"] == "research-report" || evidence(k)
+        }),
+        _ => false,
+    }
+}

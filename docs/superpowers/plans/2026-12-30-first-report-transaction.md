@@ -53,6 +53,8 @@ acceptance. Paths below are relative to `crates/orkworksd/src/`.
   and retained input and runtime insertions against supplied commit links.
 - [x] Check [original proposals and retirements](../../validation/first-report-outcome-inventory.md#original-proposals-and-retirements)
   against the supplied assessments, preparation inventory and reservation.
+- [x] Check [retained report evidence](../../validation/first-report-producer-contract.md#retained-report-evidence)
+  against the exact original reports and both dependency lookups at H.
 - [ ] Establish physical coverage and original dispositions, then check
   other owner families, shared custody and dependent runs. The remaining
   effect codecs and publication proofs still require independent sources.
