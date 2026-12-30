@@ -5249,7 +5249,25 @@ button.settings-config-item {
   .session-jump-count { min-width: 7ch; }
   .session-jump-count span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
-.session-jump-dialog ul { min-height: 0; overflow: auto; margin: 10px 0 0; padding: 0; list-style: none; }
+.session-jump-dialog ul {
+  min-height: 0; overflow: auto; margin: 10px 0 0; padding: 0; list-style: none;
+  container: jump-results / scroll-state;
+  --jump-fade: 16px;
+  scroll-padding-bottom: var(--jump-fade);
+}
+@container jump-results scroll-state(scrollable: bottom) {
+  .session-jump-dialog ul::after {
+    content: "";
+    display: block;
+    position: sticky;
+    bottom: 0;
+    height: var(--jump-fade);
+    /* Overlay the rows without increasing the scroll range. */
+    margin-top: calc(-1 * var(--jump-fade));
+    background: linear-gradient(transparent, var(--surface-1));
+    pointer-events: none;
+  }
+}
 .session-jump-dialog li {
   display: grid;
   grid-template-columns: 18px minmax(0, 1fr);

@@ -1468,6 +1468,20 @@ if (process.versions.electron) {
           });
         };
         await assertJumpHints();
+        const assertResultFade = async expected => {
+          await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+          const state = await evaluate(`(() => {
+            const list = document.getElementById('session-jump-results');
+            const fade = getComputedStyle(list, '::after');
+            return {
+              moreBelow: list.scrollTop + list.clientHeight < list.scrollHeight - 1,
+              visible: fade.content !== 'none' && fade.backgroundImage.includes('linear-gradient'),
+              blocksPointer: fade.content !== 'none' && fade.pointerEvents !== 'none',
+            };
+          })()`);
+          assert.deepEqual(state, { moreBelow: expected, visible: expected, blocksPointer: false });
+        };
+        await assertResultFade(false);
         await captureReplay('jump-picker-default');
         await win.setContentSize(1000,570);
         win.webContents.setZoomFactor(2);
@@ -1525,6 +1539,7 @@ if (process.versions.electron) {
         await captureReplay('jump-picker-narrow');
         await evaluate('fixture.setExtraActionCount(80)');
         await waitFor('document.querySelectorAll("#session-jump-results [role=option]").length===82');
+        await assertResultFade(true);
         const beforeWrap = await measurePlaceholder();
         await key('ArrowUp');
         await waitFor('document.querySelector("#session-jump-results [role=option]:last-child")?.getAttribute("aria-selected")==="true"');
@@ -1534,6 +1549,7 @@ if (process.versions.electron) {
           'the search placeholder still fits beside the position at 200% zoom');
         assert.equal(positionPlaceholder.available, beforeWrap.available, 'wrapping keeps the search field width stable');
         await assertJumpHints();
+        await assertResultFade(false);
         await captureReplay('jump-picker-narrow-position');
         await evaluate('fixture.setExtraActionCount(0)');
         await waitFor('document.querySelectorAll("#session-jump-results [role=option]").length===2');
@@ -1638,6 +1654,7 @@ if (process.versions.electron) {
         await waitFor('document.querySelector(".session-jump-empty")?.textContent.includes("No matching sessions")');
         await assertResultCount('0 results');
         await assertJumpHints(true);
+        await assertResultFade(false);
         assert.match(await evaluate('document.querySelector(".session-jump-empty").textContent'), /in this workspace/);
         assert.equal(await evaluate('document.activeElement.hasAttribute("aria-activedescendant")'), false);
         await key('Enter');
@@ -1722,6 +1739,12 @@ if (process.versions.electron) {
         await evaluate('fixture.setExtraActionCount(80)');
         await waitFor('document.querySelectorAll("#session-jump-results [role=option]").length===82');
         await assertResultCount('82 results');
+        await assertResultFade(true);
+        assert.ok(await evaluate(`(() => {
+          const list = document.getElementById('session-jump-results');
+          const { left, bottom } = list.getBoundingClientRect();
+          return !!document.elementFromPoint(left + 40, bottom - 4)?.closest('[role=option]');
+        })()`), 'the row under the fade receives pointer input');
         for (const modifiers of [[], ['shift']]) {
           const tab = () => {
             win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Tab', modifiers });
@@ -1743,6 +1766,10 @@ if (process.versions.electron) {
         await waitFor('document.querySelector("#session-jump-results [role=option]:last-child")?.getAttribute("aria-selected")==="true"');
         await waitFor('document.querySelector("#session-jump-results").scrollTop>0');
         await assertResultCount('82 of 82');
+        await assertResultFade(false);
+        await evaluate('document.getElementById("session-jump-results").scrollTop /= 2');
+        await assertResultFade(true);
+        await assertJumpHints();
         await evaluate('fixture.command("terminal")');
         await waitFor('!document.querySelector(".session-jump-dialog")');
         assert.equal(await evaluate('fixture.selections'), 3, 'another navigation command closes without selecting');
