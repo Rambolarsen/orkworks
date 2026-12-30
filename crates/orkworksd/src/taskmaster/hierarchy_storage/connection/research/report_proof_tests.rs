@@ -4,6 +4,9 @@ use super::super::super::super::{
 use super::super::super::proofs::Evidence;
 use super::*;
 
+#[path = "report_proposal_tests.rs"]
+mod replacement;
+
 struct Packet {
     p: ResearchPreparation,
     consumers: Consumers,
@@ -15,6 +18,10 @@ struct Packet {
 
 impl Packet {
     fn verify(&self) -> Option<[Value; 4]> {
+        self.verify_with(&mut Budget::new())
+    }
+
+    fn verify_with(&self, budget: &mut Budget) -> Option<[Value; 4]> {
         Evidence {
             history: &self.history,
             view: &self.view,
@@ -25,7 +32,7 @@ impl Packet {
             &self.consumers,
             &binding(&self.rows),
             &selected(&self.rows),
-            &mut Budget::new(),
+            budget,
         )
     }
 }
@@ -41,40 +48,98 @@ fn insert(row: &Value) -> Value {
     json!({"table":row["table"],"key":row["key"],"beforeDigest":null,"afterDigest":digest})
 }
 
-// Synthetic, deliberately partial manifests. Reseal every downstream link
-// after mutation so a digest mismatch cannot mask an incorrect effect.
+fn proposal(plan: &Value, input: &Value, proposed: &Value) -> Vec<Value> {
+    let rows = proposed["rows"].as_array().unwrap();
+    let row = |table| insert(rows.iter().find(|row| row["table"] == table).unwrap());
+    let key = &row("research_plan_controls")["key"];
+    let source = insert(&json!({"table":"research_objects",
+        "key":{"kind":"research-source-plan","identity":key},
+        "value":{"body":plan,"digest":plan["planDefinitionDigest"]}}));
+    vec![
+        row("research_collections"),
+        insert(input),
+        row("research_expectations"),
+        source,
+        row("research_plan_controls"),
+        row("research_task_controls"),
+    ]
+}
+
+// Partial direct proofs, with room for intervening actions. The input,
+// proposal and reservation use the example's independent proposed view.
+// Recompute links after edits so a stale manifest hash cannot mask a bug.
 fn packet(alter: impl Fn(u64, &mut Value)) -> Packet {
-    let (p, mut consumers, mut rows) = selection();
-    let (prefix, _) = vectors();
+    with_history(false, alter)
+}
+
+fn with_history(replaced: bool, alter: impl Fn(u64, &mut Value)) -> Packet {
+    let (mut prefix, _) = vectors();
+    let (mut p, mut consumers, mut rows) = selection_at(11);
+    let earlier =
+        replaced.then(|| replacement::prepare(&mut prefix, &mut p, &mut consumers, &mut rows));
     let mut runtimes = prefix["runtimeHistory"].as_array().unwrap().clone();
+    let mut predecessor = p.inventory.as_ref().unwrap().view.predecessor.clone();
+    predecessor["commitSequence"] = json!("8");
+    p.history.allocation_intent["commitSequence"] = json!("7");
+    p.allocation_commit = predecessor.clone();
+    p.commit["commitSequence"] = json!("9");
+    super::super::super::super::ledger_tests::bind_predecessor(&mut p, predecessor);
     let changes = check(&p, &consumers, &rows, &mut Budget::new()).unwrap();
+    let mut proposed = proposal(&p.approved.plan, &rows["assessment"], &prefix["views"][1]);
+    let prior = |i: usize| {
+        json!({"table":changes[i]["table"],"key":changes[i]["key"],
+        "beforeDigest":proposed[i]["afterDigest"],"afterDigest":changes[i]["beforeDigest"]})
+    };
+    let run = json!({"table":changes[3]["table"],"key":changes[3]["key"],
+        "beforeDigest":"d".repeat(64),"afterDigest":changes[3]["beforeDigest"]});
     let mut proofs = BTreeMap::new();
-    let mut prev = p.commit.clone();
-    let mut commits = vec![];
-    let prior = |i: usize| json!({"table":changes[i]["table"],"key":changes[i]["key"],"beforeDigest":"d".repeat(64),"afterDigest":changes[i]["beforeDigest"]});
-    for (seq, effects) in [
-        (
-            8,
-            vec![
-                prior(0),
-                insert(&rows["assessment"]),
-                prior(2),
-                insert(&runtimes[0]),
-            ],
-        ),
-        (9, vec![prior(3), insert(&runtimes[1])]),
-        (10, changes.to_vec()),
-    ] {
+    let mut commits = BTreeMap::new();
+    let reservation = insert(
+        &json!({"table":"research_reservations","key":p.reservation_key,
+        "value":{"schemaVersion":1,"body":p.reservation}}),
+    );
+    let reserved = vec![prior(0), prior(2), reservation];
+    let mut steps = BTreeMap::from([
+        (2u64, vec![insert(&runtimes[0])]),
+        (6, reserved),
+        (11, vec![run, insert(&runtimes[1])]),
+        (12, changes.to_vec()),
+    ]);
+    if let Some(old) = &earlier {
+        steps.insert(3, old.proposed.clone());
+        proposed[0]["beforeDigest"] = old.proposed[0]["afterDigest"].clone();
+        proposed.extend_from_slice(&old.retired);
+        proposed.sort_by_cached_key(|v| {
+            (
+                v["table"].as_str().unwrap().to_owned(),
+                canonical(&v["key"]).unwrap(),
+            )
+        });
+    }
+    steps.insert(4, proposed);
+    for (seq, effects) in steps {
+        let prev = commits.get(&(seq - 1)).cloned().unwrap_or_else(|| {
+            json!({
+            "storageEpoch":p.commit["storageEpoch"],"commitSequence":(seq-1).to_string(),
+            "changeDigest":format!("{:064x}",seq-1)})
+        });
         let mut m = json!({"schemaVersion":7,"workspaceId":"workspace-1","storageEpoch":prev["storageEpoch"],
             "commitSequence":seq.to_string(),"predecessor":prev,"commandKind":"test-only","claim":null,"changes":effects});
         alter(seq, &mut m);
-        prev = json!({"storageEpoch":prev["storageEpoch"],"commitSequence":seq.to_string(),"changeDigest":domain(CHANGE_DOMAIN,&m).unwrap()});
+        let link = json!({"storageEpoch":prev["storageEpoch"],"commitSequence":seq.to_string(),"changeDigest":domain(CHANGE_DOMAIN,&m).unwrap()});
         proofs.insert(seq, canonical(&m).unwrap());
-        commits.push(prev.clone());
+        commits.insert(seq, link);
     }
-    let (a, h, c) = (&commits[0], &commits[1], &commits[2]);
-    rows["assessment"]["value"]["lastCommit"] = a.clone();
-    runtimes[0]["value"]["lastCommit"] = a.clone();
+    let (h, c) = (&commits[&11], &commits[&12]);
+    p.approved.plan_commit = commits[&4].clone();
+    let approval = json!({"storageEpoch":h["storageEpoch"], "commitSequence":"5",
+        "changeDigest":format!("{:064x}",5)});
+    p.approved.approval["lastCommit"] = approval.clone();
+    p.approved.approval["receipt"]["commit"] = approval;
+    p.reservation_commit = commits[&6].clone();
+    assert!(p.check_approval().is_some());
+    rows["assessment"]["value"]["lastCommit"] = commits[&4].clone();
+    runtimes[0]["value"]["lastCommit"] = commits[&2].clone();
     runtimes[1]["value"]["lastCommit"] = h.clone();
     rows["header"] = h.clone();
     rows["run"]["value"]["lastCommit"] = h.clone();
@@ -85,7 +150,7 @@ fn packet(alter: impl Fn(u64, &mut Value)) -> Packet {
         row["value"]["lastCommit"] = c.clone();
     }
     for pages in [&mut consumers.collections, &mut consumers.expectations] {
-        pages[0].entries[0]["value"]["lastCommit"] = a.clone();
+        pages[0].entries[0]["value"]["lastCommit"] = p.reservation_commit.clone();
         for page in pages {
             page.view.predecessor = h.clone();
         }
@@ -105,8 +170,14 @@ fn packet(alter: impl Fn(u64, &mut Value)) -> Packet {
         predecessor: c.clone(),
     };
     let input = &rows["after"]["research_control_inputs"];
+    let mut inputs = vec![rows["assessment"].clone(), input.clone()];
+    if let Some(mut old) = earlier {
+        old.input["value"]["lastCommit"] = commits[&3].clone();
+        inputs.push(old.input);
+        consumers.expectations[0].entries[1]["value"]["lastCommit"] = commits[&4].clone();
+    }
     let history = History {
-        inputs: pages(&view, vec![rows["assessment"].clone(), input.clone()]),
+        inputs: pages(&view, inputs),
         consumers: pages(
             &view,
             vec![(
@@ -125,6 +196,57 @@ fn packet(alter: impl Fn(u64, &mut Value)) -> Packet {
         history,
         view,
         proofs,
+    }
+}
+
+#[test]
+fn proposal_and_reservation_agree_with_the_prefix_example() {
+    use sha2::{Digest, Sha256};
+    let p = packet(|_, _| {});
+    let effects = [4, 6].map(|seq| {
+        let m: Value = serde_json::from_slice(&p.proofs[&seq]).unwrap();
+        m["changes"].clone()
+    });
+    // Independent Python SHA-256 of the two sorted change arrays. Use
+    // prefix views 1 and 2, input 2, the source plan and reservation metadata,
+    // omitting each value's outer lastCommit in the format-7 row commitment.
+    let bytes = canonical(&json!(effects)).unwrap();
+    assert_eq!(
+        hex::encode(Sha256::digest(bytes)),
+        "caffe9cd7056b8dfbb8efc363b3fb951a0169374a1afe6666f369ee7c029ed28"
+    );
+    assert!(p.verify().is_some());
+}
+
+#[test]
+fn an_input_proof_alone_cannot_establish_the_original_proposal() {
+    let p = packet(|seq, m| {
+        if seq == 4 {
+            m["changes"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|c| c["table"] == "research_control_inputs");
+        }
+    });
+    assert!(p.verify().is_none());
+}
+
+#[test]
+fn the_assessment_and_the_plan_it_created_share_one_original_commit() {
+    let mut p = packet(|_, _| {});
+    p.p.approved.plan_commit = p.history.runtimes[0].entries[0]["value"]["lastCommit"].clone();
+    assert!(p.verify().is_none());
+}
+
+#[test]
+fn a_reservation_needs_the_original_unreserved_membership() {
+    for index in 0..2 {
+        let p = packet(|seq, m| {
+            if seq == 6 {
+                m["changes"][index]["beforeDigest"] = json!("d".repeat(64));
+            }
+        });
+        assert!(p.verify().is_none(), "control {index}");
     }
 }
 
@@ -160,10 +282,10 @@ fn later_reassessment_requires_its_own_proof_and_preserves_original_changes() {
     p.history.current = fresh["key"].clone();
     p.history.current["inputDigest"] = fresh["value"]["body"]["inputDigest"].clone();
     let m = json!({"schemaVersion":7,"workspaceId":p.view.workspace,
-        "storageEpoch":p.view.predecessor["storageEpoch"],"commitSequence":"11",
+        "storageEpoch":p.view.predecessor["storageEpoch"],"commitSequence":"13",
         "predecessor":p.view.predecessor,"commandKind":"test-only","claim":null,
         "changes":[insert(&fresh)]});
-    p.view.predecessor = json!({"storageEpoch":m["storageEpoch"],"commitSequence":"11",
+    p.view.predecessor = json!({"storageEpoch":m["storageEpoch"],"commitSequence":"13",
         "changeDigest":domain(CHANGE_DOMAIN,&m).unwrap()});
     fresh["value"]["lastCommit"] = p.view.predecessor.clone();
     let mut pairs = p.history.consumers[0].entries.clone();
@@ -175,16 +297,16 @@ fn later_reassessment_requires_its_own_proof_and_preserves_original_changes() {
         page.view = p.view.clone();
     }
     assert!(p.verify().is_none());
-    p.proofs.insert(11, canonical(&m).unwrap());
+    p.proofs.insert(13, canonical(&m).unwrap());
     assert_eq!(p.verify().unwrap(), expected);
     assert_eq!(p.verify().unwrap(), expected);
 }
 
 #[test]
 fn resealed_proofs_reject_wrong_links_order_and_extra_history() {
-    for case in 0..5 {
+    for (case, at) in [12, 4, 4, 4, 11].into_iter().enumerate() {
         let p = packet(|seq, m| {
-            if seq != 8 {
+            if seq != at {
                 return;
             }
             let mut extra = m["changes"][1].clone();
@@ -198,7 +320,7 @@ fn resealed_proofs_reject_wrong_links_order_and_extra_history() {
                     changes.insert(2, extra);
                 }
                 _ => {
-                    let mut runtime = changes[3].clone();
+                    let mut runtime = changes[1].clone();
                     runtime["key"]["launchGeneration"] = json!("f".repeat(64));
                     changes.push(runtime);
                 }
@@ -212,7 +334,7 @@ fn resealed_proofs_reject_wrong_links_order_and_extra_history() {
 fn publication_requires_exact_unclaimed_local_effects() {
     for case in 0..3 {
         let p = packet(|seq, m| {
-            if seq == 10 {
+            if seq == 12 {
                 match case {
                     0 => m["claim"] = json!({}),
                     1 => m["changes"][0]["beforeDigest"] = json!("b".repeat(64)),
@@ -230,7 +352,7 @@ fn publication_requires_exact_unclaimed_local_effects() {
 
 #[test]
 fn missing_or_noncanonical_proofs_are_unavailable() {
-    for seq in 8..=10 {
+    for seq in [2, 4, 6, 11, 12] {
         let mut p = packet(|_, _| {});
         let proof = p.proofs.get_mut(&seq).unwrap();
         proof.push(b' ');
@@ -242,7 +364,7 @@ fn missing_or_noncanonical_proofs_are_unavailable() {
 
 #[test]
 fn resealed_manifests_cannot_drop_or_change_a_required_row() {
-    for (seq, count) in [(8, 4), (9, 2), (10, 4)] {
+    for (seq, count) in [(2, 1), (4, 6), (6, 3), (11, 2), (12, 4)] {
         for i in 0..count {
             let p = packet(|n, m| {
                 if n == seq {
@@ -257,5 +379,49 @@ fn resealed_manifests_cannot_drop_or_change_a_required_row() {
             });
             assert!(p.verify().is_none(), "altered {seq}:{i}");
         }
+    }
+}
+
+#[test]
+fn approval_must_fall_between_proposal_and_reservation() {
+    let mut p = packet(|_, _| {});
+    for invalid in [
+        p.history.runtimes[0].entries[0]["value"]["lastCommit"].clone(),
+        p.p.approved.plan_commit.clone(),
+        p.p.reservation_commit.clone(),
+        p.p.allocation_commit.clone(),
+    ] {
+        p.p.approved.approval["lastCommit"] = invalid.clone();
+        p.p.approved.approval["receipt"]["commit"] = invalid;
+        assert!(p.verify().is_none());
+    }
+}
+
+#[test]
+fn proposal_and_reservation_are_not_claim_commands() {
+    for at in [3, 4, 6] {
+        let p = with_history(true, |seq, m| {
+            if seq == at {
+                m["claim"] = json!({});
+            }
+        });
+        assert!(p.verify().is_none(), "{at}");
+    }
+}
+
+#[test]
+fn one_discovery_budget_covers_the_last_direct_proof() {
+    // Selection 43/55, history 11/12, distinct proofs 5/6.
+    for (replaced, needed) in [(false, 59), (true, 73)] {
+        let p = with_history(replaced, |_, _| {});
+        let mut exact = Budget::new();
+        for _ in 0..4096 - needed {
+            exact.observe().unwrap();
+        }
+        let mut short = exact;
+        short.observe().unwrap();
+        assert!(p.verify_with(&mut exact).is_some());
+        assert!(exact.observe().is_none());
+        assert!(p.verify_with(&mut short).is_none());
     }
 }

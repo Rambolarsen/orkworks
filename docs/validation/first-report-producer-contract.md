@@ -446,9 +446,10 @@ replacement or a cancelled plan needs separate disposition evidence.
 
 The [tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_coverage_tests.rs) rebuild the index and byte
 totals after changing the supplied rows. They cover omissions, invented
-tasks and conflicting origins. These checks depend on the captured
-preparation. The storage owner still has to prove the physical ranges,
-the original proposal and retirement commits, and any other consumers.
+tasks and conflicting origins. The [direct proof check](first-report-outcome-inventory.md#original-proposals-and-retirements)
+compares the supplied proposal, retirement and reservation changes with
+these owners and the original inputs. The storage owner still has to
+authenticate those commits and prove complete ranges and other consumers.
 
 ### Restart check on 2026-12-30
 

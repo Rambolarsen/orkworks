@@ -22,9 +22,33 @@ fn revision(key: &Value) -> Option<(&str, u64)> {
 #[derive(Default)]
 struct Owners<'a> {
     source: Option<&'a Row>,
+    scope: Option<&'a Row>,
     plan: Option<&'a Row>,
     task: Option<&'a Row>,
     expectation: Option<&'a Row>,
+}
+
+// Borrow the already checked rows in submission order. Direct proof
+// resolution must use the very same owners as selection.
+pub(super) struct Proposal<'a> {
+    pub(super) source: &'a Row,
+    pub(super) scope: Option<&'a Row>,
+    pub(super) control: &'a Row,
+    pub(super) expectation: &'a Value,
+}
+
+impl ResearchPreparation {
+    // In this prefix only the current task can have reached approval or
+    // reservation. Check the full owner even when the short task ID is reused.
+    pub(super) fn conflicts_with_proposal(&self, table: &str, key: &Value) -> bool {
+        let (owner, expected) = match table {
+            "research_plan_approvals" => (&key["plan"], &self.source["plan"]),
+            "research_reservations" | "research_launch_controls" => (key, &self.reservation_key),
+            "research_allocations" => (&key["task"], &self.reservation_key),
+            _ => return false,
+        };
+        owner["runId"] == self.frozen["runId"] && owner != expected
+    }
 }
 
 impl Consumers {
@@ -32,11 +56,11 @@ impl Consumers {
     // both lookup directions. Neither alone can detect a shared omission.
     pub(super) fn check_plan_coverage<'a>(
         &'a self,
-        preparation: &ResearchPreparation,
+        preparation: &'a ResearchPreparation,
         before: &Before<'_>,
         mut origins: BTreeMap<u64, &'a Value>,
         budget: &mut Budget,
-    ) -> Option<()> {
+    ) -> Option<Vec<Proposal<'a>>> {
         let run = &before.run["value"]["body"];
         let plans = run["planReferences"].as_array()?;
         let intent = &preparation.authorization["body"]["intent"];
@@ -74,9 +98,23 @@ impl Consumers {
             if row.run["runId"] != run["runId"] {
                 continue;
             }
+            if preparation.conflicts_with_proposal(row.table, &row.key) {
+                return None;
+            }
             let slot = match row.table {
                 "research_objects" if row.key["kind"] == "research-source-plan" => {
                     &mut owners.get_mut(&revision(&row.key["identity"])?)?.1.source
+                }
+                "research_objects" if row.key["kind"] == "research-source-scope" => {
+                    let scope = &row.key["identity"];
+                    let Some((expectation, owner)) = owners.get_mut(&revision(&scope["task"])?)
+                    else {
+                        continue;
+                    };
+                    if scope != &expectation["value"]["body"]["scope"] {
+                        continue;
+                    }
+                    &mut owner.scope
                 }
                 "research_plan_controls" => &mut owners.get_mut(&revision(&row.key)?)?.1.plan,
                 "research_task_controls" => &mut owners.get_mut(&revision(&row.key)?)?.1.task,
@@ -89,10 +127,17 @@ impl Consumers {
         }
         // The next proposal retired its unreserved predecessor in the same
         // commit. Discovery order need not be submission order.
+        let mut proposals = Vec::with_capacity(plans.len());
         let mut retired_at = 1; // initialization
         for reference in plans {
             let (expectation, rows) = owners.remove(&revision(reference)?)?;
             rows.check(reference, run, expectation)?;
+            proposals.push(Proposal {
+                source: rows.source?,
+                scope: rows.scope,
+                control: rows.plan?,
+                expectation,
+            });
             if reference != &run["currentPlan"] {
                 let at = add_link(
                     &mut origins,
@@ -107,7 +152,7 @@ impl Consumers {
         }
         (owners.is_empty()
             && (plans.len() == 1 || retired_at == sequence(&preparation.approved.plan_commit)?))
-        .then_some(())
+        .then_some(proposals)
     }
 }
 
@@ -120,7 +165,7 @@ fn control<'a>(row: &'a Row, key: &Value, fields: &str) -> Option<&'a Value> {
 }
 
 impl Owners<'_> {
-    fn check(self, reference: &Value, run: &Value, expectation: &Value) -> Option<()> {
+    fn check(&self, reference: &Value, run: &Value, expectation: &Value) -> Option<()> {
         let source = self.source?;
         exact(&source.committed, "body digest").ok()?;
         let declared = ResearchPreparation::plan_task(&source.committed["body"], reference, run)?;

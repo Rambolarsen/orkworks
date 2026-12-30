@@ -8,6 +8,14 @@ use super::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+// The scope body and unreserved expectation are from the retained inventory,
+// independently of the input rows being checked.
+#[derive(Clone, Copy)]
+pub(in super::super::super) struct RetiredTask<'a> {
+    pub(in super::super::super) scope: &'a Value,
+    pub(in super::super::super) expectation: &'a Value,
+}
+
 pub(in super::super::super) struct History {
     pub(in super::super::super) inputs: Vec<Page<Value>>,
     // Independently resolved (full report source, immutable input key) pairs.
@@ -24,6 +32,7 @@ impl History {
         before: &Before<'_>,
         updated: &Value,
         view: &View,
+        retired: &BTreeMap<u64, RetiredTask<'_>>,
         budget: &mut Budget,
     ) -> Option<[Value; 2]> {
         if before.root["workspaceId"] != view.workspace {
@@ -93,10 +102,28 @@ impl History {
             } else {
                 retained_at(origin, link)?;
                 let decision = &value["body"]["decision"];
-                if producer["kind"] != "parent" || before.assessment_revision(decision, 64)? != n {
+                let (scope, original) = if let Some(task) = retired.get(&n) {
+                    if n >= k {
+                        return None;
+                    }
+                    let reference = &task.expectation["scope"];
+                    (
+                        reference,
+                        before.scope_records(
+                            task.scope,
+                            reference,
+                            &task.expectation["configuration"],
+                        )?,
+                    )
+                } else {
+                    (&before.assignment["scope"], records.clone())
+                };
+                if producer["kind"] != "parent"
+                    || Before::assessment_revision(decision, scope, 64)? != n
+                {
                     return None;
                 }
-                let expected = Input::derive(before.root, n, decision, records.clone(), producer)?;
+                let expected = Input::derive(before.root, n, decision, original, producer)?;
                 check_row(row, INPUT, &expected.key, &expected.value, link)?;
             }
             if n == end {

@@ -10,6 +10,7 @@ use super::{
     ledger::{add_link, sequence},
     number,
     prepared::{advance, replace},
+    report_coverage::Proposal,
     ResearchPreparation,
 };
 use crate::taskmaster::root_bootstrap::wire::canonical;
@@ -36,8 +37,9 @@ pub(super) struct Selection<'a> {
     pub(super) expectation: &'a Value,
 }
 
-pub(super) struct LocalChanges {
+pub(super) struct LocalChanges<'a> {
     pub(super) changes: [Value; 4],
+    proposals: Vec<Proposal<'a>>,
     // The mutable before-images were resolved at H, possibly at three
     // different origins. The new input has no before-image.
     prior: [Value; 3],
@@ -46,13 +48,13 @@ pub(super) struct LocalChanges {
 impl Consumers {
     // Return the four local commitments together, in table order. The reader
     // still owes all other effects, the original proofs and a complete history.
-    pub(super) fn selection_changes(
-        &self,
-        preparation: &ResearchPreparation,
+    pub(super) fn selection_changes<'a>(
+        &'a self,
+        preparation: &'a ResearchPreparation,
         report: &Binding,
-        selected: &Selection<'_>,
+        selected: &Selection<'a>,
         budget: &mut Budget,
-    ) -> Option<LocalChanges> {
+    ) -> Option<LocalChanges<'a>> {
         let before = &selected.before;
         let plan = &preparation.approved.plan;
         if *before.assignment != preparation.source
@@ -70,7 +72,7 @@ impl Consumers {
         let (collection, expectation) = self.local_pair(preparation, &view, budget)?;
 
         let origins = check_origins(preparation, before, collection, expectation)?;
-        self.check_plan_coverage(preparation, before, origins, budget)?;
+        let proposals = self.check_plan_coverage(preparation, before, origins, budget)?;
 
         let mut group = collection["value"]["body"].clone();
         group["collectionVersion"] = advance(&group["collectionVersion"])?;
@@ -88,7 +90,11 @@ impl Consumers {
         ];
         let prior =
             [collection, expectation, before.run].map(|row| row["value"]["lastCommit"].clone());
-        Some(LocalChanges { changes, prior })
+        Some(LocalChanges {
+            changes,
+            prior,
+            proposals,
+        })
     }
 }
 

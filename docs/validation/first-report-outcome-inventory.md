@@ -103,16 +103,16 @@ The tests place the supplied examples at a synthetic view after the ledger
 fixture's preparation. They check mismatched ownership, duplicate and
 missing entries, stale pages and the shared budget through the final probe.
 
-If both projections omit the same task, their agreement cannot reveal the
-omission. The reader still owes complete physical ranges, proof of each
-origin, plan dispositions for non-collecting tasks and the [other consumer
+The [retained plans and preparation inventory](first-report-producer-contract.md#checking-for-a-task-missing-from-both-lookups)
+can reveal a task omitted from both projections. The storage owner still
+owes complete physical ranges, authenticated origins and the [other consumer
 families](../superpowers/specs/2026-11-12-research-membership-publication-design.md#complete-discovery-and-the-positive-first-report-slice).
 This check grants no publication or recovery authority.
 
 ## Retained input consumers
 
 The [history check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/history.rs)
-uses one supplied view of the same retained-file task and scope. It follows
+uses one supplied view of the producer run. It follows
 the paired preparation and input revisions from 2 through the supplied
 current pointer. Revision 1 belongs to the root. For every input that
 contains the first report it requires a matching reverse lookup by the full
@@ -129,8 +129,9 @@ commit. A sequence within the epoch can identify only one change.
 Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- input_tests::history`.
 The tests use synthetic commit links. The reader still has to establish
 complete ranges, original proofs, root and current pointer authority, and
-custody. Corrections, different scopes and other consumer families remain
-outside this check. It neither writes storage nor restores a live session.
+custody. Corrections, changes of scope after reservation and other consumer
+families remain outside this check. It neither writes storage nor restores
+a live session.
 
 ## Direct proofs for local changes
 
@@ -149,6 +150,29 @@ They establish membership against supplied links. They cannot authenticate
 the links, prove complete storage reads, authorize a command or account for
 the remaining registry, custody and accounting effects. The production
 writer and recovery path remain disabled.
+
+### Original proposals and retirements
+
+The [proposal check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_proposals.rs)
+uses the plan order captured before preparation. For each submission it
+resolves the plan's input revision and digest. The same commit must insert
+the parent assessment, immutable plan, proposed plan control, pending task
+and collecting expectation. The first submission creates the collection.
+
+A replacement must switch the collection to the new task and retire the
+previous plan and expectation together. Earlier assessments use the scope
+and configuration of their own task. An approval or reservation for a
+retired task contradicts this history, even if the short task ID matches.
+Only the final proposal can reach reservation. Its reservation proof must
+insert the original reservation and bind the same collection and expectation
+from their unreserved values.
+
+The [replacement tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_proposal_tests.rs)
+use two synthetic plans and rebuild the commit links after changing effects.
+All lookups and proofs share one discovery budget. These checks cover
+[pre-reservation replacement](../superpowers/specs/2026-11-12-research-input-control-prefix-design.md#positive-prospective-collection-ownership).
+They cannot establish a live grant, prove the complete command history or
+resolve a pending replacement of a reserved task.
 
 ## Why the saved examples cannot form one history
 
