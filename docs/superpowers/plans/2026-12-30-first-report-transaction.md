@@ -41,10 +41,11 @@ acceptance. Paths below are relative to `crates/orkworksd/src/`.
   [private codec](../../validation/first-report-outcome-inventory.md#offline-first-report-codec).
 - [x] Check [local collection membership](../../validation/first-report-outcome-inventory.md#local-collection-membership)
   against the original reservation and supplied expectation indexes.
+- [x] Check [retained input consumers](../../validation/first-report-outcome-inventory.md#retained-input-consumers)
+  through later parent reassessments of the same scope and selection.
 - [ ] Establish physical coverage and original dispositions, then check
-  historical input consumers, other owner families, shared custody and
-  dependent runs. The remaining effect codecs and publication proofs
-  still require independent sources.
+  other owner families, shared custody and dependent runs. The remaining
+  effect codecs and publication proofs still require independent sources.
 - [ ] With all bindings, add private `report_outcome.rs` and adjacent tests.
   Compare the effect set derived from the original request and captured
   reads at H with the supplied proof and retained origins at C. Require

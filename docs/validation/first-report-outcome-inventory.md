@@ -109,6 +109,29 @@ origin, plan dispositions for non-collecting tasks and the [other consumer
 families](../superpowers/specs/2026-11-12-research-membership-publication-design.md#complete-discovery-and-the-positive-first-report-slice).
 This check grants no publication or recovery authority.
 
+## Retained input consumers
+
+The [history check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/history.rs)
+uses one supplied view of the same retained-file task and scope. It follows
+the paired preparation and input revisions from 2 through the supplied
+current pointer. Revision 1 belongs to the root. For every input that
+contains the first report it requires a matching reverse lookup by the full
+report source and input key. A later assessment cannot replace an earlier
+consumer, even when both select the same report.
+
+The check reuses the [original input and run transition](first-report-producer-contract.md#offline-check-of-the-input-and-run-changes).
+The original parent runtime must resolve through the retained assessment.
+The reporting child produces the next input with that decision unchanged.
+A new parent generation can reassess the same selection at its own revision.
+Each producer must match its retained attachment and the ordering of its
+commit. A sequence within the epoch can identify only one change.
+
+Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- input_tests::history`.
+The tests use synthetic commit links. The reader still has to establish
+complete ranges, original proofs, root and current pointer authority, and
+custody. Corrections, different scopes and other consumer families remain
+outside this check. It neither writes storage nor restores a live session.
+
 ## Why the saved examples cannot form one history
 
 The [authorization](research-authorization-components.md#ordinary-member-and-supplied-original-command-lookup),
