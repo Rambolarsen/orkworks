@@ -78,6 +78,11 @@ your home folder, executable search path, temporary folders and language.
 Tools still run as you and can access your files and account services.
 A custom tool that relies on other variables may fail a check.
 
+When you resume a specific OpenCode conversation, OrkWorks asks OpenCode
+for its local database path. This check also passes selected OpenCode and
+XDG path settings. OrkWorks looks up the saved conversation ID locally before
+starting the session.
+
 The version cache keeps the tool profile, command, executable path and a
 version number if found.
 It discards the original output after parsing. Entries can stay in memory

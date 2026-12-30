@@ -25,21 +25,25 @@ pub(crate) async fn verify_exact(command: &CommandSpec, id: &str) -> Result<(), 
 async fn selected_path(command: &CommandSpec) -> Result<PathBuf, &'static str> {
     let tool =
         crate::harness::detect::probe_installed_tool(&command.program).ok_or(UNVERIFIABLE)?;
-    let mut probe = std::process::Command::new(tool.executable);
-    // Keep native path selection (OPENCODE_DB/XDG) but strip session authority.
+    let mut probe =
+        crate::harness::detect::discovery_command(&tool.executable, &["debug", "paths", "db"]);
+    // Keep store selection local to this probe. Let OpenCode resolve relative
+    // overrides and release channels without inheriting inline config or auth.
+    for key in [
+        "OPENCODE_DB",
+        "OPENCODE_BIN_PATH",
+        "OPENCODE_CONFIG",
+        "OPENCODE_CONFIG_DIR",
+        "XDG_DATA_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_STATE_HOME",
+    ] {
+        if let Some(value) = std::env::var_os(key) {
+            probe.env(key, value);
+        }
+    }
     probe
-        .env_clear()
-        .envs(std::env::vars_os().filter(|(key, _)| {
-            key.to_str()
-                .map(|key| {
-                    let key = key.to_ascii_uppercase();
-                    crate::runtime::terminal_runtime::should_forward_terminal_env(&key)
-                        && !key.starts_with("ORKWORKS_")
-                })
-                .unwrap_or(true)
-        }));
-    probe
-        .args(["debug", "paths", "db"])
         .current_dir(&command.cwd)
         .stdin(std::process::Stdio::null());
     let output = crate::probe_process::run(
@@ -173,6 +177,89 @@ printf '%s\n' "$0.db"
         assert_eq!(
             verify_exact(&command, "ses_missing").await,
             Err(UNVERIFIABLE)
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn path_probe_keeps_custom_paths_without_parent_secrets() {
+        const CHILD: &str = "ORKWORKS_OPENCODE_PATH_TEST";
+        if let Some(root) = std::env::var_os(CHILD) {
+            let root = PathBuf::from(root);
+            let mut command = CommandSpec {
+                program: root.join("opencode").display().to_string(),
+                cwd: root.display().to_string(),
+                args: vec![
+                    "--standalone".into(),
+                    "--session".into(),
+                    "ses_selected".into(),
+                ],
+            };
+            assert_eq!(verify_exact(&command, "ses_selected").await, Ok(()));
+            command.args[2] = "ses_default".into();
+            assert_eq!(verify_exact(&command, "ses_default").await, Err(MISSING));
+            std::fs::write(root.join("reject"), "").unwrap();
+            assert_eq!(
+                verify_exact(&command, "ses_default").await,
+                Err(UNVERIFIABLE)
+            );
+            return;
+        }
+
+        // Isolate the parent environment without mutating the parallel test runner.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let data = root.join("custom data");
+        std::fs::create_dir(&data).unwrap();
+        for (path, id) in [
+            (data.join("relative.db"), "ses_selected"),
+            (root.join("default.db"), "ses_default"),
+        ] {
+            let db = Connection::open(path).unwrap();
+            db.execute("CREATE TABLE session_v2 (id TEXT PRIMARY KEY)", [])
+                .unwrap();
+            db.execute("INSERT INTO session_v2 VALUES (?1)", [id])
+                .unwrap();
+        }
+        let executable = root.join("opencode");
+        std::fs::write(&executable, r#"#!/bin/sh
+echo "$*" >> calls
+[ "$*" = "debug paths db" ] && [ ! -e reject ] || exit 1
+for key in GH_TOKEN OPENAI_API_KEY AWS_SECRET_ACCESS_KEY UNKNOWN_SECRET NODE_OPTIONS ORKWORKS_REPORT_TOKEN OPENCODE_CONFIG_CONTENT OPENCODE_SERVER_PASSWORD; do
+  if /usr/bin/printenv "$key" >/dev/null; then exit 2; fi
+done
+[ "$OPENCODE_CONFIG" = "$HOME/custom.json" ] && [ "$OPENCODE_CONFIG_DIR" = "$HOME/config" ] || exit 3
+[ "$XDG_CONFIG_HOME" = "$HOME/xdg" ] || exit 4
+if [ -n "$OPENCODE_DB" ] && [ -n "$XDG_DATA_HOME" ]; then
+  printf '%s/%s\n' "$XDG_DATA_HOME" "$OPENCODE_DB"
+else
+  printf '%s/default.db\n' "$HOME"
+fi
+"#).unwrap();
+        crate::test_support::make_test_executable(&executable);
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "opencode_session_store::tests::path_probe_keeps_custom_paths_without_parent_secrets", "--nocapture"])
+            .env_clear()
+            .env(CHILD, &root)
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", &root)
+            .env("OPENCODE_DB", "relative.db")
+            .env("OPENCODE_CONFIG", root.join("custom.json"))
+            .env("OPENCODE_CONFIG_DIR", root.join("config"))
+            .env("XDG_CONFIG_HOME", root.join("xdg"))
+            .env("XDG_DATA_HOME", data)
+            .envs(["GH_TOKEN", "OPENAI_API_KEY", "AWS_SECRET_ACCESS_KEY", "UNKNOWN_SECRET",
+                   "NODE_OPTIONS", "ORKWORKS_REPORT_TOKEN", "OPENCODE_CONFIG_CONTENT",
+                   "OPENCODE_SERVER_PASSWORD"].map(|key| (key, "synthetic")))
+            .output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("calls")).unwrap(),
+            "debug paths db\n".repeat(3)
         );
     }
 

@@ -52,6 +52,11 @@ shell. Check custom launch overrides independently.
 
 - `native-tools` can hand instructions, images and workspace access to the
   selected tool. Identify the tool's own transcripts, caches and account services.
+  [OpenCode exact resume](../crates/orkworksd/src/opencode_session_store.rs)
+  runs a separate path lookup with limited launch and path settings. The
+  sidecar checks the saved ID locally in the returned database. The path
+  command receives no conversation ID argument. Check custom wrappers for
+  consistent database selection between this lookup and interactive launch.
 - `peon` can submit terminal and title context. Built-in CLI definitions
   include Codex, Claude Code, OpenCode and Copilot. Also assess direct
   Ollama and custom routes. Check the [effective transport](../crates/orkworksd/src/privacy_authority/peon_route.rs).
