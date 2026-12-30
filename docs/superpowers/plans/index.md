@@ -4,6 +4,8 @@ Dated implementation plans; consult authoritative specs and issues for current s
 
 ## Documents
 
+- [Commit and recover one research report](2026-12-30-first-report-transaction.md) — Check the original outcome offline, then qualify the runtime and storage owners together under #610.
+
 - [SQLite schema v4 worktree transfer parity](2026-12-28-sqlite-worktree-transfer-v4.md) — Accepted four-slice schema v4 (`transfer_fences`), dual-version backup/import/GC/upgrade parity, read-only sibling SQLite inspection, and ActivatedSql manual worktree transfer plan for #3879.
 
 - [Check one research read in the Rust sidecar](2026-12-27-research-challenge.md) — Approved private check of the assigned worktree file against the running child and first report for #610.
