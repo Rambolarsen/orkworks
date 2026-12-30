@@ -20,10 +20,11 @@ _AFTER = (("pass",),) * 15 + (("fail", "pass"),) * 4 + (
 )
 
 
-def measure():
+def measure(*, track=False):
     """Run one disposable comparison, returning only its six counts and study."""
     with TemporaryDirectory() as directory:
         checkout = object()
+        session = object()
         pilot = Pilot(Store(Path(directory)), checkout)
         pilot.join()  # Simulated personal declaration and confirmation.
         try:
@@ -31,12 +32,21 @@ def measure():
                 if opening:
                     pilot.adopt(opening)
                 for day, submissions in enumerate(tasks, 1):
-                    if pilot.start(checkout, (opening, day), opening + day * DAY) is None:
+                    handle = pilot.start(checkout, (opening, day), opening + day * DAY, session=session)
+                    if handle is None:
                         return None
-                    for case in submissions:
-                        if pilot.submit(case) is None:
+                    for attempt, case in enumerate(submissions):
+                        if track and attempt:
+                            resumed = pilot.transfer(checkout, handle, session)
+                            session = object()
+                            handle = pilot.transfer(checkout, resumed, session)
+                            if handle is None:
+                                return None
+                        if pilot.submit(handle, case) is None:
                             return None
-                    pilot.end()
+                    # Empty sequences abandon the admitted task without a submission.
+                    if not pilot.end(handle):
+                        return None
             return pilot.finish(2 * FREEZE)
         finally:
             pilot.decline()

@@ -1,7 +1,7 @@
 """Disposable, single-checkout qualification driver. Only for synthetic tests."""
 
 import sqlite3
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from calculator import DAY, FREEZE, WINDOW, Task
 from evidence import Admission, Evidence, Reservation, Result, Submission
@@ -12,6 +12,14 @@ from stream import Delivery, Stream
 
 def _delivered(facts):
     return Stream(tuple(facts), tuple(Delivery(i, f, f.at) for i, f in enumerate(facts, 1)))
+
+
+@dataclass(frozen=True, eq=False)
+class TaskHandle:
+    """Only the exact current instance can act on an admitted task."""
+
+    key: str
+    session: object
 
 
 class Pilot:
@@ -60,15 +68,18 @@ class Pilot:
         self._clear()
         self.store.withdraw()
 
-    def start(self, checkout, request, now):
-        if checkout is not self.checkout or self.sealed or not self._allowed():
+    def start(self, checkout, request, now, *, session):
+        if session is None or checkout is not self.checkout or self.sealed or not self._allowed():
             return None
         deadline = FREEZE if self.adoption is None else self.adoption + FREEZE
         if not self.study.consent.advance(now) or now > deadline:
             self._close()
             return None
         if request in self.requests:
-            return self.requests[request]
+            original = self.requests[request]
+            if original is self.active and original.session is session:
+                return original
+            return None
         if self.active is not None:
             return None
         if now >= (self.adoption or 0) + WINDOW:
@@ -76,14 +87,27 @@ class Pilot:
         key = str(len(self.admissions))
         task = Task(key, now, None, None, "fix", "fixture", "v1", ("unit",))
         self.admissions.append(Admission(self.grant, now, task))
-        self.requests[request] = self.active = key
-        return key
+        self.requests[request] = self.active = TaskHandle(key, session)
+        return self.active
 
-    def end(self):
-        if self._allowed() and self.active is not None:
-            last = self.admissions[-1]
-            self.admissions[-1] = replace(last, task=replace(last.task, end=self.study.consent.now))
-            self.active = None
+    def _owns(self, handle):
+        return self._allowed() and not self.sealed and handle is not None and handle is self.active
+
+    def transfer(self, checkout, handle, session):
+        """Rotate ownership on same-session resume or explicit session handoff."""
+        if not self._owns(handle) or checkout is not self.checkout or session is None:
+            return None
+        self.active = TaskHandle(handle.key, session)
+        return self.active
+
+    def end(self, handle):
+        """Finish or abandon. Both retain the start and any accepted evidence."""
+        if not self._owns(handle):
+            return False
+        last = self.admissions[-1]
+        self.admissions[-1] = replace(last, task=replace(last.task, end=self.study.consent.now))
+        self.active = None
+        return True
 
     def adopt(self, now):
         if not self._allowed() or self.sealed or self.adoption is not None:
@@ -95,27 +119,27 @@ class Pilot:
         self.study.adopt(self.grant, now)
         self.adoption = now
 
-    def submit(self, case):
+    def submit(self, handle, case):
         """Explicit fixture submission. The observer never starts checks on enrollment."""
-        if not self._allowed() or self.active is None or self.sealed:
+        if not self._owns(handle):
             return None
         now = self.study.consent.now
-        accepted = Submission(self.grant, now, self.active, None)
+        accepted = Submission(self.grant, now, handle.key, None)
         self.submissions.append(accepted)
         position = len(self.submissions)
         reservation = None
 
         def reserve():
             nonlocal reservation
-            if not self._allowed():
-                return
+            if not self._owns(handle) or reservation is not None:
+                return False
             self.submissions[position - 1] = replace(accepted, revision=f"snapshot-{position}")
             self.reservations.append(Reservation(self.grant, now, position, "unit"))
             reservation = len(self.reservations)
             return True
 
         outcome = run_fixture(case, before_dispatch=reserve)
-        if self._allowed() and reservation is not None:
+        if self._allowed() and not self.sealed and reservation is not None:
             self.results.append(Result(self.grant, now, reservation, outcome))
         return outcome
 
