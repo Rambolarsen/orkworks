@@ -429,7 +429,7 @@ _LIST_DECLARATION = re.compile(
     r"^(?:(?:export|pub)\s+)?(?:(?:const|let|var|static)\s+)?(\w+)"
     r"(?:\s*:[^=]{1,100})?\s*=\s*(?:new\s+Set\s*\(\s*)?&?([\[({])")
 _LIST_NAME = re.compile(
-    r"(?:windowsProbeKeys|probeKeys|installKeys|\w*env(?:ironment)?_?(?:keys|allowlist|vars)"
+    r"(?:windowsProbeKeys|probeKeys|installKeys|\w*env(?:ironment)?_?(?:keys|allowlist|vars|prefixes|patterns)"
     r"|(?:allowed|safe)_?env(?:ironment)?)", re.IGNORECASE)
 _FORWARD_KEY = re.compile(
     r"""\b\w*env(?:\.\w+|\[\s*["']\w+["']\s*\])\s*=(?!=)|\.\s*env\(\s*"\w+"\s*,""",
@@ -472,6 +472,40 @@ class EnvironmentAllowlist:
         return bool(entries.strip(" \t,")) and not entries.lstrip().startswith(("//", "#"))
 
 
+_FILTER_ADDED = "Environment filter additions"
+_FILTER_REMOVED = "Environment filter removals"
+_FILTER_KEY = r"(?:key|name|env_?key|env_?name|normalized)"
+# Inspect literal rules as text only. Never compile a pattern from a PR.
+_ENV_FILTER = re.compile(
+    # Rust chains can start a new line with .starts_with after normalization.
+    rf"(?:^|\b{_FILTER_KEY}(?:\.(?:toUpperCase|to_ascii_uppercase|upper)\(\))?)"
+    r"""\.(?:starts|ends)_?with\s*\(\s*\(?\s*["'`](\w*)["'`]"""
+    # Regex and glob tests on key-like variables, including match-all rules.
+    rf"|/([^/\n]+)/[a-z]*\.test\(\s*{_FILTER_KEY}\s*\)"
+    rf"""|\b(?:fnmatch(?:case)?|minimatch)\(\s*{_FILTER_KEY}\s*,\s*['"]([^'"]+)['"]"""
+    rf"""|\bre\.(?:fullmatch|match|search)\(\s*r?['"]([^'"]+)['"]\s*,\s*{_FILTER_KEY}\b""",
+    re.IGNORECASE)
+
+
+def environment_filter(line):
+    code = line.strip()
+    if code.startswith(("//", "/*", "* ", "#")):
+        return False
+    for match in _ENV_FILTER.finditer(code):
+        if match[1] is not None:
+            # Bare lowercase names also occur frequently in file filters.
+            if not match[1] or "_" in match[1] or match[1].isupper():
+                return True
+            continue
+        pattern = (match[2] or match[3] or match[4]).strip("^$")
+        # Skip ordinary keyboard shortcuts and extension globs.
+        if "_" in pattern or pattern in ("*", ".*", ".+"):
+            return True
+        if re.fullmatch(r"[A-Za-z0-9]+\.?[*+?]|\.?[*?][A-Za-z0-9]+", pattern):
+            return True
+    return False
+
+
 def removed_environment_control(path, line):
     # Python **kwargs can carry the only explicit child environment.
     if line.lstrip().startswith(("//", "#", "/*", "* ", "-- ")):
@@ -482,7 +516,8 @@ def removed_environment_control(path, line):
 
 def source_report(lines):
     counts = dict.fromkeys(SOURCE_PATTERNS, 0)
-    counts[_REMOVED_ENV] = counts[_ALLOW_ADDED] = counts[_ALLOW_REMOVED] = 0
+    counts.update(dict.fromkeys((_REMOVED_ENV, _ALLOW_ADDED, _ALLOW_REMOVED,
+                                 _FILTER_ADDED, _FILTER_REMOVED), 0))
     samples = {kind: [] for kind in counts}
 
     def record(kind, path, number):
@@ -519,6 +554,8 @@ def source_report(lines):
             base_number = int(hunk[1]) if hunk else None
             number = int(hunk[2]) if hunk else None
         elif number is not None and line.startswith("-"):
+            if environment_filter(line[1:]):
+                record(_FILTER_REMOVED, old_path, base_number)
             if old_list.observe(line[1:]):
                 record(_ALLOW_REMOVED, old_path, base_number)
             if removed_environment_control(old_path, line[1:]):
@@ -531,6 +568,8 @@ def source_report(lines):
                 alias_copy = True
             if line.startswith("+"):
                 signals = source_signals(line[1:], previous)
+                if environment_filter(line[1:]):
+                    signals.append(_FILTER_ADDED)
                 if entry:
                     signals.append(_ALLOW_ADDED)
                 if alias_copy and "Subprocess environment" not in signals:
@@ -548,6 +587,9 @@ def source_report(lines):
     rows = ["## Potential processing changes", "",
             "Check these changes against the declared activities and recipients.",
             "Counts include tests and local calls. Up to 10 locations per category.", ""]
+    if counts[_FILTER_ADDED] or counts[_FILTER_REMOVED]:
+        rows.append("Check which credential families the filter admits or excludes. "
+                    "Filter removals use base revision lines and additions use new lines.")
     if counts[_ALLOW_ADDED] or counts[_ALLOW_REMOVED]:
         rows.append("Compare permitted child settings, especially credentials. "
                     "Allowlist removals use base revision lines and additions use new lines.")

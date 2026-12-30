@@ -214,6 +214,7 @@ and SQL files. Each matching line can appear in multiple categories.
 | Telemetry | Analytics events, beacons, crash reports and metrics |
 | Subprocess environment | Electron and Node launches, Rust command and PTY builders, Python process calls and copies of the parent environment |
 | Environment allowlist additions and removals | Edited key lists for desktop APM, Rust probes and Python helpers, plus direct writes to child environment keys |
+| Environment filter additions and removals | Literal prefix and suffix checks, regular expressions and glob tests on environment key names |
 | Removed environment controls | Deleted Rust `env_clear()` or `env_remove()` calls, JavaScript and Python `env` options and common key removal operations |
 
 The summary shows matching line counts and up to ten repository locations
@@ -267,10 +268,21 @@ probe and install sets, the Rust discovery arrays, uppercase literals in
 `env["KEY"] = value` and `command.env("KEY", value)`. It does not determine
 whether a key contains a secret.
 
-For **Removed environment controls** and **Environment allowlist removals**,
+For **Environment filter additions** and **Environment filter removals**,
+check both sides of the rule. A wider positive match can pass more
+credentials to a tool. A narrower exclusion can do the same. Check which
+hosts can receive those credentials and test a matching key, a near miss
+and an unrelated key with synthetic values.
+
+The check looks for common literal prefixes and suffixes, including
+Rust `.starts_with("FAMILY_")`, plus JavaScript regex tests, Python `re`
+calls and glob matches on names such as `key` and `envKey`. It inspects
+source text without running the patterns. Named collections such as
+`ENV_PREFIXES` and `allowedEnvPatterns` appear under the allowlist categories.
+
+For **Removed environment controls** and both removal categories above,
 open the reported line in the base revision. Other categories use the new
-revision. Check whether a surviving
-launch now inherits the full environment. For example, deleting `env: limited`
+revision. Check whether a surviving launch now inherits the full environment. For example, deleting `env: limited`
 from an options object can restore default inheritance without adding any code.
 If the whole launch was removed or a replacement still filters the environment,
 explain that in the assessment for an unchanged declaration. Replacements
@@ -283,7 +295,7 @@ names and cross-file helpers manually. The check does not resolve scopes.
 For an unchanged declaration, [assess any matches](#assess-unchanged-processing).
 Rust `write_all` hints use common file variable names.
 Local calls, test fixtures,
-renames and examples can match. Custom filters, prefix rules, nested or
+renames and examples can match. Custom filters, split or computed patterns, nested or
 computed lists and declarations outside the diff context can go undetected.
 Aliases, generated code, changes to existing
 payloads and dynamically selected destinations can escape detection. A clean
