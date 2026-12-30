@@ -57,7 +57,10 @@ type ToolSaveRequest =
 declare const __ORKLORE_PREVIEW_URL__: string | false;
 const previewUrl = typeof __ORKLORE_PREVIEW_URL__ !== "undefined" && __ORKLORE_PREVIEW_URL__;
 
-const LocalTrial = previewUrl ? lazy(() => import("./LocalTrial")) : null;
+// Keep the build constant at the import site so headless bundles never resolve test fixtures.
+const LocalTrial = typeof __ORKLORE_PREVIEW_URL__ !== "undefined" && __ORKLORE_PREVIEW_URL__
+  ? lazy(() => import("./LocalTrial"))
+  : null;
 
 export type SettingsSection = "sharing-demo" | "privacy" | "tools" | "providers" | "recommendations" | "appearance" | "hotkeys" | "retention" | "notifications" | "updates" | "debug";
 
