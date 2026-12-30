@@ -480,6 +480,8 @@ fn snapshot_input_context(state: &Arc<AppState>, id: &str) -> (bool, u64) {
 }
 
 struct PendingTerminalInput {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    claude_escape: Option<(String, String, super::prompt_authority::Completion)>,
     data: String,
     is_sensitive: bool,
     output_boundary: u64,
@@ -520,6 +522,10 @@ fn record_input_after_delivery(
                 crate::session_application::SessionApplication::new(state.clone())
                     .commit_prompt_identity_reset_after_input(id);
             }
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            if let Some((generation, native, event)) = &input.claude_escape {
+                super::claude_inventory::schedule(state, id, generation, native, event.clone());
+            }
             return sync;
         } else if input.identity_reset_prepared {
             #[cfg(test)]
@@ -542,6 +548,8 @@ fn capture_pending_terminal_input(
 ) -> PendingTerminalInput {
     let (is_sensitive, output_boundary) = validate_input_sensitivity(state, id, context);
     let mut pending = PendingTerminalInput {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        claude_escape: super::prompt_authority::registry().claude_escape(id, &data, is_sensitive),
         data,
         is_sensitive,
         output_boundary,
@@ -4474,6 +4482,8 @@ mod tests {
             &state,
             session_id,
             Some(&PendingTerminalInput {
+                #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                claude_escape: None,
                 data: "y".into(),
                 is_sensitive: false,
                 output_boundary: 0,

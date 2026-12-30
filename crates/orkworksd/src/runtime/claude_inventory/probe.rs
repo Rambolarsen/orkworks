@@ -238,6 +238,43 @@ mod tests {
 
     #[cfg(target_arch = "aarch64")]
     #[test]
+    fn claude_escape_requires_standalone_input_and_never_confirms_parent_stop() {
+        use crate::runtime::prompt_authority::{ClaudeJobs::*, TaskPresence::Empty};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fixture");
+        let registry = PromptAuthorityRegistry::default();
+        let (_probe, mut child, _owner) = setup(&registry, dir.path(), &path);
+        let escape = || registry.claude_escape("s", "\x1b", false);
+        for data in ["", "\x1b[A", "\x1bx", "paste\x1b", "\x1b\x1b"] {
+            assert!(registry.claude_escape("s", data, false).is_none());
+        }
+        assert!(registry.claude_escape("s", "\x1b", true).is_none());
+        let (generation, native, first) = escape().unwrap();
+        assert_eq!((generation.as_str(), native.as_str()), ("gen", OLD));
+        assert!(first.current() && !first.active && !first.empty_parent);
+        let report = |event| {
+            registry
+                .observe_claude_jobs("s", "gen", OLD, event)
+                .unwrap()
+        };
+        report(SubagentStart {
+            agent: "a".repeat(64),
+        });
+        assert!(!first.current());
+        let waiting = escape().unwrap().2;
+        assert!(waiting.active && !waiting.empty_parent);
+        let stop = report(Stop { tasks: Empty }).completion.unwrap();
+        assert!(!waiting.current());
+        assert!(!escape().unwrap().2.empty_parent);
+        assert!(stop.current());
+        assert!(registry.reserve_reset("s", "claude-code", "/clear"));
+        assert!(escape().is_none());
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
     fn claude_completion_is_superseded_by_jobs_reset_and_replacement() {
         use crate::runtime::prompt_authority::{ClaudeJobs::*, TaskPresence::Empty};
         let dir = tempfile::tempdir().unwrap();
