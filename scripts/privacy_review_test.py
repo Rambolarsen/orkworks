@@ -649,6 +649,19 @@ class PrivacyReviewTest(unittest.TestCase):
         self.assertNotIn("sentinel", report)
         self.assertNotIn("process.env", report)
 
+    def test_helper_assignment_before_unchanged_launch(self):
+        for path, assignment, launch in [
+            ("run.ts", "const childEnv = process.env;", "spawn(tool, [], { env: childEnv })"),
+            ("run.py", "child_env = os.environ.copy()", "subprocess.run(args, env=child_env)"),
+            ("run.py", "child_env = dict(os.environ)", "subprocess.run(args, env=child_env)"),
+        ]:
+            with self.subTest(assignment=assignment):
+                report = source_report([
+                    f"diff --git a/{path} b/{path}", f"+++ b/{path}",
+                    "@@ -2 +2,2 @@", "+" + assignment, " " + launch,
+                ])
+                self.assertIn(f"Subprocess environment (1): `{path}:2`", report)
+
     def test_subprocess_environment_review(self):
         for line in (
             "spawn(tool, args)", "child_process.spawnSync(tool)", "childProcess.exec(command)",
@@ -670,6 +683,7 @@ class PrivacyReviewTest(unittest.TestCase):
         for line in ("tokio::spawn(async move {})", "std::thread::spawn(work)",
                      "scope.spawn(move || {})", "pattern.exec(text)", "tasks.run(task)",
                      "// spawn(tool)", "# subprocess.run(argv)", "env: process.env.HOME",
+                     "const value = process.env.PATH", "key = os.environ['KEY']",
                      "env: allowed", "cmd.env_clear()", "env=os.environ.get('HOME')"):
             with self.subTest(line=line):
                 self.assertFalse(source_signals(line))

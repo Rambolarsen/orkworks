@@ -305,8 +305,8 @@ SOURCE_PATTERNS = {
         r"|\bos\s*\.\s*(?:system|popen|posix_spawnp?|(?:exec|spawn)[lv]p?e?)\s*\("
         r"|\b(?:Popen|create_subprocess_(?:exec|shell))\s*\("
         r"|\.\s*envs\s*\(\s*(?:std::)?env::vars(?:_os)?\s*\("
-        r"|(?:\.\.\.\s*|\benv\s*:\s*)process\.env\b(?![.?\[])"
-        r"|(?:\*\*\s*|\benv\s*=\s*(?:dict\(\s*)?)os\.environ\b(?:\.copy\(\)|(?![.\[]))"),
+        r"|(?:\.\.\.|\benv\s*:|\b\w+\s*=)\s*process\.env\b(?![.?\[])"
+        r"|\bos\.environ\.copy\s*\(|(?:\*\*|\bdict\s*\(|\b\w+\s*=)\s*os\.environ\b(?![.\[])"),
     "Storage": re.compile(
         r"\b(?:fs::write|File::create(?:_new)?|(?:try_)?write_session(?:_file|_owned|_if_owned(?:_when)?)?"
         r"|atomic_write::(?:stage(?:_private)?|publish)|(?:file|f|tmp|staged|staging)\s*\.\s*write_all"
