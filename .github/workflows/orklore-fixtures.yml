@@ -5,6 +5,7 @@ name: OrkLore offline qualification
     branches: [main]
     paths:
       - 'scripts/orklore/**'
+      - 'apps/desktop/tests/fixtures/orklorePreview.html'
       - '.github/workflows/orklore-fixtures.yml'
 
 permissions:
