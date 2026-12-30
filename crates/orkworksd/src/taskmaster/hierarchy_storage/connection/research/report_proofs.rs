@@ -11,6 +11,8 @@ use super::{add_link, Binding, Budget, Consumers, ResearchPreparation, Selection
 use crate::taskmaster::root_bootstrap::wire::decode;
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "report_balances.rs"]
+pub(in super::super) mod balances;
 #[path = "report_proposals.rs"]
 mod proposals;
 #[path = "report_stream.rs"]
@@ -30,6 +32,25 @@ impl Evidence<'_> {
         consumers: &Consumers,
         report: &Binding,
         selection: &Selection<'_>,
+        budget: &mut Budget,
+    ) -> Option<[Value; 4]> {
+        self.verify_with_balances(
+            preparation,
+            consumers,
+            report,
+            selection,
+            balances::Balances::default(),
+            budget,
+        )
+    }
+
+    pub(in super::super) fn verify_with_balances(
+        &self,
+        preparation: &ResearchPreparation,
+        consumers: &Consumers,
+        report: &Binding,
+        selection: &Selection<'_>,
+        mut balances: balances::Balances<'_>,
         budget: &mut Budget,
     ) -> Option<[Value; 4]> {
         let local = consumers.selection_changes(preparation, report, selection, budget)?;
@@ -56,6 +77,7 @@ impl Evidence<'_> {
         preparation.link_source_origins(predecessor, &mut links)?;
         let publication = add_link(&mut links, latest, &selection.input["value"]["lastCommit"])?;
         let mut required = BTreeSet::from([publication]);
+        balances.require(before.header, &mut links, &mut required)?;
         let mut controls = BTreeMap::new();
         for (i, link) in [0, 2, 3].into_iter().zip(&local.prior) {
             let seq = add_link(&mut links, latest, link)?;
@@ -108,7 +130,7 @@ impl Evidence<'_> {
             let mut previous = None;
             let mut published = 0;
             let mut expected = membership.remove(&seq).unwrap_or_default();
-            if !expected.is_empty() && !manifest["claim"].is_null() {
+            if (seq == 1 || !expected.is_empty()) && !manifest["claim"].is_null() {
                 return None;
             }
             for change in changes {
@@ -165,6 +187,9 @@ impl Evidence<'_> {
                     }
                     published += 1;
                 }
+                if key.0 == "quota_usage" {
+                    balances.observe(&key.1, change, seq, publication)?;
+                }
                 previous = Some(key);
             }
             if !expected.is_empty() {
@@ -178,7 +203,10 @@ impl Evidence<'_> {
                 return None;
             }
         }
-        (missing == 0 && membership.is_empty()).then_some(local.changes)
+        (missing == 0
+            && membership.is_empty()
+            && balances.complete(self.manifests.contains_key(&1)))
+        .then_some(local.changes)
     }
 }
 

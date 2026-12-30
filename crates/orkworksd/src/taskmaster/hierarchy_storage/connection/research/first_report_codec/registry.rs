@@ -7,8 +7,9 @@ use super::super::{
     ledger::{add_link, check_manifest},
     prepared::replace,
     proof::{change_key, insertion},
-    report_consumers::Selection,
+    report_consumers::{proofs::Evidence, Consumers, Selection},
     retained::{control_table, Retained},
+    ResearchPreparation,
 };
 use super::{canonical, decode, json, Binding, StoredReport, Value};
 use std::collections::BTreeMap;
@@ -17,12 +18,14 @@ const MIB: u64 = 1024 * 1024;
 const REPORT: &str = "report-retained-bytes";
 const CONTROL: &str = "child-control-retained-bytes";
 
-// Supply the selection verifier's original effects and validated history.
-// This accounting projection cannot establish their authority or completeness.
+// Derive the selection effects with the registry binding. The reader
+// supplies the original four quota keys and values at H, including links.
 pub(in super::super) struct ControlInputs<'a> {
-    pub(in super::super) changes: [Value; 4],
-    pub(in super::super) history: &'a super::input::history::History,
+    pub(in super::super) preparation: &'a ResearchPreparation,
+    pub(in super::super) consumers: &'a Consumers,
     pub(in super::super) selection: Selection<'a>,
+    pub(in super::super) evidence: Evidence<'a>,
+    pub(in super::super) balances: &'a [(Value, Value)],
 }
 
 pub(in super::super) struct RegistryProof<'a> {
@@ -43,6 +46,10 @@ impl RegistryProof<'_> {
         local: &ControlInputs<'_>,
         budget: &mut Budget,
     ) -> Option<Binding> {
+        budget.observe()?;
+        budget.charge(stored.descriptor.len())?;
+        budget.observe()?;
+        budget.json(profile)?;
         self.verify_with(stored, profile, task_version, Some(local), budget)
     }
 
@@ -111,7 +118,7 @@ impl RegistryProof<'_> {
             predecessor: self.before.predecessor.clone(),
         };
         let mut controls = match local {
-            Some(proof) => Some(proof.controls(&binding, &view, budget)?),
+            Some(proof) => Some(proof.controls(&binding, self, budget)?),
             None => None,
         };
         let (reports, prior) = self.retained.publication_pools(

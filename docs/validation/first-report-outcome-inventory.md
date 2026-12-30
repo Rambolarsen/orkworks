@@ -117,11 +117,23 @@ This check cannot authorize recovery or publication.
 ## Control charges at publication
 
 The [control accounting check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/control_charges.rs)
-uses the four verified selection changes and validated history. At H it
-recounts control usage for the run and workspace from the same paired
-ranges used for report usage. It matches the collection, expectation and
+derives the four selection changes from the original preparation,
+consumer pages and input history using the registry's report binding.
+The registry and selection must name the same H and supply identical
+publication proof bytes for C.
+
+At H the check recounts control usage for the run and workspace from the
+same paired ranges used for report usage. It matches the collection, expectation and
 run before-images by commitment. Earlier immutable inputs and producer
 attachments must still be present. The new input key must be absent.
+
+For each owner, the [balance check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_balances.rs)
+requires both the report and control quota rows. Each row must match its
+owner, resource, recounted usage and zero reservation. Its `lastCommit`
+must resolve in the same epoch at or before H. The original proof must
+commit that balance. A later change visible in the supplied proofs through
+H invalidates the row even if the totals agree. Selection, direct proofs
+and retained ranges share one discovery budget.
 
 At C the new input adds its entire key and committed value. Each mutable
 replacement contributes its final size less its original size. The same
@@ -131,8 +143,12 @@ its own accounting and makes this narrow check unavailable.
 
 Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- report_proofs::charges`.
 The synthetic publication covers eleven changes across the registry,
-local controls and four balances. It cannot establish physical coverage,
-shared custody, dependent consumers or authorization to recover.
+local controls and four balances. Tests also check a later reassessment,
+missing and contradictory origins, and the last available observation.
+The storage owner still has to prove complete physical coverage, the
+latest links at H and authority for the original commands. This check
+cannot establish shared custody, dependent consumers or authorization
+to recover.
 
 ## Local collection membership
 
