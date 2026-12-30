@@ -87,7 +87,7 @@ fn published(f: &Fixture) -> Trial {
     trial
 }
 
-fn ready(f: &Fixture) -> (Trial, Collection) {
+pub(super) fn ready(f: &Fixture) -> (Trial, Collection) {
     let mut trial = published(f);
     trial.apply(f.ready(), None).unwrap();
     let read = f.collect(&mut trial);
@@ -160,22 +160,8 @@ fn exact_retry_recovers_the_original_decision_only_and_never_republishes() {
     let (mut trial, read) = ready(&f);
     let bytes = f.completion(&read);
     let receipt = trial.coordinate(f.returning(Some(&read), &bytes)).unwrap();
-    let report = read.snapshot().report().unwrap();
     assert!(trial.run.state.occupied());
-    trial
-        .apply(
-            f.event(
-                Evidence::Parent(f.binding.parent, Duration::ZERO),
-                Action::Synthesize {
-                    expected_run: receipt.versions.run,
-                    input: report.input,
-                    head: report.head,
-                    summary: id(26),
-                },
-            ),
-            None,
-        )
-        .unwrap();
+    let publication = f.synthesize(&mut trial);
     trial
         .apply(f.event(Evidence::Owner, Action::Ended(f.child)), None)
         .unwrap();
@@ -202,13 +188,7 @@ fn exact_retry_recovers_the_original_decision_only_and_never_republishes() {
             .wait(after.cursor(), Duration::ZERO, 0),
         Ok(events::Reply::NoChange)
     ));
-    let close = f.main(Review {
-        context: id(27),
-        expected_run: installed.versions.run,
-        input: report.input,
-        target: Target::FinishResearch(id(26)),
-    });
-    assert_eq!(trial.apply(close, None).unwrap().phase, Phase::Complete);
+    assert_eq!(f.finish(&mut trial, &publication).phase, Phase::Complete);
     assert_eq!(
         deny_result(&mut trial, f.returning(None, &bytes)),
         Refusal::Unauthorized

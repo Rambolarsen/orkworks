@@ -11,6 +11,8 @@ mod collection;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use collection::deny_result;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+mod completion;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod submissions;
 
 fn id(n: u8) -> Id {
@@ -32,6 +34,7 @@ fn seal(request: &mut Value) {
 
 struct Fixture {
     run_id: String,
+    parent_id: String,
     child_id: String,
     root: TempDir,
     line: [u8; 33],
@@ -55,6 +58,7 @@ impl Fixture {
         };
         let run_id = hex::encode(key().0);
         let child_id = hex::encode(key().0);
+        let parent_id = hex::encode(key().0);
         let binding = Binding {
             run: digest(run_id.as_bytes()),
             workspace: digest(b"workspace"),
@@ -63,7 +67,7 @@ impl Fixture {
             repository: id(5),
             source_tree: id(6),
             parent: Runtime {
-                session: key(),
+                session: digest(parent_id.as_bytes()),
                 generation: key(),
             },
             initial_input: id(9),
@@ -90,6 +94,7 @@ impl Fixture {
         };
         Self {
             run_id,
+            parent_id,
             child_id,
             root,
             line,
@@ -111,6 +116,7 @@ impl Fixture {
     fn scope(&self) -> ChallengeScope {
         ChallengeScope {
             binding: self.binding,
+            parent_attachment: digest(b"parent-attachment"),
             digest: digest(&self.line),
             report: ReportScope {
                 plan_id: digest(b"plan"),
@@ -396,23 +402,8 @@ fn two_fresh_reads_reach_the_same_parents_result_in_either_order() {
                 task: Some(9)
             }
         );
-        let summary = f.event(
-            Evidence::Parent(f.binding.parent, Duration::ZERO),
-            Action::Synthesize {
-                expected_run: 13,
-                input: delivered.input,
-                head: delivered.head,
-                summary: id(26),
-            },
-        );
-        trial.apply(summary, None).unwrap();
-        let finish = f.main(Review {
-            context: id(27),
-            expected_run: 14,
-            input: delivered.input,
-            target: Target::FinishResearch(id(26)),
-        });
-        assert_eq!(trial.apply(finish, None).unwrap().phase, Phase::Complete);
+        let publication = f.synthesize(&mut trial);
+        assert_eq!(f.finish(&mut trial, &publication).phase, Phase::Complete);
         assert!(matches!(trial.source, Source::Closed));
         assert!(trial.run.state.occupied());
         assert!(fs::read(f.file()).unwrap() == f.line);

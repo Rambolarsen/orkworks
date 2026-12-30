@@ -307,7 +307,7 @@ fn loss_or_cancellation_discards_the_original_bytes_and_prevents_replay() {
 }
 
 #[test]
-fn accepts_the_offline_javascript_report_and_parent_result_with_their_fingerprints() {
+fn accepts_the_offline_javascript_trace_through_reviewed_research_finish() {
     // Only this cross-language vector has a fixed, public synthetic answer.
     let mut f = Fixture::fresh();
     f.line = *b"0123456789abcdef0123456789abcdef\n";
@@ -316,6 +316,10 @@ fn accepts_the_offline_javascript_report_and_parent_result_with_their_fingerprin
     f.child_id = "child-1".into();
     f.binding.run = digest(f.run_id.as_bytes());
     f.binding.sidecar = digest(b"sidecar");
+    f.parent_id = "parent-1".into();
+    f.binding.parent.session = digest(f.parent_id.as_bytes());
+    f.binding.parent.generation = digest(b"parent-launch");
+    f.binding.plan.definition = digest(b"plan-definition");
     f.child.assignment.attempt.child_session = digest(f.child_id.as_bytes());
     f.child.generation = digest(b"launch-1");
     f.child.assignment.attempt.reservation = digest(b"reservation-source-1");
@@ -354,5 +358,27 @@ fn accepts_the_offline_javascript_report_and_parent_result_with_their_fingerprin
     assert_eq!(
         hex::encode(trial.run.state.result.unwrap().request.request.0),
         "92b7ee6f605c8d2525f724a1198ee36c66c4dbee8c0e47bad42736312934e6e6"
+    );
+
+    let completion: Value = serde_json::from_str(include_str!(
+        "../../../../../../../docs/validation/fixtures/research-file-completion.json"
+    ))
+    .unwrap();
+    let publication = &completion["publication"];
+    assert!(publication == &f.summary(&mut trial));
+    let summarized = f.publish_summary(&mut trial, publication).unwrap();
+    assert_eq!(summarized.versions.run, 14);
+    let (action, finish) = f.closing(&mut trial, publication, "research-only");
+    assert!(finish == completion["finish"]);
+    let bytes = canonical(&completion["finish"]).unwrap();
+    let shown = trial
+        .review_finish(&f.binding, &f.binding, action, &bytes)
+        .unwrap();
+    assert_eq!(
+        trial
+            .finish(&f.binding, &f.binding, &shown, &bytes)
+            .unwrap()
+            .phase,
+        Phase::Complete
     );
 }

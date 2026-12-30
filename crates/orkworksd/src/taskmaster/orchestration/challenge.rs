@@ -10,12 +10,15 @@ use std::{
 };
 
 mod collection;
+mod completion;
 mod submission;
 #[cfg(test)]
 mod tests;
 
+// One original research task, one selected report, no review tasks or execution.
 pub(super) struct ChallengeScope {
     pub(super) binding: Binding,
+    pub(super) parent_attachment: Id,
     // Digest of the full approved line, including LF.
     pub(super) digest: Id,
     pub(super) report: ReportScope,
@@ -79,6 +82,8 @@ pub(super) struct Trial {
     source: Source,
     report_scope: ReportScope,
     parent_record: collection::Record,
+    parent_attachment: Id,
+    completion: completion::Record,
 }
 
 enum Source {
@@ -100,6 +105,7 @@ impl Trial {
         if *current != self.run.state.binding {
             self.source = Source::Closed;
             self.parent_record = collection::Record::Revoked;
+            self.completion = completion::Record::Empty;
             return false;
         }
         true
@@ -121,6 +127,8 @@ impl Trial {
             source: Source::Waiting(scope.digest),
             report_scope: scope.report,
             parent_record: collection::Record::Waiting,
+            parent_attachment: scope.parent_attachment,
+            completion: completion::Record::Empty,
         })
     }
 
@@ -136,7 +144,16 @@ impl Trial {
         // retained-input assignment cannot qualify a different file.
         // Only the complete child and parent requests can produce these decisions.
         if event.startup.is_some()
-            || matches!(event.action, Action::Publish(_) | Action::Coordinate(_))
+            || matches!(
+                event.action,
+                Action::Publish(_)
+                    | Action::Coordinate(_)
+                    | Action::Synthesize { .. }
+                    | Action::Ui(Review {
+                        target: Target::FinishResearch(_),
+                        ..
+                    })
+            )
         {
             return Err(Refusal::Unauthorized);
         }
@@ -148,7 +165,15 @@ impl Trial {
             Action::Launch(_, Step::Spawn(_)) => self.pin(root)?,
             _ => {}
         }
-        if next.closed() || next.workspace_lost || matches!(event.action, Action::ParentLost(_)) {
+        self.install(next);
+        Ok(decision)
+    }
+
+    fn install(&mut self, next: RunState) {
+        if next.workspace_lost || !next.parent_present || next.phase == Phase::Cancelled {
+            self.completion = completion::Record::Empty;
+        }
+        if next.closed() || next.workspace_lost || !next.parent_present {
             self.parent_record = collection::Record::Revoked;
         }
         if next.closed()
@@ -159,7 +184,6 @@ impl Trial {
             self.source = Source::Closed;
         }
         self.run.state = next;
-        Ok(decision)
     }
 
     fn pin(&mut self, root: Option<HeldDir>) -> Result<(), Refusal> {
@@ -211,17 +235,18 @@ impl Trial {
         let (next, decision) =
             self.run
                 .stage_report(submission.child, submission.now, |state| {
-                    let (report, answer) = self.source.project(
+                    let (report, publication) = self.source.project(
                         state,
                         &self.report_scope,
                         submission,
                         root.as_ref(),
                     )?;
-                    published = answer;
+                    published = publication;
                     Ok(report)
                 })?;
-        if let Some(answer) = published {
-            self.parent_record = collection::Record::Answer(answer);
+        if let Some(publication) = published {
+            self.parent_record = collection::Record::Answer(publication.answer);
+            self.completion = completion::Record::Report(publication.citation);
             self.source = Source::Accepted(submission.request.into());
         }
         self.run.state = next;

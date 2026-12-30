@@ -143,13 +143,37 @@ workspace loss, a changed host binding, closure or dropping the trial
 releases this record. The caller owns any answer it already received.
 No durable receipt or native delivery follows from this check.
 
+The [completion check](../../../crates/orkworksd/src/taskmaster/orchestration/challenge/completion.rs)
+uses the [accepted offline summary and finish requests](../specs/2026-11-15-research-completion-design.md#scoped-owner-acceptance--2026-11-15).
+The trial covers one task without reviews, one report and the first
+summary. The host supplies the original parent attachment and input digest.
+The [fresh input sequence](../specs/2026-11-12-research-input-control-prefix-design.md#proposed-normal-version-trace-and-local-effect-contract)
+uses revision 2 for assessment and 3 for the first report. The trial
+retains the report identity, canonical size and digest after child exit.
+
+`Trial::synthesize` checks the original parent and shared request limit
+before lookup. The first summary must cite the selected report and match
+the run version, completed plan, current input and parent runtime. Its
+canonical body fits in 8 KiB. A byte-identical body can recover the
+original decision even if the expected run version changes.
+
+`Trial::review_finish` pairs the selected summary with the exact Main
+request. `Trial::finish` rechecks Main and the review before admission.
+Research-only, no-go and declined-execution choices end run authority.
+Only an exact retry with the original review can recover a finish decision
+after closure. The trial keeps the summary and finish request in memory
+for that lookup. Workspace loss, a changed host binding or dropping the
+trial ends lookup. A caller can still hold the review it received.
+Neither summary nor finish text enters the event stream or diagnostics.
+
 The [tests](../../../crates/orkworksd/src/taskmaster/orchestration/challenge/tests.rs)
 exercise both orders of readiness and publication with different random
 values. They replace the directory and file with equal copies at each
-checkpoint and check loss, replay and denial. The [request tests](../../../crates/orkworksd/src/taskmaster/orchestration/challenge/tests/submissions.rs)
-and [collection tests](../../../crates/orkworksd/src/taskmaster/orchestration/challenge/tests/collection.rs)
+checkpoint and check loss, replay and denial. The [request tests](../../../crates/orkworksd/src/taskmaster/orchestration/challenge/tests/submissions.rs),
+[collection tests](../../../crates/orkworksd/src/taskmaster/orchestration/challenge/tests/collection.rs)
+and [completion tests](../../../crates/orkworksd/src/taskmaster/orchestration/challenge/tests/completion.rs)
 check the [JavaScript fixture](../../validation/research-file.test.mjs)
-for both requests, original-owner reads and independent retry lifetimes.
+through finish, original-owner reads and independent retry lifetimes.
 These tests cannot prove that a real allocator, tool or session supplied
 the observations.
 

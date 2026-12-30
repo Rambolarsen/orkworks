@@ -579,6 +579,7 @@ async fn retained_delivery_cannot_open_the_one_file_trial() {
         let f = Fixture::from_delivery(observation);
         let mut trial = challenge::Trial::new(challenge::ChallengeScope {
             binding: f.binding,
+            parent_attachment: id(86),
             digest: Id(Sha256::digest(line).into()),
             report: challenge::ReportScope {
                 plan_id: id(81),

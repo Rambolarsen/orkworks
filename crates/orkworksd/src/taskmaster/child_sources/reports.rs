@@ -297,13 +297,25 @@ pub(in crate::taskmaster) fn validate_descriptor(r: &Value, profile: &Value) -> 
 }
 pub(super) fn validate(source: &Value, r: &Value, profile: &Value) -> ByteResult<()> {
     validate_descriptor(r, profile)?;
-    let mut identity=pick(r,"runId planId planRevision taskId reservationId childSessionId configurationDigest sidecarGeneration launchGeneration reportId reportVersion");
-    identity["workspaceId"] = profile["stream"]["workspaceId"].clone();
     same(
         source,
-        &json!({"schemaVersion":1,"sourceKind":"research-report","reportIdentity":identity,"sizeBytes":canonical(r)?.len(),"contentDigest":r["contentDigest"]}),
+        &evidence_source(r, &profile["stream"]["workspaceId"])?,
         "report source",
     )
+}
+
+// Derive the citation from the already validated descriptor. Its byte
+// count covers the canonical report, including the content digest.
+pub(in crate::taskmaster) fn evidence_source(r: &Value, workspace: &Value) -> ByteResult<Value> {
+    let mut identity = pick(
+        r,
+        "runId planId planRevision taskId reservationId childSessionId configurationDigest sidecarGeneration launchGeneration reportId reportVersion",
+    );
+    identity["workspaceId"] = workspace.clone();
+    Ok(json!({
+        "schemaVersion": 1, "sourceKind": "research-report", "reportIdentity": identity,
+        "sizeBytes": canonical(r)?.len(), "contentDigest": r["contentDigest"]
+    }))
 }
 
 #[cfg(test)]

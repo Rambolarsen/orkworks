@@ -1589,9 +1589,17 @@ uses the complete canonical parent request. To report completion the parent
 must return those digits as the summary for the current task version.
 Acceptance replaces the trial's pending answer with the bounded request
 for exact parent retries. Parent loss, workspace loss, a changed host
-binding or run closure retires this record. Tests supply the identities
-and authority. Neither component has a production caller, issues grants,
-opens session storage or launches a child.
+binding or run closure retires this record.
+
+The trial derives a citation from the verified report for the original
+parent's [research summary](../superpowers/specs/2026-11-15-research-completion-design.md#immutable-bounded-synthesis-proposed).
+It accepts one summary of up to 8 KiB for that report, the completed plan
+and the current input. Main reviews the selected text and exact finish
+request together. A changed request, a review from another trial or a
+stale run version cannot close the run. Only Main can recover the exact
+finish receipt after closure. Finish preserves a live child's slot.
+Tests supply the identities and authority. Neither component has a
+production caller, issues grants, opens session storage or launches a child.
 
 The private [ordinary research bridge](https://github.com/Rambolarsen/orkworks/blob/main/crates/orkworksd/src/session_application/research_bridge.rs)
 uses a test owner's reservation, linked worktree and disposable program.
