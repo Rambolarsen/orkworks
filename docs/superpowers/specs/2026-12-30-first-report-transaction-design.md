@@ -1,14 +1,20 @@
 ---
 type: Design Proposal
 title: First research report transaction and recovery
-description: How the hierarchy writer would settle one retained-file submission and verify its original outcome after interruption.
+description: Approved publication and recovery rules for one retained-file report, with production qualification pending.
 tags: [orkworks, research, orchestration, storage, recovery]
 status: draft
+workflow_status: design-approved-qualification-pending
 ---
 
 # First research report transaction and recovery
 
-**Proposed for [#610](https://github.com/Rambolarsen/orkworks/issues/610).**
+**Design approved for [#610](https://github.com/Rambolarsen/orkworks/issues/610).**
+On 2026-12-30 the owner approved the design recorded in
+[#4268](https://github.com/Rambolarsen/orkworks/pull/4268) and authorized
+the [implementation plan](../plans/2026-12-30-first-report-transaction.md)
+to be written. Qualification and production activation remain pending.
+
 For one retained-file task and one local collection, make the hierarchy
 writer's durable commit the point at which the parent can first rely on a
 report. A child can lose its reply even when the parent can read the report.
@@ -16,7 +22,7 @@ Both readers must resolve the same original outcome.
 
 The [restart check](../../validation/first-report-producer-contract.md#restart-check-on-2026-12-30)
 found separate in-memory and SQLite tests. The production opener still refuses
-the profile. This proposal leaves that refusal in place. It changes no format,
+the profile. This design leaves that refusal in place. It changes no format,
 API or authority and grants no migration, fault trial or launch. The
 [one-file challenge](2026-12-27-research-challenge-design.md) remains separate.
 
