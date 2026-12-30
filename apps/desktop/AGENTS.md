@@ -110,8 +110,10 @@ ordinary dev Compose bind mounts or production sidecar/PTY flows.
 ## OrkLore development preview
 
 Run `pnpm --dir apps/desktop dev` from the repository root and open
-**Settings → Privacy**. Leaving Privacy resets the simulated choices.
-Production builds omit this tab.
+**Settings → Sharing demo**. Leaving the demo resets the simulated choices.
+Production builds omit the demo. **Settings → Privacy** is separate and
+stores local interest for the open Git workspace. Never use this preference
+to authorize measurement or transmission.
 
 Alternatively, open `apps/desktop/tests/fixtures/orklorePreview.html` directly in a browser.
 The standalone page uses the [synthetic case](../../specs/orklore-local.md#worked-synthetic-case).
