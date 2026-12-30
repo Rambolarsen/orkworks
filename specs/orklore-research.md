@@ -31,12 +31,19 @@ Leaving Privacy discards the simulation. Exclude this entry from builds.
 An explicitly launched **restart demo** uses an isolated Electron profile
 outside the desktop app. Store only the last decision for each of the three
 invented workspaces. Do not store reports, task activity or real identifiers.
-A saved decision never repopulates the participating workspace list. After
-restart, show prior declines and withdrawals without prompting again. Require
-a fresh review and confirmation for any previous opt-in, consistent with
-[ADR 0167](../docs/adr/0167-orklore-local-authority.md). An unreadable or
-unwritable record stops the simulation and offers a local reset. Reset removes
-the demo decisions. This exercise tests preferences only, without qualifying
+Restore simulated opt-in only for the same fictional workspace and scope.
+Ask once per workspace, including across restarts and routine app updates.
+Change the scope revision when the purpose, recipient or data materially
+changes. A different revision or an earlier unversioned opt-in leaves that
+workspace off until the user reviews and confirms again. Declines and
+withdrawals stay off. A failed withdrawal write attempts to clear all demo
+choices and warns if removal cannot be confirmed.
+
+This is a simulated preference only. [ADR 0167](../docs/adr/0167-orklore-local-authority.md)
+still requires a real study authority to start closed after restart. A demo
+preference cannot start collection, restore a comparison or grant permission.
+An unreadable or unwritable record stops the simulation and offers a local
+reset. Reset removes the demo decisions. This exercise tests preferences only, without qualifying
 durability or authorization for a real study.
 
 No workspace name goes in a report. A real workspace label cannot establish

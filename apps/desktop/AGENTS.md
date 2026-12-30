@@ -122,9 +122,10 @@ directory to exercise the page in an isolated Electron window.
 To test local choices across process restarts, run
 `pnpm --dir apps/desktop preview:orklore` from the repository root, close
 the window and run it again. The dedicated OrkWorks OrkLore Demo profile
-remembers fictional decisions only. A previous opt-in requires confirmation
-again. Use **Reset demo choices** to clear the saved decisions. No sidecar
-or workspace is opened. Run `node --test tests/orkloreRestart.test.mjs`
+remembers each fictional workspace’s opt-in across restarts for the same
+sharing scope. Earlier unversioned opt-ins require a new review. Use **Reset
+demo choices** to clear the saved decisions. No sidecar or workspace is
+opened. Run `node --test tests/orkloreRestart.test.mjs`
 in the desktop directory for the isolated restart regression.
 
 ## Isolated workflow preview

@@ -8,13 +8,13 @@ import { fileURLToPath } from "node:url";
 
 if (!process.versions.electron) {
   const { test } = await import("node:test");
-  test("restart preview remembers decisions without restoring participation", t => {
+  test("restart demo restores only the same workspace and sharing scope", t => {
     const profile = mkdtempSync(join(tmpdir(), "orklore-restart-"));
     t.after(() => rmSync(profile, { recursive: true, force: true }));
     const electron = createRequire(import.meta.url)("electron");
     const env = { ...process.env };
     delete env.ELECTRON_RUN_AS_NODE;
-    for (const phase of ["decide", "recover", "reset"]) {
+    for (const phase of ["decide", "recover", "withdrawn", "reset"]) {
       const args = [fileURLToPath(import.meta.url), profile, phase];
       if (process.platform === "linux") args.unshift("--no-sandbox");
       const headless = process.platform === "linux" && !env.DISPLAY;
@@ -42,7 +42,7 @@ if (!process.versions.electron) {
       assert.equal(await read('document.querySelector("#state").textContent'), "Sharing off");
       assert.equal(await read('document.querySelector("pre").textContent'), "");
     };
-    await off();
+    if (phase !== "recover") await off();
     if (phase === "decide") {
       await click("choose");
       await click("cancel");
@@ -56,15 +56,22 @@ if (!process.versions.electron) {
       await click("join");
       await click("stopCurrent");
       await click("confirm");
-      assert.deepEqual(await read('JSON.parse(localStorage.getItem("orklore-demo-v1"))'),
-        { "atlas-cli": "declined", "fern-notes": "joined", "studio-api": "withdrawn" });
+      assert.equal(await read("localStorage.length"), 1);
     } else if (phase === "recover") {
+      assert.deepEqual(await read("Array.from(selection.options, option => option.value)"), ["fern-notes"]);
       assert.match(await read("document.body.innerText"), /declined.*atlas-cli/i);
       await switchTo("studio-api");
       assert.match(await read("document.body.innerText"), /stopped.*studio-api/i);
       await switchTo("fern-notes");
-      assert.match(await read("document.body.innerText"), /previously.*fern-notes/i);
+      assert.equal(await read('document.querySelector("#current").hidden'), false);
+      assert.equal(await read('document.querySelector("#invite").hidden'), true);
+      assert.equal(await read('document.querySelector("pre").textContent'), "");
+      await click("stopCurrent");
+      await click("confirm");
       await off();
+    } else if (phase === "withdrawn") {
+      await switchTo("fern-notes");
+      assert.match(await read("document.body.innerText"), /stopped.*fern-notes/i);
       await click("restart");
       await click("choose");
       await off();
@@ -75,11 +82,33 @@ if (!process.versions.electron) {
     } else {
       assert.equal(await read("localStorage.length"), 0);
       assert.equal(await read('document.querySelector("#invite").hidden'), false);
+      for (const old of ["joined", "joined:v0"]) {
+        const previous = JSON.stringify({ "atlas-cli": old });
+        await read(`localStorage.setItem("orklore-demo-v1", ${JSON.stringify(previous)})`);
+        await win.loadFile(page, { query: { restartDemo: "1" } });
+        await off();
+        assert.match(await read("document.body.innerText"), /review.*atlas-cli/i);
+        await click("resetDemo");
+      }
       for (const invalid of ["{", '{"foreign":"joined"}', '{"atlas-cli":"yes"}']) {
         await read(`localStorage.setItem("orklore-demo-v1", ${JSON.stringify(invalid)})`);
         await win.loadFile(page, { query: { restartDemo: "1" } });
         await off();
         assert.equal(await read('document.querySelector("#invite").hidden'), true);
+        await click("resetDemo");
+      }
+      for (const removalFails of [false, true]) {
+        await click("choose");
+        await click("join");
+        await read('Storage.prototype.setItem = () => { throw new Error("unavailable") }; void 0');
+        if (removalFails) await read('Storage.prototype.removeItem = () => { throw new Error("unavailable") }; void 0');
+        await click("stopCurrent");
+        await click("confirm");
+        await off();
+        assert.match(await read("document.body.innerText"), removalFails ? /may return/i : /choices were cleared/i);
+        if (!removalFails) assert.equal(await read("localStorage.length"), 0);
+        await win.loadFile(page, { query: { restartDemo: "1" } });
+        if (!removalFails) await off();
         await click("resetDemo");
       }
       await read('Storage.prototype.setItem = () => { throw new Error("unavailable") }; void 0');
