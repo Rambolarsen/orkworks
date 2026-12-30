@@ -50,7 +50,7 @@ function Preview() {
   const [scenario, setScenario] = useState<keyof typeof scenarios | "research">("mixed");
   return <main className="workflow-preview"><div className="workflow-preview-banner"><strong>Synthetic workflow preview</strong>
     <label>Scenario <select data-scenario value={scenario} onChange={event => setScenario(event.target.value as typeof scenario)}>
-      <option value="mixed">Research → execution</option><option value="research">Codex research replay</option>
+      <option value="mixed">Research → execution</option><option value="research">Codex research</option>
       <option value="agents">Subagent activity</option>
       <option value="edge">Missing sessions & revisions</option><option value="dense">Many tasks & long labels</option>
     </select></label></div>
