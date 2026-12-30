@@ -213,6 +213,7 @@ and SQL files. Each matching line can appear in multiple categories.
 | Logging | Rust tracing, console output and logger calls |
 | Telemetry | Analytics events, beacons, crash reports and metrics |
 | Subprocess environment | Electron and Node launches, Rust command and PTY builders, Python process calls and copies of the parent environment |
+| Environment allowlist additions and removals | Edited key lists for desktop APM, Rust probes and Python helpers, plus direct writes to child environment keys |
 | Removed environment controls | Deleted Rust `env_clear()` or `env_remove()` calls, JavaScript and Python `env` options and common key removal operations |
 
 The summary shows matching line counts and up to ten repository locations
@@ -252,8 +253,23 @@ forwarding through `env=parent` or an `"env"` dictionary entry. Reading one
 key through `parent.get("HOME")` or `parent["HOME"]` alone does not count
 as copying the environment.
 
-For **Removed environment controls**, open the reported line in the base
-revision. Other categories use the new revision. Check whether a surviving
+For **Environment allowlist additions** and **Environment allowlist removals**,
+compare the old and new entries in the diff. Counts refer to lines, so one
+replacement can appear on both sides and unchanged keys may share a changed
+line. Check which executable receives each setting, including before
+confirmation. If a credential is newly permitted, verify the destination
+and scope and test with synthetic values. Keep names and values out of
+public assessment notes.
+
+The check recognizes simple named environment key collections, the APM
+probe and install sets, the Rust discovery arrays, uppercase literals in
+`for key in [...]` loops and direct assignments such as `env.KEY = value`,
+`env["KEY"] = value` and `command.env("KEY", value)`. It does not determine
+whether a key contains a secret.
+
+For **Removed environment controls** and **Environment allowlist removals**,
+open the reported line in the base revision. Other categories use the new
+revision. Check whether a surviving
 launch now inherits the full environment. For example, deleting `env: limited`
 from an options object can restore default inheritance without adding any code.
 If the whole launch was removed or a replacement still filters the environment,
@@ -267,8 +283,9 @@ names and cross-file helpers manually. The check does not resolve scopes.
 For an unchanged declaration, [assess any matches](#assess-unchanged-processing).
 Rust `write_all` hints use common file variable names.
 Local calls, test fixtures,
-renames and examples can match. Removing a custom filter or changing
-the contents of an allowlist can still go undetected. Aliases, generated code, changes to existing
+renames and examples can match. Custom filters, prefix rules, nested or
+computed lists and declarations outside the diff context can go undetected.
+Aliases, generated code, changes to existing
 payloads and dynamically selected destinations can escape detection. A clean
 run cannot establish that all processing was declared. If source comparison
 is unavailable, inspect the diff manually.
