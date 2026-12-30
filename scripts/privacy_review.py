@@ -486,8 +486,9 @@ _ENV_OPERAND = (
 _KEY_EXPR = rf"\b(?i:{_FILTER_KEY})\b(?:\.(?:toUpperCase|to_ascii_uppercase|upper|as_str)\(\))?"
 _EXACT_ENV_FILTER = re.compile(
     rf"{_KEY_EXPR}\s*[!=]==?\s*{_ENV_OPERAND}"
-    rf"""|["'`]{_ENV_IDENTIFIER}["'`]\s*[!=]==?\s*{_KEY_EXPR}"""
-    rf"|\b{_BLOCKED_LIST}\.(?:has|contains)\(\s*&?{_KEY_EXPR}"
+    # On the left the final Rust identifier is sufficient, even after ::.
+    rf"""|(?:["'`]{_ENV_IDENTIFIER}["'`]|\b{_ENV_IDENTIFIER}\b)\s*[!=]==?\s*{_KEY_EXPR}"""
+    rf"|\b{_BLOCKED_LIST}\.(?:has|contains|includes)\(\s*&?{_KEY_EXPR}"
     rf"|\b{_BLOCKED_LIST}\s*&\s*os\.environ\b"
     rf"|{_KEY_EXPR}\s+(?:not\s+)?in\s+{_BLOCKED_LIST}\b"
     rf"""|{_KEY_EXPR}\.eq_ignore_ascii_case\(\s*(?i:{_ENV_OPERAND})"""

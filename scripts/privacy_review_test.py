@@ -654,6 +654,8 @@ class PrivacyReviewTest(unittest.TestCase):
         for path, rule in (
             ("runtime.rs", '&& key != "PRIVATE_TOKEN"'),
             ("runtime.rs", '&& "PRIVATE_TOKEN" != key'),
+            ("runtime.rs", '&& crate::http::api_auth::PRIVATE_TOKEN_ENV != key'),
+            ("main.ts", 'if (excludedEnvKeys.includes(key)) continue;'),
             ("runtime.rs", '&& !DENIED_ENV_KEYS.contains(&key)'),
             ("main.ts", 'if (excludedEnvKeys.has(key)) continue;'),
             ("probe.py", 'if key not in BLOCKED_ENV:'),
@@ -671,7 +673,10 @@ class PrivacyReviewTest(unittest.TestCase):
             with self.subTest(rule=rule):
                 report = source_report([
                     f"--- a/{path}", f"+++ b/{path}", "@@ -6,2 +20,2 @@",
-                    " unchanged", "-" + rule, "+" + rule.replace("TOKEN", "KEY").replace("Token", "Key"),
+                    " unchanged", "-" + rule,
+                    "+" + rule.replace("PRIVATE", "OTHER").replace("Private", "Other")
+                              .replace("excludedEnvKeys", "deniedEnvKeys")
+                              .replace("BLOCKED_ENV", "DENIED_ENV").replace("DENIED_ENV_KEYS", "BLOCKED_ENV_KEYS"),
                 ])
                 self.assertIn(f"Environment filter removals (1): `{path}:7`", report)
                 self.assertIn(f"Environment filter additions (1): `{path}:21`", report)
