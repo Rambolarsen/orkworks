@@ -214,7 +214,7 @@ and SQL files. Each matching line can appear in multiple categories.
 | Telemetry | Analytics events, beacons, crash reports and metrics |
 | Subprocess environment | Electron and Node launches, Rust command and PTY builders, Python process calls and copies of the parent environment |
 | Environment allowlist additions and removals | Edited key lists for desktop APM, Rust probes and Python helpers, plus direct writes to child environment keys |
-| Environment filter additions and removals | Literal prefix and suffix checks, regular expressions and glob tests on environment key names |
+| Environment filter additions and removals | Individual key comparisons, blocked environment lists, literal prefixes and suffixes, regular expressions and glob tests |
 | Removed environment controls | Deleted Rust `env_clear()` or `env_remove()` calls, JavaScript and Python `env` options and common key removal operations |
 
 The summary shows matching line counts and up to ten repository locations
@@ -273,6 +273,14 @@ check both sides of the rule. A wider positive match can pass more
 credentials to a tool. A narrower exclusion can do the same. Check which
 hosts can receive those credentials and test a matching key, a near miss
 and an unrelated key with synthetic values.
+
+Check individual exclusions too. Removing `key != "EXAMPLE_TOKEN"` can
+expose one credential even when the rest of the filter stays intact.
+The job flags common key comparisons against uppercase environment names,
+Rust constants and case-insensitive comparisons. It also checks edits to
+simple lists such as `BLOCKED_ENV` and `excludedEnvKeys` and common tests
+that apply them. Inspect aliases, custom predicates and multiline expressions
+manually. A match alone cannot show whether a comparison admits or rejects a key.
 
 The check looks for common literal prefixes and suffixes, including
 Rust `.starts_with("FAMILY_")`, plus JavaScript regex tests, Python `re`

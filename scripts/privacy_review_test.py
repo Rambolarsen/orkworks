@@ -650,6 +650,60 @@ class PrivacyReviewTest(unittest.TestCase):
         self.assertNotIn("sentinel", report)
         self.assertNotIn("process.env", report)
 
+    def test_exact_environment_filter_edits(self):
+        for path, rule in (
+            ("runtime.rs", '&& key != "PRIVATE_TOKEN"'),
+            ("runtime.rs", '&& "PRIVATE_TOKEN" != key'),
+            ("runtime.rs", '&& crate::http::api_auth::PRIVATE_TOKEN_ENV != key'),
+            ("main.ts", 'if (excludedEnvKeys.includes(key)) continue;'),
+            ("runtime.rs", '&& !DENIED_ENV_KEYS.contains(&key)'),
+            ("main.ts", 'if (excludedEnvKeys.has(key)) continue;'),
+            ("probe.py", 'if key not in BLOCKED_ENV:'),
+            ("probe.py", 'if BLOCKED_ENV & os.environ.keys():'),
+            ("runtime.rs", '&& !key.eq_ignore_ascii_case("Private_Token")'),
+            ("runtime.rs", '&& key != crate::http::api_auth::PRIVATE_TOKEN_ENV'),
+            ("launch.rs", '.filter(|(key, _)| !key.eq_ignore_ascii_case(PRIVATE_TOKEN_ENV))'),
+            ("provider.rs", '&& !matches!(normalized.as_str(), "PRIVATE_TOKEN" | "ENV")'),
+            ("main.ts", "if (envKey !== 'PRIVATE_TOKEN') {"),
+            ("main.ts", "if (key.toUpperCase() === 'PRIVATE_TOKEN') continue;"),
+            ("main.ts", "if (key === 'PRIVATE_TOKEN' || key === 'OTHER_TOKEN') return;"),
+            ("probe.py", "if key != 'PRIVATE_TOKEN':"),
+            ("probe.py", "if name not in {'PRIVATE_TOKEN', 'OTHER_TOKEN'}:"),
+        ):
+            with self.subTest(rule=rule):
+                report = source_report([
+                    f"--- a/{path}", f"+++ b/{path}", "@@ -6,2 +20,2 @@",
+                    " unchanged", "-" + rule,
+                    "+" + rule.replace("PRIVATE", "OTHER").replace("Private", "Other")
+                              .replace("excludedEnvKeys", "deniedEnvKeys")
+                              .replace("BLOCKED_ENV", "DENIED_ENV").replace("DENIED_ENV_KEYS", "BLOCKED_ENV_KEYS"),
+                ])
+                self.assertIn(f"Environment filter removals (1): `{path}:7`", report)
+                self.assertIn(f"Environment filter additions (1): `{path}:21`", report)
+                self.assertNotIn("private", report.lower())
+
+    def test_blocked_environment_entries_are_filters(self):
+        for path, opening, closing in [
+            ("guest.py", 'BLOCKED_ENV = {"OTHER_TOKEN",', "}"),
+            ("tool.ts", 'const excludedEnvKeys = new Set([', "]);"),
+            ("tool.rs", 'const DENIED_ENV_KEYS: &[&str] = &[', "];"),
+        ]:
+            with self.subTest(path=path):
+                report = source_report([f"--- a/{path}", f"+++ b/{path}", "@@ -2,3 +2,2 @@",
+                                        " " + opening, '-  "PRIVATE_TOKEN",', " " + closing])
+                self.assertIn(f"Environment filter removals (1): `{path}:3`", report)
+                self.assertNotIn("allowlist", report.lower())
+                self.assertNotIn("PRIVATE_TOKEN", report)
+
+    def test_exact_filters_ignore_unrelated_comparisons_and_reads(self):
+        for line in ('if (key === "Enter")', 'key != "ArrowDown"', 'name == "source_file"',
+                     'status != "PRIVATE_TOKEN"', 'value = env["PRIVATE_TOKEN"]',
+                     '// key != "PRIVATE_TOKEN"', '# key != "PRIVATE_TOKEN"',
+                     'if key == "x":', 'if key != options.allowed:'):
+            with self.subTest(line=line):
+                self.assertFalse(source_report(["+++ b/tool.ts", "@@ -2,2 +2,2 @@",
+                                                ' key !== "UNCHANGED_TOKEN"', "-" + line, "+" + line]))
+
     def test_environment_filters_on_both_sides_of_diff(self):
         for path, rule in (
             ("skillInstall.ts", "if (installKeys.has(key) || /^PRIVATE_PAT_[A-Z0-9_]+$/.test(key)) {"),
@@ -1255,6 +1309,14 @@ class PrivacyReviewTest(unittest.TestCase):
                 git("add", "keys.ts")
                 git("commit", "-qm", "credential rule fixture")
             check_environment_assessment("Environment filter additions (1): `keys.ts:2`", "PRIVATE_")
+
+            # Deleting just one token exclusion changes no launch or prefix checks.
+            for exclusion in ('        && key != crate::auth::PRIVATE_TOKEN_ENV\n', ''):
+                probe.write_text('fn forward(key: &str) -> bool {\n    key != "NODE_OPTIONS"\n'
+                                 + exclusion + '}\n')
+                git("add", "probe.rs")
+                git("commit", "-qm", "individual exclusion fixture")
+            check_environment_assessment("Environment filter removals (1): `probe.rs:3`", "PRIVATE_TOKEN_ENV")
 
             # New handler and outbound call, unchanged register. Check all declaration modes.
             source = root / "apps/desktop/electron/new.ts"

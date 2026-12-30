@@ -431,18 +431,20 @@ _LIST_DECLARATION = re.compile(
 _LIST_NAME = re.compile(
     r"(?:windowsProbeKeys|probeKeys|installKeys|\w*env(?:ironment)?_?(?:keys|allowlist|vars|prefixes|patterns)"
     r"|(?:allowed|safe)_?env(?:ironment)?)", re.IGNORECASE)
+_BLOCKED_LIST = r"(?i:(?:blocked|denied|excluded|forbidden)_?env(?:ironment)?(?:_?keys)?)"
 _FORWARD_KEY = re.compile(
     r"""\b\w*env(?:\.\w+|\[\s*["']\w+["']\s*\])\s*=(?!=)|\.\s*env\(\s*"\w+"\s*,""",
     re.IGNORECASE)
 
 
-class EnvironmentAllowlist:
+class EnvironmentKeyList:
     """Track simple literal collections on one side of one diff hunk."""
 
     def __init__(self, path):
         self.discovery = path == "path-withheld" or path.endswith("harness/detect.rs")
         self.closing = None
         self.key_loop = False
+        self.blocked = False
 
     def observe(self, line):
         code = line.strip()
@@ -450,12 +452,13 @@ class EnvironmentAllowlist:
             return False
         if not self.closing:
             declaration = _LIST_DECLARATION.match(code)
+            self.blocked = bool(declaration and re.fullmatch(_BLOCKED_LIST, declaration[1]))
             loop = re.match(r"for\s+key\s+in\s+&?\[", code)
             if loop:
                 self.closing = "]"
                 self.key_loop = True
                 code = code[loop.end():]
-            elif declaration and (_LIST_NAME.fullmatch(declaration[1]) or
+            elif declaration and (self.blocked or _LIST_NAME.fullmatch(declaration[1]) or
                                   (self.discovery and declaration[1] in ("COMMON", "WINDOWS"))):
                 self.closing = {"[": "]", "(": ")", "{": "}"}[declaration[2]]
                 self.key_loop = False
@@ -475,6 +478,22 @@ class EnvironmentAllowlist:
 _FILTER_ADDED = "Environment filter additions"
 _FILTER_REMOVED = "Environment filter removals"
 _FILTER_KEY = r"(?:key|name|env_?key|env_?name|normalized)"
+# Restrict ordinary comparisons to environment-shaped literals and constants.
+# Rust also compares case-insensitively and can qualify a constant by module.
+_ENV_IDENTIFIER = r"(?:[A-Z][A-Z0-9]*_[A-Z0-9_]+|TOKEN|SECRET|PASSWORD|ENV)"
+_ENV_OPERAND = (
+    rf"""(?:["'`]{_ENV_IDENTIFIER}["'`]|(?:\w+::)*{_ENV_IDENTIFIER}\b)""")
+_KEY_EXPR = rf"\b(?i:{_FILTER_KEY})\b(?:\.(?:toUpperCase|to_ascii_uppercase|upper|as_str)\(\))?"
+_EXACT_ENV_FILTER = re.compile(
+    rf"{_KEY_EXPR}\s*[!=]==?\s*{_ENV_OPERAND}"
+    # On the left the final Rust identifier is sufficient, even after ::.
+    rf"""|(?:["'`]{_ENV_IDENTIFIER}["'`]|\b{_ENV_IDENTIFIER}\b)\s*[!=]==?\s*{_KEY_EXPR}"""
+    rf"|\b{_BLOCKED_LIST}\.(?:has|contains|includes)\(\s*&?{_KEY_EXPR}"
+    rf"|\b{_BLOCKED_LIST}\s*&\s*os\.environ\b"
+    rf"|{_KEY_EXPR}\s+(?:not\s+)?in\s+{_BLOCKED_LIST}\b"
+    rf"""|{_KEY_EXPR}\.eq_ignore_ascii_case\(\s*(?i:{_ENV_OPERAND})"""
+    rf"|\bmatches!\(\s*{_KEY_EXPR}\s*,\s*{_ENV_OPERAND}"
+    rf"|{_KEY_EXPR}\s+(?:not\s+)?in\s*[\[({{]\s*{_ENV_OPERAND}")
 # Inspect literal rules as text only. Never compile a pattern from a PR.
 _ENV_FILTER = re.compile(
     # Rust chains can start a new line with .starts_with after normalization.
@@ -491,6 +510,8 @@ def environment_filter(line):
     code = line.strip()
     if code.startswith(("//", "/*", "* ", "#")):
         return False
+    if _EXACT_ENV_FILTER.search(code):
+        return True
     for match in _ENV_FILTER.finditer(code):
         if match[1] is not None:
             # Bare lowercase names also occur frequently in file filters.
@@ -547,8 +568,8 @@ def source_report(lines):
         elif line.startswith("@@ "):
             previous = ""
             old_path = base_path or path or "path-withheld"
-            old_list = EnvironmentAllowlist(old_path)
-            new_list = EnvironmentAllowlist(path or "path-withheld")
+            old_list = EnvironmentKeyList(old_path)
+            new_list = EnvironmentKeyList(path or "path-withheld")
             # Withholding a filename must not suppress the check.
             js = path == "path-withheld" or (path and path.endswith(_JS_SUFFIXES))
             js_aliases = set() if js else None
@@ -558,9 +579,10 @@ def source_report(lines):
             base_number = int(hunk[1]) if hunk else None
             number = int(hunk[2]) if hunk else None
         elif number is not None and line.startswith("-"):
-            if environment_filter(line[1:]):
+            entry = old_list.observe(line[1:])
+            if (entry and old_list.blocked) or environment_filter(line[1:]):
                 record(_FILTER_REMOVED, old_path, base_number)
-            if old_list.observe(line[1:]):
+            if entry and not old_list.blocked:
                 record(_ALLOW_REMOVED, old_path, base_number)
             if removed_environment_control(old_path, line[1:]):
                 record(_REMOVED_ENV, old_path, base_number)
@@ -572,9 +594,9 @@ def source_report(lines):
                 alias_copy = True
             if line.startswith("+"):
                 signals = source_signals(line[1:], previous)
-                if environment_filter(line[1:]):
+                if (entry and new_list.blocked) or environment_filter(line[1:]):
                     signals.append(_FILTER_ADDED)
-                if entry:
+                if entry and not new_list.blocked:
                     signals.append(_ALLOW_ADDED)
                 if alias_copy and "Subprocess environment" not in signals:
                     signals.append("Subprocess environment")
@@ -592,7 +614,7 @@ def source_report(lines):
             "Check these changes against the declared activities and recipients.",
             "Counts include tests and local calls. Up to 10 locations per category.", ""]
     if counts[_FILTER_ADDED] or counts[_FILTER_REMOVED]:
-        rows.append("Check which credential families the filter admits or excludes. "
+        rows.append("Check which keys or credential families the filter admits or excludes. "
                     "Filter removals use base revision lines and additions use new lines.")
     if counts[_ALLOW_ADDED] or counts[_ALLOW_REMOVED]:
         rows.append("Compare permitted child settings, especially credentials. "
