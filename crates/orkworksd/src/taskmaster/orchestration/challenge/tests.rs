@@ -1,8 +1,13 @@
 use super::*;
 use crate::held_dir::HeldDir;
+use crate::taskmaster::root_bootstrap::wire::canonical;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{fs, path::PathBuf};
 use tempfile::TempDir;
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod submissions;
 
 fn id(n: u8) -> Id {
     Id([n; 32])
@@ -12,7 +17,18 @@ fn digest(bytes: &[u8]) -> Id {
     Id(Sha256::digest(bytes).into())
 }
 
+fn seal(request: &mut Value) {
+    let report = &mut request["report"];
+    report.as_object_mut().unwrap().remove("contentDigest");
+    let mut hash = Sha256::new();
+    hash.update(b"orkworks.research-report.v1\n");
+    hash.update(canonical(report).unwrap());
+    report["contentDigest"] = json!(hex::encode(hash.finalize()));
+}
+
 struct Fixture {
+    run_id: String,
+    child_id: String,
     root: TempDir,
     line: [u8; 33],
     binding: Binding,
@@ -33,9 +49,11 @@ impl Fixture {
             getrandom::fill(&mut bytes).unwrap();
             Id(bytes)
         };
+        let run_id = hex::encode(key().0);
+        let child_id = hex::encode(key().0);
         let binding = Binding {
-            run: key(),
-            workspace: id(2),
+            run: digest(run_id.as_bytes()),
+            workspace: digest(b"workspace"),
             lease: id(3),
             sidecar: id(4),
             repository: id(5),
@@ -50,7 +68,7 @@ impl Fixture {
                 revision: 1,
                 input: key(),
                 configuration: id(12),
-                task: key(),
+                task: digest(b"challenge"),
                 destination: key(),
             },
         };
@@ -58,7 +76,7 @@ impl Fixture {
             assignment: Assignment {
                 attempt: Attempt {
                     reservation: key(),
-                    child_session: key(),
+                    child_session: digest(child_id.as_bytes()),
                     frozen_task: 2,
                 },
                 allocation: key(),
@@ -67,6 +85,8 @@ impl Fixture {
             generation: key(),
         };
         Self {
+            run_id,
+            child_id,
             root,
             line,
             binding,
@@ -83,12 +103,24 @@ impl Fixture {
         HeldDir::open(self.root.path()).unwrap()
     }
 
-    fn trial(&self) -> Trial {
-        Trial::new(ChallengeScope {
+    // The reviewed labels come from the disposable fixture, never the request.
+    fn scope(&self) -> ChallengeScope {
+        ChallengeScope {
             binding: self.binding,
             digest: digest(&self.line),
-        })
-        .unwrap()
+            report: ReportScope {
+                plan_id: digest(b"plan"),
+                question_id: digest(b"value"),
+                reference_id: digest(b"challenge"),
+                revision: digest(b"fixture-base"),
+                reservation_id: digest(b"reservation-1"),
+                reservation: self.child.assignment.attempt.reservation,
+            },
+        }
+    }
+
+    fn trial(&self) -> Trial {
+        Trial::new(self.scope()).unwrap()
     }
 
     fn event<'a>(&'a self, evidence: Evidence<'a>, action: Action) -> Event<'a> {
@@ -161,22 +193,60 @@ impl Fixture {
         }
     }
 
-    fn report(&self, expected_task: u32) -> Report {
-        Report {
-            child: self.child,
-            expected_task,
-            request: id(22),
-            head: id(23),
-            value: digest(&self.line[..32]),
-            input: id(24),
-        }
+    fn bytes(&self, version: u32) -> Vec<u8> {
+        canonical(&self.request(version)).unwrap()
     }
 
-    fn publish(&self, report: Report) -> Event<'_> {
-        self.event(
-            Evidence::Child(self.child, Duration::ZERO),
-            Action::Publish(report),
-        )
+    fn request(&self, version: u32) -> Value {
+        self.request_for(version, &self.line[..32])
+    }
+
+    fn request_for(&self, version: u32, digits: &[u8]) -> Value {
+        let stream = json!({
+            "workspaceId": "workspace", "runId": self.run_id, "planId": "plan",
+            "planRevision": self.binding.plan.revision, "taskId": "challenge",
+            "reservationId": "reservation-1", "childSessionId": self.child_id,
+            "configurationDigest": hex::encode(self.binding.plan.configuration.0)
+        });
+        let mut report = stream.clone();
+        report.as_object_mut().unwrap().remove("workspaceId");
+        let fields = json!({
+            "schemaVersion": 1, "reportId": "original", "reportVersion": 1,
+            "sidecarGeneration": hex::encode(self.binding.sidecar.0),
+            "launchGeneration": hex::encode(self.child.generation.0),
+            "questionIds": ["value"], "author": {"kind": "child"},
+            "findings": [{
+                "questionIds":["value"], "answer": std::str::from_utf8(digits).unwrap(),
+                "classification":"established", "evidenceReferenceIds":["challenge"]
+            }],
+            "evidenceReferences": [{
+                "kind":"file", "id":"challenge", "path":"challenge.txt",
+                "revision":"fixture-base", "location":"bytes:0-33",
+                "excerptDigest": hex::encode(digest(&self.line).0)
+            }],
+            "uncertainties": [], "blockers": [], "recommendations": [], "limitations": []
+        });
+        report
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        let mut request = json!({
+            "schemaVersion":1, "operation":"submitResearchReport", "stream":stream,
+            "expectedTaskVersion":version, "expectedRunVersion":null, "expectedReportHead":null,
+            "report":report
+        });
+        seal(&mut request);
+        request
+    }
+
+    fn submission<'a>(&'a self, bytes: &'a [u8]) -> Submission<'a> {
+        Submission {
+            current: &self.binding,
+            child: self.child,
+            now: Duration::ZERO,
+            request: bytes,
+            input: id(24),
+        }
     }
 
     fn ready(&self) -> Event<'_> {
@@ -208,6 +278,38 @@ impl Fixture {
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
+fn a_digest_only_projection_cannot_publish_the_read_or_notify_the_parent() {
+    let f = Fixture::fresh();
+    let mut trial = f.after(9);
+    let digits = trial.read(f.admission(&f.open())).unwrap();
+    let start = f.snapshot(&mut trial);
+    let report = Report {
+        child: f.child,
+        expected_task: 7,
+        request: id(22),
+        head: id(23),
+        value: digest(&digits),
+        input: id(24),
+    };
+    let event = f.event(
+        Evidence::Child(f.child, Duration::ZERO),
+        Action::Publish(report),
+    );
+    assert_eq!(
+        trial.apply(event, Some(f.open())),
+        Err(Refusal::Unauthorized)
+    );
+    assert!(trial.run.state.report.is_none());
+    assert!(matches!(
+        trial
+            .parent_events(&f.binding, f.binding.parent)
+            .wait(start.cursor(), Duration::ZERO, 0),
+        Ok(events::Reply::NoChange)
+    ));
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
 fn two_fresh_reads_reach_the_same_parents_result_in_either_order() {
     let first = Fixture::fresh();
     let second = Fixture::fresh();
@@ -229,11 +331,9 @@ fn two_fresh_reads_reach_the_same_parents_result_in_either_order() {
         let digits = trial.read(f.admission(&f.open())).unwrap();
         assert!(digits == f.line[..32]);
         assert_eq!(trial.run.state, before);
-        let report = Report {
-            value: digest(&digits),
-            ..f.report(if ready_first { 8 } else { 7 })
-        };
-        assert_ne!(report.value, digest(&f.line));
+        let expected_task = if ready_first { 8 } else { 7 };
+        let request = f.request_for(expected_task, &digits);
+        let bytes = canonical(&request).unwrap();
         if ready_first {
             trial.apply(f.ready(), None).unwrap();
         }
@@ -246,8 +346,18 @@ fn two_fresh_reads_reach_the_same_parents_result_in_either_order() {
         else {
             panic!("expected a pending parent wait")
         };
-        let published = trial.apply(f.publish(report), Some(f.open())).unwrap();
-        assert_eq!(published.versions.task, Some(report.expected_task));
+        let published = trial.submit(f.submission(&bytes), Some(f.open())).unwrap();
+        assert_eq!(published.versions.task, Some(expected_task));
+        let report = trial.run.state.report.unwrap().request;
+        assert_ne!(report.value, digest(&f.line));
+        assert_eq!(
+            hex::encode(report.head.0),
+            request["report"]["contentDigest"]
+        );
+        let mut hash = Sha256::new();
+        hash.update(b"orkworks.research-report-request.v1\n");
+        hash.update(&bytes);
+        assert_eq!(report.request, Id(hash.finalize().into()));
         assert!(trial.run.state.occupied());
         let events::Reply::Changed(hints) = trial
             .parent_events(&f.binding, f.binding.parent)
@@ -297,6 +407,7 @@ fn two_fresh_reads_reach_the_same_parents_result_in_either_order() {
             target: Target::FinishResearch(id(26)),
         });
         assert_eq!(trial.apply(finish, None).unwrap().phase, Phase::Complete);
+        assert!(matches!(trial.source, Source::Closed));
         assert!(trial.run.state.occupied());
         assert!(fs::read(f.file()).unwrap() == f.line);
     }
@@ -307,6 +418,13 @@ fn deny_read(trial: &mut Trial, admission: ReadAdmission<'_>) -> Refusal {
     let Err(reason) = trial.read(admission) else {
         panic!("unexpected disclosure");
     };
+    assert_eq!(trial.run.state, before);
+    reason
+}
+
+fn deny_report(trial: &mut Trial, request: Submission<'_>, root: Option<HeldDir>) -> Refusal {
+    let before = trial.run.state.clone();
+    let reason = trial.submit(request, root).unwrap_err();
     assert_eq!(trial.run.state, before);
     reason
 }
@@ -325,13 +443,7 @@ fn unsupported_hosts_cannot_start_a_trial() {
     }
     if !cfg!(any(target_os = "linux", target_os = "macos")) {
         let f = Fixture::fresh();
-        assert!(matches!(
-            Trial::new(ChallengeScope {
-                binding: f.binding,
-                digest: digest(&f.line),
-            }),
-            Err(Refusal::Unauthorized)
-        ));
+        assert!(matches!(Trial::new(f.scope()), Err(Refusal::Unauthorized)));
     }
 }
 
@@ -432,17 +544,18 @@ fn lost_binding_at_publication_cannot_be_restored_by_a_later_observation() {
         lease: id(99),
         ..f.binding
     };
-    let publish = f.publish(f.report(7));
-    deny_step(
+    let bytes = f.bytes(7);
+    let publish = f.submission(&bytes);
+    deny_report(
         &mut trial,
-        Event {
+        Submission {
             current: &changed,
             ..publish
         },
         Some(f.open()),
     );
     assert!(matches!(trial.source, Source::Closed));
-    deny_step(&mut trial, publish, Some(f.open()));
+    deny_report(&mut trial, publish, Some(f.open()));
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -551,9 +664,10 @@ fn losing_the_original_before_read_or_first_report_is_permanent() {
                     }
                 }
             }
-            let event = f.publish(f.report(7));
+            let bytes = f.bytes(7);
+            let event = f.submission(&bytes);
             let reason = if publish {
-                deny_step(&mut trial, event, Some(f.open()))
+                deny_report(&mut trial, event, Some(f.open()))
             } else {
                 deny_read(&mut trial, f.admission(&f.open()))
             };
@@ -571,7 +685,7 @@ fn losing_the_original_before_read_or_first_report_is_permanent() {
                 assert!(fs::read(path).unwrap() == f.line);
             }
             deny_read(&mut trial, f.admission(&f.open()));
-            deny_step(&mut trial, event, Some(f.open()));
+            deny_report(&mut trial, event, Some(f.open()));
             trial
                 .apply(f.event(Evidence::Owner, Action::Ended(f.child)), None)
                 .unwrap();
@@ -586,15 +700,19 @@ fn a_missing_directory_observation_never_falls_back_to_the_held_directory() {
     let f = Fixture::fresh();
     for count in [7, 9] {
         let mut trial = f.after(count);
-        let action = if count == 7 {
-            f.launch()[7]
-        } else {
+        if count == 9 {
             trial.read(f.admission(&f.open())).unwrap();
-            f.publish(f.report(7))
+        }
+        let deny = |trial: &mut Trial, root| {
+            if count == 7 {
+                deny_step(trial, f.launch()[7], root)
+            } else {
+                deny_report(trial, f.submission(&f.bytes(7)), root)
+            }
         };
-        assert_eq!(deny_step(&mut trial, action, None), Refusal::Stale);
+        assert_eq!(deny(&mut trial, None), Refusal::Stale);
         assert!(matches!(trial.source, Source::Closed));
-        deny_step(&mut trial, action, Some(f.open()));
+        deny(&mut trial, Some(f.open()));
     }
 }
 
@@ -655,7 +773,7 @@ fn parent_collection_cannot_ignore_a_changed_file_trial_binding() {
             assert!(matches!(trial.source, Source::Closed), "{operation:?}");
             assert_eq!(trial.run.state, before);
             deny_read(&mut trial, f.admission(&f.open()));
-            deny_step(&mut trial, f.publish(f.report(7)), Some(f.open()));
+            deny_report(&mut trial, f.submission(&f.bytes(7)), Some(f.open()));
             assert!(trial.run.state.occupied());
         }
     }
@@ -667,16 +785,17 @@ fn a_report_rejected_by_the_file_check_still_uses_one_request() {
     let f = Fixture::fresh();
     let mut trial = f.after(9);
     let start = f.snapshot(&mut trial);
-    let report = f.publish(f.report(7));
+    let bytes = f.bytes(7);
+    let report = f.submission(&bytes);
     for _ in 0..10 {
         assert_eq!(
-            deny_step(&mut trial, report, Some(f.open())),
+            deny_report(&mut trial, report, Some(f.open())),
             Refusal::OutOfOrder
         );
     }
     trial.read(f.admission(&f.open())).unwrap();
     assert_eq!(
-        deny_step(&mut trial, report, Some(f.open())),
+        deny_report(&mut trial, report, Some(f.open())),
         Refusal::RateLimited
     );
 
@@ -692,20 +811,20 @@ fn a_report_rejected_by_the_file_check_still_uses_one_request() {
     let mut independent = other.after(9);
     independent.read(other.admission(&other.open())).unwrap();
     independent
-        .apply(other.publish(other.report(7)), Some(other.open()))
+        .submit(other.submission(&other.bytes(7)), Some(other.open()))
         .unwrap();
     assert_eq!(
-        deny_step(&mut trial, report, Some(f.open())),
+        deny_report(&mut trial, report, Some(f.open())),
         Refusal::RateLimited
     );
 
-    let later = Event {
-        evidence: Evidence::Child(f.child, Duration::from_secs(60)),
+    let later = Submission {
+        now: Duration::from_secs(60),
         ..report
     };
-    let receipt = trial.apply(later, Some(f.open())).unwrap();
+    let receipt = trial.submit(later, Some(f.open())).unwrap();
     assert_eq!(receipt.versions.run, 11);
-    assert_eq!(trial.apply(later, None), Ok(receipt));
+    assert_eq!(trial.submit(later, None), Ok(receipt));
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -713,30 +832,31 @@ fn a_report_rejected_by_the_file_check_still_uses_one_request() {
 fn the_report_needs_the_read_and_the_parent_still_needs_readiness() {
     let f = Fixture::fresh();
     let mut trial = f.after(9);
-    let report = f.report(7);
-    deny_step(&mut trial, f.publish(report), Some(f.open()));
+    let bytes = f.bytes(7);
+    let submission = f.submission(&bytes);
+    deny_report(&mut trial, submission, Some(f.open()));
     trial.read(f.admission(&f.open())).unwrap();
     assert_eq!(
         deny_read(&mut trial, f.admission(&f.open())),
         Refusal::Conflict
     );
-
-    let stale = Report {
-        expected_task: 6,
-        ..report
-    };
+    let stale = f.bytes(6);
     assert_eq!(
-        deny_step(&mut trial, f.publish(stale), Some(f.open())),
+        deny_report(&mut trial, f.submission(&stale), Some(f.open())),
         Refusal::Stale
     );
+    let other = Fixture::fresh();
+    let foreign = other.bytes(7);
+    deny_report(&mut trial, f.submission(&foreign), Some(f.open()));
+    let receipt = trial.submit(submission, Some(f.open())).unwrap();
+    assert!(
+        matches!(&trial.source, Source::Accepted(bytes) if bytes.as_ref() == submission.request)
+    );
+    let report = trial.run.state.report.unwrap().request;
     let wrong = Report {
         value: digest(&f.line),
         ..report
     };
-    let other = Fixture::fresh();
-    deny_step(&mut trial, f.publish(other.report(7)), Some(f.open()));
-    let receipt = trial.apply(f.publish(report), Some(f.open())).unwrap();
-    assert!(matches!(trial.source, Source::Closed));
     let unready = f.snapshot(&mut trial);
     assert_eq!(
         deny_step(&mut trial, f.result(&unready, &report), None),
@@ -753,18 +873,25 @@ fn the_report_needs_the_read_and_the_parent_still_needs_readiness() {
     // no longer exists, and the live task version has advanced.
     fs::remove_file(f.file()).unwrap();
     let accepted = trial.run.state.clone();
-    assert_eq!(trial.apply(f.publish(report), None), Ok(receipt));
+    assert_eq!(trial.submit(submission, None), Ok(receipt));
     assert_eq!(trial.run.state, accepted);
+    let mut changed = f.request(7);
+    changed["report"]["limitations"] = json!(["changed"]);
+    seal(&mut changed);
     assert_eq!(
-        deny_step(&mut trial, f.publish(wrong), None),
+        deny_report(
+            &mut trial,
+            f.submission(&canonical(&changed).unwrap()),
+            None
+        ),
         Refusal::Conflict
     );
-    let stale_child = f.event(
-        Evidence::Child(other.child, Duration::ZERO),
-        Action::Publish(report),
-    );
+    let stale_child = Submission {
+        child: other.child,
+        ..submission
+    };
     assert_eq!(
-        deny_step(&mut trial, stale_child, None),
+        deny_report(&mut trial, stale_child, None),
         Refusal::Unauthorized
     );
     trial
@@ -774,7 +901,7 @@ fn the_report_needs_the_read_and_the_parent_still_needs_readiness() {
     trial
         .apply(f.event(Evidence::Owner, Action::Ended(f.child)), None)
         .unwrap();
-    deny_step(&mut trial, f.publish(report), None);
+    deny_report(&mut trial, submission, None);
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -783,17 +910,20 @@ fn the_first_admitted_answer_cannot_be_corrected_after_a_mismatch() {
     let f = Fixture::fresh();
     let mut trial = f.after(9);
     trial.read(f.admission(&f.open())).unwrap();
-    let report = f.report(7);
-    let wrong = Report {
-        value: digest(&f.line),
-        ..report
-    };
+    let mut wrong = f.request(7);
+    let first = if f.line[0] == b'a' { 'b' } else { 'a' };
+    wrong["report"]["findings"][0]["answer"] = json!(first.to_string().repeat(32));
+    seal(&mut wrong);
     assert_eq!(
-        deny_step(&mut trial, f.publish(wrong), Some(f.open())),
+        deny_report(
+            &mut trial,
+            f.submission(&canonical(&wrong).unwrap()),
+            Some(f.open())
+        ),
         Refusal::Conflict
     );
     assert!(matches!(trial.source, Source::Closed));
-    deny_step(&mut trial, f.publish(report), Some(f.open()));
+    deny_report(&mut trial, f.submission(&f.bytes(7)), Some(f.open()));
     assert!(trial.run.state.occupied());
 }
 
@@ -804,16 +934,23 @@ fn readiness_alone_and_a_report_from_another_trial_cannot_finish() {
     let other = Fixture::fresh();
     let mut trial = f.after(9);
     trial.apply(f.ready(), None).unwrap();
-    let report = f.report(8);
+    let report = Report {
+        child: f.child,
+        expected_task: 8,
+        request: id(22),
+        head: id(23),
+        value: digest(&f.line[..32]),
+        input: id(24),
+    };
     let read = f.snapshot(&mut trial);
     assert_eq!(
         deny_step(&mut trial, f.result(&read, &report), None),
         Refusal::Stale
     );
-    deny_step(&mut trial, f.publish(report), Some(f.open()));
+    deny_report(&mut trial, f.submission(&f.bytes(8)), Some(f.open()));
     trial.read(f.admission(&f.open())).unwrap();
-    let replay = other.publish(other.report(8));
-    deny_step(&mut trial, replay, Some(other.open()));
+    let foreign = other.bytes(8);
+    deny_report(&mut trial, other.submission(&foreign), Some(other.open()));
     assert!(trial.run.state.report.is_none());
     assert!(trial.run.state.result.is_none());
     assert!(trial.run.state.occupied());
@@ -848,7 +985,7 @@ fn loss_closes_both_unread_and_read_files_without_releasing_a_live_slot() {
                 !matches!(event.action, Action::Ended(_))
             );
             deny_read(&mut trial, f.admission(&f.open()));
-            deny_step(&mut trial, f.publish(f.report(7)), Some(f.open()));
+            deny_report(&mut trial, f.submission(&f.bytes(7)), Some(f.open()));
         }
     }
 }
@@ -877,7 +1014,7 @@ fn a_blocked_result_closes_the_file_and_keeps_cancellation_available() {
         )
         .unwrap();
     assert!(matches!(trial.source, Source::Closed));
-    deny_step(&mut trial, f.publish(f.report(8)), Some(f.open()));
+    deny_report(&mut trial, f.submission(&f.bytes(8)), Some(f.open()));
     let cancel = f.main(Review {
         context: id(30),
         expected_run: 12,
@@ -923,7 +1060,7 @@ fn dropping_a_trial_cannot_restore_the_read_from_a_report_or_file() {
     let mut fresh = f.trial();
     deny_read(&mut fresh, f.admission(&f.open()));
     deny_step(&mut fresh, f.launch()[8], None);
-    deny_step(&mut fresh, f.publish(f.report(7)), Some(f.open()));
+    deny_report(&mut fresh, f.submission(&f.bytes(7)), Some(f.open()));
     assert!(fresh.run.state.report.is_none());
     assert!(fs::read(f.file()).unwrap() == f.line);
 }

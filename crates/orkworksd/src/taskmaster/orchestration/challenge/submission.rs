@@ -1,0 +1,166 @@
+//! Project only the canonical first-child request into the private decision model.
+//! Identity labels are supplied by the fixture, not reconstructed from a path.
+use super::*;
+use crate::taskmaster::{
+    child_sources::reports::validate_descriptor,
+    root_bootstrap::{wire, RootBootstrapError},
+};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use serde_json::{json, Value};
+
+impl Source {
+    pub(super) fn project(
+        &mut self,
+        state: &RunState,
+        scope: &ReportScope,
+        submission: Submission<'_>,
+        root: Option<&HeldDir>,
+    ) -> Result<Report, Refusal> {
+        // Exact bytes already passed validation under this same binding.
+        // Authentication and the rate check precede even a receipt lookup.
+        if let Some(saved) = state.report {
+            let Source::Accepted(bytes) = self else {
+                return Err(Refusal::Conflict);
+            };
+            if bytes.as_ref() != submission.request
+                || saved.request.input != submission.input
+                || saved.request.request != fingerprint(submission.request)
+            {
+                return Err(Refusal::Conflict);
+            }
+            return Ok(saved.request);
+        }
+        let Source::Held {
+            file,
+            answer: Some(read),
+        } = self
+        else {
+            return Err(Refusal::OutOfOrder);
+        };
+        let (request, expected_task) =
+            decode(submission, scope, file.digest).map_err(|_| Refusal::Unauthorized)?;
+        state.check_new_report(expected_task, submission.input)?;
+
+        // The descriptor checker needs the actual captured bytes. Never use the
+        // proposed answer to manufacture its own supporting evidence.
+        let Some(digits) = root.and_then(|dir| file.verify(dir).ok()) else {
+            *self = Source::Closed;
+            return Err(Refusal::Stale);
+        };
+        let (head, value) =
+            check_descriptor(&request, submission.child, submission.current, digits)
+                .map_err(|_| Refusal::Unauthorized)?;
+        if *read != value {
+            *self = Source::Closed;
+            return Err(Refusal::Conflict);
+        }
+
+        Ok(Report {
+            child: submission.child,
+            expected_task,
+            request: fingerprint(submission.request),
+            head,
+            value,
+            input: submission.input,
+        })
+    }
+}
+
+fn fingerprint(bytes: &[u8]) -> Id {
+    let mut hash = Sha256::new();
+    hash.update(b"orkworks.research-report-request.v1\n");
+    hash.update(bytes);
+    Id(hash.finalize().into())
+}
+
+fn matches_label(value: &Value, key: Id) -> Result<(), RootBootstrapError> {
+    wire::ensure(
+        Id(Sha256::digest(wire::s(value)?.as_bytes()).into()) == key,
+        "label",
+    )
+}
+
+fn decode(
+    submission: Submission<'_>,
+    scope: &ReportScope,
+    line_digest: Id,
+) -> Result<(Value, u32), RootBootstrapError> {
+    let request = wire::decode(submission.request, 32 * 1024)?;
+    wire::exact(&request, "schemaVersion operation stream expectedTaskVersion expectedRunVersion expectedReportHead report")?;
+    wire::ensure(
+        request["schemaVersion"] == 1
+            && request["operation"] == "submitResearchReport"
+            && request["expectedRunVersion"].is_null()
+            && request["expectedReportHead"].is_null(),
+        "first submission",
+    )?;
+    let expected_task = wire::number(&request["expectedTaskVersion"], 1, i32::MAX as u64)? as u32;
+    let binding = submission.current;
+    let attempt = submission.child.assignment.attempt;
+    let stream = &request["stream"];
+    for (name, key) in [
+        ("workspaceId", binding.workspace),
+        ("runId", binding.run),
+        ("planId", scope.plan_id),
+        ("taskId", binding.plan.task),
+        ("reservationId", scope.reservation_id),
+        ("childSessionId", attempt.child_session),
+    ] {
+        matches_label(&stream[name], key)?;
+    }
+    wire::ensure(
+        stream["planRevision"] == binding.plan.revision
+            && stream["configurationDigest"] == hex::encode(binding.plan.configuration.0),
+        "original assignment",
+    )?;
+
+    let report = &request["report"];
+    let evidence = &wire::list(&report["evidenceReferences"], 1, 1)?[0];
+    let finding = &wire::list(&report["findings"], 1, 1)?[0];
+    matches_label(
+        &wire::list(&report["questionIds"], 1, 1)?[0],
+        scope.question_id,
+    )?;
+    matches_label(&evidence["id"], scope.reference_id)?;
+    matches_label(&evidence["revision"], scope.revision)?;
+    wire::ensure(
+        report["reportVersion"] == 1
+            && report["author"]["kind"] == "child"
+            && finding["classification"] == "established"
+            && evidence["kind"] == "file"
+            && evidence["path"] == NAME
+            && evidence["location"] == "bytes:0-33"
+            && evidence["excerptDigest"] == hex::encode(line_digest.0),
+        "challenge evidence",
+    )?;
+    Ok((request, expected_task))
+}
+
+fn check_descriptor(
+    request: &Value,
+    child: Child,
+    binding: &Binding,
+    digits: [u8; 32],
+) -> Result<(Id, Id), RootBootstrapError> {
+    let report = &request["report"];
+    let mut line = [b'\n'; 33];
+    line[..32].copy_from_slice(&digits);
+    let profile = json!({
+        "stream": request["stream"],
+        "lineage": {
+            "sidecarGeneration": hex::encode(binding.sidecar.0),
+            "launchGeneration": hex::encode(child.generation.0)
+        },
+        "questionIds": report["questionIds"],
+        "captures": [{
+            "reference": report["evidenceReferences"][0],
+            "bytesBase64": STANDARD.encode(line)
+        }]
+    });
+    validate_descriptor(report, &profile)?;
+    let mut head = [0; 32];
+    hex::decode_to_slice(wire::digest(&report["contentDigest"])?, &mut head)
+        .map_err(|_| RootBootstrapError("report digest"))?;
+    let answer = wire::s(&report["findings"][0]["answer"])?;
+    Ok((Id(head), Id(Sha256::digest(answer.as_bytes()).into())))
+}

@@ -411,8 +411,41 @@ impl ResearchRun {
         evidence: Evidence<'_>,
         action: Action,
     ) -> Result<(RunState, Decision), Refusal> {
+        if let (Evidence::Child(child, now), Action::Publish(report)) = (evidence, action) {
+            return self.stage_report(child, now, |_| Ok(report));
+        }
+        self.stage(action, |next| next.transition(evidence, action))
+    }
+
+    // Both profiles charge the original child before decoding a submission,
+    // inspecting the claimed identity, reading a file or looking up a receipt.
+    fn stage_report(
+        &mut self,
+        child: Child,
+        now: Duration,
+        project: impl FnOnce(&RunState) -> Result<Report, Refusal>,
+    ) -> Result<(RunState, Decision), Refusal> {
+        if self.state.workspace_lost
+            || self.state.closed()
+            || self.state.launch != Launch::Running(child)
+        {
+            return Err(Refusal::Unauthorized);
+        }
+        self.report_requests.admit(now)?;
+        let report = project(&self.state)?;
+        if report.child != child {
+            return Err(Refusal::Unauthorized);
+        }
+        self.stage(Action::Publish(report), |next| next.publish(report))
+    }
+
+    fn stage(
+        &self,
+        action: Action,
+        transition: impl FnOnce(&mut RunState) -> Result<Decision, Refusal>,
+    ) -> Result<(RunState, Decision), Refusal> {
         let mut next = self.state.clone();
-        let decision = next.transition(evidence, action, &mut self.report_requests)?;
+        let decision = transition(&mut next)?;
         // Stage the hint with the decision. A refused file check or a lost
         // installation drops both. Exact retries leave the cursor untouched.
         if next.versions.run != self.state.versions.run {
@@ -424,12 +457,7 @@ impl ResearchRun {
 }
 
 impl RunState {
-    fn transition(
-        &mut self,
-        evidence: Evidence<'_>,
-        action: Action,
-        report_requests: &mut ReportRequests,
-    ) -> Result<Decision, Refusal> {
+    fn transition(&mut self, evidence: Evidence<'_>, action: Action) -> Result<Decision, Refusal> {
         if self.workspace_lost {
             return Err(Refusal::Unauthorized);
         }
@@ -452,17 +480,6 @@ impl RunState {
                 if *approved == self.binding && self.has_grant(approval) =>
             {
                 self.admit(action)
-            }
-            (Evidence::Child(child, now), Action::Publish(report))
-                if self.launch == Launch::Running(child) =>
-            {
-                // Charge the authenticated child before inspecting the
-                // claimed identity, looking up a receipt or validating a file.
-                report_requests.admit(now)?;
-                if report.child != child {
-                    return Err(Refusal::Unauthorized);
-                }
-                self.publish(report)
             }
             (Evidence::CodexStop(child), Action::Ready)
                 if self.launch == Launch::Running(child) =>
@@ -672,16 +689,21 @@ impl RunState {
         if let Some(report) = self.report {
             return report.replay(request);
         }
-        if self.versions.task != Some(request.expected_task)
-            || request.input == self.input
-            || request.input == self.binding.initial_input
-        {
-            return Err(Refusal::Stale);
-        }
+        self.check_new_report(request.expected_task, request.input)?;
         self.input = request.input;
         let decision = self.advance(Change::Run)?;
         self.report = Some(Recorded { request, decision });
         Ok(decision)
+    }
+
+    fn check_new_report(&self, expected_task: u32, input: Id) -> Result<(), Refusal> {
+        if self.versions.task != Some(expected_task)
+            || input == self.input
+            || input == self.binding.initial_input
+        {
+            return Err(Refusal::Stale);
+        }
+        Ok(())
     }
 
     fn ready(&mut self, request: Readiness) -> Result<Decision, Refusal> {

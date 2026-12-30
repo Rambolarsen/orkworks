@@ -580,6 +580,14 @@ async fn retained_delivery_cannot_open_the_one_file_trial() {
         let mut trial = challenge::Trial::new(challenge::ChallengeScope {
             binding: f.binding,
             digest: Id(Sha256::digest(line).into()),
+            report: challenge::ReportScope {
+                plan_id: id(81),
+                question_id: id(82),
+                reference_id: id(83),
+                revision: id(84),
+                reservation_id: id(85),
+                reservation: f.child.assignment.attempt.reservation,
+            },
         })
         .unwrap();
         for event in f.prefix() {

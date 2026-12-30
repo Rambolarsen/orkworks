@@ -1576,8 +1576,13 @@ The [private trial](../superpowers/plans/2026-12-27-research-challenge.md)
 under [ADR 0162](../adr/0162-one-file-research-qualification.md) holds a
 disposable directory and its assigned file. It checks the original running
 child before one read and checks the same file again before accepting the
-first report. Tests supply the identities and authority. Neither component
-has a production caller, issues grants, opens session storage or launches a child.
+[first report](../validation/first-report-producer-contract.md#exact-first-report-request-and-acceptance-order).
+The trial validates the complete canonical request against the assignment,
+question, captured line and disclosed answer. It keeps one request in memory
+for exact retries. The parent receives a report reference through the
+existing event and snapshot flow. Tests supply the identities and authority.
+Neither component has a production caller, issues grants, opens session
+storage or launches a child.
 
 The private [ordinary research bridge](https://github.com/Rambolarsen/orkworks/blob/main/crates/orkworksd/src/session_application/research_bridge.rs)
 uses a test owner's reservation, linked worktree and disposable program.

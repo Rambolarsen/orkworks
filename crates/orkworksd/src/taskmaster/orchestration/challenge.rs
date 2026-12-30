@@ -9,6 +9,7 @@ use std::{
     io::{self, Read},
 };
 
+mod submission;
 #[cfg(test)]
 mod tests;
 
@@ -16,6 +17,28 @@ pub(super) struct ChallengeScope {
     pub(super) binding: Binding,
     // Digest of the full approved line, including LF.
     pub(super) digest: Id,
+    pub(super) report: ReportScope,
+}
+
+// The fixture supplies the reviewed labels as SHA-256 of their original text.
+// The reservation's identifier and its source digest are distinct facts.
+pub(super) struct ReportScope {
+    pub(super) plan_id: Id,
+    pub(super) question_id: Id,
+    pub(super) reference_id: Id,
+    pub(super) revision: Id,
+    pub(super) reservation_id: Id,
+    pub(super) reservation: Id,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Submission<'a> {
+    pub(super) current: &'a Binding,
+    pub(super) child: Child,
+    pub(super) now: Duration,
+    // The owner supplies the next input revision independently of the child.
+    pub(super) input: Id,
+    pub(super) request: &'a [u8],
 }
 
 pub(super) struct ReadAdmission<'a> {
@@ -28,6 +51,7 @@ pub(super) struct ReadAdmission<'a> {
 pub(super) struct Trial {
     run: ResearchRun,
     source: Source,
+    report_scope: ReportScope,
 }
 
 enum Source {
@@ -36,6 +60,9 @@ enum Source {
         file: ChallengeFile,
         answer: Option<Id>,
     },
+    // Replaces the handles with one bounded request. Never copied into
+    // decision state, parent snapshots, event hints or diagnostics.
+    Accepted(Box<[u8]>),
     Closed,
 }
 
@@ -64,6 +91,7 @@ impl Trial {
         Ok(Self {
             run: ResearchRun::new(scope.binding)?,
             source: Source::Waiting(scope.digest),
+            report_scope: scope.report,
         })
     }
 
@@ -77,19 +105,22 @@ impl Trial {
         }
         // This trial has its own input and custody contract. A delivered
         // retained-input assignment cannot qualify a different file.
-        if event.startup.is_some() {
+        // Only submit can derive a report from the complete child request.
+        if event.startup.is_some() || matches!(event.action, Action::Publish(_)) {
             return Err(Refusal::Unauthorized);
         }
         let (next, decision) = self.run.staged(event.evidence, event.action)?;
         match event.action {
-            Action::Launch(_, Step::Spawn(_)) => self.pin(root)?,
-            Action::Publish(report) if self.run.state.report.is_none() => {
-                self.check_report(report, root.as_ref())?;
+            Action::Reserve { reservation, .. } if reservation != self.report_scope.reservation => {
+                return Err(Refusal::Unauthorized);
             }
+            Action::Launch(_, Step::Spawn(_)) => self.pin(root)?,
             _ => {}
         }
-        if matches!(self.source, Source::Held { .. })
-            && (!next.grant_eligible() || matches!(next.launch, Launch::Ended(_)))
+        if next.closed()
+            || next.workspace_lost
+            || matches!(next.launch, Launch::Ended(_))
+            || (matches!(self.source, Source::Held { .. }) && !next.grant_eligible())
         {
             self.source = Source::Closed;
         }
@@ -108,16 +139,16 @@ impl Trial {
     }
 
     pub(super) fn read(&mut self, admission: ReadAdmission<'_>) -> Result<[u8; 32], Refusal> {
+        if !self.observe_binding(admission.current) {
+            return Err(Refusal::Unauthorized);
+        }
         let Launch::Running(child) = self.run.state.launch else {
             return Err(Refusal::Unauthorized);
         };
-        // The host supplies all three observations. A mismatch cannot be
-        // repaired by presenting the original identifiers a second time.
-        if self.run.state.binding != *admission.current
-            || !self.run.state.has_grant(admission.approval)
-            || child != admission.child
-        {
-            self.source = Source::Closed;
+        if !self.run.state.has_grant(admission.approval) || child != admission.child {
+            if matches!(self.source, Source::Held { .. }) {
+                self.source = Source::Closed;
+            }
             return Err(Refusal::Unauthorized);
         }
         let Source::Held { file, answer } = &mut self.source else {
@@ -134,23 +165,25 @@ impl Trial {
         Ok(digits)
     }
 
-    fn check_report(&mut self, report: Report, root: Option<&HeldDir>) -> Result<(), Refusal> {
-        let Source::Held {
-            file,
-            answer: Some(answer),
-        } = &self.source
-        else {
-            return Err(Refusal::OutOfOrder);
-        };
-        // Once an admitted report reaches the answer check, success or
-        // failure retires the handles. Only the decision receipt can replay.
-        let verified = match root {
-            _ if *answer != report.value => Err(Refusal::Conflict),
-            Some(dir) if file.verify(dir).is_ok() => Ok(()),
-            _ => Err(Refusal::Stale),
-        };
-        self.source = Source::Closed;
-        verified
+    pub(super) fn submit(
+        &mut self,
+        submission: Submission<'_>,
+        root: Option<HeldDir>,
+    ) -> Result<Decision, Refusal> {
+        if !self.observe_binding(submission.current) {
+            return Err(Refusal::Stale);
+        }
+        let (next, decision) =
+            self.run
+                .stage_report(submission.child, submission.now, |state| {
+                    self.source
+                        .project(state, &self.report_scope, submission, root.as_ref())
+                })?;
+        if self.run.state.report.is_none() {
+            self.source = Source::Accepted(submission.request.into());
+        }
+        self.run.state = next;
+        Ok(decision)
     }
 }
 
