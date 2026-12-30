@@ -46,6 +46,30 @@ and between withdrawal and deletion. Reopening clears the count and requires
 fresh enrollment. Other cases exercise a locked database, restored copies
 and two clients sharing one authority. The script above remains in memory.
 
+## One confirmation across clean restarts
+
+Run this separate [ADR 0169](../../docs/adr/0169-orklore-workspace-consent.md)
+experiment in a disposable directory from the repository root.
+
+```sh
+python3 -B -S scripts/orklore/handoff.py
+python3 -B -S -m unittest discover -s scripts/orklore -p 'test_handoff*.py' -v
+```
+
+The demo creates its own temporary files. One fictional checkout can recover
+one count after a clean close without extending its 24 simulated hours. A
+second process must consume the single ready record and check the snapshot,
+workspace, study scope, eligibility, coverage and time before using the count.
+An interrupted transition without a matching ready record blocks recovery.
+Withdrawal sets a stop marker, records denial and then removes local counts.
+If cleanup fails, retry withdrawal before confirming again.
+
+The restore tests replace only the JSON profile. They assume the SQLite record
+and stop marker stay current outside that backup. Restoring all files together
+can revive an old decision. The experiment cannot provide independent rollback
+protection, establish real clock or workspace continuity, or test power loss.
+It leaves the existing restart demo and OrkWorks settings unchanged.
+
 ## Limits
 
 - The runner trusts the fixed code and exit codes. It cannot isolate hostile
