@@ -44,6 +44,10 @@ button:disabled { opacity:.6; cursor:not-allowed }
 .track { background:var(--surface-3,#21252e); margin:6px 0; border-radius:4px; overflow:hidden }
 .track div { height:5px; background:var(--accent,#9dc520) }
 .metric:first-child .track div { background:var(--text-muted,#8a909c) }
+#workflow table { width:100%; border-collapse:collapse; font-size:var(--text-md,13px); font-variant-numeric:tabular-nums }
+#workflow th,#workflow td { text-align:right; padding:6px 0 6px 8px; border-bottom:1px solid var(--border-default,#2e333d) }
+#workflow th:first-child { text-align:left; padding-left:0; font-weight:400 }
+#workflow td { white-space:nowrap }
 pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:var(--text-sm,12px) }
 dialog { width:min(480px,96%); max-height:96%; padding:16px 20px; border:1px solid var(--border-default,#2e333d);
   background:var(--surface-1,#111319); color:inherit; border-radius:var(--radius-modal,16px); font-size:var(--text-md,13px) }
@@ -114,6 +118,16 @@ select { color:inherit; border-color:var(--border-default,#2e333d); background:v
     </details>
     <p>Unusual combinations of counts could still identify someone. <span class="temporary">This demo saves no choices.</span> Stopping sharing clears the selected demo data. The operator, retention period, privacy contact and process for requesting access or deletion must be confirmed before real participation.</p>
   </section>
+  <details id="workflow">
+    <summary>Compare sample Taskmaster reports</summary>
+    <p>Six fictional recommendations before and six after a change to repository instructions. Each recommendation counts once, even with multiple reviews.</p>
+    <table aria-label="Synthetic Taskmaster reports">
+      <thead><tr><th scope="col">Reported outcome</th><th scope="col">Before</th><th scope="col">After</th></tr></thead>
+      <tbody id="workflowRows"></tbody>
+    </table>
+    <p class="comparison"><strong>Three passes in each group.</strong> Fewer results were reported afterward, so the higher pass rate alone doesn’t show improvement.</p>
+    <p>A clean follow-up means a later review found no issues on a different snapshot. These reports can’t tell us how many attempts it took or what caused the change.</p>
+  </details>
   <footer><span>Demo only · Nothing is collected or sent</span><label>Demo workspace <select id="workspace" autocomplete="off"></select></label></footer>
 </main>
 <dialog id="picker" aria-labelledby="title">
@@ -132,6 +146,12 @@ select { color:inherit; border-color:var(--border-default,#2e333d); background:v
   <p><strong>Nothing was sent.</strong> This demo clears simulated participation.<span id="stopNote" hidden> It remembers that you stopped sharing.</span></p>
   <div class="actions"><button id="keep" autofocus>Cancel</button><button id="confirm">Stop sharing and delete</button></div>
 </dialog>
+<script id="workflow-counts" type="application/json">
+[
+  {"total":6,"known":5,"passed":3,"not_run":0,"missing":1,"reviewed":3,"findings":2,"cleared":1},
+  {"total":6,"known":3,"passed":3,"not_run":1,"missing":2,"reviewed":3,"findings":1,"cleared":1}
+]
+</script>
 <script id="measured-example" type="application/json">
 {
   "study": "instruction-scoping-v1",
@@ -158,6 +178,25 @@ function applyAppearance() {
 applyAppearance();
 window.addEventListener("hashchange", applyAppearance);
 const byId = id => document.getElementById(id);
+const workflowCounts = JSON.parse(byId("workflow-counts").textContent);
+for (const [name, count, denominator] of [
+  ["Reported passes", "passed", "known"],
+  ["Verification coverage", "known", "total"],
+  ["Reported as not run", "not_run", "total"],
+  ["Missing verification", "missing", "total"],
+  ["Review coverage", "reviewed", "total"],
+  ["Reviewed with findings", "findings", "reviewed"],
+  ["Clean follow-ups", "cleared", "findings"],
+]) {
+  const row = byId("workflowRows").insertRow();
+  const heading = document.createElement("th");
+  heading.scope = "row";
+  heading.textContent = name;
+  row.append(heading);
+  for (const group of workflowCounts) {
+    row.insertCell().textContent = group[denominator] ? `${group[count]} of ${group[denominator]}` : "—";
+  }
+}
 const dialog = byId("picker");
 const confirmation = byId("confirmStop");
 const workspace = byId("workspace");
@@ -304,6 +343,7 @@ function currentOption() {
   return Array.from(selection.options).find(option => option.value === workspace.value);
 }
 function show(view, message = "") {
+  byId("workflow").open = false;
   for (const id of ["invite", "current", "active", "ended"]) byId(id).hidden = id !== view;
   byId("state").textContent = view === "active" || view === "current" ? "Simulation only" : "Sharing off";
   byId("management").hidden = !selection.length || view === "active";
