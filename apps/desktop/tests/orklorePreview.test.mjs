@@ -36,9 +36,10 @@ if (process.versions.electron) {
       assert.equal(await read('document.querySelector("#workflow").open'), false);
       await read('document.querySelector("#workflow summary").click()');
       const workflow = await read('document.querySelector("#workflow").innerText');
+      assert.match(workflow, /Each recommendation counts once/);
       assert.match(workflow, /Reported passes\s+3 of 5\s+3 of 3/);
       assert.match(workflow, /Verification coverage\s+5 of 6\s+3 of 6/);
-      assert.match(workflow, /Reviews with findings\s+2 of 3\s+1 of 3/);
+      assert.match(workflow, /Reviewed with findings\s+2 of 3\s+1 of 3/);
       assert.equal(await read('document.documentElement.scrollWidth <= innerWidth'), true);
       await off();
       await read('document.querySelector("#workflow summary").click()');

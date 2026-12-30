@@ -120,7 +120,7 @@ select { color:inherit; border-color:var(--border-default,#2e333d); background:v
   </section>
   <details id="workflow">
     <summary>Compare sample Taskmaster reports</summary>
-    <p>Six fictional recommendations before and six after a change to repository instructions. This example uses no data from your workspace.</p>
+    <p>Six fictional recommendations before and six after a change to repository instructions. Each recommendation counts once, even with multiple reviews.</p>
     <table aria-label="Synthetic Taskmaster reports">
       <thead><tr><th scope="col">Reported outcome</th><th scope="col">Before</th><th scope="col">After</th></tr></thead>
       <tbody id="workflowRows"></tbody>
@@ -185,7 +185,7 @@ for (const [name, count, denominator] of [
   ["Reported as not run", "not_run", "total"],
   ["Missing verification", "missing", "total"],
   ["Review coverage", "reviewed", "total"],
-  ["Reviews with findings", "findings", "reviewed"],
+  ["Reviewed with findings", "findings", "reviewed"],
   ["Clean follow-ups", "cleared", "findings"],
 ]) {
   const row = byId("workflowRows").insertRow();
