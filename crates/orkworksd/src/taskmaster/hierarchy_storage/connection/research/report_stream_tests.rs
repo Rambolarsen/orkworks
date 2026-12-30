@@ -2,6 +2,9 @@ use super::super::super::super::super::{retained::Row, retained_tests};
 use super::super::super::super::proofs::stream::{self as history, Ranges};
 use super::*;
 
+#[path = "report_publication_tests.rs"]
+mod publication;
+
 pub(super) fn empty(rows: &Value) -> PriorReports {
     let stream = &rows["registry"]["request"]["stream"];
     let probe = || {
