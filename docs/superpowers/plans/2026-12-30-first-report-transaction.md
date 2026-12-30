@@ -39,8 +39,12 @@ acceptance. Paths below are relative to `crates/orkworksd/src/`.
   stopped here at `c109d90f`.
 - [x] Check the original descriptor, head and receipt bytes with the
   [private codec](../../validation/first-report-outcome-inventory.md#offline-first-report-codec).
-  The command still needs complete consumer lookup, the remaining effect
-  codecs and original publication proofs.
+- [x] Check [local collection membership](../../validation/first-report-outcome-inventory.md#local-collection-membership)
+  against the original reservation and supplied expectation indexes.
+- [ ] Establish physical coverage and original dispositions, then check
+  historical input consumers, other owner families, shared custody and
+  dependent runs. The remaining effect codecs and publication proofs
+  still require independent sources.
 - [ ] With all bindings, add private `report_outcome.rs` and adjacent tests.
   Compare the effect set derived from the original request and captured
   reads at H with the supplied proof and retained origins at C. Require

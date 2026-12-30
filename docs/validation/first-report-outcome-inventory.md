@@ -87,6 +87,28 @@ The caller still needs independent evidence for those inputs, a complete
 history and consumer inventory, and the original proof of every change.
 The codec performs no storage lookup and grants no replay authority.
 
+## Local collection membership
+
+The [private Rust check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_consumers.rs)
+compares five supplied ranges for the producer run at one predecessor.
+It checks the collection and expectation rows against the task keys by
+collection, the collecting task and the resolved stream lookup. The original
+reservation and configuration determine the stream. Only the matching
+active collection and collecting expectation with no selected report can
+advance. Non-collecting rows must appear on both sides. A second reserved
+task requires independent resolution and blocks this narrow case.
+
+Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- report_consumers`.
+The tests place the supplied examples at a synthetic view after the ledger
+fixture's preparation. They check mismatched ownership, duplicate and
+missing entries, stale pages and the shared budget through the final probe.
+
+If both projections omit the same task, their agreement cannot reveal the
+omission. The reader still owes complete physical ranges, proof of each
+origin, plan dispositions for non-collecting tasks and the [other consumer
+families](../superpowers/specs/2026-11-12-research-membership-publication-design.md#complete-discovery-and-the-positive-first-report-slice).
+This check grants no publication or recovery authority.
+
 ## Why the saved examples cannot form one history
 
 The [authorization](research-authorization-components.md#ordinary-member-and-supplied-original-command-lookup),
