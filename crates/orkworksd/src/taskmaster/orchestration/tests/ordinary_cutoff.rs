@@ -146,6 +146,55 @@ async fn interrupt_report(cause: Interruption, at: Option<Checkpoint>) {
 }
 
 #[tokio::test]
+async fn publication_and_replay_require_the_runs_own_cancellation_handle() {
+    let (f, mut run, mut peer) = running_child().await;
+    let (other, mut foreign, mut independent) = running_child().await;
+    let original = peer.start_waiter();
+    let unrelated = independent.start_waiter();
+    for replay in [false, true] {
+        let before = run.state.clone();
+        let admitted = run.report_requests.admitted.len();
+        let owner = run.report_revoker.take().unwrap();
+        for handle in [None, foreign.report_revoker.clone()] {
+            run.report_revoker = handle;
+            peer.observe_report(|observed| {
+                assert_eq!(
+                    run.apply_report(f.submit(), observed),
+                    Err(Refusal::Unauthorized)
+                );
+                Some(())
+            })
+            .await
+            .unwrap();
+            assert_eq!(run.state, before);
+            assert_eq!(run.report_requests.admitted.len(), admitted);
+            assert!(!original.revoked() && !unrelated.revoked());
+        }
+        run.report_revoker = Some(owner);
+        peer.observe_report(|observed| {
+            let receipt = run.apply_report(f.submit(), observed).unwrap().unwrap();
+            assert_eq!(receipt.versions.run, 11);
+            Some(())
+        })
+        .await
+        .unwrap();
+        if replay {
+            assert_eq!(run.state, before);
+        }
+    }
+    independent
+        .observe_report(|observed| {
+            assert!(foreign
+                .apply_report(other.submit(), observed)
+                .unwrap()
+                .is_some());
+            Some(())
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn closure_before_admission_denies_the_report_without_spending_a_request() {
     for cause in INTERRUPTIONS {
         interrupt_report(cause, None).await;

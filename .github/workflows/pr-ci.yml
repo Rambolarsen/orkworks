@@ -722,6 +722,7 @@ jobs:
             "taskmaster::orchestration::tests::ordinary_tests::a_running_child_without_an_active_waiter_cannot_report",
             "taskmaster::orchestration::tests::ordinary_tests::only_a_current_cancellation_closes_the_original_report_waiter",
             "taskmaster::orchestration::tests::ordinary_tests::cutoff::closure_before_admission_denies_the_report_without_spending_a_request",
+            "taskmaster::orchestration::tests::ordinary_tests::cutoff::publication_and_replay_require_the_runs_own_cancellation_handle",
             "taskmaster::orchestration::tests::ordinary_tests::cutoff::after_reservation_only_natural_exit_can_precede_the_decision",
             "taskmaster::orchestration::tests::ordinary_tests::cutoff::a_winning_decision_preserves_the_report_but_never_masks_waiter_loss",
             "taskmaster::orchestration::tests::ordinary_tests::cutoff::closure_after_install_keeps_the_receipt_and_withholds_the_response",
@@ -1058,6 +1059,7 @@ jobs:
           taskmaster::orchestration::tests::ordinary_tests::a_running_child_without_an_active_waiter_cannot_report
           taskmaster::orchestration::tests::ordinary_tests::only_a_current_cancellation_closes_the_original_report_waiter
           taskmaster::orchestration::tests::ordinary_tests::cutoff::closure_before_admission_denies_the_report_without_spending_a_request
+          taskmaster::orchestration::tests::ordinary_tests::cutoff::publication_and_replay_require_the_runs_own_cancellation_handle
           taskmaster::orchestration::tests::ordinary_tests::cutoff::after_reservation_only_natural_exit_can_precede_the_decision
           taskmaster::orchestration::tests::ordinary_tests::cutoff::a_winning_decision_preserves_the_report_but_never_masks_waiter_loss
           taskmaster::orchestration::tests::ordinary_tests::cutoff::closure_after_install_keeps_the_receipt_and_withholds_the_response

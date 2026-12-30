@@ -38,9 +38,7 @@ impl ResearchRun {
             }
         }
     }
-}
 
-impl RunState {
     pub(super) fn check_observation(
         &self,
         event: Event<'_>,
@@ -52,8 +50,9 @@ impl RunState {
             else {
                 return Err(Refusal::Unauthorized);
             };
-            let (assignment, generation) = observed.parts().ok_or(Refusal::Unauthorized)?;
-            return (self.original_child(assignment, generation) == Some(child))
+            let owner = self.report_revoker.as_ref().ok_or(Refusal::Unauthorized)?;
+            let (assignment, generation) = observed.parts(owner).ok_or(Refusal::Unauthorized)?;
+            return (self.state.original_child(assignment, generation) == Some(child))
                 .then_some(())
                 .ok_or(Refusal::Unauthorized);
         }
@@ -66,6 +65,7 @@ impl RunState {
                     Startup::Bridge(observed) => {
                         let (stage, assignment, generation) = observed.parts();
                         let child = self
+                            .state
                             .original_child(assignment, generation)
                             .ok_or(Refusal::Unauthorized)?;
                         match stage {
@@ -89,7 +89,9 @@ impl RunState {
         }
         Ok(())
     }
+}
 
+impl RunState {
     fn original_child(&self, verified: &VerifiedAssignment, generation: &str) -> Option<Child> {
         let key = &verified.startup;
         let binding = self.binding;

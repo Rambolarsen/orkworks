@@ -403,7 +403,7 @@ impl ResearchRun {
         if *event.current != self.state.binding {
             return Err(Refusal::Stale);
         }
-        self.state.check_observation(event, report)?;
+        self.check_observation(event, report)?;
         self.staged(event.evidence, event.action)
     }
 

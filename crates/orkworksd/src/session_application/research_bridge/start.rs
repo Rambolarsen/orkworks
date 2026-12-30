@@ -60,9 +60,11 @@ impl ReportObservation<'_> {
         current?
     }
 
-    pub(crate) fn parts(&mut self) -> Option<(&VerifiedAssignment, &str)> {
+    pub(crate) fn parts(&mut self, owner: &ReportRevoker) -> Option<(&VerifiedAssignment, &str)> {
         let reports = self.reports;
-        self.current(|_, _| reports.open().then_some(()))?;
+        // Both cancellation and publication must use this exact waiter's
+        // atomic decision. Two independently open waiters cannot prove that.
+        self.current(|runtime, _| (owner.belongs_to(runtime) && reports.open()).then_some(()))?;
         Some((&self.launch.assignment, &self.launch.generation))
     }
 

@@ -1628,7 +1628,9 @@ Before first publication or receipt replay, the retained-input model
 rechecks the original running session, runtime, workspace and executable.
 Each decision consumes a fresh observation for that assignment and launch
 generation. The runtime must have the same active exit waiter captured at
-start. A current UI cancellation closes that waiter's report path without
+start. Before counting a request or looking up a receipt, the bridge checks
+that the run's cancellation handle and the report observation both belong
+to that waiter. A current UI cancellation closes that waiter's report path without
 releasing the child's slot. A stale cancellation leaves the path open.
 
 The [first-report cutoff](../validation/first-report-producer-contract.md#ordering-a-reserved-candidate-against-stop-and-cancellation)
