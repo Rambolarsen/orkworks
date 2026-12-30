@@ -1,6 +1,7 @@
 //! Join the bridge's current, borrowed observation to the independently
 //! supplied run and approval. No lookup, launch, or grant is made here.
 use super::*;
+pub(super) use crate::runtime::session_runtime::ReportRevoker;
 pub(super) use crate::session_application::research_bridge::start::ReportObservation;
 use crate::session_application::research_bridge::start::{Observation, Stage};
 use crate::taskmaster::hierarchy_storage::connection::research::VerifiedAssignment;
@@ -22,11 +23,28 @@ impl<'a> Event<'a> {
     }
 }
 
+impl ResearchRun {
+    // Only a checked, successful start can attach the close-only handle.
+    // A stale UI request must leave the original child untouched.
+    pub(super) fn update_report_owner(&mut self, event: Event<'_>, next: &RunState) {
+        if let (Action::Launch(_, Step::Running(_)), Some(Startup::Bridge(start))) =
+            (event.action, event.startup)
+        {
+            self.report_revoker = start.report_revoker();
+        }
+        if next.closed() || next.workspace_lost || matches!(next.launch, Launch::Ended(_)) {
+            if let Some(owner) = self.report_revoker.take() {
+                owner.close();
+            }
+        }
+    }
+}
+
 impl RunState {
     pub(super) fn check_observation(
         &self,
         event: Event<'_>,
-        report: Option<ReportObservation<'_>>,
+        report: Option<&mut ReportObservation<'_>>,
     ) -> Result<(), Refusal> {
         if let Some(observed) = report {
             let (Evidence::Child(child, _), Action::Publish(_), None) =
@@ -34,7 +52,7 @@ impl RunState {
             else {
                 return Err(Refusal::Unauthorized);
             };
-            let (assignment, generation) = observed.parts();
+            let (assignment, generation) = observed.parts().ok_or(Refusal::Unauthorized)?;
             return (self.original_child(assignment, generation) == Some(child))
                 .then_some(())
                 .ok_or(Refusal::Unauthorized);

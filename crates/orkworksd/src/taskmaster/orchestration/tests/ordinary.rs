@@ -1,5 +1,10 @@
 use super::*;
-use crate::session_application::research_bridge::start::{simulate, Observation, Stage};
+use crate::session_application::research_bridge::start::{
+    simulate, Observation, SimulatedRun, Stage,
+};
+
+#[path = "ordinary_cutoff.rs"]
+mod cutoff;
 
 #[derive(Clone, Copy)]
 struct Fixture {
@@ -254,10 +259,9 @@ async fn only_a_delivered_original_and_its_separate_start_can_run() {
     );
 }
 
-#[tokio::test]
-async fn the_original_running_child_can_report_and_replay_through_research_finish() {
+async fn running_child() -> (Fixture, ResearchRun, SimulatedRun) {
     let mut active = None;
-    let mut peer = simulate(|observation| {
+    let peer = simulate(|observation| {
         let (f, run) = active.get_or_insert_with(|| {
             let f = Fixture::from_delivery(observation);
             (f, f.prepared())
@@ -267,7 +271,63 @@ async fn the_original_running_child_can_report_and_replay_through_research_finis
     })
     .await
     .unwrap();
-    let (f, mut run) = active.unwrap();
+    let (f, run) = active.unwrap();
+    (f, run, peer)
+}
+
+#[tokio::test]
+async fn a_running_child_without_an_active_waiter_cannot_report() {
+    let (f, mut run, mut peer) = running_child().await;
+    let before = run.state.clone();
+    let event = f.event(
+        Evidence::Child(f.child, Duration::ZERO),
+        Action::Publish(Report {
+            child: f.child,
+            ..REPORT
+        }),
+    );
+    peer.observe_report(|observed| {
+        assert_eq!(
+            run.apply_report(event, observed),
+            Err(Refusal::Unauthorized)
+        );
+        Some(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(run.state, before);
+    assert!(run.report_requests.admitted.is_empty());
+}
+
+#[tokio::test]
+async fn only_a_current_cancellation_closes_the_original_report_waiter() {
+    let (f, mut run, peer) = running_child().await;
+    let original = peer.start_waiter();
+    let other = simulate(|_| Some(())).await.unwrap();
+    let independent = other.start_waiter();
+    let cancel = |expected_run| {
+        let review = Review {
+            context: id(31),
+            expected_run,
+            input: f.binding.plan.input,
+            target: Target::Cancel(id(32)),
+        };
+        f.event(Evidence::Main(&f.binding, review), Action::Ui(review))
+    };
+    assert_eq!(refused(&mut run, cancel(9)), Refusal::Stale);
+    assert!(!original.revoked());
+    let receipt = run.apply(cancel(10)).unwrap();
+    assert!(original.revoked());
+    assert!(run.state.occupied());
+    assert_eq!(run.state.phase, Phase::Cancelled);
+    replay(&mut run, cancel(10), receipt);
+    assert!(!independent.revoked());
+}
+
+#[tokio::test]
+async fn the_original_running_child_can_report_and_replay_through_research_finish() {
+    let (f, mut run, mut peer) = running_child().await;
+    let waiter = peer.start_waiter();
     let report = Report {
         child: f.child,
         ..REPORT
@@ -277,11 +337,12 @@ async fn the_original_running_child_can_report_and_replay_through_research_finis
         Action::Publish(report),
     );
     let mut other = simulate(|_| Some(())).await.unwrap();
+    let other_waiter = other.start_waiter();
     let before = run.state.clone();
     other
         .observe_report(|observed| {
             assert_eq!(
-                run.apply_observed(event, Some(observed)),
+                run.apply_report(event, observed),
                 Err(Refusal::Unauthorized)
             );
             Some(())
@@ -301,7 +362,7 @@ async fn the_original_running_child_can_report_and_replay_through_research_finis
     };
     peer.observe_report(|observed| {
         assert_eq!(
-            run.apply_observed(mislabelled, Some(observed)),
+            run.apply_report(mislabelled, observed),
             Err(Refusal::Unauthorized)
         );
         Some(())
@@ -311,7 +372,8 @@ async fn the_original_running_child_can_report_and_replay_through_research_finis
     assert_eq!(run.state, before);
 
     peer.observe_report(|observed| {
-        run.apply_observed(event, Some(observed)).unwrap();
+        let reply = run.apply_report(event, observed).unwrap().unwrap();
+        assert_eq!(run.state.report.as_ref().unwrap().decision, reply);
         Some(())
     })
     .await
@@ -325,9 +387,9 @@ async fn the_original_running_child_can_report_and_replay_through_research_finis
     assert_eq!(refused(&mut run, event), Refusal::Unauthorized);
     for attempt in 3..=11 {
         peer.observe_report(|observed| {
-            let result = run.apply_observed(event, Some(observed));
+            let result = run.apply_report(event, observed);
             if attempt <= 10 {
-                assert_eq!(result, Ok(receipt));
+                assert_eq!(result, Ok(Some(receipt)));
             } else {
                 assert_eq!(result, Err(Refusal::RateLimited));
             }
@@ -360,6 +422,8 @@ async fn the_original_running_child_can_report_and_replay_through_research_finis
     run.apply(f.event(Evidence::Main(&f.binding, FINISH), Action::Ui(FINISH)))
         .unwrap();
     assert_eq!(run.state.phase, Phase::Complete);
+    assert!(waiter.revoked());
+    assert!(!other_waiter.revoked());
     assert!(!run.state.grant_eligible());
     assert!(run.state.occupied());
 }

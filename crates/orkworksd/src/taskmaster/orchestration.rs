@@ -252,10 +252,11 @@ enum Refusal {
 }
 
 // The original attempt is the only child this owner can admit. Its live
-// request window must not be cloned or rolled back with a staged decision.
+// request window and revocation stay outside staged changes to the run.
 struct ResearchRun {
     state: RunState,
     report_requests: ReportRequests,
+    report_revoker: Option<ordinary::ReportRevoker>,
 }
 
 #[derive(Default)]
@@ -346,26 +347,46 @@ impl ResearchRun {
         Ok(Self {
             state: RunState::new(binding)?,
             report_requests: ReportRequests::default(),
+            report_revoker: None,
         })
     }
 
     // Refusals never advance the run, plan, task or receipt.
     fn apply(&mut self, event: Event<'_>) -> Result<Decision, Refusal> {
-        self.apply_observed(event, None)
+        let (next, decision) = self.prepare(event, None)?;
+        self.update_report_owner(event, &next);
+        self.state = next;
+        Ok(decision)
     }
 
-    fn apply_observed(
+    // A winning first decision may settle after a natural exit or stop.
+    // In that case the receipt stays with the run and no reply may escape.
+    fn apply_report(
         &mut self,
         event: Event<'_>,
-        report: Option<ordinary::ReportObservation<'_>>,
-    ) -> Result<Decision, Refusal> {
+        mut observed: ordinary::ReportObservation<'_>,
+    ) -> Result<Option<Decision>, Refusal> {
+        let (next, decision) = self.prepare(event, Some(&mut observed))?;
+        if self.state.report.is_some() {
+            // The exact replay already paid for a request. Never reserve twice.
+            return Ok(observed.replay_open().then_some(decision));
+        }
+        let deliver = observed
+            .install(next, &mut self.state)
+            .ok_or(Refusal::Unauthorized)?;
+        Ok(deliver.then_some(decision))
+    }
+
+    fn prepare(
+        &mut self,
+        event: Event<'_>,
+        report: Option<&mut ordinary::ReportObservation<'_>>,
+    ) -> Result<(RunState, Decision), Refusal> {
         if *event.current != self.state.binding {
             return Err(Refusal::Stale);
         }
         self.state.check_observation(event, report)?;
-        let (next, decision) = self.staged(event.evidence, event.action)?;
-        self.state = next;
-        Ok(decision)
+        self.staged(event.evidence, event.action)
     }
 
     // Both entry points check their own current binding and startup evidence.

@@ -525,6 +525,27 @@ It neither stalls disk I/O after the hook returns nor exercises crash
 recovery. The [remaining gates](#remaining-gates-transferred-unchanged)
 still apply before a real report can use this order.
 
+The [ordinary bridge tests](../../crates/orkworksd/src/taskmaster/orchestration/tests/ordinary_cutoff.rs)
+use the same waiter with a disposable session and the complete staged Rust
+run state. The bridge moves that state into the reservation. No second
+candidate or serialized report is supplied. Tests interrupt before admission,
+after reservation, after the decision, after installation and during receipt
+replay. They check the saved report, run versions, charge count, occupied
+slot and whether the caller receives a response. The
+[waiter test](../../crates/orkworksd/src/runtime/session_runtime/waiter.rs)
+checks that the decision alone cannot open replay. Waiter or driver loss
+before atomic installation restores the original state. Later loss closes
+replay and preserves the installed state. A separate
+[owner check](../../crates/orkworksd/src/session_application/research_bridge/start/tests.rs)
+changes the runtime or workspace lease and restores its earlier identifiers.
+The old observation stays retired. These are in-memory decisions only.
+
+```sh
+cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- \
+  taskmaster::orchestration::tests::ordinary_tests:: session_application::research_bridge::start::tests:: \
+  runtime::session_runtime::waiter::tests::only_an_installed_report_opens_replay_and_survives_later_failure
+```
+
 ### Classifying a storage outcome
 
 The fixture maps a failed commit to `physical database`. In the locked

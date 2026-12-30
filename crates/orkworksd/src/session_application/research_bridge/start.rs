@@ -1,7 +1,8 @@
 //! Only a delivered launch can record intent. Hold that exact launch across
 //! the gap until the runtime owner supplies a separate start observation.
 #![cfg_attr(not(test), allow(dead_code))] // Only disposable peers can supply startup evidence.
-use super::{AppState, BoundLaunch, RuntimeIdentity, VerifiedAssignment};
+use super::{AppState, BoundLaunch, RuntimeIdentity, SessionRuntime, VerifiedAssignment};
+use crate::runtime::session_runtime::ReportRevoker;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Stage {
@@ -13,26 +14,104 @@ pub(crate) enum Stage {
 pub(crate) struct Observation<'a> {
     launch: &'a BoundLaunch,
     stage: Stage,
+    reports: Option<&'a ReportRevoker>,
 }
 
 impl Observation<'_> {
     pub(crate) fn parts(&self) -> (Stage, &VerifiedAssignment, &str) {
         (self.stage, &self.launch.assignment, &self.launch.generation)
     }
+
+    pub(crate) fn report_revoker(&self) -> Option<ReportRevoker> {
+        self.reports.cloned()
+    }
 }
 
 pub(in crate::session_application) struct PendingStart(BoundLaunch);
 
 /// Only a confirmed start can supply a current runtime observation.
-pub(in crate::session_application) struct RunningLaunch(BoundLaunch);
+pub(in crate::session_application) struct RunningLaunch(BoundLaunch, Option<ReportRevoker>);
 
 /// Consumed by one synchronous decision, including a receipt lookup.
 /// This checks runtime ownership only. It grants no report authority.
-pub(crate) struct ReportObservation<'a>(&'a BoundLaunch);
+pub(crate) struct ReportObservation<'a> {
+    launch: &'a mut BoundLaunch,
+    reports: &'a ReportRevoker,
+    state: &'a AppState,
+    #[cfg(test)]
+    interrupt: Option<(Checkpoint, Box<dyn FnOnce()>)>,
+}
 
-impl<'a> ReportObservation<'a> {
-    pub(crate) fn parts(self) -> (&'a VerifiedAssignment, &'a str) {
-        (&self.0.assignment, &self.0.generation)
+impl ReportObservation<'_> {
+    fn current<T>(
+        &mut self,
+        check: impl FnOnce(&SessionRuntime, &RuntimeIdentity) -> Option<T>,
+    ) -> Option<T> {
+        let original = &self.launch.original;
+        let current = original.inspect_at(self.state, Some(true), |runtime| {
+            let runtime = runtime.filter(|r| self.reports.belongs_to(r))?;
+            Some(check(runtime, &original.runtime))
+        })?;
+        // Contention denies this check. A positive mismatch retires the
+        // observation even if the same identifiers later reappear.
+        if current.is_none() {
+            self.launch.checks = None;
+        }
+        current?
+    }
+
+    pub(crate) fn parts(&mut self) -> Option<(&VerifiedAssignment, &str)> {
+        let reports = self.reports;
+        self.current(|_, _| reports.open().then_some(()))?;
+        Some((&self.launch.assignment, &self.launch.generation))
+    }
+
+    pub(crate) fn install<T>(mut self, staged: T, target: &mut T) -> Option<bool> {
+        let held = self.current(|runtime, id| runtime.reserve_model_report(id, staged))?;
+        #[cfg(test)]
+        self.interrupt_at(Checkpoint::Reserved);
+        let ordered = self.current(|runtime, _| held.decide(runtime))?;
+        #[cfg(test)]
+        self.interrupt_at(Checkpoint::Decided);
+        self.current(|runtime, _| ordered.settle(runtime, target))?;
+        #[cfg(test)]
+        self.interrupt_at(Checkpoint::Installed);
+        Some(self.delivery_open())
+    }
+
+    pub(crate) fn replay_open(mut self) -> bool {
+        #[cfg(test)]
+        self.interrupt_at(Checkpoint::Replay);
+        self.delivery_open()
+    }
+
+    fn delivery_open(&mut self) -> bool {
+        let reports = self.reports;
+        self.current(|_, _| Some(reports.replay_open()))
+            .unwrap_or(false)
+    }
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Checkpoint {
+    Reserved,
+    Decided,
+    Installed,
+    Replay,
+}
+
+#[cfg(test)]
+impl ReportObservation<'_> {
+    pub(crate) fn interrupt(mut self, at: Checkpoint, action: impl FnOnce() + 'static) -> Self {
+        self.interrupt = Some((at, Box::new(action)));
+        self
+    }
+
+    fn interrupt_at(&mut self, at: Checkpoint) {
+        if matches!(self.interrupt, Some((when, _)) if when == at) {
+            self.interrupt.take().unwrap().1();
+        }
     }
 }
 
@@ -43,7 +122,13 @@ impl RunningLaunch {
         accept: impl FnOnce(ReportObservation<'_>) -> Option<()>,
     ) -> Option<()> {
         self.0.revalidate(state, Some(true)).await?;
-        accept(ReportObservation(&self.0))
+        accept(ReportObservation {
+            launch: &mut self.0,
+            reports: self.1.as_ref()?,
+            state,
+            #[cfg(test)]
+            interrupt: None,
+        })
     }
 }
 
@@ -65,6 +150,7 @@ impl BoundLaunch {
         accept(&Observation {
             launch: &self,
             stage: Stage::Delivered,
+            reports: None,
         })?;
         Some(PendingStart(self))
     }
@@ -87,11 +173,18 @@ impl PendingStart {
             return None;
         }
         launch.revalidate(state, Some(true)).await?;
+        // Pin the waiter at the original start. Never discover a replacement
+        // on a later report. An unobserved start supplies no report path.
+        let original = &launch.original;
+        let reports = original.inspect_at(state, Some(true), |current| {
+            Some(current?.report_revoker(&original.runtime))
+        })??;
         accept(&Observation {
             launch: &launch,
             stage: Stage::Started,
+            reports: reports.as_ref(),
         })?;
-        Some(RunningLaunch(launch))
+        Some(RunningLaunch(launch, reports))
     }
 }
 
@@ -101,6 +194,7 @@ impl PendingStart {
     fn simulate_spawn(&self, state: &AppState) -> Spawned {
         let mut sessions = state.sessions.lock().unwrap();
         let child = sessions.get_mut(&self.0.original.id).unwrap();
+        child.runtime.observe_waiter();
         child.runtime.mark_startup_spawned();
         Spawned {
             child: child.info.id.clone(),
@@ -120,6 +214,27 @@ pub(crate) struct SimulatedRun {
 
 #[cfg(test)]
 impl SimulatedRun {
+    pub(crate) fn stop(&self) -> impl FnOnce() + 'static {
+        use crate::runtime::session_runtime::CapturedRuntimeStop;
+        let state = self.state.clone();
+        let id = self.launch.0.original.id.clone();
+        let captured = CapturedRuntimeStop::capture(&state.sessions.lock().unwrap()[&id]);
+        move || {
+            captured.close();
+            let sessions = state
+                .sessions
+                .try_lock()
+                .expect("stop cannot wait on the report");
+            captured.signal_current(&sessions[&id]).unwrap();
+        }
+    }
+
+    pub(crate) fn start_waiter(&self) -> crate::runtime::session_runtime::SimulatedWaiter {
+        let sessions = self.state.sessions.lock().unwrap();
+        let runtime = &sessions[&self.launch.0.original.id].runtime;
+        crate::runtime::session_runtime::SimulatedWaiter::start(runtime)
+    }
+
     pub(crate) async fn observe_report(
         &mut self,
         apply: impl FnOnce(ReportObservation<'_>) -> Option<()>,

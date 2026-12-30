@@ -1,4 +1,7 @@
 mod waiter;
+pub(crate) use waiter::ReportRevoker;
+#[cfg(test)]
+pub(crate) use waiter::SimulatedWaiter;
 #[cfg(windows)]
 #[path = "session_runtime/windows_cwd.rs"]
 mod windows_cwd;
@@ -945,7 +948,7 @@ impl PrintedPlans {
 
 #[derive(Debug)]
 pub(crate) struct SessionRuntime {
-    waiter_state: Option<Arc<std::sync::atomic::AtomicU8>>,
+    waiter_state: Option<Arc<std::sync::atomic::AtomicU16>>,
     #[cfg(test)]
     driver_release: Option<Arc<tokio::sync::Notify>>,
     #[cfg(test)]

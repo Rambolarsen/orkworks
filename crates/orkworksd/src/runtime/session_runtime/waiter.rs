@@ -1,34 +1,53 @@
 //! A successful wait establishes exit, never its cause or permission to publish.
 use super::{ChildExitResult, SessionRuntime};
 use std::sync::{
-    atomic::{AtomicU8, Ordering},
+    atomic::{AtomicU16, Ordering},
     Arc,
 };
 
 #[cfg(test)]
-const ARMED: u8 = 0;
-const WAITING: u8 = 1;
-const EXITED: u8 = 2;
-const UNAVAILABLE: u8 = 4;
-const ACTIVE: u8 = 8;
-const RESERVED: u8 = 16;
-const REVOKED: u8 = 32;
-const DECIDED: u8 = 64;
-const DRIVER_FAILED: u8 = 128;
+const ARMED: u16 = 0;
+const WAITING: u16 = 1;
+const EXITED: u16 = 2;
+const UNAVAILABLE: u16 = 4;
+const ACTIVE: u16 = 8;
+const RESERVED: u16 = 16;
+const REVOKED: u16 = 32;
+const DECIDED: u16 = 64;
+const DRIVER_FAILED: u16 = 128;
+const INSTALLED: u16 = 256;
 
 // All changes set bits monotonically in one launch-local modification order.
 // Capturing startup alone does not mean a waiter has actually started.
-const OPEN: u8 = WAITING | ACTIVE;
+const OPEN: u16 = WAITING | ACTIVE;
+const ORDERED: u16 = OPEN | RESERVED | DECIDED;
+const ACCEPTED: u16 = ORDERED | INSTALLED;
 
-pub(super) struct ReportRevoker(Arc<AtomicU8>);
+#[derive(Clone)]
+pub(crate) struct ReportRevoker(Arc<AtomicU16>);
 
 impl ReportRevoker {
     #[cfg(test)]
     pub(super) fn revoked(&self) -> bool {
         self.0.load(Ordering::Acquire) & REVOKED != 0
     }
-    pub(super) fn close(&self) {
+    pub(crate) fn close(&self) {
         self.0.fetch_or(REVOKED, Ordering::AcqRel);
+    }
+
+    pub(crate) fn belongs_to(&self, runtime: &SessionRuntime) -> bool {
+        runtime
+            .waiter_state
+            .as_ref()
+            .is_some_and(|state| Arc::ptr_eq(state, &self.0))
+    }
+
+    pub(crate) fn open(&self) -> bool {
+        matches!(self.0.load(Ordering::Acquire), OPEN | ACCEPTED)
+    }
+
+    pub(crate) fn replay_open(&self) -> bool {
+        self.0.load(Ordering::Acquire) == ACCEPTED
     }
 }
 
@@ -60,17 +79,17 @@ impl Drop for DriverGuard {
     }
 }
 
-// Only fixtures supply prepared bytes until authenticated submission exists.
+// The byte witness and the private model share one reservation and cutoff.
 // No clone, rearm on drop, candidate replacement or storage operation.
 #[cfg_attr(not(test), allow(dead_code))]
-pub(super) struct Reservation {
+pub(super) struct Reservation<T = Box<[u8]>> {
     identity: super::RuntimeIdentity,
-    launch: Arc<AtomicU8>,
-    candidate: Box<[u8]>,
+    launch: Arc<AtomicU16>,
+    candidate: T,
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
-impl Reservation {
+impl<T> Reservation<T> {
     fn original_launch(&self, current: &SessionRuntime) -> bool {
         current.matches_identity(&self.identity)
             && current
@@ -86,11 +105,8 @@ impl Reservation {
             || self.launch.load(Ordering::Acquire) & (REVOKED | UNAVAILABLE) != 0
     }
 
-    // Only the transaction owner can supply the complete staged candidate.
-    // Consume the reservation even if the owner or bytes no longer match.
-    pub(super) fn decide(self, current: &SessionRuntime, staged: &[u8]) -> Option<CommitDecision> {
-        if staged.is_empty() || self.candidate.as_ref() != staged || !self.original_launch(current)
-        {
+    fn order(self, current: &SessionRuntime) -> Option<CommitDecision<T>> {
+        if !self.original_launch(current) {
             return None;
         }
         // One order with both stop and cancellation. A successful wait
@@ -104,13 +120,24 @@ impl Reservation {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
+impl Reservation {
+    // A separate transaction must prove its staged bytes still match.
+    pub(super) fn decide(self, current: &SessionRuntime, staged: &[u8]) -> Option<CommitDecision> {
+        if staged.is_empty() || self.candidate.as_ref() != staged {
+            return None;
+        }
+        self.order(current)
+    }
+}
+
 // This records only the stop/cancel order, never persistence or a right
 // to retry. The storage owner must enforce all independent fences.
 #[cfg_attr(not(test), allow(dead_code))]
-pub(super) struct CommitDecision(Reservation);
+pub(super) struct CommitDecision<T = Box<[u8]>>(Reservation<T>);
 
 #[cfg_attr(not(test), allow(dead_code))]
-impl CommitDecision {
+impl<T> CommitDecision<T> {
     pub(super) fn invalidated(&self, current: &SessionRuntime) -> bool {
         !self.0.original_launch(current)
             || self.0.launch.load(Ordering::Acquire) & (UNAVAILABLE | DRIVER_FAILED) != 0
@@ -123,8 +150,45 @@ impl CommitDecision {
     }
 }
 
+// The in-memory model moves its entire staged outcome into the reservation.
+// There is no second copy or byte projection that could be substituted.
+pub(crate) struct PendingReport<T>(Reservation<T>);
+pub(crate) struct OrderedReport<T>(CommitDecision<T>);
+
+impl<T> PendingReport<T> {
+    pub(crate) fn decide(self, current: &SessionRuntime) -> Option<OrderedReport<T>> {
+        self.0.order(current).map(OrderedReport)
+    }
+}
+
+impl<T> OrderedReport<T> {
+    // Install only under the original workspace and runtime guards. The
+    // owner checks delivery separately after the in-memory state changes.
+    pub(crate) fn settle(self, current: &SessionRuntime, target: &mut T) -> Option<()> {
+        let Self(CommitDecision(held)) = self;
+        if !held.original_launch(current) {
+            return None;
+        }
+        // The exclusive borrow keeps the swap private until the atomic
+        // installation. Only stop and natural exit may follow the decision
+        // before this point. If waiter or driver loss won, restore the run.
+        let previous = std::mem::replace(target, held.candidate);
+        if held
+            .launch
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+                (state & !(REVOKED | EXITED) == ORDERED).then_some(state | INSTALLED)
+            })
+            .is_err()
+        {
+            *target = previous;
+            return None;
+        }
+        Some(())
+    }
+}
+
 impl SessionRuntime {
-    pub(super) fn report_revoker(
+    pub(crate) fn report_revoker(
         &self,
         expected: &super::RuntimeIdentity,
     ) -> Option<ReportRevoker> {
@@ -140,6 +204,23 @@ impl SessionRuntime {
         expected: &super::RuntimeIdentity,
         candidate: Box<[u8]>,
     ) -> Option<Reservation> {
+        self.reserve_candidate(expected, candidate)
+    }
+
+    pub(crate) fn reserve_model_report<T>(
+        &self,
+        expected: &super::RuntimeIdentity,
+        candidate: T,
+    ) -> Option<PendingReport<T>> {
+        self.reserve_candidate(expected, candidate)
+            .map(PendingReport)
+    }
+
+    fn reserve_candidate<T>(
+        &self,
+        expected: &super::RuntimeIdentity,
+        candidate: T,
+    ) -> Option<Reservation<T>> {
         if !self.matches_identity(expected) || self.commands_closed() {
             return None;
         }
@@ -156,7 +237,7 @@ impl SessionRuntime {
 }
 
 #[derive(Debug)]
-pub(super) struct Waiter(Arc<AtomicU8>);
+pub(super) struct Waiter(Arc<AtomicU16>);
 
 impl Waiter {
     pub(super) fn revoker(&self) -> ReportRevoker {
@@ -171,6 +252,17 @@ impl Waiter {
             return None;
         }
         Some(Self(state.clone()))
+    }
+
+    fn begin(&self) {
+        self.0.fetch_or(ACTIVE, Ordering::AcqRel);
+    }
+
+    fn finish(self, result: &ChildExitResult) {
+        self.0.fetch_or(
+            if result.is_ok() { EXITED } else { UNAVAILABLE },
+            Ordering::Release,
+        );
     }
 }
 
@@ -191,23 +283,41 @@ pub(super) fn wait_and_deliver(
     deliver: impl FnOnce(ChildExitResult),
 ) {
     if let Some(guard) = &waiter {
-        guard.0.fetch_or(ACTIVE, Ordering::AcqRel);
+        guard.begin();
     }
     let result = wait();
     if let Some(guard) = waiter {
-        guard.0.fetch_or(
-            if result.is_ok() { EXITED } else { UNAVAILABLE },
-            Ordering::Release,
-        );
+        guard.finish(&result);
     }
     deliver(result);
 }
 
 #[cfg(test)]
+pub(crate) struct SimulatedWaiter(Waiter);
+
+#[cfg(test)]
+impl SimulatedWaiter {
+    pub(crate) fn start(runtime: &SessionRuntime) -> Self {
+        let guard = Waiter::capture(runtime).unwrap();
+        guard.begin();
+        Self(guard)
+    }
+
+    pub(crate) fn exit(self) {
+        self.0
+            .finish(&Ok(portable_pty::ExitStatus::with_exit_code(0)));
+    }
+
+    pub(crate) fn revoked(&self) -> bool {
+        self.0.revoker().revoked()
+    }
+}
+
+#[cfg(test)]
 impl SessionRuntime {
-    pub(super) fn observe_waiter(&mut self) {
+    pub(crate) fn observe_waiter(&mut self) {
         assert!(!self.commands_closed() && !self.startup_spawned() && self.waiter_state.is_none());
-        self.waiter_state = Some(Arc::new(AtomicU8::new(ARMED)));
+        self.waiter_state = Some(Arc::new(AtomicU16::new(ARMED)));
     }
 
     pub(super) fn waiter_exited(&self, expected: &super::RuntimeIdentity) -> Option<bool> {
@@ -228,6 +338,46 @@ mod tests {
     use portable_pty::ExitStatus;
 
     #[test]
+    fn only_an_installed_report_opens_replay_and_survives_later_failure() {
+        for driver in [false, true] {
+            for failure_first in [false, true] {
+                let (mut runtime, _rx) = SessionRuntime::live(24, 80);
+                runtime.observe_waiter();
+                let waiter = Waiter::capture(&runtime).unwrap();
+                waiter.begin();
+                let owner = waiter.revoker();
+                let mut held = Some(waiter);
+                let mut fail = || {
+                    if driver {
+                        drop(DriverGuard(Some(owner.clone())));
+                    } else {
+                        drop(held.take().unwrap());
+                    }
+                };
+                let mut state = "original";
+                let ordered = runtime
+                    .reserve_model_report(&runtime.identity(), "candidate")
+                    .unwrap()
+                    .decide(&runtime)
+                    .unwrap();
+                assert!(!owner.replay_open(), "a decision is not an installation");
+                assert!(!owner.open());
+                if failure_first {
+                    fail();
+                }
+                let installed = ordered.settle(&runtime, &mut state).is_some();
+                assert_eq!(installed, !failure_first);
+                assert_eq!(owner.replay_open(), installed);
+                if !failure_first {
+                    fail();
+                }
+                assert!(!owner.open() && !owner.replay_open());
+                assert_eq!(state, if installed { "candidate" } else { "original" });
+            }
+        }
+    }
+
+    #[test]
     fn waiter_records_result_before_delivery() {
         for result in [
             Ok(ExitStatus::with_exit_code(0)),
@@ -236,7 +386,7 @@ mod tests {
         ] {
             let expected = result.as_ref().map(|s| s.exit_code()).map_err(Clone::clone);
             let mut delivered = false;
-            let state = Arc::new(AtomicU8::new(WAITING));
+            let state = Arc::new(AtomicU16::new(WAITING));
             wait_and_deliver(
                 Some(Waiter(state.clone())),
                 || result,
@@ -258,7 +408,7 @@ mod tests {
 
     #[test]
     fn waiter_lost_before_start_or_during_wait_is_unavailable() {
-        let state = Arc::new(AtomicU8::new(WAITING));
+        let state = Arc::new(AtomicU16::new(WAITING));
         let guard = Waiter(state.clone());
         let (tx, mut rx) = super::super::make_child_exit_channel();
         let task = move || {
@@ -277,7 +427,7 @@ mod tests {
             Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
         ));
 
-        let state = Arc::new(AtomicU8::new(WAITING));
+        let state = Arc::new(AtomicU16::new(WAITING));
         let guard = Waiter(state.clone());
         let result = std::panic::catch_unwind(move || {
             wait_and_deliver(Some(guard), || panic!("wait failed"), |_| unreachable!());
