@@ -199,8 +199,8 @@ priority warning.
 
 ### Review potential data flows
 
-The privacy job checks added source lines against the first parent of the PR
-merge commit, even when the register is untouched or the declaration names
+The privacy job checks added source lines and selected removals against the
+first parent of the PR merge commit, even when the register is untouched or the declaration names
 an existing activity. It scans Rust, JavaScript, TypeScript, Vue, Python
 and SQL files. Each matching line can appear in multiple categories.
 
@@ -213,6 +213,7 @@ and SQL files. Each matching line can appear in multiple categories.
 | Logging | Rust tracing, console output and logger calls |
 | Telemetry | Analytics events, beacons, crash reports and metrics |
 | Subprocess environment | Electron and Node launches, Rust command and PTY builders, Python process calls and copies of the parent environment |
+| Removed environment controls | Deleted Rust `env_clear()` or `env_remove()` calls, JavaScript and Python `env` options and common key removal operations |
 
 The summary shows matching line counts and up to ten repository locations
 per category. It omits source text and withholds paths outside a restricted
@@ -251,15 +252,23 @@ forwarding through `env=parent` or an `"env"` dictionary entry. Reading one
 key through `parent.get("HOME")` or `parent["HOME"]` alone does not count
 as copying the environment.
 
-Git includes 80 lines of context around each change. Only added
-lines are reported. Check distant declarations, reassignments, shadowed
+For **Removed environment controls**, open the reported line in the base
+revision. Other categories use the new revision. Check whether a surviving
+launch now inherits the full environment. For example, deleting `env: limited`
+from an options object can restore default inheritance without adding any code.
+If the whole launch was removed or a replacement still filters the environment,
+explain that in the assessment for an unchanged declaration. Replacements
+can appear in both categories.
+
+Git includes 80 lines of context around each change.
+Check distant declarations, reassignments, shadowed
 names and cross-file helpers manually. The check does not resolve scopes.
 
 For an unchanged declaration, [assess any matches](#assess-unchanged-processing).
 Rust `write_all` hints use common file variable names.
 Local calls, test fixtures,
-renames and examples can match. Removing a filter without adding a matching
-line can go undetected. Aliases, generated code, changes to existing
+renames and examples can match. Removing a custom filter or changing
+the contents of an allowlist can still go undetected. Aliases, generated code, changes to existing
 payloads and dynamically selected destinations can escape detection. A clean
 run cannot establish that all processing was declared. If source comparison
 is unavailable, inspect the diff manually.

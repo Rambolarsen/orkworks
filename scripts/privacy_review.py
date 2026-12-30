@@ -409,30 +409,67 @@ def source_signals(line, previous=""):
     return [kind for kind, pattern in SOURCE_PATTERNS.items() if pattern.search(line)]
 
 
+_JS_SUFFIXES = (".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".vue")
+_REMOVED_ENV = "Removed environment controls"
+_ENV_RECEIVER = r"(?:\w*env|environ|os\.environ|process\.env)"
+_ENV_REMOVALS = {
+    (".rs",): re.compile(r"\.\s*(?:env_clear|env_remove)\s*\("),
+    _JS_SUFFIXES: re.compile(
+        r"""(?:^|[{,])\s*(?:env|['"]env['"])\s*(?::(?!\s*NodeJS\.ProcessEnv\b)|[,}]|$)"""
+        rf"|\bdelete\s+{_ENV_RECEIVER}\s*[.\[]", re.IGNORECASE),
+    (".py",): re.compile(
+        r"""(?:^|[(,])\s*env\s*=(?!=)|(?:^|[{,])\s*['"]env['"]\s*:"""
+        rf"|\bdel\s+{_ENV_RECEIVER}\s*\[|\b{_ENV_RECEIVER}\.pop\s*\(", re.IGNORECASE),
+}
+
+
+def removed_environment_control(path, line):
+    if line.lstrip().startswith(("//", "#", "/*", "*", "-- ")):
+        return False
+    return any(pattern.search(line) for suffixes, pattern in _ENV_REMOVALS.items()
+               if path == "path-withheld" or path.endswith(suffixes))
+
+
 def source_report(lines):
     counts = dict.fromkeys(SOURCE_PATTERNS, 0)
+    counts[_REMOVED_ENV] = 0
     samples = {kind: [] for kind in counts}
+
+    def record(kind, path, number):
+        counts[kind] += 1
+        if len(samples[kind]) < 10:
+            samples[kind].append(f"`{path}:{number}`")
+
     binary = False
-    path, number = None, None
+    base_path = path = number = None
     for line in lines:
         if line.startswith("diff --git "):
-            path, number = None, None
+            base_path = path = number = None
         elif line.startswith("Binary files ") and line.endswith(" differ"):
             binary = True
-        elif line.startswith("+++ ") and number is None:
+        elif number is None and line.startswith(("--- ", "+++ ")):
             # Never echo quoted Git paths, Markdown, workflow commands or code.
-            match = re.fullmatch(r"\+\+\+ b/([a-zA-Z0-9_./-]{1,200})", line)
-            path = match[1] if match else "path-withheld"
+            match = re.fullmatch(r"(?:--- a/|\+\+\+ b/)([a-zA-Z0-9_./-]{1,200})", line)
+            location = match[1] if match else "path-withheld"
+            if line.startswith("--- "):
+                base_path = location
+            else:
+                path = location
         elif line.startswith("@@ "):
             previous = ""
             # Withholding a filename must not suppress the check.
-            js = path == "path-withheld" or (path and path.endswith(
-                (".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".vue")))
+            js = path == "path-withheld" or (path and path.endswith(_JS_SUFFIXES))
             js_aliases = set() if js else None
             python = path == "path-withheld" or (path and path.endswith(".py"))
             python_aliases = {"os.environ"} if python else None
-            hunk = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@", line)
-            number = int(hunk[1]) if hunk else None
+            hunk = re.match(r"@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@", line)
+            base_number = int(hunk[1]) if hunk else None
+            number = int(hunk[2]) if hunk else None
+        elif number is not None and line.startswith("-"):
+            old_path = base_path or path or "path-withheld"
+            if removed_environment_control(old_path, line[1:]):
+                record(_REMOVED_ENV, old_path, base_number)
+            base_number += 1
         elif number is not None and line.startswith(("+", " ")):
             alias_copy = js_aliases is not None and uses_environment_alias(line[1:], js_aliases)
             if python_aliases is not None and uses_python_environment_alias(line[1:], previous, python_aliases):
@@ -442,17 +479,20 @@ def source_report(lines):
                 if alias_copy and "Subprocess environment" not in signals:
                     signals.append("Subprocess environment")
                 for kind in signals:
-                    counts[kind] += 1
-                    if len(samples[kind]) < 10:
-                        samples[kind].append(f"`{path}:{number}`")
+                    record(kind, path, number)
+            else:
+                base_number += 1
             previous = line[1:]
             number += 1
 
     if not binary and not any(counts.values()):
         return ""
     rows = ["## Potential processing changes", "",
-            "Check these added lines against the declared activities and recipients.",
+            "Check these changes against the declared activities and recipients.",
             "Counts include tests and local calls. Up to 10 locations per category.", ""]
+    if counts[_REMOVED_ENV]:
+        rows.append("Removed environment controls use base revision line numbers. "
+                    "Check whether surviving launches now inherit credentials.")
     if counts["Subprocess environment"]:
         rows.append("Check which credentials and settings each child receives. "
                     "Review inherited defaults, explicit copies and retries, even before confirmation.")

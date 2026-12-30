@@ -639,15 +639,63 @@ class PrivacyReviewTest(unittest.TestCase):
         self.assertNotIn("::", report)
         self.assertFalse(source_report(patch_lines[:5]))
 
-    def test_environment_change_in_existing_launch_only_reports_the_addition(self):
+    def test_environment_replacement_reports_both_sides(self):
         report = source_report([
             "diff --git a/run.ts b/run.ts", "+++ b/run.ts",
             "@@ -2,3 +2,3 @@", " spawn(tool, args, {", "-  env: limited,",
             "+  env: { ...process.env, KEY: 'private sentinel' },", " });",
         ])
         self.assertIn("Subprocess environment (1): `run.ts:3`", report)
+        self.assertIn("Removed environment controls (1): `run.ts:3`", report)
         self.assertNotIn("sentinel", report)
         self.assertNotIn("process.env", report)
+
+    def test_removed_environment_controls_use_base_coordinates(self):
+        for path, removed in [
+            ("probe.rs", "command.env_clear();"),
+            ("probe.rs", '.env_remove("private")'),
+            ("run.ts", "env: restricted,"),
+            ("run.js", "const options = { cwd, env, timeout };"),
+            ("run.mjs", "  env,"),
+            ("run.ts", "delete childEnv.PRIVATE;"),
+            ("run.py", "    env=limited,"),
+            ("run.py", "options = {'env': clean}"),
+            ("run.py", "env.pop('private', None)"),
+            ("run.py", "del os.environ['private']"),
+        ]:
+            with self.subTest(removed=removed):
+                report = source_report([
+                    f"--- a/{path}", f"+++ b/{path}", "@@ -40,4 +80,3 @@",
+                    " unchanged", "-unrelated", "+replacement", "-" + removed, " unchanged",
+                ])
+                self.assertIn(f"Removed environment controls (1): `{path}:42`", report)
+                self.assertIn("base", report)
+                self.assertNotIn("private", report.lower())
+
+    def test_removed_environment_controls_withhold_paths_and_bound_samples(self):
+        report = source_report([
+            "diff --git a/a b/a", "--- a/private::warning::x.rs", "+++ /dev/null",
+            "@@ -1,12 +0,0 @@", *['-cmd.env_remove("private");'] * 12,
+            "diff --git a/b b/b", "--- a/b.py", "+++ b/b.py", "@@ -1 +1 @@",
+            "-old", "+requests.post(url)",
+        ])
+        self.assertIn("Removed environment controls (12)", report)
+        self.assertEqual(report.count("path-withheld:"), 10)
+        self.assertNotIn("private", report)
+        self.assertIn("Outbound (1): `b.py:1`", report)
+
+    def test_ignore_unrelated_deletions_and_unchanged_controls(self):
+        for path, removed in [
+            ("probe.rs", "// cmd.env_clear();"), ("probe.rs", "command.env(key, value);"),
+            ("x.py", "# env=restricted,"), ("x.py", "events.pop(0)"),
+            ("x.py", "value = env.get('KEY')"), ("x.ts", "env: NodeJS.ProcessEnv,"),
+            ("x.ts", "const env = process.env;"), ("x.ts", "delete cache[key];"),
+        ]:
+            with self.subTest(removed=removed):
+                self.assertFalse(source_report([
+                    f"--- a/{path}", f"+++ b/{path}", "@@ -1,2 +1 @@",
+                    " cmd.env_clear();", "-" + removed,
+                ]))
 
     def test_helper_assignment_before_unchanged_launch(self):
         for path, assignment, launch in [
@@ -1047,6 +1095,23 @@ class PrivacyReviewTest(unittest.TestCase):
                 "launch.py", "from os import environ as private_parent\n" + "# unchanged\n" * 12,
                 "options = dict(env=limited)", "options = dict(env=private_parent)",
                 "subprocess.run(args, **options)")
+
+            # No added line can signal that the existing command now inherits its environment.
+            probe = root / "probe.rs"
+            for control in ('    cmd.env_remove("private");\n', ''):
+                probe.write_text("fn probe() {\n" + control + "    cmd.spawn();\n}\n")
+                git("add", "probe.rs")
+                git("commit", "-qm", "removal fixture")
+            for explanation in ("", assessment.replace(sha, "f" * 40), assessment):
+                pr["body"] = original + explanation
+                event.write_text(json.dumps({"pull_request": pr}))
+                summary.write_text("")
+                result = subprocess.run(command, env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0 if explanation == assessment else 1)
+                if result.returncode:
+                    self.assertIn("Privacy assessment", result.stderr)
+                self.assertIn("Removed environment controls (1): `probe.rs:2`", summary.read_text())
+                self.assertNotIn("private", summary.read_text() + result.stdout + result.stderr)
 
             # New handler and outbound call, unchanged register. Check all declaration modes.
             source = root / "apps/desktop/electron/new.ts"
