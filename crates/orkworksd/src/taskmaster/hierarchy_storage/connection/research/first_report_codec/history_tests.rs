@@ -95,6 +95,7 @@ fn check(rows: &Value, view: &View, h: &History) -> Option<[Value; 2]> {
         &before(rows),
         &rows["updated"],
         view,
+        &Default::default(),
         &mut Budget::new(),
     )
 }
@@ -203,6 +204,7 @@ fn retained_lookups_share_the_discovery_budget() {
             &before(&rows),
             &rows["updated"],
             &view,
+            &Default::default(),
             &mut budget
         )
         .is_none());

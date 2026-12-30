@@ -323,7 +323,7 @@ pub(super) fn charged() -> ResearchPreparation {
     row
 }
 
-fn bind_predecessor(row: &mut ResearchPreparation, link: Value) {
+pub(super) fn bind_predecessor(row: &mut ResearchPreparation, link: Value) {
     row.summary_usage.predecessor = link.clone();
     super::recount_tests::rebind(row.inventory.as_mut().unwrap(), link.clone());
     row.authorization["body"]["intent"]["expectedCommit"] = link;

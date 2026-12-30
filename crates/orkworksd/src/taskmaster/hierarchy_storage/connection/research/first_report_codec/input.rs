@@ -314,7 +314,7 @@ impl Before<'_> {
         // Before the first selection this prefix has a fresh parent assessment
         // at k/k. In the new manifest the decision still names k, never k+1.
         let decision = &self.assessment["value"]["body"]["decision"];
-        let k = self.assessment_revision(decision, 63)?;
+        let k = Self::assessment_revision(decision, &self.assignment["scope"], 63)?;
         let mut records = self.records(frozen)?;
         let old = Input::derive(self.root, k, decision, records.clone(), self.parent)?;
         records.push(json!({"kind":"research-report","source":source}));
@@ -322,7 +322,7 @@ impl Before<'_> {
         Some((old, new))
     }
 
-    fn assessment_revision(&self, decision: &Value, max: u64) -> Option<u64> {
+    fn assessment_revision(decision: &Value, reference: &Value, max: u64) -> Option<u64> {
         exact(
             decision,
             "schemaVersion inputRevision clarificationNeeded researchNeeded reasons scope",
@@ -331,7 +331,7 @@ impl Before<'_> {
         if decision["schemaVersion"] != 1
             || decision["clarificationNeeded"] != false
             || decision["researchNeeded"] != true
-            || decision["scope"] != self.assignment["scope"]
+            || decision["scope"] != *reference
         {
             return None;
         }
@@ -358,29 +358,41 @@ impl Before<'_> {
     }
 
     fn records(&self, frozen: &Value) -> Option<Vec<Value>> {
-        let scope = self.scope;
+        let task = &self.scope["task"];
+        let config = &self.assignment["configuration"];
+        if task
+            .as_object()?
+            .iter()
+            .any(|(key, value)| frozen[key] != *value)
+            || *config
+                != json!({
+                    "task":task, "configurationId":frozen["configurationId"],
+                    "configurationDigest":frozen["configurationDigest"]
+                })
+        {
+            return None;
+        }
+        self.scope_records(self.scope, &self.assignment["scope"], config)
+    }
+
+    fn scope_records(
+        &self,
+        scope: &Value,
+        reference: &Value,
+        config: &Value,
+    ) -> Option<Vec<Value>> {
         exact(
             scope,
             "schemaVersion task repositoryBindingDigest sourceWorktreeBindingDigest captures questions excerpts scopeDigest",
         ).ok()?;
         let task = &scope["task"];
         exact(task, "workspaceId runId planId planRevision taskId").ok()?;
-        let config = &self.assignment["configuration"];
-        let reference = &self.assignment["scope"];
         if scope["schemaVersion"] != 1
             || canonical(scope).ok()?.len() > 32768
-            || task
-                .as_object()?
-                .iter()
-                .any(|(key, value)| frozen[key] != *value)
+            || config["task"] != *task
             || scope["repositoryBindingDigest"] != self.root["repositoryBindingDigest"]
             || scope["sourceWorktreeBindingDigest"] != self.root["sourceWorktreeBindingDigest"]
             || *reference != json!({"task":task,"scopeDigest":scope["scopeDigest"]})
-            || *config
-                != json!({
-                    "task":task, "configurationId":frozen["configurationId"],
-                    "configurationDigest":frozen["configurationDigest"]
-                })
         {
             return None;
         }

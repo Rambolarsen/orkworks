@@ -146,12 +146,13 @@ impl ResearchPreparation {
         Some(())
     }
 
-    fn source_origins<'a>(
+    // Both attachment and report projections have to agree on this ordering.
+    // Recording the links alone does not prove their command effects.
+    pub(super) fn link_source_origins<'a>(
         &'a self,
         predecessor: &Value,
         links: &mut BTreeMap<u64, &'a Value>,
-        expected: &mut BTreeMap<RowKey, Commitment>,
-    ) -> Option<()> {
+    ) -> Option<[u64; 4]> {
         let reserved = add_link(links, predecessor, &self.reservation_commit)?;
         let intent = add_link(links, predecessor, &self.history.allocation_intent)?;
         let allocated = add_link(links, predecessor, &self.allocation_commit)?;
@@ -165,6 +166,17 @@ impl ResearchPreparation {
         {
             return None;
         }
+        Some([proposed, approved, reserved, allocated])
+    }
+
+    fn source_origins<'a>(
+        &'a self,
+        predecessor: &Value,
+        links: &mut BTreeMap<u64, &'a Value>,
+        expected: &mut BTreeMap<RowKey, Commitment>,
+    ) -> Option<()> {
+        let [proposed, approved, reserved, allocated] =
+            self.link_source_origins(predecessor, links)?;
         for ((table, key, body), seq) in self.approved.rows()?.into_iter().zip([proposed, approved])
         {
             let digest = domain(ROW_DOMAIN, &json!({"table":table,"key":key,"body":body})).ok()?;

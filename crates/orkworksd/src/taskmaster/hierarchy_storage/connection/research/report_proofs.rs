@@ -10,6 +10,9 @@ use super::{add_link, Binding, Budget, Consumers, ResearchPreparation, Selection
 use crate::taskmaster::root_bootstrap::wire::decode;
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "report_proposals.rs"]
+mod proposals;
+
 pub(in super::super) struct Evidence<'a> {
     pub(in super::super) history: &'a History,
     pub(in super::super) view: &'a View,
@@ -27,26 +30,25 @@ impl Evidence<'_> {
     ) -> Option<[Value; 4]> {
         let local = consumers.selection_changes(preparation, report, selection, budget)?;
         let before = &selection.before;
-        let [input, run] = self
-            .history
-            .verify(report, before, selection.run, self.view, budget)?;
+        let retired = proposals::retired_inputs(&local.proposals)?;
+        let [input, run] =
+            self.history
+                .verify(report, before, selection.run, self.view, &retired, budget)?;
         if input != local.changes[1] || run != local.changes[3] {
             return None;
         }
+        let mut membership = proposals::required(preparation, &local, self.history, budget)?;
 
         // Compare every known link, including anchors that need no additional
         // manifest for this projection. Do not require recursive history.
         let latest = &self.view.predecessor;
         let mut links = BTreeMap::new();
-        for link in [
-            latest,
-            before.header,
-            &preparation.approved.plan_commit,
-            &preparation.reservation_commit,
-            &preparation.commit,
-        ] {
+        let predecessor = &preparation.inventory.as_ref()?.view.predecessor;
+        for link in [latest, before.header, predecessor, &preparation.commit] {
             add_link(&mut links, latest, link)?;
         }
+        preparation.check_approval()?;
+        preparation.link_source_origins(predecessor, &mut links)?;
         let publication = add_link(&mut links, latest, &selection.input["value"]["lastCommit"])?;
         let mut required = BTreeSet::from([publication]);
         let mut controls = BTreeMap::new();
@@ -100,12 +102,21 @@ impl Evidence<'_> {
             }
             let mut previous = None;
             let mut published = 0;
+            let mut expected = membership.remove(&seq).unwrap_or_default();
+            if !expected.is_empty() && !manifest["claim"].is_null() {
+                return None;
+            }
             for change in changes {
                 budget.json(&change["key"])?;
                 let key = change_key(change)?;
                 if previous.as_ref().is_some_and(|last| last >= &key)
                     || (seq == 1 && !change["beforeDigest"].is_null())
                 {
+                    return None;
+                }
+                if let Some(index) = expected.iter().position(|v| v == change) {
+                    expected.swap_remove(index);
+                } else if proposals::contradicts(preparation, change, seq, publication)? {
                     return None;
                 }
                 if let Some((origin, expected)) = immutable.get(&key) {
@@ -144,6 +155,9 @@ impl Evidence<'_> {
                 }
                 previous = Some(key);
             }
+            if !expected.is_empty() {
+                return None;
+            }
             if seq == publication
                 && (!manifest["claim"].is_null()
                     || published != 4
@@ -152,7 +166,7 @@ impl Evidence<'_> {
                 return None;
             }
         }
-        (missing == 0).then_some(local.changes)
+        (missing == 0 && membership.is_empty()).then_some(local.changes)
     }
 }
 

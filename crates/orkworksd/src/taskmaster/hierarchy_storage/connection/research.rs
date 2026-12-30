@@ -837,8 +837,14 @@ mod tests {
         );
         row.allocation["group"]["absolutePath"] = path.clone();
         row.allocation["group"]["branchName"] = json!("research-child");
+        row.authorization["body"]["intent"]["controls"]["launch"]["value"]["body"]
+            ["observedDirectories"][1]["path"] = path;
+        row.approved.plan["task"]["group"] = row.allocation["group"].clone();
+        reseal_approval(row);
+    }
+
+    pub(super) fn reseal_approval(row: &mut ResearchPreparation) {
         let approved = &mut row.approved;
-        approved.plan["task"]["group"] = row.allocation["group"].clone();
         reseal(
             &mut approved.plan,
             "planDefinitionDigest",
@@ -871,13 +877,12 @@ mod tests {
         approved.activated["latestApproval"] = approval.clone();
         controls["plan"]["value"]["body"] = approved.activated.clone();
         let launch = &mut controls["launch"]["value"]["body"];
-        launch["observedDirectories"][1]["path"] = path;
         launch["admission"]["approval"] = approval.clone();
         row.reservation["approval"] = approval.clone();
         row.source["approval"] = approval;
     }
 
-    fn refresh_links(row: &mut ResearchPreparation) {
+    pub(super) fn refresh_links(row: &mut ResearchPreparation) {
         row.reservation
             .as_object_mut()
             .unwrap()
