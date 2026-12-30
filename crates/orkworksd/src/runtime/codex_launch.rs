@@ -1,6 +1,5 @@
 //! Preserve the owning OrkWorks environment when Codex supports a shared daemon.
 
-use super::terminal_runtime::should_forward_terminal_env;
 use crate::harness::CommandSpec;
 use crate::startup_failure::{StartupError, StartupFailureCode as Code};
 use std::time::Duration;
@@ -34,20 +33,8 @@ pub(crate) async fn probe_isolation_advertisement(
         );
         StartupError::classified(Code::CodexHelpFailed, PROBE_ERROR)
     })?;
-    let mut probe = std::process::Command::new(tool.executable);
-    // Help wrappers must receive neither launcher authority nor an ambient session capability.
+    let mut probe = crate::harness::detect::discovery_command(&tool.executable, &["--help"]);
     probe
-        .env_clear()
-        .envs(std::env::vars_os().filter(|(key, _)| {
-            key.to_str()
-                .map(|key| {
-                    let key = key.to_ascii_uppercase();
-                    should_forward_terminal_env(&key) && !key.starts_with("ORKWORKS_")
-                })
-                .unwrap_or(true)
-        }));
-    probe
-        .arg("--help")
         .current_dir(&command.cwd)
         .stdin(std::process::Stdio::null());
     let output = crate::probe_process::run(
@@ -237,6 +224,11 @@ mod tests {
             "ORKWORKS_RENDERER_TOKEN",
             "ORKWORKS_CODEX_SESSION_REPORT_DIR",
             "OrKwOrKs_RePoRt_ToKeN",
+            "GH_TOKEN",
+            "OPENAI_API_KEY",
+            "AWS_SECRET_ACCESS_KEY",
+            "CODEX_HOME",
+            "UNRELATED_SECRET",
             "NODE_OPTIONS",
             "VSCODE_INSPECTOR_OPTIONS",
             "VSCODE_PID",
@@ -244,7 +236,7 @@ mod tests {
         ];
         if std::env::var_os(CHILD).is_some() {
             let script = format!(
-                "for key in {}; do if printenv \"$key\" >/dev/null; then exit 17; fi; done\ntest \"$CODEX_PROBE_ALLOWED\" = kept || exit 18\nprintf '  --no-daemon\\n'",
+                "for key in {}; do if printenv \"$key\" >/dev/null; then exit 17; fi; done\ntest \"$LC_ALL\" = C && test -n \"$PATH\" || exit 18\nprintf '  --no-daemon\\n'",
                 BLOCKED.join(" ")
             );
             let args = prepare(&script, &[]).await.unwrap();
@@ -254,7 +246,7 @@ mod tests {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "runtime::codex_launch::tests::help_probe_filters_environment_in_an_isolated_process", "--nocapture"])
             .env(CHILD, "1")
-            .env("CODEX_PROBE_ALLOWED", "kept")
+            .env("LC_ALL", "C")
             .envs(BLOCKED.iter().map(|key| (*key, "fixture-only")))
             .output().unwrap();
         assert!(

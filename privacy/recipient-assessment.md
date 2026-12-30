@@ -118,7 +118,9 @@ Never publish login identifiers, environment values or captured banners.
   on macOS arm64. Version and help probes return capability information.
   The live-only query skips those probes.
 
-Current source restricts both [common version and image probes](../crates/orkworksd/src/harness/detect.rs)
+Current source restricts [common version and image probes](../crates/orkworksd/src/harness/detect.rs),
+[Codex isolation help](../crates/orkworksd/src/runtime/codex_launch.rs) and
+[Unix native Codex version, help and app-server help checks](../crates/orkworksd/src/runtime/codex_native/launch.rs)
 to [listed environment variables](../docs/superpowers/specs/2026-11-07-probe-process-ownership-design.md#common-detection-environment).
 Launch, profile, temporary directory and locale settings can identify the
 device user. A failed check never retries with the full environment. Tools

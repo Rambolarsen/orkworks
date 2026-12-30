@@ -746,12 +746,12 @@ fn discovery_env_key(key: &std::ffi::OsStr, windows: bool) -> bool {
     }
 }
 
-// Only for common version and image probes. Account and session commands
-// have separate policies. Pass native path values through without decoding.
-fn discovery_command(executable: &Path, argument: &str) -> std::process::Command {
+// Capability checks only. Account and interactive commands have separate
+// policies. Preserve native path values without decoding them.
+pub(crate) fn discovery_command(executable: &Path, args: &[&str]) -> std::process::Command {
     let mut command = std::process::Command::new(executable);
     command
-        .arg(argument)
+        .args(args)
         .env_clear()
         .envs(env::vars_os().filter(|(key, _)| discovery_env_key(key, cfg!(windows))));
     command
@@ -761,7 +761,7 @@ pub(crate) async fn probe_image_output(
     executable: &Path,
     argument: &str,
 ) -> Option<crate::probe_process::CapturedOutput> {
-    let mut command = discovery_command(executable, argument);
+    let mut command = discovery_command(executable, &[argument]);
     run_image_probe(&mut command).await
 }
 
@@ -789,7 +789,7 @@ async fn probe_tool_output(
     timeout: Duration,
     require_success: bool,
 ) -> Option<String> {
-    let mut command = discovery_command(executable, argument);
+    let mut command = discovery_command(executable, &[argument]);
     let output = crate::probe_process::run(
         &mut command,
         crate::probe_process::ProbePolicy {

@@ -417,7 +417,8 @@ write-before-publish. OrkWorks never edits tracked/shareable configuration,
 
 Short coding-tool version/help and native path-selection probes use invocation-owned
 process groups/Jobs with cleanup after every outcome. Common version and image
-checks inherit only the approved launch, profile, temporary directory and
+checks, Codex isolation help and Unix native Codex capability checks
+inherit only the approved launch, profile, temporary directory and
 locale settings. Never retry with the full environment. Other callers retain
 their own environment policies. Existing deadlines and capture rules remain.
 Native setup or cleanup failure supplies no
