@@ -139,6 +139,13 @@ from the production renderer bundle. It does not qualify orchestration or change
 ordinary-session behavior. See the
 [approved preview plan](../../docs/superpowers/plans/2026-10-26-hierarchy-ui-preview.md).
 
+Choose **Codex research replay** and use **Next** or the step selector to
+inspect one parent and one research child. Switch **Event order** to compare
+report first with readiness first. The [Rust test](../../crates/orkworksd/src/taskmaster/orchestration/challenge/tests/workflow.rs)
+checks both [synthetic sequences](../../docs/validation/fixtures/research-file-workflow.json)
+against fresh files. The controls only navigate the fixture. They cannot
+approve a plan, start a child or finish a run.
+
 ## Electron and renderer boundary
 
 `electron/` (Electron main process) and `src/` (renderer) must never import from each other. They use separate TypeScript configs and separate `rootDir` settings. A cross-boundary import that creates stray compiled artifacts or requires a `rootDir` change is a design error, not a configuration problem.

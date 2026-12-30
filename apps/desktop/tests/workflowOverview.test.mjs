@@ -146,9 +146,12 @@ if (process.versions.electron) {
       assert.equal(await evaluate(`!!document.querySelector('${activity}')`), false);
       assert.equal(await evaluate('document.querySelectorAll(".workflow-subagents").length'), 1);
       assert.doesNotMatch(await evaluate('document.querySelector("[data-workflow-details]").innerText'), /Subagent activity/);
+      const { checkResearchReplay } = await import("./fixtures/checkResearchReplay.mjs");
+      await checkResearchReplay({ win, evaluate, wait, click });
       // Dense content and real layout at logical widths, including text zoom.
       await evaluate('(()=>{const s=document.querySelector("[data-scenario]");s.value="dense";s.dispatchEvent(new Event("change",{bubbles:true}))})()');
       await wait('document.querySelectorAll("[data-kind=task]").length >= 30');
+      assert.equal(await evaluate('document.querySelector("[data-replay]")'), null);
       for (const width of [1280, 1000, 700, 360]) {
         await win.setContentSize(width, 900);
         await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');

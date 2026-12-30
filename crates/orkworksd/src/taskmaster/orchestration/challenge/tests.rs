@@ -14,6 +14,8 @@ use collection::deny_result;
 mod completion;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod submissions;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod workflow;
 
 fn id(n: u8) -> Id {
     Id([n; 32])
@@ -186,12 +188,15 @@ impl Fixture {
 
     fn after(&self, count: usize) -> Trial {
         let mut trial = self.trial();
-        for (index, event) in self.launch().into_iter().take(count).enumerate() {
-            trial
-                .apply(event, (index == 7).then(|| self.open()))
-                .unwrap();
+        for event in self.launch().into_iter().take(count) {
+            self.apply_launch(&mut trial, event);
         }
         trial
+    }
+
+    fn apply_launch(&self, trial: &mut Trial, event: Event<'_>) {
+        let spawn = matches!(event.action, Action::Launch(_, Step::Spawn(_)));
+        trial.apply(event, spawn.then(|| self.open())).unwrap();
     }
 
     fn admission<'a>(&'a self, root: &'a HeldDir) -> ReadAdmission<'a> {

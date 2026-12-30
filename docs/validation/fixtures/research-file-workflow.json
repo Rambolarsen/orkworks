@@ -1,0 +1,28 @@
+{
+  "reportFirst": [
+    {"event": "proposal", "run": 3, "task": 1, "child": "planned", "occupied": false, "grant": false, "reported": false, "ready": false, "matched": false, "summary": false, "finished": false},
+    {"event": "approval", "run": 4, "task": 1, "child": "planned", "occupied": false, "grant": true, "reported": false, "ready": false, "matched": false, "summary": false, "finished": false},
+    {"event": "reservation", "run": 5, "task": 2, "child": "starting", "occupied": true, "grant": true, "reported": false, "ready": false, "matched": false, "summary": false, "finished": false},
+    {"event": "read", "run": 10, "task": 7, "child": "session", "occupied": true, "grant": true, "reported": false, "ready": false, "matched": false, "summary": false, "finished": false},
+    {"event": "stale", "run": 10, "task": 7, "child": "session", "occupied": true, "grant": true, "reported": false, "ready": false, "matched": false, "summary": false, "finished": false},
+    {"event": "report", "run": 11, "task": 7, "child": "session", "occupied": true, "grant": true, "reported": true, "ready": false, "matched": false, "summary": false, "finished": false},
+    {"event": "collection", "run": 12, "task": 8, "child": "session", "occupied": true, "grant": true, "reported": true, "ready": true, "matched": false, "summary": false, "finished": false},
+    {"event": "result", "run": 13, "task": 9, "child": "session", "occupied": true, "grant": false, "reported": true, "ready": true, "matched": true, "summary": false, "finished": false},
+    {"event": "summary", "run": 14, "task": 9, "child": "session", "occupied": true, "grant": false, "reported": true, "ready": true, "matched": true, "summary": true, "finished": false},
+    {"event": "finish", "run": 15, "task": 9, "child": "session", "occupied": true, "grant": false, "reported": true, "ready": true, "matched": true, "summary": true, "finished": true},
+    {"event": "exit", "run": 16, "task": 10, "child": "remembered", "occupied": false, "grant": false, "reported": true, "ready": true, "matched": true, "summary": true, "finished": true}
+  ],
+  "readyFirst": [
+    {"event": "proposal", "run": 3, "task": 1, "child": "planned", "occupied": false, "grant": false, "reported": false, "ready": false, "matched": false, "summary": false, "finished": false},
+    {"event": "approval", "run": 4, "task": 1, "child": "planned", "occupied": false, "grant": true, "reported": false, "ready": false, "matched": false, "summary": false, "finished": false},
+    {"event": "reservation", "run": 5, "task": 2, "child": "starting", "occupied": true, "grant": true, "reported": false, "ready": false, "matched": false, "summary": false, "finished": false},
+    {"event": "read", "run": 10, "task": 7, "child": "session", "occupied": true, "grant": true, "reported": false, "ready": false, "matched": false, "summary": false, "finished": false},
+    {"event": "previous", "run": 10, "task": 7, "child": "session", "occupied": true, "grant": true, "reported": false, "ready": false, "matched": false, "summary": false, "finished": false},
+    {"event": "readiness", "run": 11, "task": 8, "child": "session", "occupied": true, "grant": true, "reported": false, "ready": true, "matched": false, "summary": false, "finished": false},
+    {"event": "collection", "run": 12, "task": 8, "child": "session", "occupied": true, "grant": true, "reported": true, "ready": true, "matched": false, "summary": false, "finished": false},
+    {"event": "result", "run": 13, "task": 9, "child": "session", "occupied": true, "grant": false, "reported": true, "ready": true, "matched": true, "summary": false, "finished": false},
+    {"event": "summary", "run": 14, "task": 9, "child": "session", "occupied": true, "grant": false, "reported": true, "ready": true, "matched": true, "summary": true, "finished": false},
+    {"event": "finish", "run": 15, "task": 9, "child": "session", "occupied": true, "grant": false, "reported": true, "ready": true, "matched": true, "summary": true, "finished": true},
+    {"event": "exit", "run": 16, "task": 10, "child": "remembered", "occupied": false, "grant": false, "reported": true, "ready": true, "matched": true, "summary": true, "finished": true}
+  ]
+}
