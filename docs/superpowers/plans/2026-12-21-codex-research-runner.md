@@ -290,3 +290,18 @@ reader in a spent packet and a forced stop after the matching parent answer.
 Successful receipts stay unchanged. These diagnostics omit raw exit codes,
 signal numbers, identifiers and stream content. They cannot recover the
 cause of the earlier native stop.
+
+### Recovering when the receipt is missing
+
+Treat a missing receipt as an unknown outcome. Keep the packet and any
+remaining work directory for inspection. Never remove `spent` or repeat the
+command. Even a matching parent answer cannot establish clean shutdown.
+
+On 2026-12-30 two [offline controls](../../validation/research-runner/test_launcher.py)
+tested this rule with disposable packets. When syncing `spent` failed, the
+launcher stopped before starting the supervisor. The second control blocked
+receipt creation after a clean two-peer exchange. In both cases the command
+printed only `stopped` and exited with status 1. Both packets retained
+`spent` and rejected replay before supervision.
+These checks cover the running host. They cannot establish what survives
+a power loss or what happened in a native trial.

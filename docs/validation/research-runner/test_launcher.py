@@ -1,6 +1,7 @@
 """Admission and lifecycle tests use generated local Python stand-ins only."""
 import asyncio
 from hashlib import sha256
+from io import StringIO
 import os
 from pathlib import Path
 import sys
@@ -92,6 +93,10 @@ class PacketTests(unittest.TestCase):
             self.assertEqual(sum(pool.map(attempt, range(2))), 1)
         self.assertEqual(attempt(None), 0)
 
+    def joined_receipt(self):
+        return launcher.canonical(dict(packet=self.digest, outcome="transport-joined", processes=2,
+                                       groupsGone=True, rootsRemoved=True))
+
     def test_full_gate_and_sanitized_receipt(self):
         with patch.object(owner, "exchange") as exchange:
             with self.assertRaises((ValueError, OSError)):
@@ -99,9 +104,7 @@ class PacketTests(unittest.TestCase):
             exchange.assert_not_called()
         self.approve()
         self.assertEqual(launcher.execute(self.root, self.digest), "transport-joined")
-        expected = dict(packet=self.digest, outcome="transport-joined", processes=2,
-                        groupsGone=True, rootsRemoved=True)
-        self.assertEqual((self.root / "receipt.json").read_bytes(), launcher.canonical(expected))
+        self.assertEqual((self.root / "receipt.json").read_bytes(), self.joined_receipt())
         with self.assertRaises(ValueError):
             launcher.execute(self.root, self.digest)
 
@@ -175,6 +178,50 @@ class PacketTests(unittest.TestCase):
         self.assertNotIn(b"never retained", (self.root / "receipt.json").read_bytes())
         with self.assertRaises(ValueError):
             launcher.execute(self.root, self.digest)
+
+    def assert_launcher_stopped(self):
+        args = ["launcher.py", "run", str(self.root), self.digest]
+        with patch.object(sys, "argv", args), patch.object(sys, "stdout", StringIO()) as output, \
+             patch.object(sys, "stderr", StringIO()) as errors:
+            previous = os.umask(0o077)
+            try:
+                self.assertEqual(launcher.main(), 1)
+            finally:
+                os.umask(previous)
+        self.assertEqual(output.getvalue(), "stopped\n")
+        self.assertEqual(errors.getvalue(), "")
+
+    def assert_spent_without_receipt(self):
+        self.assertEqual((self.root / "spent").read_bytes(), self.digest.encode("ascii"))
+        self.assertFalse((self.root / "receipt.json").exists())
+        self.assertFalse((self.root / "work").exists())
+        with patch.object(launcher, "supervise") as supervise:
+            with self.assertRaises(ValueError):
+                launcher.execute(self.root, self.digest)
+            supervise.assert_not_called()
+
+    def test_spent_sync_failure_blocks_start_and_replay(self):
+        self.approve()
+        with patch.object(launcher.os, "fsync", side_effect=OSError("sync failed")) as sync, \
+             patch.object(launcher, "supervise") as supervise:
+            self.assert_launcher_stopped()
+            sync.assert_called_once()
+            supervise.assert_not_called()
+        self.assert_spent_without_receipt()
+
+    def test_lost_receipt_after_clean_exchange_blocks_replay(self):
+        self.approve()
+        create = launcher.create
+
+        def fail_receipt(path, data):
+            if path == self.root / "receipt.json":
+                raise OSError("receipt unavailable")
+            create(path, data)
+
+        with patch.object(launcher, "create", side_effect=fail_receipt) as write:
+            self.assert_launcher_stopped()
+            write.assert_called_with(self.root / "receipt.json", self.joined_receipt())
+        self.assert_spent_without_receipt()
 
     def test_unsafe_root(self):
         self.approve()
