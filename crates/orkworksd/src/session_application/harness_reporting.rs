@@ -261,16 +261,17 @@ pub(crate) async fn report_harness_session(
                     handle.info.lifecycle.clone(),
                     handle.info.lifecycle_phase.clone(),
                     displays_idle(handle.info.attention.as_deref()),
+                    handle.runtime.committed_input_sequence,
                 )
             });
-        match live_phase
-            .as_ref()
-            .map(|(lifecycle, phase, _)| (lifecycle.as_str(), phase.as_str()))
-        {
-            Some(("alive", "active")) => {}
+        let Some((lifecycle, phase, idle, committed_input)) = live_phase else {
+            return HarnessReportOutcome::BadRequest;
+        };
+        match (lifecycle.as_str(), phase.as_str()) {
+            ("alive", "active") => {}
             // No identity or attention mutation before runtime activation.
             // The same authenticated launch may retry once startup completes.
-            Some(("creating", "creating")) if expected_harness == "claude-code" => {
+            ("creating", "creating") if expected_harness == "claude-code" => {
                 return HarnessReportOutcome::ServiceUnavailable;
             }
             _ => return HarnessReportOutcome::BadRequest,
@@ -281,6 +282,7 @@ pub(crate) async fn report_harness_session(
                 generation.expect("authorized generation exists"),
                 &native_session_id,
                 event,
+                committed_input,
             ) else {
                 return HarnessReportOutcome::BadRequest;
             };
@@ -295,7 +297,7 @@ pub(crate) async fn report_harness_session(
                 );
             }
             let active = observed.active;
-            let idle_conflict = active && live_phase.is_some_and(|(_, _, idle)| idle);
+            let idle_conflict = active && idle;
             log_claude_jobs(active, idle_conflict, observed.evidence);
             return HarnessReportOutcome::Accepted;
         }

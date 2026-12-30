@@ -34,6 +34,8 @@ pub(super) struct Membership {
     finished: HashSet<String>,
     pub(super) tasks: Option<bool>,
     pub(super) ambiguous_start: bool,
+    // Live stops have no upstream sequence. An empty snapshot might be a replay.
+    pub(super) uncertain_at_input: Option<u64>,
 }
 
 impl Membership {

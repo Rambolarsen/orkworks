@@ -2863,6 +2863,52 @@ mod tests {
         (dir, state, session_id, generation, token)
     }
 
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[tokio::test]
+    async fn claude_submission_requires_input_after_conflicting_jobs() {
+        use crate::runtime::prompt_authority::{registry, ClaudeJobs, TaskPresence};
+        use crate::session_application::{PromptAttentionRequest, SessionApplication};
+        let (_dir, state, id, generation, token) = claude_reset_fixture();
+        let native = "claude-before-clear";
+        let stop = |tasks, input| {
+            registry()
+                .observe_claude_jobs(&id, &generation, native, ClaudeJobs::Stop { tasks }, input)
+                .unwrap()
+                .completion
+                .unwrap()
+        };
+        let app = SessionApplication::new(state.clone());
+        let submit = || {
+            app.report_prompt_attention(PromptAttentionRequest {
+                id: &id,
+                source: "claude_hook",
+                event: Some("UserPromptSubmit"),
+                notification_type: None,
+                native_session_id: native,
+                status: "working",
+                generation: Some(&generation),
+                observed_at: None,
+                cwd: None,
+                token: Some(&token),
+            })
+        };
+        stop(TaskPresence::Busy, 0);
+        submit().unwrap();
+        assert!(!stop(TaskPresence::Empty, 0).has_empty_parent());
+        state
+            .sessions
+            .lock()
+            .unwrap()
+            .get_mut(&id)
+            .unwrap()
+            .runtime
+            .committed_input_sequence += 1;
+        assert!(!stop(TaskPresence::Empty, 1).has_empty_parent());
+        submit().unwrap();
+        assert!(stop(TaskPresence::Empty, 1).has_empty_parent());
+        assert!(!registry().is_active(&id));
+    }
+
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn claude_jobs_reporter_compares_real_http_with_disposable_data() {

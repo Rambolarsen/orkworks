@@ -5052,8 +5052,8 @@ impl SessionApplication {
             .get_mut(id)
             .filter(|handle| handle_is_active_for_harness(handle, harness_id))
             .ok_or(SessionError::EmptyBadRequest)?;
-        let receipt_sequence = report.receive(handle)?;
-        let Some(next_kind) = report.admit(handle, native_id, receipt_sequence)? else {
+        let receipt = report.receive(handle)?;
+        let Some(next_kind) = report.admit(handle, native_id, receipt)? else {
             return Ok(());
         };
         // A failure from here can follow a durable write even if the live
@@ -5065,7 +5065,7 @@ impl SessionApplication {
             handle,
             committed.as_ref().map(|committed| &committed.metadata),
             next_kind,
-            receipt_sequence,
+            receipt.sequence,
         )
     }
 
@@ -6160,10 +6160,16 @@ struct PromptReport {
     cwd: Option<String>,
 }
 
+#[derive(Clone, Copy)]
+struct PromptReportReceipt {
+    sequence: u64,
+    committed_input: u64,
+}
+
 impl PromptReport {
     /// Gives the event its place in arrival order. An open identity reset keeps
     /// a new prompt until it is committed.
-    fn receive(&self, handle: &mut SessionHandle) -> Result<u64, SessionError> {
+    fn receive(&self, handle: &mut SessionHandle) -> Result<PromptReportReceipt, SessionError> {
         handle.runtime.hook_receipt_sequence =
             handle.runtime.hook_receipt_sequence.saturating_add(1);
         let receipt_sequence = handle.runtime.hook_receipt_sequence;
@@ -6191,7 +6197,11 @@ impl PromptReport {
         {
             return Err(SessionError::Accepted);
         }
-        Ok(receipt_sequence)
+        Ok(PromptReportReceipt {
+            sequence: receipt_sequence,
+            // SQL admission can run after another input has already arrived.
+            committed_input: handle.runtime.committed_input_sequence,
+        })
     }
 
     /// The prompt kind to commit, or `None` when nothing needs saving.
@@ -6199,7 +6209,7 @@ impl PromptReport {
         &self,
         handle: &mut SessionHandle,
         native_id: Option<&str>,
-        receipt_sequence: u64,
+        receipt: PromptReportReceipt,
     ) -> Result<Option<Option<crate::runtime::session_runtime::RuntimePromptKind>>, SessionError>
     {
         let authority = crate::runtime::prompt_authority::registry();
@@ -6214,13 +6224,21 @@ impl PromptReport {
         {
             return Err(SessionError::EmptyBadRequest);
         }
+        if self.harness_id == "claude-code" && self.action == PromptEvent::Submitted {
+            authority.claude_submission(
+                &self.id,
+                &self.generation,
+                &self.native_session_id,
+                receipt.committed_input,
+            );
+        }
         // A turn event cannot establish prompt authority or suppress Peon's
         // fallback through an attention write before the first real prompt.
         if self.action != PromptEvent::Open && !authority.is_active(&self.id) {
             // Still retain the authenticated event order: asynchronous older
             // prompt notifications must not activate a superseded wait.
             handle.runtime.last_hook_attention_at = self.observed_at;
-            handle.runtime.last_hook_attention_sequence = Some(receipt_sequence);
+            handle.runtime.last_hook_attention_sequence = Some(receipt.sequence);
             return Ok(None);
         }
         Ok(

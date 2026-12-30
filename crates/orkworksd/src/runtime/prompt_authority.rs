@@ -141,6 +141,11 @@ pub(crate) struct Completion {
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 impl Completion {
+    #[cfg(test)]
+    pub(crate) fn has_empty_parent(&self) -> bool {
+        self.empty_parent
+    }
+
     pub(super) fn current(&self) -> bool {
         self.marker.strong_count() != 0
     }
@@ -177,6 +182,14 @@ fn reset_commit_pending(entry: &SessionAuthority, reset: &ResetReservation) -> b
 }
 
 impl SessionAuthority {
+    fn matches_claude_launch(&self, generation: &str, native: &str) -> bool {
+        !self.revoked
+            && self.harness_id == "claude-code"
+            && self.generation == generation
+            && self.reset.is_none()
+            && self.native_session_id.as_deref() == Some(native)
+    }
+
     fn matches_root(&self, sample: &Sample) -> bool {
         sample.epoch == self.epoch
             && self
@@ -345,6 +358,35 @@ impl PromptAuthorityRegistry {
         ))
     }
 
+    // A submission is a recovery boundary only with fresh committed input.
+    // It never clears child membership or supplies a readiness sample.
+    pub(crate) fn claude_submission(
+        &self,
+        session: &str,
+        generation: &str,
+        native: &str,
+        input: u64,
+    ) {
+        let mut sessions = self.sessions.lock().unwrap();
+        let Some(entry) = sessions.get_mut(session) else {
+            return;
+        };
+        if !entry.matches_claude_launch(generation, native) {
+            return;
+        }
+        if entry
+            .claude_jobs
+            .uncertain_at_input
+            .is_some_and(|prior| input > prior)
+        {
+            entry.claude_jobs.uncertain_at_input = None;
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            {
+                entry.completion = None;
+            }
+        }
+    }
+
     // Arrival order is not a trusted execution sequence. This can only
     // report positive work evidence, never readiness or a prompt decision.
     pub(crate) fn observe_claude_jobs(
@@ -353,15 +395,11 @@ impl PromptAuthorityRegistry {
         generation: &str,
         native: &str,
         event: ClaudeJobs,
+        committed_input: u64,
     ) -> Option<JobObservation> {
         let mut sessions = self.sessions.lock().unwrap();
         let entry = sessions.get_mut(session)?;
-        if entry.revoked
-            || entry.harness_id != "claude-code"
-            || entry.generation != generation
-            || entry.reset.is_some()
-            || entry.native_session_id.as_deref() != Some(native)
-        {
+        if !entry.matches_claude_launch(generation, native) {
             return None;
         }
         let jobs = &mut entry.claude_jobs;
@@ -394,6 +432,13 @@ impl PromptAuthorityRegistry {
             ClaudeJobs::SubagentStop { agent, tasks } => jobs.stop(agent, tasks.busy()),
             ClaudeJobs::Stop { tasks } => jobs.parent_stop(tasks.busy()),
         };
+        // A matched child can also replace the parent snapshot. Do not let a
+        // later empty report silently erase uncertainty, even on repetition.
+        if matches!(evidence, JobEvidence::ParentStop | JobEvidence::MatchedStop)
+            && jobs.tasks != Some(false)
+        {
+            jobs.uncertain_at_input = Some(committed_input);
+        }
         let active = jobs.active();
         Some(JobObservation {
             evidence,
@@ -402,7 +447,9 @@ impl PromptAuthorityRegistry {
             completion: entry.completion.as_ref().map(|marker| Completion {
                 marker: Arc::downgrade(marker),
                 active,
-                empty_parent: empty_parent && !jobs.ambiguous_start,
+                empty_parent: empty_parent
+                    && !jobs.ambiguous_start
+                    && jobs.uncertain_at_input.is_none(),
             }),
         })
     }
@@ -1089,7 +1136,7 @@ mod tests {
         use super::{ClaudeJobs::*, JobEvidence::*, TaskPresence::*};
         let registry = PromptAuthorityRegistry::default();
         registry.issue_with_native_id("s", "claude-code", "gen", Some("old"));
-        let report = |event| registry.observe_claude_jobs("s", "gen", "old", event);
+        let report = |event| registry.observe_claude_jobs("s", "gen", "old", event, 0);
         let start = |id: &str| SubagentStart {
             agent: id.repeat(64),
         };
