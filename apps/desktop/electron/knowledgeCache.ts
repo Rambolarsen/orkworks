@@ -1,5 +1,5 @@
 import { createHash, createPublicKey, randomBytes } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { replaceWindowsFile } from "./windowsFileReplacement.ts";
 import { closeSync, openSync } from "node:fs";
 import { open, mkdir, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
@@ -49,9 +49,7 @@ export async function writeKnowledgeFile(path: string, content: string, signal?:
     // Once dispatched, atomic publication is allowed to finish and must not be rolled back.
     signal?.throwIfAborted();
     if (process.platform === "win32" && exists) {
-      execFileSync("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
-        "$ErrorActionPreference = 'Stop'; [System.IO.File]::Replace($env:ORKWORKS_KNOWLEDGE_TEMPORARY, $env:ORKWORKS_KNOWLEDGE_TARGET, $env:ORKWORKS_KNOWLEDGE_BACKUP, $true); try { [System.IO.File]::Delete($env:ORKWORKS_KNOWLEDGE_BACKUP) } catch {}"],
-      { env: { ...process.env, ORKWORKS_KNOWLEDGE_TEMPORARY: temporary, ORKWORKS_KNOWLEDGE_TARGET: path, ORKWORKS_KNOWLEDGE_BACKUP: `${temporary}.bak` }, stdio: "ignore", windowsHide: true, timeout: 5_000 });
+      replaceWindowsFile(temporary, path, "knowledge");
     } else await rename(temporary, path);
   } finally { await rm(temporary, { force: true }); }
 }

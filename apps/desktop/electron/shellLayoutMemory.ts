@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { replaceWindowsFile } from "./windowsFileReplacement.ts";
 import { closeSync, constants, existsSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readlinkSync, readSync, renameSync, rmSync, symlinkSync, writeSync, type Stats } from "node:fs";
 import { join } from "node:path";
 import { TextDecoder } from "node:util";
@@ -78,10 +78,7 @@ function lock(directory: string): number | null {
 
 const replaceFile: ShellFileReplacer = (temporary, target, targetExists) => {
   if (process.platform === "win32" && targetExists) {
-    execFileSync("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
-      "$ErrorActionPreference = 'Stop'; [System.IO.File]::Replace($env:ORKWORKS_SHELL_TEMPORARY, $env:ORKWORKS_SHELL_TARGET, $env:ORKWORKS_SHELL_BACKUP, $true); try { [System.IO.File]::Delete($env:ORKWORKS_SHELL_BACKUP) } catch {}"], {
-      env: { ...process.env, ORKWORKS_SHELL_TEMPORARY: temporary, ORKWORKS_SHELL_TARGET: target, ORKWORKS_SHELL_BACKUP: `${temporary}.bak` }, stdio: "ignore",
-    });
+    replaceWindowsFile(temporary, target, "settings");
   } else renameSync(temporary, target);
 };
 
