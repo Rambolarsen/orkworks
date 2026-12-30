@@ -1475,7 +1475,8 @@ if (process.versions.electron) {
             const fade = getComputedStyle(list, '::after');
             return {
               moreBelow: list.scrollTop + list.clientHeight < list.scrollHeight - 1,
-              visible: fade.content !== 'none' && fade.backgroundImage.includes('linear-gradient'),
+              visible: fade.content !== 'none' && fade.backgroundImage.includes('linear-gradient') &&
+                fade.position === 'sticky' && fade.bottom === '0px' && parseFloat(fade.height) > 0,
               blocksPointer: fade.content !== 'none' && fade.pointerEvents !== 'none',
             };
           })()`);
