@@ -140,11 +140,32 @@ def example():
 
 def describe(report):
     lines = ["Synthetic preview"]
+    rates = {}
+    bounds = {}
     for label in ("before", "after"):
         counts = report[label]
         known, eligible = counts["known"], counts["eligible"]
-        rate = counts["passed_first"] / known
-        lines.append(f"{label}: {rate:.1%} first pass, coverage {known}/{eligible} ({known/eligible:.1%})")
+        passed = counts["passed_first"]
+        unknown = eligible - known
+        rates[label] = passed / known
+        low, high = passed / eligible, (passed + unknown) / eligible
+        bounds[label] = low, high
+        lines.append(
+            f"{label.capitalize()}  {passed}/{known} passed first time ({rates[label]:.1%}), "
+            f"coverage {known}/{eligible} ({known/eligible:.1%}), {unknown} unknown"
+        )
+        lines.append(f"  First-pass rate if all unknowns failed or passed  {low:.1%} to {high:.1%}")
+
+    # Worst case for improvement gives every missing baseline task a pass
+    # and every missing follow-up task a failure. Reverse for the best case.
+    change = rates["after"] - rates["before"]
+    low = bounds["after"][0] - bounds["before"][1]
+    high = bounds["after"][1] - bounds["before"][0]
+    lines.append(f"Change among known outcomes  {100 * change:+.1f} percentage points")
+    lines.append(f"Possible change across all starts  {100 * low:+.1f} to {100 * high:+.1f} percentage points")
+    if low < 0 < high and change != 0:
+        lines.append("Missing outcomes could reverse the observed direction.")
+    lines.append("Task selection and difficulty may differ. This comparison cannot establish causation.")
     return "\n".join(lines)
 
 

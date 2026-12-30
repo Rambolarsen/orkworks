@@ -17,6 +17,37 @@ The example has 24 first passes among 40 known baseline outcomes and 30
 among 40 known follow-up outcomes. Coverage falls from 40/42 to 40/44.
 The difference of 15 percentage points illustrates the calculation only.
 
+## Measure executed checks locally
+
+Run the fixed [Python verification exercise](../../specs/orklore-producer.md#pilot-decision)
+from the repository root.
+
+```sh
+python3 -B -S scripts/orklore/measure.py
+```
+
+This command takes no arguments. It runs a fixed addition test in disposable
+Python processes for 46 invented tasks, including retries, missing submissions
+and interrupted checks. Only the first accepted submission counts. The
+fixture simulates enrollment, adoption on day 35 and final review on day 70.
+It reads no user choices, repository content or session history. It never
+sends a report. Temporary files are removed on normal exit.
+
+A successful exercise measures 12 first passes out of 20 known results before
+and 15 out of 20 after. Coverage drops from 20/22 to 20/24 starts. The report
+also shows what happens if every unknown is a failure or a pass. For the
+lowest possible change, give the missing baseline tasks passes and the
+missing follow-up tasks failures. Reverse those assignments for the highest.
+The resulting range of −1.1 to +24.6 percentage points includes a decline.
+These bounds describe missing outcomes only. They do not estimate sampling uncertainty.
+The fixture deliberately varies the examples. It cannot measure the effect
+of real instructions.
+
+Both windows need at least 20 known results. A missing comparison or refused
+admission exits unsuccessfully without printing partial results. The existing
+fixture holds invented task details in memory through the final comparison.
+Per-window deletion and genuine runner isolation remain unqualified.
+
 ## How to read the evidence
 
 The adapter in `evidence.py` joins four invented records in producer order.
