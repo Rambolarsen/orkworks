@@ -7,6 +7,8 @@ use crate::taskmaster::child_sources::{
 use crate::taskmaster::root_bootstrap::wire::{canonical, decode};
 use serde_json::{json, Value};
 
+pub(super) mod input;
+
 pub(super) struct StoredReport<'a> {
     pub(super) descriptor: &'a [u8],
     pub(super) head_key: &'a [u8],
@@ -16,6 +18,7 @@ pub(super) struct StoredReport<'a> {
 }
 
 pub(super) struct Binding {
+    origin: Value,
     pub(super) source: Value,
     pub(super) request: Vec<u8>,
     pub(super) response: Vec<u8>,
@@ -76,6 +79,7 @@ impl StoredReport<'_> {
             return None;
         }
         Some(Binding {
+            origin: origin.clone(),
             source: reports::evidence_source(&request["report"], &stream["workspaceId"]).ok()?,
             request: bytes,
             response: canonical(&receipt["response"]).ok()?,

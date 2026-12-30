@@ -378,6 +378,30 @@ head/receipt protocols and earlier artifacts remain unchanged.
 
 ## First-report readiness on current main
 
+### Offline check of the input and run changes
+
+The [private Rust codec](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/input.rs) checks two changes for the
+[first retained-file report](../superpowers/specs/2026-11-12-research-membership-publication-design.md#first-report-read-set-and-original-to-final-effects).
+It reconstructs the current input from the original parent assessment,
+configuration, scope and captures. The next input adds the bound report
+and records the reporting child as producer. The decision still names the
+parent’s revision. Only the input pointer and version change in the run body,
+so a paused run stays paused.
+
+The [tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/input_tests.rs) compare the two format-7 row commitments
+with the [membership example](research-membership-components.md). They use
+distinct synthetic commit links for the [before and after views](research-prefix-components.md)
+and exercise the 32 KiB input limit and the last permitted revision.
+
+```sh
+cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- \
+  first_report_codec::tests::input_tests::
+```
+
+The reader still has to prove the original rows and runtime history, absence
+of an earlier selection, and complete consumer membership. These checks
+neither write rows nor establish a [recoverable outcome](#classifying-a-storage-outcome).
+
 ### Restart check on 2026-12-30
 
 **Durable first-report recovery remains unverified** at
