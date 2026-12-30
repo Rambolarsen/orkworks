@@ -305,7 +305,7 @@ SOURCE_PATTERNS = {
         r"|\bos\s*\.\s*(?:system|popen|posix_spawnp?|(?:exec|spawn)[lv]p?e?)\s*\("
         r"|\b(?:Popen|create_subprocess_(?:exec|shell))\s*\("
         r"|\.\s*envs\s*\(\s*(?:std::)?env::vars(?:_os)?\s*\("
-        r"|(?:\.\.\.|\benv\s*:|\b\w+\s*=)\s*process\.env\b(?![.?\[])"
+        r"|(?:\.\.\.|\benv\s*:|\b\w+\s*=|\bObject\.assign\(\s*{\s*}\s*,)\s*process\.env\b(?![.?\[])"
         r"|\bos\.environ\.copy\s*\(|(?:\*\*|\bdict\s*\(|\b\w+\s*=)\s*os\.environ\b(?![.\[])"),
     "Storage": re.compile(
         r"\b(?:fs::write|File::create(?:_new)?|(?:try_)?write_session(?:_file|_owned|_if_owned(?:_when)?)?"
@@ -327,6 +327,33 @@ SOURCE_PATTERNS = {
         r"(?:init|capture|captureException|captureMessage|identify|track|trackEvent|page)\s*\(",
         re.IGNORECASE),
 }
+
+
+# Track simple JavaScript bindings within a diff hunk. Match identifiers first
+# and look them up in a set, without compiling patterns from untrusted code.
+_JS_NAME = r"[a-zA-Z_$][\w$]*"
+_ENV_BINDING = re.compile(
+    r"\b(?:const|let|var)\s+(?:"
+    rf"({_JS_NAME})(?:\s*:\s*NodeJS\.ProcessEnv)?|"
+    rf"{{\s*env\s*(?::\s*({_JS_NAME})\s*)?}})\s*=\s*")
+_ENV_VALUE = re.compile(r"process\.env\s*(?:;|//|$)")
+_PROCESS_VALUE = re.compile(r"process\s*(?:;|//|$)")
+_ENV_COPY = re.compile(
+    rf"(?:\.\.\.|\benv\s*:|\bObject\.assign\(\s*{{\s*}}\s*,)\s*({_JS_NAME})(?=\s*[,}});]|\s*$)"
+    r"|[{,]\s*(env)(?=\s*[,}])")
+
+
+def uses_environment_alias(line, aliases):
+    if line.lstrip().startswith(("//", "/*", "*")):
+        return False
+    for binding in _ENV_BINDING.finditer(line):
+        name = binding[1] or binding[2] or "env"
+        source = _ENV_VALUE if binding[1] else _PROCESS_VALUE
+        if source.match(line, binding.end()):
+            aliases.add(name)
+        else:
+            aliases.discard(name)
+    return bool(aliases) and any((match[1] or match[2]) in aliases for match in _ENV_COPY.finditer(line))
 
 
 def source_signals(line, previous=""):
@@ -355,11 +382,19 @@ def source_report(lines):
             path = match[1] if match else "path-withheld"
         elif line.startswith("@@ "):
             previous = ""
+            # Withholding a filename must not suppress the check.
+            js = path == "path-withheld" or (path and path.endswith(
+                (".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".vue")))
+            aliases = set() if js else None
             hunk = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@", line)
             number = int(hunk[1]) if hunk else None
         elif number is not None and line.startswith(("+", " ")):
+            alias_copy = aliases is not None and uses_environment_alias(line[1:], aliases)
             if line.startswith("+"):
-                for kind in source_signals(line[1:], previous):
+                signals = source_signals(line[1:], previous)
+                if alias_copy and "Subprocess environment" not in signals:
+                    signals.append("Subprocess environment")
+                for kind in signals:
                     counts[kind] += 1
                     if len(samples[kind]) < 10:
                         samples[kind].append(f"`{path}:{number}`")
@@ -387,7 +422,7 @@ def report_source_changes():
     try:
         with subprocess.Popen(
             ["git", "diff", "--no-color", "--no-renames", "--no-ext-diff", "--no-textconv",
-             "--unified=1", "--src-prefix=a/", "--dst-prefix=b/", "HEAD^1", "HEAD", "--",
+             "--unified=80", "--src-prefix=a/", "--dst-prefix=b/", "HEAD^1", "HEAD", "--",
              "*.rs", "*.js", "*.mjs", "*.cjs", "*.ts", "*.tsx", "*.jsx", "*.py", "*.vue", "*.sql"],
             cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             env=dict(os.environ, LC_ALL="C")) as diff:

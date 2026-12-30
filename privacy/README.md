@@ -236,6 +236,14 @@ or a full environment copy with just a few overrides. Verify that unrelated
 credentials stay out with synthetic markers. A launch with an explicit
 allowlist can still match. Explain the boundary without posting real values.
 
+The check also looks for simple JavaScript and TypeScript aliases such as
+`const parent = process.env` or `const {env: parent} = process`. It flags a
+new spread (`{...parent}`), `env: parent`, shorthand `{env}` or
+`Object.assign({}, parent)` when the binding appears earlier in the same
+diff hunk. Git includes 80 lines of context around each change. Only added
+lines are reported. Check distant declarations, reassignments, shadowed
+names and cross-file helpers manually. The check does not resolve scopes.
+
 For an unchanged declaration, [assess any matches](#assess-unchanged-processing).
 Rust `write_all` hints use common file variable names.
 Local calls, test fixtures,
