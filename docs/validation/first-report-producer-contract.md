@@ -402,6 +402,31 @@ The reader still has to prove the original rows and runtime history, absence
 of an earlier selection, and complete consumer membership. These checks
 neither write rows nor establish a [recoverable outcome](#classifying-a-storage-outcome).
 
+### Checking the four local research changes together
+
+The [selection check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_consumers.rs) uses the same assignment and
+predecessor for the [input and run](#offline-check-of-the-input-and-run-changes)
+and the [collecting task](first-report-outcome-inventory.md#local-collection-membership).
+The expectation selects the report added to the new input. Both the expectation
+and collection advance once from their own versions. Shared commit numbers
+must have matching digests. The run version must allow for preparation,
+spawn intent and successful spawn within the intervening commits. The reader
+still has to verify those [individual events](../superpowers/specs/2026-11-12-research-input-control-prefix-design.md#proposed-normal-version-trace-and-local-effect-contract).
+
+The [tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_selection_tests.rs) compare all four original and final
+row commitments with the [membership example](research-membership-components.md).
+They use synthetic commit links. If any row differs, a version is exhausted
+or the supplied lookup runs out of budget, the check returns no changes.
+
+```sh
+cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- \
+  report_consumers::tests::selection::
+```
+
+The reader still owes physical coverage, original proofs, other consumers
+and resource accounting. These four commitments alone cannot establish
+[publication or recovery](../superpowers/specs/2026-12-30-first-report-transaction-design.md#what-commits-together).
+
 ### Restart check on 2026-12-30
 
 **Durable first-report recovery remains unverified** at
