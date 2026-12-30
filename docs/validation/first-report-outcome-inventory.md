@@ -132,6 +132,24 @@ complete ranges, original proofs, root and current pointer authority, and
 custody. Corrections, different scopes and other consumer families remain
 outside this check. It neither writes storage nor restores a live session.
 
+## Direct proofs for local changes
+
+The [offline verifier](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_proofs.rs)
+checks supplied format-7 manifests against the commit links in the retained
+history. Each input and runtime attachment must appear as an insertion at
+its own origin. The collection, expectation and run must each have a prior
+commitment that matches the corresponding before-image. One manifest at C
+must then contain all four local changes, including the new input, with H
+as its predecessor. Reading at a later header D still returns the changes
+at C. A later assessment needs its own proof.
+
+Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- report_proofs`.
+The tests use partial synthetic manifests and a test-only command label.
+They establish membership against supplied links. They cannot authenticate
+the links, prove complete storage reads, authorize a command or account for
+the remaining registry, custody and accounting effects. The production
+writer and recovery path remain disabled.
+
 ## Why the saved examples cannot form one history
 
 The [authorization](research-authorization-components.md#ordinary-member-and-supplied-original-command-lookup),

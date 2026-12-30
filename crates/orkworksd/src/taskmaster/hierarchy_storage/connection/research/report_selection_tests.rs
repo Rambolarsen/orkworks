@@ -1,6 +1,9 @@
 use super::super::super::first_report_codec::StoredReport;
 use super::*;
 
+#[path = "report_proof_tests.rs"]
+mod report_proofs;
+
 fn runtime(row: &Value) -> Value {
     let mut key = row["key"].clone();
     key["attachmentDigest"] = row["value"]["digest"].clone();
@@ -82,6 +85,14 @@ fn check(
     rows: &Value,
     budget: &mut Budget,
 ) -> Option<[Value; 4]> {
+    Some(
+        consumers
+            .selection_changes(p, &binding(rows), &selected(rows), budget)?
+            .changes,
+    )
+}
+
+fn selected(rows: &Value) -> Selection<'_> {
     let before = Before {
         header: &rows["header"],
         root: &rows["root"],
@@ -93,14 +104,13 @@ fn check(
         run: &rows["run"],
     };
     let after = &rows["after"];
-    let selected = Selection {
+    Selection {
         before,
         input: &after["research_control_inputs"],
         run: &after["research_run_controls"],
         collection: &after["research_collections"],
         expectation: &after["research_expectations"],
-    };
-    consumers.selection_changes(p, &binding(rows), &selected, budget)
+    }
 }
 
 #[test]

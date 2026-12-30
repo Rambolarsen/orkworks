@@ -1,0 +1,172 @@
+//! Direct format-7 membership for the retained inputs, runtimes and local
+//! selection. Other effects and operation authorization belong to the command
+//! owner. These projections cannot establish a complete publication.
+use super::super::{
+    first_report_codec::input::history::History,
+    ledger::check_manifest,
+    proof::{change_key, insertion},
+};
+use super::{add_link, Binding, Budget, Consumers, ResearchPreparation, Selection, Value, View};
+use crate::taskmaster::root_bootstrap::wire::decode;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(in super::super) struct Evidence<'a> {
+    pub(in super::super) history: &'a History,
+    pub(in super::super) view: &'a View,
+    pub(in super::super) manifests: &'a BTreeMap<u64, Vec<u8>>,
+}
+
+impl Evidence<'_> {
+    pub(in super::super) fn verify(
+        &self,
+        preparation: &ResearchPreparation,
+        consumers: &Consumers,
+        report: &Binding,
+        selection: &Selection<'_>,
+        budget: &mut Budget,
+    ) -> Option<[Value; 4]> {
+        let local = consumers.selection_changes(preparation, report, selection, budget)?;
+        let before = &selection.before;
+        let [input, run] = self
+            .history
+            .verify(report, before, selection.run, self.view, budget)?;
+        if input != local.changes[1] || run != local.changes[3] {
+            return None;
+        }
+
+        // Compare every known link, including anchors that need no additional
+        // manifest for this projection. Do not require recursive history.
+        let latest = &self.view.predecessor;
+        let mut links = BTreeMap::new();
+        for link in [
+            latest,
+            before.header,
+            &preparation.approved.plan_commit,
+            &preparation.reservation_commit,
+            &preparation.commit,
+        ] {
+            add_link(&mut links, latest, link)?;
+        }
+        let publication = add_link(&mut links, latest, &selection.input["value"]["lastCommit"])?;
+        let mut required = BTreeSet::from([publication]);
+        let mut controls = BTreeMap::new();
+        for (i, link) in [0, 2, 3].into_iter().zip(&local.prior) {
+            let seq = add_link(&mut links, latest, link)?;
+            required.insert(seq);
+            let change = &local.changes[i];
+            budget.json(&change["key"])?;
+            controls.insert(change_key(change)?, (seq, change));
+        }
+
+        // History::verify already traversed and charged these exact pages.
+        // Only the outer lastCommit is excluded from the immutable commitment.
+        let mut immutable = BTreeMap::new();
+        for row in self
+            .history
+            .inputs
+            .iter()
+            .chain(&self.history.runtimes)
+            .flat_map(|page| &page.entries)
+        {
+            let mut body = row["value"].clone();
+            let seq = add_link(&mut links, latest, &row["value"]["lastCommit"])?;
+            required.insert(seq);
+            body.as_object_mut()?.remove("lastCommit")?;
+            let change = insertion(row["table"].as_str()?, &row["key"], body)?;
+            budget.json(&row["key"])?;
+            let key = (row["table"].as_str()?, change_key(&change)?.1);
+            if immutable.insert(key, (seq, change)).is_some() {
+                return None;
+            }
+        }
+        if !required.iter().eq(self.manifests.keys()) {
+            return None;
+        }
+        let mut missing = immutable.len().checked_add(controls.len())?;
+        for (&seq, bytes) in self.manifests {
+            budget.observe()?;
+            budget.charge(bytes.len())?;
+            let manifest = decode(bytes, 2 * 1024 * 1024).ok()?;
+            check_manifest(
+                &manifest,
+                &self.view.workspace,
+                seq,
+                links.get(&seq)?,
+                &links,
+            )?;
+            let changes = manifest["changes"].as_array()?;
+            if changes.len() > 4096 {
+                return None;
+            }
+            let mut previous = None;
+            let mut published = 0;
+            for change in changes {
+                budget.json(&change["key"])?;
+                let key = change_key(change)?;
+                if previous.as_ref().is_some_and(|last| last >= &key)
+                    || (seq == 1 && !change["beforeDigest"].is_null())
+                {
+                    return None;
+                }
+                if let Some((origin, expected)) = immutable.get(&key) {
+                    if seq != *origin || expected != change {
+                        return None;
+                    }
+                    missing = missing.checked_sub(1)?;
+                } else if covered_history(key.0, &change["key"], selection) {
+                    // A direct proof contradicts the supplied complete pages.
+                    return None;
+                }
+                if let Some(&(origin, expected)) = controls.get(&key) {
+                    if seq == origin {
+                        if change["afterDigest"] != expected["beforeDigest"] {
+                            return None;
+                        }
+                        missing = missing.checked_sub(1)?;
+                    } else if seq > origin && seq < publication {
+                        return None;
+                    }
+                }
+                if seq == publication
+                    && matches!(
+                        key.0,
+                        "research_collections"
+                            | "research_control_inputs"
+                            | "research_expectations"
+                            | "research_run_controls"
+                            | "research_runtime_attachments"
+                    )
+                {
+                    if local.changes.get(published)? != change {
+                        return None;
+                    }
+                    published += 1;
+                }
+                previous = Some(key);
+            }
+            if seq == publication
+                && (!manifest["claim"].is_null()
+                    || published != 4
+                    || manifest["predecessor"] != *before.header)
+            {
+                return None;
+            }
+        }
+        (missing == 0).then_some(local.changes)
+    }
+}
+
+fn covered_history(table: &str, key: &Value, selection: &Selection<'_>) -> bool {
+    let before = &selection.before;
+    if key["runId"] != before.root["runId"] {
+        return false;
+    }
+    match table {
+        "research_control_inputs" => true,
+        "research_runtime_attachments" => {
+            key["sessionId"] == before.root["parentSessionId"]
+                || key["sessionId"] == before.assignment["assignmentIdentity"]["childSessionId"]
+        }
+        _ => false,
+    }
+}
