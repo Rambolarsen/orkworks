@@ -5,7 +5,7 @@ import { packet, project } from "../tests/fixtures/orklorePackets.ts";
 const samples = [
   () => [packet("passed", "no_findings")],
   () => [packet("passed", "findings")],
-  () => [packet("passed", "findings"), packet("passed", "no_findings", 2)],
+  () => [packet("failed", "findings"), packet("passed", "no_findings", 2)],
   () => [packet("failed")],
   () => [packet("not_run")],
   () => [],
