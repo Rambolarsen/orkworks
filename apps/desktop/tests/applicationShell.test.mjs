@@ -1468,21 +1468,36 @@ if (process.versions.electron) {
           });
         };
         await assertJumpHints();
-        const assertResultFade = async expected => {
-          await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+        const assertResultFades = async (expected = []) => {
+          // Chromium updates scroll-state queries after the scroll position changes.
+          await waitFor(`(() => {
+            const list = document.getElementById('session-jump-results');
+            return (getComputedStyle(list, '::before').content !== 'none') === ${expected.includes('top')} &&
+              (getComputedStyle(list, '::after').content !== 'none') === ${expected.includes('bottom')};
+          })()`);
           const state = await evaluate(`(() => {
             const list = document.getElementById('session-jump-results');
-            const fade = getComputedStyle(list, '::after');
-            return {
-              moreBelow: list.scrollTop + list.clientHeight < list.scrollHeight - 1,
-              visible: fade.content !== 'none' && fade.backgroundImage.includes('linear-gradient') &&
-                fade.position === 'sticky' && fade.bottom === '0px' && parseFloat(fade.height) > 0,
-              blocksPointer: fade.content !== 'none' && fade.pointerEvents !== 'none',
-            };
+            const { left, top, bottom } = list.getBoundingClientRect();
+            const scrollable = [];
+            const fades = [];
+            if (list.scrollTop > 0) scrollable.push('top');
+            if (list.scrollTop + list.clientHeight < list.scrollHeight - 1) scrollable.push('bottom');
+            for (const [edge, pseudo, y] of [['top', '::before', top + 4], ['bottom', '::after', bottom - 4]]) {
+              const fade = getComputedStyle(list, pseudo);
+              if (fade.content === 'none') continue;
+              fades.push({
+                edge,
+                pinned: fade.position === 'sticky' && fade[edge] === '0px',
+                visible: parseFloat(fade.height) > 0 && fade.backgroundImage.includes('linear-gradient'),
+                passesInput: fade.pointerEvents === 'none' && !!document.elementFromPoint(left + 40, y)?.closest('[role=option]'),
+              });
+            }
+            return { scrollable, fades };
           })()`);
-          assert.deepEqual(state, { moreBelow: expected, visible: expected, blocksPointer: false });
+          assert.deepEqual(state.scrollable, expected);
+          assert.deepEqual(state.fades, expected.map(edge => ({ edge, pinned: true, visible: true, passesInput: true })));
         };
-        await assertResultFade(false);
+        await assertResultFades();
         await captureReplay('jump-picker-default');
         await win.setContentSize(1000,570);
         win.webContents.setZoomFactor(2);
@@ -1540,7 +1555,7 @@ if (process.versions.electron) {
         await captureReplay('jump-picker-narrow');
         await evaluate('fixture.setExtraActionCount(80)');
         await waitFor('document.querySelectorAll("#session-jump-results [role=option]").length===82');
-        await assertResultFade(true);
+        await assertResultFades(['bottom']);
         const beforeWrap = await measurePlaceholder();
         await key('ArrowUp');
         await waitFor('document.querySelector("#session-jump-results [role=option]:last-child")?.getAttribute("aria-selected")==="true"');
@@ -1550,7 +1565,7 @@ if (process.versions.electron) {
           'the search placeholder still fits beside the position at 200% zoom');
         assert.equal(positionPlaceholder.available, beforeWrap.available, 'wrapping keeps the search field width stable');
         await assertJumpHints();
-        await assertResultFade(false);
+        await assertResultFades(['top']);
         await captureReplay('jump-picker-narrow-position');
         await evaluate('fixture.setExtraActionCount(0)');
         await waitFor('document.querySelectorAll("#session-jump-results [role=option]").length===2');
@@ -1655,7 +1670,7 @@ if (process.versions.electron) {
         await waitFor('document.querySelector(".session-jump-empty")?.textContent.includes("No matching sessions")');
         await assertResultCount('0 results');
         await assertJumpHints(true);
-        await assertResultFade(false);
+        await assertResultFades();
         assert.match(await evaluate('document.querySelector(".session-jump-empty").textContent'), /in this workspace/);
         assert.equal(await evaluate('document.activeElement.hasAttribute("aria-activedescendant")'), false);
         await key('Enter');
@@ -1740,12 +1755,7 @@ if (process.versions.electron) {
         await evaluate('fixture.setExtraActionCount(80)');
         await waitFor('document.querySelectorAll("#session-jump-results [role=option]").length===82');
         await assertResultCount('82 results');
-        await assertResultFade(true);
-        assert.ok(await evaluate(`(() => {
-          const list = document.getElementById('session-jump-results');
-          const { left, bottom } = list.getBoundingClientRect();
-          return !!document.elementFromPoint(left + 40, bottom - 4)?.closest('[role=option]');
-        })()`), 'the row under the fade receives pointer input');
+        await assertResultFades(['bottom']);
         for (const modifiers of [[], ['shift']]) {
           const tab = () => {
             win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Tab', modifiers });
@@ -1767,9 +1777,12 @@ if (process.versions.electron) {
         await waitFor('document.querySelector("#session-jump-results [role=option]:last-child")?.getAttribute("aria-selected")==="true"');
         await waitFor('document.querySelector("#session-jump-results").scrollTop>0');
         await assertResultCount('82 of 82');
-        await assertResultFade(false);
+        await assertResultFades(['top']);
         await evaluate('document.getElementById("session-jump-results").scrollTop /= 2');
-        await assertResultFade(true);
+        await assertResultFades(['top', 'bottom']);
+        await key('ArrowDown');
+        await waitFor('document.querySelector("#session-jump-results [role=option]:first-child")?.getAttribute("aria-selected")==="true"');
+        await assertResultFades(['bottom']);
         await assertJumpHints();
         await evaluate('fixture.command("terminal")');
         await waitFor('!document.querySelector(".session-jump-dialog")');
