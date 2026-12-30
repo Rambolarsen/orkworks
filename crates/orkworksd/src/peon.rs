@@ -142,16 +142,35 @@ pub(crate) struct SensitivitySnapshot {
 }
 
 impl SensitivitySnapshot {
+    pub(crate) fn oversized(&self) -> bool {
+        self.lines
+            .iter()
+            .fold(0usize, |sum, line| sum.saturating_add(line.len()))
+            > 64 * 1024
+    }
+
+    // Only the Escape comparison may inspect the full five-record window
+    // after dispatch. Never relax or replace the cached metadata decision.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(crate) fn permits_claude_escape(&self) -> bool {
+        if !self.oversized()
+            || self
+                .lines
+                .iter()
+                .any(|line| line.len() > 64 * 1024 || password_prompt_line(line))
+        {
+            return false;
+        }
+        // A bounded partial record can split a password prompt.
+        let joined: String = self.lines.iter().rev().map(|s| s.as_ref()).collect();
+        !password_prompt_line(&joined)
+    }
+
     pub(crate) fn classify(&self) -> bool {
         if let Some(value) = self.cached {
             return value;
         }
-        if self
-            .lines
-            .iter()
-            .fold(0usize, |sum, line| sum.saturating_add(line.len()))
-            > 64 * 1024
-        {
+        if self.oversized() {
             return true;
         }
         // The former newest-first last_n(5) was reversed by the detector.
@@ -1673,6 +1692,35 @@ pub fn build_prompt(output: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn claude_escape_checks_all_redraw_chunks_without_reclassifying_metadata() {
+        let mut buffer = RingBuffer::new(200);
+        let chunk = "\x1b[0m".repeat(16384);
+        for _ in 0..5 {
+            buffer.push(chunk.clone());
+        }
+        let snapshot = buffer.sensitivity_snapshot();
+        assert!(snapshot.classify());
+        buffer.cache_sensitivity(snapshot.revision, true);
+        let cached = buffer.sensitivity_snapshot();
+        assert!(cached.permits_claude_escape());
+        assert!(cached.classify());
+
+        for prompt in ["Pass\x1b[0mword:", "pass phrase", "PIN:"] {
+            buffer.push(prompt.into());
+            for _ in 0..4 {
+                buffer.push(chunk.clone());
+            }
+            assert!(!buffer.sensitivity_snapshot().permits_claude_escape());
+        }
+        buffer.push("Pass".into());
+        buffer.push("word:".into());
+        assert!(!buffer.sensitivity_snapshot().permits_claude_escape());
+        buffer.push("x".repeat(64 * 1024 + 1));
+        assert!(!buffer.sensitivity_snapshot().permits_claude_escape());
+    }
+
     #[test]
     fn sensitivity_is_cached_and_oversized_observations_fail_closed() {
         let mut buffer = RingBuffer::new(200);
