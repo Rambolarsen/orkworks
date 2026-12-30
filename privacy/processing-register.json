@@ -289,9 +289,9 @@
     "native-tools": {
       "purpose": "Run a selected tool",
       "people": "Operators and people referenced in workspace data",
-      "fields": "Instructions, files, image references and tool-owned login context",
-      "trigger": "User launches tool",
-      "route": "Native process and tool account. Retired Aider sessions remain local history without launch or resume",
+      "fields": "Instructions, files, image references and tool-owned login context. OpenCode exact resume also checks selected launch and path settings, the local database path and conversation ID",
+      "trigger": "User launches or resumes a tool",
+      "route": "OpenCode reports its database path for a local exact ID check before resume. Native process and tool account. Retired Aider sessions remain local history without launch or resume",
       "access": "Selected tool and its services",
       "recipient": "native",
       "retention": "external",

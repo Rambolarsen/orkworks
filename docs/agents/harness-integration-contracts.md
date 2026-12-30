@@ -266,7 +266,8 @@ also follows successful output. Argument, working directory, cache, output
 and exit policies remain caller-owned. Common version and image probes, Codex isolation help
 and Unix native Codex version and help checks use
 the [approved environment allowlist](../superpowers/specs/2026-11-07-probe-process-ownership-design.md#common-detection-environment).
-Keep separate login and path-selection environments scoped to their callers.
+OpenCode exact resume adds only the path settings listed in that contract.
+Keep login environments scoped to their callers.
 
 The operation budget stays three seconds, with at most one second of cleanup
 settlement inside its remaining time. Sixty-four active or pending-reap owners
@@ -382,8 +383,9 @@ a later ordinary hook can still capture it. This is bounded startup recovery,
 not durable delivery through an indefinite sidecar outage.
 
 Exact OpenCode resume now asks the configured executable for `debug paths db`
-without OrkWorks capabilities, with a three-second deadline and 8 KiB per output
-stream. The [documented path selector](https://opencode.ai/v2/docs/cli/#paths)
+with the discovery environment plus [named OpenCode and XDG paths](../superpowers/specs/2026-11-07-probe-process-ownership-design.md#authority-and-caller-compatibility).
+Retain the command working directory, three-second deadline and 8 KiB per output
+stream. Never retry with the parent environment. The [documented path selector](https://opencode.ai/v2/docs/cli/#paths)
 respects channel and `OPENCODE_DB`, does not start a server and does not open the
 database. Read-only inspection on installed OpenCode 2.2.5/macOS arm64 found
 `session_v2` with a `TEXT` primary-key `id`. The source checks that table/key shape

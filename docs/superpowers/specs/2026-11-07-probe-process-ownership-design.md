@@ -160,8 +160,15 @@ Windows final Job-handle close retains its native kill-on-close behavior.
 ## Authority and caller compatibility
 
 Use the common detection environment below for Codex isolation help.
-OpenCode path selection retains the terminal filter and removes every
-case-insensitive `ORKWORKS_` key while keeping its path selectors.
+On 2026-12-30 the owner approved restricting OpenCode exact-resume path
+selection to the same environment plus explicit path settings. For
+`debug paths db` only, also forward present native values for `OPENCODE_DB`,
+`OPENCODE_BIN_PATH`, `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR`, `XDG_DATA_HOME`,
+`XDG_CONFIG_HOME`, `XDG_CACHE_HOME` and `XDG_STATE_HOME`. Keep the configured
+executable and working directory. Leave channel and relative path resolution
+to OpenCode. Exclude inline configuration, account credentials and arbitrary
+wrapper variables. Never retry with more settings or substitute another store.
+The interactive process retains its own environment.
 Never copy a session or approval token into new request fields, logs or
 diagnostic records.
 
@@ -195,8 +202,7 @@ new key separately. Revert through a reviewed change if necessary.
 
 This change does not isolate the filesystem, network or OS credentials.
 Interactive launches, provider verification, model discovery, quota reads,
-APM, native Codex execution and OpenCode path selection keep their
-existing policies.
+APM and native Codex execution keep their existing policies.
 
 Map private runner failures back to existing APIs: common detect returns None;
 OpenCode returns its existing unverifiable diagnostic; Codex keeps the existing

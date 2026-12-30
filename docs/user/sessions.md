@@ -380,6 +380,13 @@ Resume support varies by coding tool. An option that becomes unavailable fails
 with an explanation rather than switching to another scope. Published installers
 may still use the earlier resume controls.
 
+For an exact OpenCode resume, current source builds ask OpenCode where its
+database is and check that the saved conversation exists there. The check
+keeps `OPENCODE_DB` and selected configuration and data paths. If a wrapper
+uses other variables to choose a database, make sure the check and the
+interactive tool use the same store. If verification fails, check the
+executable and database settings before trying again.
+
 ## Open a session in its desktop app
 
 In current source builds, OrkWorks checks which desktop apps are installed

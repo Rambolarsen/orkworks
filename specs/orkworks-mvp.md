@@ -375,7 +375,9 @@ until identity delivery succeeds. Claude startup reports retain all existing
 authorization checks; an authenticated report arriving before runtime activation
 receives a retryable response and the reporter retries it within a bounded window.
 Exact OpenCode resume must verify its native conversation in the CLI-selected
-local store before dispatch. Missing or unverifiable data fails explicitly without
+local store before dispatch. The path lookup uses the common discovery
+environment plus only the [approved path settings](../docs/superpowers/specs/2026-11-07-probe-process-ownership-design.md#authority-and-caller-compatibility).
+Keep interactive launch separate. Missing or unverifiable data fails explicitly without
 selecting latest. This is a read-only availability check, not an atomic lock against
 independent native-store deletion, an OrkWorks storage migration, or authority to
 resume live sessions.
