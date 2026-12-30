@@ -201,6 +201,9 @@ impl RegistryProof<'_> {
         for change in changes {
             budget.json(&change["key"])?;
             let key = change_key(change)?;
+            if super::publication::custody::changes_custody(key.0, &change["key"]) {
+                return None;
+            }
             if previous.as_ref().is_some_and(|last| last >= &key) {
                 return None;
             }

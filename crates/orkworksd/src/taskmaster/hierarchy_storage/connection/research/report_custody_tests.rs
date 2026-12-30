@@ -1,0 +1,152 @@
+use super::*;
+
+fn evidence(source: &Value) -> Row {
+    let key = json!({"kind":"assignment-evidence-source","identity":source});
+    let mut row = prior("objects", key);
+    row.committed = json!({"body":source,"digest":domain("orkworks.assignment-evidence-source.v1",source).unwrap()});
+    row
+}
+
+// An older report from another run, with no evaluation citing it.
+// Reseal source and lookup keys after mutation to isolate the report join.
+fn historical(alter: impl FnOnce(&mut Value)) -> Example {
+    let (prefix, registry) = vectors();
+    let mut source = prefix["reportAssumption"]["source"].clone();
+    let mut report = registry["registryComponents"]["request"]["report"].clone();
+    let mut stream = registry["registryComponents"]["request"]["stream"].clone();
+    for v in [&mut source["reportIdentity"], &mut report, &mut stream] {
+        v["runId"] = json!("other-run");
+    }
+    report.as_object_mut().unwrap().remove("contentDigest");
+    report["contentDigest"] = json!(domain("orkworks.research-report.v1", &report).unwrap());
+    source["contentDigest"] = report["contentDigest"].clone();
+    source["sizeBytes"] = json!(canonical(&report).unwrap().len());
+    let profile = json!({"stream":stream,"lineage":{"sidecarGeneration":report["sidecarGeneration"],
+        "launchGeneration":report["launchGeneration"]},"questionIds":report["questionIds"],"captures":[]});
+    let identity = source["reportIdentity"].clone();
+    let mut target = prior(
+        "objects",
+        json!({"kind":"research-report","identity":identity}),
+    );
+    target.run["runId"] = json!("other-run");
+    target.committed = json!({"body":report,"digest":report["contentDigest"]});
+    alter(&mut source);
+    let consumer = evidence(&source);
+    let edge = json!({"consumer":{"key":consumer.key,"digest":consumer.committed["digest"]},
+        "target":{"key":target.key,"digest":target.committed["digest"]},"purpose":"evaluation-evidence"});
+    let mut e = example(vec![consumer, target], |_| {});
+    let view = &e.retained.rows[0].view;
+    e.custody = Custody {
+        profiles: capture(view, vec![(identity, profile)]),
+        forward: capture(view, vec![edge.clone()]),
+        reverse: capture(view, vec![edge]),
+    };
+    e
+}
+
+#[test]
+fn publication_cannot_create_or_remove_report_evidence() {
+    let (prefix, _) = vectors();
+    let source = &prefix["reportAssumption"]["source"];
+    let owner = evidence(source);
+    let edge = json!({"consumer":{"key":owner.key,"digest":owner.committed["digest"]},
+        "target":{"key":{"kind":"research-report","identity":source["reportIdentity"]},
+        "digest":source["contentDigest"]},"purpose":"evaluation-evidence"});
+    for (table, key) in [("objects", owner.key), ("dependencies", edge)] {
+        for deletion in [false, true] {
+            let e = example(vec![], |m| {
+                let mut change = json!({"table":table,"key":key,"beforeDigest":null,"afterDigest":"d".repeat(64)});
+                if deletion {
+                    change["beforeDigest"] = change["afterDigest"].take();
+                }
+                let changes = m["changes"].as_array_mut().unwrap();
+                changes.push(change);
+                changes.sort_by_cached_key(|v| {
+                    (v["table"].to_string(), canonical(&v["key"]).unwrap())
+                });
+            });
+            assert!(
+                e.read(&mut Budget::new()).is_none(),
+                "{table}, deletion {deletion}"
+            );
+        }
+    }
+}
+
+#[test]
+fn uncited_evidence_still_protects_the_original_report() {
+    let e = historical(|_| {});
+    assert!(e.read(&mut Budget::new()).is_some());
+    let (prefix, _) = vectors();
+    let dangling = evidence(&prefix["reportAssumption"]["source"]);
+    assert!(example(vec![dangling], |_| {})
+        .read(&mut Budget::new())
+        .is_none());
+}
+
+#[test]
+fn two_empty_lookups_cannot_hide_uncited_evidence() {
+    let mut e = historical(|_| {});
+    let view = &e.retained.rows[0].view;
+    e.custody.forward = capture(view, vec![]);
+    e.custody.reverse = capture(view, vec![]);
+    assert!(e.read(&mut Budget::new()).is_none());
+}
+
+#[test]
+fn matching_index_cannot_substitute_report_or_source_bytes() {
+    for case in 0..4 {
+        let mut e = historical(|_| {});
+        let i = case / 2;
+        let row = &mut e.retained.rows[0].entries[i];
+        match case {
+            0 | 2 => row.committed["digest"] = json!("a".repeat(64)),
+            1 => row.committed["body"]["contentDigest"] = json!("b".repeat(64)),
+            _ => row.committed["body"]["reportId"] = json!("other-report"),
+        }
+        e.retained.index[0].entries[1 - i] = retained_tests::entry(row);
+        assert!(e.read(&mut Budget::new()).is_none(), "case {case}");
+    }
+}
+
+#[test]
+fn both_directions_and_the_source_profile_are_required_at_h() {
+    for case in 0..8 {
+        let mut e = historical(|_| {});
+        let c = &mut e.custody;
+        match case {
+            0 => c.forward.clear(),
+            1 => {
+                c.reverse.pop();
+            }
+            2 => c.profiles.clear(),
+            3 => c.forward[0].view.predecessor = e.after.predecessor.clone(),
+            4 => c.profiles[0].entries[0].1["stream"]["taskId"] = json!("wrong"),
+            5 => c.reverse[0].entries[0]["purpose"] = json!("review-input"),
+            6 => {
+                for pages in [&mut c.forward, &mut c.reverse] {
+                    pages[0].entries[0]["target"]["digest"] = json!("e".repeat(64));
+                }
+            }
+            _ => {
+                let edge = c.reverse[0].entries[0].clone();
+                c.reverse[0].entries.push(edge);
+                c.reverse[1].offset += 1;
+            }
+        }
+        assert!(e.read(&mut Budget::new()).is_none(), "case {case}");
+    }
+}
+
+#[test]
+fn resealed_evidence_must_resolve_the_exact_descriptor() {
+    for case in 0..4 {
+        let e = historical(|source| match case {
+            0 => source["sizeBytes"] = json!(1),
+            1 => source["contentDigest"] = json!("e".repeat(64)),
+            2 => source["reportIdentity"]["reportVersion"] = json!(2),
+            _ => source["reportIdentity"]["workspaceId"] = json!("other"),
+        });
+        assert!(e.read(&mut Budget::new()).is_none(), "case {case}");
+    }
+}

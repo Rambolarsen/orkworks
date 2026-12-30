@@ -1,7 +1,7 @@
 use super::super::super::super::super::super::{
     accounting::{Pool, RetainedUsage},
     first_report_codec::{
-        publication::{check_scope, Publication},
+        publication::{check_scope, custody::Custody, Publication},
         registry::RegistryProof,
         Binding,
     },
@@ -9,11 +9,15 @@ use super::super::super::super::super::super::{
 };
 use super::*;
 
+#[path = "report_custody_tests.rs"]
+mod custody;
+
 // Independently measured from the two checked-in component vectors. These
 // are canonical keys plus committed bodies, excluding only outer lastCommit.
 const REPORT_BYTES: u64 = 1554 + 483 + 745;
 
 struct Example {
+    custody: Custody,
     local: Packet,
     object: Value,
     retained: Retained,
@@ -46,7 +50,10 @@ fn example(rows: Vec<Row>, alter: impl Fn(&mut Value)) -> Example {
         .to_vec();
     let mut totals = Pool::default();
     for row in &rows {
-        if row.table == "heads" || row.key["kind"] == "assignment-result" {
+        if row.table == "heads"
+            || row.key["kind"] == "assignment-result"
+            || row.key["kind"] == "assignment-evidence-source"
+        {
             continue;
         }
         totals.workspace += retained_tests::size(row);
@@ -97,6 +104,11 @@ fn example(rows: Vec<Row>, alter: impl Fn(&mut Value)) -> Example {
         },
     };
     Example {
+        custody: Custody {
+            profiles: capture(h, vec![]),
+            forward: capture(h, vec![]),
+            reverse: capture(h, vec![]),
+        },
         retained: Retained {
             index: capture(h, rows.iter().rev().map(retained_tests::entry).collect()),
             rows: capture(h, rows),
@@ -139,6 +151,7 @@ impl Example {
             manifests: &p.proofs,
         };
         Publication {
+            custody: &self.custody,
             registry: proof,
             stored,
             profile: &profile,
@@ -285,8 +298,8 @@ fn one_allowance_covers_the_last_probe_of_both_projections() {
     let e = example(vec![], |_| {});
     let mut exact = Budget::new();
     // 67 selection probes, the descriptor and profile, three registry
-    // rows, the two empty retained ranges and the registry manifest.
-    for _ in 0..4096 - (67 + 2 + 3 + 2 + 1) {
+    // rows, two retained ranges, the registry manifest and three custody probes.
+    for _ in 0..4096 - (67 + 2 + 3 + 2 + 1 + 3) {
         exact.observe().unwrap();
     }
     let mut short = exact;
