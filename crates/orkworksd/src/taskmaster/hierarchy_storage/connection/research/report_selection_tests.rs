@@ -18,7 +18,7 @@ fn selection() -> (ResearchPreparation, Consumers, Value) {
 }
 
 fn selection_at(header: u64) -> (ResearchPreparation, Consumers, Value) {
-    let p = fixture();
+    let mut p = fixture();
     let (prefix, registry) = vectors();
     let (view, mut consumers) = ranges(&prefix, &registry, header);
     let mut origin = view.predecessor.clone();
@@ -36,10 +36,7 @@ fn selection_at(header: u64) -> (ResearchPreparation, Consumers, Value) {
         "registry":registry["registryComponents"],
     });
     rows["run"]["value"]["lastCommit"] = view.predecessor;
-    rows["assessment"]["value"]["lastCommit"] = p.approved.plan_commit.clone();
-    for pages in [&mut consumers.collections, &mut consumers.expectations] {
-        pages[0].entries[0]["value"]["lastCommit"] = p.reservation_commit.clone();
-    }
+    coverage::capture(&mut p, &mut consumers, &mut rows, vec![]);
     for name in ["receiptRow", "headRow"] {
         rows["registry"][name]["value"]["lastCommit"] = origin.clone();
     }
@@ -242,7 +239,7 @@ fn one_substitution_denies_the_entire_selection() {
 
 #[test]
 fn each_version_uses_its_own_original_and_exhaustion_refuses_both() {
-    let (p, mut c, mut rows) = selection_at(i32::MAX as u64);
+    let (mut p, mut c, mut rows) = selection_at(i32::MAX as u64);
     for (old_collection, old_expectation) in [
         (4u64, 2u64),
         (2_147_483_646, 2_147_483_646),
@@ -260,6 +257,7 @@ fn each_version_uses_its_own_original_and_exhaustion_refuses_both() {
             json!(old_collection + 1);
         rows["after"]["research_expectations"]["value"]["body"]["expectationVersion"] =
             json!(old_expectation + 1);
+        coverage::capture(&mut p, &mut c, &mut rows, vec![]);
         assert_eq!(
             check(&p, &c, &rows, &mut Budget::new()).is_some(),
             old_collection < i32::MAX as u64 && old_expectation < i32::MAX as u64
@@ -271,13 +269,15 @@ fn each_version_uses_its_own_original_and_exhaustion_refuses_both() {
 fn selection_needs_the_original_pair_at_the_input_header_with_the_remaining_budget() {
     let (p, mut c, rows) = selection();
     let mut exact = Budget::new();
-    for _ in 0..4096 - 15 {
+    // Five local ranges (15) plus 12 retained rows and their index,
+    // each with a page and terminal probe (28).
+    for _ in 0..4096 - 43 {
         exact.observe().unwrap();
     }
     assert!(check(&p, &c, &rows, &mut exact).is_some());
     assert!(exact.observe().is_none());
     let mut short = Budget::new();
-    for _ in 0..4096 - 14 {
+    for _ in 0..4096 - 42 {
         short.observe().unwrap();
     }
     assert!(check(&p, &c, &rows, &mut short).is_none());
@@ -340,3 +340,6 @@ fn matching_run_versions_still_need_room_for_preparation_and_both_spawn_steps() 
         );
     }
 }
+
+#[path = "report_coverage_tests.rs"]
+mod coverage;

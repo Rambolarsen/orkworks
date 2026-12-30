@@ -1,6 +1,6 @@
 //! Local membership at one predecessor and first selection. The reader owns
-//! physical completeness, plan dispositions and proof resolution. This join
-//! neither classifies non-collecting tasks nor grants publication authority.
+//! physical completeness and proof resolution. Selection also checks every
+//! retained proposal against the preparation inventory.
 use super::{
     digest,
     discovery::{traverse, Budget, Page, View},
@@ -69,7 +69,8 @@ impl Consumers {
         };
         let (collection, expectation) = self.local_pair(preparation, &view, budget)?;
 
-        check_origins(preparation, before, collection, expectation)?;
+        let origins = check_origins(preparation, before, collection, expectation)?;
+        self.check_plan_coverage(preparation, before, origins, budget)?;
 
         let mut group = collection["value"]["body"].clone();
         group["collectionVersion"] = advance(&group["collectionVersion"])?;
@@ -93,12 +94,12 @@ impl Consumers {
 
 // Two independently valid ranges can disagree about a single commit.
 // Register these links together before comparing their positions.
-fn check_origins(
-    preparation: &ResearchPreparation,
-    before: &Before<'_>,
-    collection: &Value,
-    expectation: &Value,
-) -> Option<()> {
+fn check_origins<'a>(
+    preparation: &'a ResearchPreparation,
+    before: &Before<'a>,
+    collection: &'a Value,
+    expectation: &'a Value,
+) -> Option<BTreeMap<u64, &'a Value>> {
     let h = before.header;
     let mut links = BTreeMap::from([(sequence(h)?, h)]);
     add_link(&mut links, h, &before.assessment["value"]["lastCommit"])?;
@@ -122,7 +123,7 @@ fn check_origins(
         return None;
     }
     // Binding the reservation changed the expectation, collection and run.
-    (reserved < prepared && reserved <= task && task <= group && group <= run).then_some(())
+    (reserved < prepared && reserved <= task && task <= group && group <= run).then_some(links)
 }
 
 fn replacement(prior: &Value, actual: &Value, body: Value, origin: &Value) -> Option<Value> {
