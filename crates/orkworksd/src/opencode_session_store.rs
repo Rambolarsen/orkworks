@@ -230,6 +230,8 @@ for key in GH_TOKEN OPENAI_API_KEY AWS_SECRET_ACCESS_KEY UNKNOWN_SECRET NODE_OPT
 done
 [ "$OPENCODE_CONFIG" = "$HOME/custom.json" ] && [ "$OPENCODE_CONFIG_DIR" = "$HOME/config" ] || exit 3
 [ "$XDG_CONFIG_HOME" = "$HOME/xdg" ] || exit 4
+[ "$OPENCODE_BIN_PATH" = "$HOME/custom bin" ] || exit 5
+[ "$XDG_CACHE_HOME" = "$HOME/cache" ] && [ "$XDG_STATE_HOME" = "$HOME/state" ] || exit 6
 if [ -n "$OPENCODE_DB" ] && [ -n "$XDG_DATA_HOME" ]; then
   printf '%s/%s\n' "$XDG_DATA_HOME" "$OPENCODE_DB"
 else
@@ -244,6 +246,9 @@ fi
             .env("PATH", "/usr/bin:/bin")
             .env("HOME", &root)
             .env("OPENCODE_DB", "relative.db")
+            .env("OPENCODE_BIN_PATH", root.join("custom bin"))
+            .env("XDG_CACHE_HOME", root.join("cache"))
+            .env("XDG_STATE_HOME", root.join("state"))
             .env("OPENCODE_CONFIG", root.join("custom.json"))
             .env("OPENCODE_CONFIG_DIR", root.join("config"))
             .env("XDG_CONFIG_HOME", root.join("xdg"))
