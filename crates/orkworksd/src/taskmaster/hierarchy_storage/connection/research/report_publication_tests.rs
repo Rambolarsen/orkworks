@@ -204,9 +204,9 @@ fn a_valid_descriptor_must_also_match_the_approved_scope() {
 
 #[test]
 fn the_run_owners_and_the_retained_keys_must_agree_in_both_directions() {
-    for (table, mut key) in report_keys().into_iter().take(3) {
+    for (table, mut key) in report_keys() {
         let stream = match table {
-            "objects" => &mut key["identity"],
+            "objects" | "heads" => &mut key["identity"],
             "report_receipts" => &mut key["stream"],
             _ => &mut key,
         };
@@ -230,6 +230,7 @@ fn the_run_owners_and_the_retained_keys_must_agree_in_both_directions() {
         );
         match table {
             "objects" => key["identity"]["reportId"] = json!("another"),
+            "heads" => key["identity"]["taskId"] = json!("another"),
             "report_receipts" => key["reportVersion"] = json!(6),
             _ => key["taskId"] = json!("another"),
         }
@@ -256,6 +257,16 @@ fn check_the_local_run_while_counting_the_entire_workspace() {
     let (table, key) = report_keys()[3].clone();
     let e = example(vec![prior(table, key)], |_| {});
     assert!(e.read(&mut Budget::new()).is_none());
+}
+
+#[test]
+fn generic_heads_belong_to_their_own_run_and_stream() {
+    let (table, mut key) = report_keys()[3].clone();
+    key["identity"]["runId"] = json!("other");
+    let mut foreign = prior(table, key);
+    foreign.run["runId"] = json!("other");
+    let e = example(vec![foreign], |_| {});
+    assert!(e.read(&mut Budget::new()).is_some());
 }
 
 #[test]

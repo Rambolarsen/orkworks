@@ -68,9 +68,8 @@ impl Publication<'_> {
             .flat_map(|page| &page.entries)
         {
             match row.table {
-                "objects" if row.key["kind"] == "research-report" => (),
+                "objects" | "heads" if row.key["kind"] == "research-report" => (),
                 "report_heads" | "report_receipts" => (),
-                "heads" if row.key["kind"] == "research-report" => return None,
                 _ => continue,
             }
             if row.run["runId"] == *run && !keys.remove(&(row.table, &row.key)) {
