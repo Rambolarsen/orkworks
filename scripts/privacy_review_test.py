@@ -639,6 +639,41 @@ class PrivacyReviewTest(unittest.TestCase):
         self.assertNotIn("::", report)
         self.assertFalse(source_report(patch_lines[:5]))
 
+    def test_environment_change_in_existing_launch_only_reports_the_addition(self):
+        report = source_report([
+            "diff --git a/run.ts b/run.ts", "+++ b/run.ts",
+            "@@ -2,3 +2,3 @@", " spawn(tool, args, {", "-  env: limited,",
+            "+  env: { ...process.env, KEY: 'private sentinel' },", " });",
+        ])
+        self.assertIn("Subprocess environment (1): `run.ts:3`", report)
+        self.assertNotIn("sentinel", report)
+        self.assertNotIn("process.env", report)
+
+    def test_subprocess_environment_review(self):
+        for line in (
+            "spawn(tool, args)", "child_process.spawnSync(tool)", "childProcess.exec(command)",
+            "execFile(tool, args, { env: restricted })", "execFileSync(tool)", "execSync(cmd)",
+            "cp.spawn(bin, args)", "require('node:child_process').spawn(tool)",
+            "fork(modulePath)", "utilityProcess.fork(file)", "pty.spawn(bin, args, options)",
+            "std::process::Command::new(tool)", "tokio::process::Command::new(tool)",
+            "CommandBuilder::new(shell)", "cmd.spawn()?", "pty.spawn_command(cmd)",
+            "subprocess.run(args)", "subprocess.Popen(args)", "subprocess.check_output(args)",
+            "os.execvp(file, args)", "os.spawnve(mode, path, argv, env)",
+            "env = os.environ.copy()", "env = {**os.environ, 'MODE': 'test'}",
+            "os.system(command)", "asyncio.create_subprocess_exec(tool)",
+            "env: { ...process.env, EXTRA: value },", "env: process.env,",
+            ".envs(std::env::vars_os())", "env=dict(os.environ, LC_ALL='C')",
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(source_signals(line), ["Subprocess environment"])
+        self.assertEqual(source_signals("  .run(args)", "subprocess"), ["Subprocess environment"])
+        for line in ("tokio::spawn(async move {})", "std::thread::spawn(work)",
+                     "scope.spawn(move || {})", "pattern.exec(text)", "tasks.run(task)",
+                     "// spawn(tool)", "# subprocess.run(argv)", "env: process.env.HOME",
+                     "env: allowed", "cmd.env_clear()", "env=os.environ.get('HOME')"):
+            with self.subTest(line=line):
+                self.assertFalse(source_signals(line))
+
     def test_electron_messages_and_dynamic_navigation(self):
         for line in ("ipcRenderer.invoke(channel, payload)", "ipcRenderer.send(channel, id)",
                      "ipcRenderer.sendSync(channel)", "ipcRenderer.postMessage(channel, data)",
@@ -855,6 +890,23 @@ class PrivacyReviewTest(unittest.TestCase):
             self.assertIn("new-sdk", summary.read_text())
             self.assertIn("::warning::", result.stdout)
             self.assertNotIn("private", summary.read_text() + result.stdout + result.stderr)
+
+            # A subprocess alone requires assessment, without printing arguments.
+            (root / "launch.ts").write_text("spawn('private sentinel', args)\n")
+            git("add", "launch.ts")
+            git("commit", "-qm", "subprocess only")
+            for explanation in ("", assessment.replace(sha, "f" * 40), assessment):
+                pr["body"] = original + explanation
+                event.write_text(json.dumps({"pull_request": pr}))
+                summary.write_text("")
+                result = subprocess.run(command, env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0 if explanation == assessment else 1)
+                if result.returncode:
+                    self.assertIn("Privacy assessment", result.stderr)
+                report = summary.read_text()
+                self.assertIn("Subprocess environment (1): `launch.ts:1`", report)
+                self.assertIn("inherited", report)
+                self.assertNotIn("private", report + result.stdout + result.stderr)
 
             # New handler and outbound call, unchanged register. Check all declaration modes.
             source = root / "apps/desktop/electron/new.ts"

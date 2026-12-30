@@ -212,6 +212,7 @@ and SQL files. Each matching line can appear in multiple categories.
 | Storage | File and session writes, browser storage, cookies, SQL writes and schema changes |
 | Logging | Rust tracing, console output and logger calls |
 | Telemetry | Analytics events, beacons, crash reports and metrics |
+| Subprocess environment | Electron and Node launches, Rust command and PTY builders, Python process calls and copies of the parent environment |
 
 The summary shows matching line counts and up to ten repository locations
 per category. It omits source text and withholds paths outside a restricted
@@ -229,10 +230,17 @@ IPC message, check the payload and follow the receiving handler. For a
 dynamic URL, check the destination and whether the path or query contains
 session identifiers. Local navigation can also match.
 
+For a subprocess, inspect the executable and the settings it receives. Follow
+options through helpers, previews and retries. Check for implicit inheritance
+or a full environment copy with just a few overrides. Verify that unrelated
+credentials stay out with synthetic markers. A launch with an explicit
+allowlist can still match. Explain the boundary without posting real values.
+
 For an unchanged declaration, [assess any matches](#assess-unchanged-processing).
 Rust `write_all` hints use common file variable names.
 Local calls, test fixtures,
-renames and examples can match. Aliases, generated code, changes to existing
+renames and examples can match. Removing a filter without adding a matching
+line can go undetected. Aliases, generated code, changes to existing
 payloads and dynamically selected destinations can escape detection. A clean
 run cannot establish that all processing was declared. If source comparison
 is unavailable, inspect the diff manually.

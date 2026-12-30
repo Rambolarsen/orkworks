@@ -294,6 +294,19 @@ SOURCE_PATTERNS = {
         r"|\b(?:TcpStream|UdpSocket)::connect\s*\(|\breqwest::(?:Client|get)\b"
         r"|\b(?:client|http_client|http|https|net|requests|axios)\s*\.\s*"
         r"(?:connect|request|get|post|put|patch|delete)\s*\(", re.IGNORECASE),
+    # A launch site is a review prompt even if options are supplied elsewhere.
+    # Avoid matching Rust task spawns and JavaScript RegExp.exec.
+    "Subprocess environment": re.compile(
+        r"\bCommand(?:Builder)?\s*::\s*new\s*\(|\.\s*(?:spawn_command\s*\(|spawn\s*\(\s*\))"
+        r"|(?<![\w.:])(?:spawn|exec|fork)\s*\(|\b(?:spawnSync|execSync|execFile(?:Sync)?)\s*\("
+        r"|\b(?:child_process|childProcess|utilityProcess|pty|cp"
+        r"""|require\(\s*['"](?:node:)?child_process['"]\s*\))\s*\.\s*(?:spawn|exec|fork)\s*\("""
+        r"|\bsubprocess\s*\.\s*(?:Popen|run|call|check_call|check_output|getoutput|getstatusoutput)\s*\("
+        r"|\bos\s*\.\s*(?:system|popen|posix_spawnp?|(?:exec|spawn)[lv]p?e?)\s*\("
+        r"|\b(?:Popen|create_subprocess_(?:exec|shell))\s*\("
+        r"|\.\s*envs\s*\(\s*(?:std::)?env::vars(?:_os)?\s*\("
+        r"|(?:\.\.\.\s*|\benv\s*:\s*)process\.env\b(?![.?\[])"
+        r"|(?:\*\*\s*|\benv\s*=\s*(?:dict\(\s*)?)os\.environ\b(?:\.copy\(\)|(?![.\[]))"),
     "Storage": re.compile(
         r"\b(?:fs::write|File::create(?:_new)?|(?:try_)?write_session(?:_file|_owned|_if_owned(?:_when)?)?"
         r"|atomic_write::(?:stage(?:_private)?|publish)|(?:file|f|tmp|staged|staging)\s*\.\s*write_all"
@@ -358,6 +371,9 @@ def source_report(lines):
     rows = ["## Potential processing changes", "",
             "Check these added lines against the declared activities and recipients.",
             "Counts include tests and local calls. Up to 10 locations per category.", ""]
+    if counts["Subprocess environment"]:
+        rows.append("Check which credentials and settings each child receives. "
+                    "Review inherited defaults, explicit copies and retries, even before confirmation.")
     if binary:
         rows.append("- Binary source comparison unavailable. Review manually.")
     for kind, count in counts.items():
