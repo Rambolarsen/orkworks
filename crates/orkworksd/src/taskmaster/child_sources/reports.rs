@@ -211,7 +211,9 @@ fn reference(r: &Value, profile: &Value) -> ByteResult<()> {
         "capture bytes",
     )
 }
-pub(super) fn validate(source: &Value, r: &Value, profile: &Value) -> ByteResult<()> {
+// Check the descriptor against an independently supplied stream and captures.
+// Publication of an evidence source additionally requires its exact identity.
+pub(in crate::taskmaster) fn validate_descriptor(r: &Value, profile: &Value) -> ByteResult<()> {
     exact(r,"schemaVersion reportId reportVersion runId planId planRevision taskId reservationId childSessionId configurationDigest sidecarGeneration launchGeneration questionIds findings uncertainties blockers evidenceReferences recommendations limitations author contentDigest")?;
     ensure(r["schemaVersion"] == 1, "report version")?;
     id(&r["reportId"])?;
@@ -291,9 +293,12 @@ pub(super) fn validate(source: &Value, r: &Value, profile: &Value) -> ByteResult
         "report aggregate",
     )?;
     sealed(r, "contentDigest", "orkworks.research-report.v1")?;
-    size(r, 32768, "report size")?;
+    size(r, 32768, "report size")
+}
+pub(super) fn validate(source: &Value, r: &Value, profile: &Value) -> ByteResult<()> {
+    validate_descriptor(r, profile)?;
     let mut identity=pick(r,"runId planId planRevision taskId reservationId childSessionId configurationDigest sidecarGeneration launchGeneration reportId reportVersion");
-    identity["workspaceId"] = stream["workspaceId"].clone();
+    identity["workspaceId"] = profile["stream"]["workspaceId"].clone();
     same(
         source,
         &json!({"schemaVersion":1,"sourceKind":"research-report","reportIdentity":identity,"sizeBytes":canonical(r)?.len(),"contentDigest":r["contentDigest"]}),

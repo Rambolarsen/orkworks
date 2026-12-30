@@ -90,6 +90,14 @@ function submission(plan, { taskVersion }, answer, changes = {}) {
   };
 }
 
+test('the private Rust trial consumes the same synthetic first request', () => {
+  const answer = '0123456789abcdef0123456789abcdef';
+  const plan = { ...binding, root: 'fixture', digest: digest(answer + '\n') };
+  const bytes = canonical(submission(plan, afterSpawn, answer));
+  const fixture = new URL('./research-file-request.json', import.meta.url);
+  assert.deepEqual(fs.readFileSync(fixture, 'utf8').split(/\r?\n/), [bytes, '']);
+});
+
 posix('fresh reads advance once each and a replay cannot advance the next generation', t => {
   const first = fixture(t);
   const second = fixture(t, { ...binding, generation: 2 });

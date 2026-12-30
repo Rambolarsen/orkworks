@@ -99,18 +99,37 @@ Run the [sidecar checks](../../../crates/orkworksd/AGENTS.md) and
 ## Private implementation
 
 The [reader](../../../crates/orkworksd/src/taskmaster/orchestration/challenge.rs)
-uses the decision model's staged transition before opening or checking
-the file. It keeps the original handles through the first report. A host
-identity change, a failed file check or an admitted answer mismatch retires
-the handles. The ordinary run can still process cancellation and child end
-under its existing rules. An exact authorized replay uses only the receipt.
+stages spawn before opening the file and keeps the original handles through
+first publication. The [submission check](../../../crates/orkworksd/src/taskmaster/orchestration/challenge/submission.rs)
+now derives the projection in step 3 from the complete
+[first request](../../validation/first-report-producer-contract.md#exact-first-report-request-and-acceptance-order).
+`Trial::apply` refuses a supplied `Report`. The host supplies the reviewed
+label bindings, the reservation source digest, the current child and the
+next input revision independently of the request.
+The trial checks the source digest before consuming the slot and checks
+the reservation identifier again on submission.
+
+`Trial::submit` charges the authenticated child before parsing or lookup.
+It checks the question, assignment and generation, verifies the evidence
+against the original 33 bytes and compares the established answer to the
+32 digits read. A host binding change, failed file check or admitted answer
+mismatch retires the handles. Refusals publish no event.
+
+First acceptance replaces the handles with one canonical request of at
+most 32 KiB. It contains the answer and stays outside snapshots, hints
+and diagnostics. An authorized retry must match the bytes, fingerprint
+and input revision. It returns the original decision without reopening
+the file or advancing any version. A binding change, workspace loss,
+child end, closure or dropping the trial releases the bytes. The run can
+still process cancellation and child end under its existing rules.
 
 The [tests](../../../crates/orkworksd/src/taskmaster/orchestration/challenge/tests.rs)
 exercise both orders of readiness and publication with different random
 values. They replace the directory and file with equal copies at each
-checkpoint and check loss, replay and denial. The fixture supplies the
-reviewed binding, current observations and validated report projection.
-It cannot prove that a real allocator, tool or session supplied them.
+checkpoint and check loss, replay and denial. The [request tests](../../../crates/orkworksd/src/taskmaster/orchestration/challenge/tests/submissions.rs)
+also consume a synthetic request from the [offline JavaScript fixture](../../validation/research-file.test.mjs).
+These tests cannot prove that a real allocator, tool or session supplied
+the observations.
 
 ## Review and recovery
 
