@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from calculator import FREEZE
 from fixture_store import Store
 from qualification import Pilot
 
@@ -81,6 +82,29 @@ class TrackingTests(unittest.TestCase):
         reservation = self.pilot.reservations[result.reservation - 1]
         self.assertEqual(self.pilot.submissions[reservation.submission - 1].task, self.first.key)
         self.assertEqual(result.result, "fail")
+
+    def test_result_received_at_freeze_cannot_improve_baseline(self):
+        def dispatch(case, *, before_dispatch):
+            self.assertTrue(before_dispatch())
+            if case == "delayed":
+                self.assertTrue(self.pilot.end(handle))
+                self.pilot.adopt(FREEZE)
+            return "pass"
+
+        with patch("qualification.run_fixture", side_effect=dispatch):
+            handle = self.first
+            for opening in (0, FREEZE):
+                for i in range(20):
+                    if opening or i:
+                        handle = self.pilot.start(self.checkout, (opening, i), opening + i + 1,
+                                                  session=self.session)
+                    self.pilot.submit(handle, "pass")
+                    self.assertTrue(self.pilot.end(handle))
+                if not opening:
+                    handle = self.pilot.start(self.checkout, "last", 21, session=self.session)
+                    self.pilot.submit(handle, "delayed")
+        report = self.pilot.finish(2 * FREEZE)
+        self.assertEqual(report["before"], {"eligible": 21, "known": 20, "passed_first": 20})
 
     def test_withdrawal_revokes_transfer_and_forgets_owner(self):
         self.pilot.store.withdraw()

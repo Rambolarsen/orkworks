@@ -134,13 +134,13 @@ class Pilot:
             if not self._owns(handle) or reservation is not None:
                 return False
             self.submissions[position - 1] = replace(accepted, revision=f"snapshot-{position}")
-            self.reservations.append(Reservation(self.grant, now, position, "unit"))
+            self.reservations.append(Reservation(self.grant, self.study.consent.now, position, "unit"))
             reservation = len(self.reservations)
             return True
 
         outcome = run_fixture(case, before_dispatch=reserve)
         if self._allowed() and not self.sealed and reservation is not None:
-            self.results.append(Result(self.grant, now, reservation, outcome))
+            self.results.append(Result(self.grant, self.study.consent.now, reservation, outcome))
         return outcome
 
     def finish(self, now):
