@@ -710,6 +710,46 @@ class PrivacyReviewTest(unittest.TestCase):
                             " const env = process.env.HOME;", " const env = process.env['HOME'];"):
             self.assertFalse(source_report(prefix[:2] + [declaration, "+return {...env};"]))
 
+    def test_python_environment_copies_from_context(self):
+        for binding, use in (
+            ("parent = os.environ", "child = parent.copy()"),
+            ("from os import environ as parent", "child = dict(parent, EXTRA='private')"),
+            ("from os import environ", "child = {**environ, 'KEY': 'private'}"),
+            ("import os as system", "child = system.environ.copy()"),
+            ("parent = os.environ.copy()", "    env=parent,"),
+            ("parent = dict(os.environ)", "    env=parent,"),
+            ("parent = {**os.environ}", "    env=parent,"),
+            ("parent = os.environ", "options = {'env': parent}"),
+            ("parent = os.environ", "subprocess.run(args, env=parent)"),
+        ):
+            with self.subTest(use=use):
+                report = source_report([
+                    "+++ b/run.py", "@@ -1,2 +1,3 @@", " " + binding,
+                    " # unchanged", "+" + use,
+                ])
+                self.assertIn("Subprocess environment (1): `run.py:3`", report)
+                self.assertNotIn("private", report)
+
+    def test_python_environment_alias_boundaries(self):
+        prefix = ["+++ b/run.py", "@@ -1 +1,2 @@", " parent = os.environ"]
+        for use in ("parent.get('HOME')", "env=parent['PATH']", "child = dict(parent.get('KEY'))",
+                    "other = parent_config.copy()", "# child = parent.copy()", "child = {**limited}",
+                    "child = other.parent.copy()", "child = other.parent", "child = parent['HOME'].copy()"):
+            with self.subTest(use=use):
+                self.assertFalse(source_report(prefix + ["+" + use]))
+        for context in ([" parent = limited"], ["@@ -99 +100 @@"],
+                        ["diff --git a/x.py b/x.py", "+++ b/x.py", "@@ -1 +1 @@"]):
+            self.assertFalse(source_report(prefix + context + ["+env=parent,"]))
+        for declaration in ("-parent = os.environ", " parent = os.environ['KEY']",
+                            " # parent = os.environ", " parent = os.environ.get('HOME')"):
+            self.assertFalse(source_report(prefix[:2] + [declaration, "+child = parent.copy()"]))
+
+    def test_python_environment_alias_with_hidden_path(self):
+        report = source_report(["+++ b/private file.py", "@@ -1 +1,2 @@",
+                                " parent = os.environ", "+child = dict(parent)"])
+        self.assertIn("Subprocess environment (1): `path-withheld:2`", report)
+        self.assertNotIn("private", report)
+
     def test_subprocess_environment_review(self):
         for line in (
             "spawn(tool, args)", "child_process.spawnSync(tool)", "childProcess.exec(command)",
@@ -971,21 +1011,31 @@ class PrivacyReviewTest(unittest.TestCase):
                 self.assertIn("inherited", report)
                 self.assertNotIn("private", report + result.stdout + result.stderr)
 
-            # The alias and launch are outside one-line diff context.
-            launch = root / "launch.ts"
-            lines = "const inherited = process.env;\n" + "// unchanged\n" * 12
-            for options in ("{}", "{env:{...inherited, KEY:'private'}}"):
-                launch.write_text(lines + f"const options = {options};\n\nspawn(tool, args, options);\n")
-                git("add", "launch.ts")
-                git("commit", "-qm", "alias fixture")
-            for explanation in ("", assessment):
-                pr["body"] = original + explanation
-                event.write_text(json.dumps({"pull_request": pr}))
-                summary.write_text("")
-                result = subprocess.run(command, env=env, capture_output=True, text=True)
-                self.assertEqual(result.returncode, 0 if explanation else 1)
-                self.assertIn("Subprocess environment (1): `launch.ts:14`", summary.read_text())
-                self.assertNotIn("private", summary.read_text() + result.stdout + result.stderr)
+            # Only the option changes. Both the alias and launch are outside one-line context.
+            def check_alias_change(filename, context, before, after, launch):
+                for option in (before, after):
+                    (root / filename).write_text(context + option + "\n\n" + launch + "\n")
+                    git("add", filename)
+                    git("commit", "-qm", "alias fixture")
+                for explanation in ("", assessment):
+                    pr["body"] = original + explanation
+                    event.write_text(json.dumps({"pull_request": pr}))
+                    summary.write_text("")
+                    result = subprocess.run(command, env=env, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0 if explanation else 1)
+                    if not explanation:
+                        self.assertIn("Privacy assessment", result.stderr)
+                    self.assertIn(f"Subprocess environment (1): `{filename}:14`", summary.read_text())
+                    self.assertNotIn("private", summary.read_text() + result.stdout + result.stderr)
+
+            check_alias_change(
+                "launch.ts", "const inherited = process.env;\n" + "// unchanged\n" * 12,
+                "const options = {};", "const options = {env:{...inherited, KEY:'private'}};",
+                "spawn(tool, args, options);")
+            check_alias_change(
+                "launch.py", "from os import environ as private_parent\n" + "# unchanged\n" * 12,
+                "options = dict(env=limited)", "options = dict(env=private_parent)",
+                "subprocess.run(args, **options)")
 
             # New handler and outbound call, unchanged register. Check all declaration modes.
             source = root / "apps/desktop/electron/new.ts"

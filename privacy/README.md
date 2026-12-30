@@ -240,7 +240,16 @@ The check also looks for simple JavaScript and TypeScript aliases such as
 `const parent = process.env` or `const {env: parent} = process`. It flags a
 new spread (`{...parent}`), `env: parent`, shorthand `{env}` or
 `Object.assign({}, parent)` when the binding appears earlier in the same
-diff hunk. Git includes 80 lines of context around each change. Only added
+diff hunk.
+
+For Python, the check follows simple assignments such as `parent = os.environ`
+and imports such as `from os import environ as parent` or `import os as system`.
+Review added copies (`parent.copy()`, `dict(parent)`, `{**parent}`) and
+forwarding through `env=parent` or an `"env"` dictionary entry. Reading one
+key through `parent.get("HOME")` or `parent["HOME"]` alone does not count
+as copying the environment.
+
+Git includes 80 lines of context around each change. Only added
 lines are reported. Check distant declarations, reassignments, shadowed
 names and cross-file helpers manually. The check does not resolve scopes.
 
