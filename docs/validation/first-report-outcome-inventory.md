@@ -87,6 +87,23 @@ The caller still needs independent evidence for those inputs, a complete
 history and consumer inventory, and the original proof of every change.
 The codec performs no storage lookup and grants no replay authority.
 
+## Registry commitments and report charges
+
+The [private registry check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/registry.rs)
+compares the original object key and value with the full report identity,
+descriptor, digest and commit C. It requires three insertions at C for the
+object, head and receipt. Each contributes its canonical key and body
+length, excluding only the outer storage link. The same manifest must
+replace both existing report balances with that exact increase and zero
+reserved bytes. Both supplied snapshots must fit the individual pools and
+the shared 32 MiB run limit.
+
+Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- registry_tests`.
+The synthetic proof covers these five changes only. The reader still has
+to prove stream absence at H, establish complete balances for the correct
+owners, verify the other charges and join all effects at the same C.
+This check cannot authorize recovery or publication.
+
 ## Local collection membership
 
 The [private Rust check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_consumers.rs)

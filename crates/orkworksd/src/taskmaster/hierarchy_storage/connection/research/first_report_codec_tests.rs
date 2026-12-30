@@ -3,6 +3,9 @@ use super::*;
 #[path = "first_report_codec/input_tests.rs"]
 mod input_tests;
 
+#[path = "first_report_codec/registry_tests.rs"]
+mod registry_tests;
+
 fn sample() -> Value {
     let packet: Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
