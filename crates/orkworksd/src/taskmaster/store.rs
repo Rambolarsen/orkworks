@@ -132,6 +132,8 @@ fn referenced_session_ids(recommendation: &Recommendation) -> impl Iterator<Item
 
 #[derive(Clone)]
 pub(crate) struct RecommendationStore {
+    #[cfg(any(test, all(debug_assertions, feature = "orklore-session-trial")))]
+    pub(crate) trial: super::orklore_trial::Hub,
     dir: PathBuf,
     owner: std::sync::Arc<operation::Owner>,
     /// Set only on the handle a SQL workspace was opened with. Every other handle
@@ -455,6 +457,8 @@ impl RecommendationStore {
         let store = Self {
             dir,
             owner,
+            #[cfg(any(test, all(debug_assertions, feature = "orklore-session-trial")))]
+            trial: Default::default(),
             sql: None,
         };
         // A reserved SQL transaction must be refused even before migration.

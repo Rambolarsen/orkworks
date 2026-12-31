@@ -1482,6 +1482,13 @@ compatibility decision.
 
 Taskmaster consumes normalized metadata and proposes cross-session transitions; v1 requires explicit user approval for every action. The passive `improve_workflow` recommendation needs no approval to display, but cannot focus a terminal, edit a file, or start a session. A user may dismiss it or explicitly accept it to send a generated fix prompt to their active session, scoped to the recommended target surface (ADR 0042, ADR 0048).
 
+[ADR 0173](../adr/0173-orklore-session-trial.md) describes a disabled
+session trial. In tests and debug builds with `orklore-session-trial`,
+a desktop-authenticated POST to `/orklore/session-trial` holds one local
+stream per open recommendation store. Dropping the response releases its
+transient matches and totals. The desktop keeps activation disabled.
+The observer runs after successful operations and never initiates work.
+
 ## Workflow observations and the current-summary snapshot (partially implemented)
 
 [ADR 0042](../adr/0042-workflow-observations-replace-summary-checkpoints.md)

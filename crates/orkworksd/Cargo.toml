@@ -12,6 +12,7 @@ test = false
 bench = false
 
 [features]
+orklore-session-trial = []
 git-scanner-worker = []
 pinned-git-scanner = []
 # Opens workspaces already switched to SQLite. Off in every packaged build, except the

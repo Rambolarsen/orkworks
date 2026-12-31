@@ -120,6 +120,12 @@ connected workspace. Add sample completions to exercise local counts.
 **Stop and clear** or leaving Privacy resets the trial. The trial uses
 invented reports and never changes the workspace interest preference.
 
+The [session trial](../../docs/adr/0173-orklore-session-trial.md) is
+disabled even in normal development builds. Use the synthetic
+`app-settings-keyboard` scenario and `sessionTrialBridge.test.ts` for
+its controls and stream lifecycle. Only this separate trial survives
+closing Settings. Do not enable it for real activity.
+
 Open **Compare sample Taskmaster reports** for the
 [reported workflow example](../../scripts/orklore/README.md#check-the-desktop-example).
 Only aggregate counts enter the demo. The offline comparison test needs the
