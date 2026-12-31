@@ -1,87 +1,127 @@
 //! Resolve retained ownership at H. A historical seed says nothing about
 //! current run version, tracking slots or visible snapshot changes.
 use super::super::super::super::{ledger::sequence, retained::Row};
-use super::{domain, exact, json, ControlInputs, CustodyRow, HashMap, HashSet, Value};
+use super::{domain, exact, json, Budget, ControlInputs, CustodyRow, HashMap, HashSet, Value};
 use crate::taskmaster::root_bootstrap::wire::{digest, id};
+
+#[path = "root_artifacts.rs"]
+mod artifacts;
 
 pub(super) struct Seeds<'a>(HashMap<&'a Value, &'a Value>);
 
 impl<'a> Seeds<'a> {
-    // Both retained ranges have already been paired with their indexes
-    // and charged to this read. Compare each immutable body at H and, if
-    // already created then, at the checkpoint before child preparation.
+    // The retained rows have already been paired with their indexes. Require
+    // exactly these physical occurrences, even for another producer or an
+    // uncited root. An immutable record predating child preparation also
+    // belongs to its original checkpoint.
     pub(super) fn check(
-        rows: impl Iterator<Item = &'a Row>,
+        rows: impl Iterator<Item = &'a Row> + Clone,
         stored: &[CustodyRow],
         local: &ControlInputs<'_>,
+        budget: &mut Budget,
     ) -> Option<Self> {
         let checkpoint = local.preparation.inventory.as_ref()?;
         let through = sequence(&checkpoint.view.predecessor)?;
-        let mut earlier: HashMap<_, _> = checkpoint
-            .retained
-            .rows
-            .iter()
-            .flat_map(|p| &p.entries)
-            .filter(|r| r.table == "run_states")
-            .map(|r| (&r.key, &r.committed))
+        let prior = checkpoint.retained.rows.iter().flat_map(|p| &p.entries);
+        let mut prior_artifacts = artifacts::Artifacts::collect(prior.clone())?;
+        let mut artifacts = artifacts::Artifacts::collect(rows.clone())?;
+        let immutable = |r: &Row| {
+            matches!(r.table, "run_states" | "root_preparations")
+                || (r.table == "research_runtime_attachments" && r.key["kind"] == "parent")
+        };
+        let mut earlier: HashMap<_, _> = prior
+            .filter(|r| immutable(r))
+            .map(|r| ((r.table, &r.key), &r.committed))
             .collect();
+        let owner = |table: &str| {
+            matches!(
+                table,
+                "run_states"
+                    | "root_preparations"
+                    | "parent_attachments"
+                    | "research_runtime_attachments"
+            )
+        };
         let mut physical: HashMap<_, _> = stored
             .iter()
-            .filter(|r| r.table == "run_states")
-            .map(|r| (&r.key, r))
+            .filter(|r| owner(r.table))
+            .map(|r| ((r.table, &r.key), r))
             .collect();
-        let root = local.selection.before.root;
-        let mut parents = HashSet::new();
-        let mut states = HashMap::new();
-        for row in rows.filter(|r| r.table == "run_states") {
-            let original = physical.remove(&row.key)?;
-            let at_checkpoint = sequence(&original.origin)? <= through;
-            if row.run != row.key
-                || row.committed != original.committed
-                || earlier.remove(&row.key) != at_checkpoint.then_some(&row.committed)
-            {
+        let mut sources = HashMap::new();
+        let mut seeds = Vec::new();
+        for row in rows.filter(|r| owner(r.table)) {
+            let key = (row.table, &row.key);
+            let original = physical.remove(&key)?;
+            if row.committed != original.committed || !owns(row) {
                 return None;
             }
-            let state = initial_state(row)?;
-            if !parents.insert(&state["parentSessionId"]) {
+            let admitted = sequence(&original.origin)? <= through;
+            if immutable(row) && earlier.remove(&key) != admitted.then_some(&row.committed) {
                 return None;
             }
-            if state["runId"] == root["runId"]
-                && (row.committed["initialInput"]["goalDigest"] != root["goalDigest"]
-                    || [
-                        "workspaceId",
-                        "parentSessionId",
-                        "runDefinitionDigest",
-                        "bootstrapConfigurationDigest",
-                    ]
-                    .iter()
-                    .any(|&field| state[field] != root[field]))
-            {
-                return None;
+            if row.table == "run_states" {
+                seeds.push((row, &original.origin));
+            } else if row.table == "root_preparations" {
+                artifacts.check(row, &mut prior_artifacts, admitted, budget)?;
+                sources.insert(&row.key, (row, &original.origin));
             }
-            states.insert(&row.key, state);
         }
-        if !earlier.is_empty()
-            || !physical.is_empty()
-            || !states.contains_key(&local.selection.before.run["key"])
-        {
+        if !earlier.is_empty() || !physical.is_empty() {
             return None;
         }
-        Some(Self(states))
+        let mut parents = HashSet::new();
+        let mut assignments = HashMap::new();
+        for (row, origin) in seeds {
+            let key = &row.key;
+            let (source, admission) = sources.remove(key)?;
+            let root = &source.committed["runDefinition"];
+            let state = initial_state(row)?;
+            let assignment = &source.committed["receipt"]["rootAssignmentIdentity"];
+            if origin != admission
+                || !parents.insert(&state["parentSessionId"])
+                || row.committed["initialInput"]["goalDigest"] != root["goalDigest"]
+                || [
+                    "workspaceId",
+                    "runId",
+                    "parentSessionId",
+                    "runDefinitionDigest",
+                    "bootstrapConfigurationDigest",
+                ]
+                .iter()
+                .any(|&field| state[field] != root[field])
+            {
+                return None;
+            }
+            if key == &local.selection.before.run["key"]
+                && (root != local.selection.before.root
+                    || assignment["rootAssignmentId"] != local.evidence.history.root_assignment)
+            {
+                return None;
+            }
+            assignments.insert(key, assignment);
+        }
+        if !sources.is_empty() || !assignments.contains_key(&local.selection.before.run["key"]) {
+            return None;
+        }
+        Some(Self(assignments))
     }
 
     pub(super) fn check_assignment(&self, evaluation: &Row) -> Option<()> {
-        let state = self.0.get(&evaluation.run)?;
+        let root = *self.0.get(&evaluation.run)?;
         let assignment = &evaluation.committed["body"]["assignmentIdentity"];
-        if assignment["parentSessionId"] != state["parentSessionId"]
-            || (assignment["kind"] == "root"
-                && assignment["bootstrapConfigurationDigest"]
-                    != state["bootstrapConfigurationDigest"])
-        {
-            return None;
-        }
-        Some(())
+        (assignment["parentSessionId"] == root["parentSessionId"]
+            && (assignment["kind"] != "root" || assignment == root))
+            .then_some(())
     }
+}
+
+fn owns(row: &Row) -> bool {
+    let owner = match row.table {
+        "parent_attachments" => &row.committed["attachment"],
+        "research_runtime_attachments" => &row.key,
+        _ => return row.run == row.key,
+    };
+    owner["workspaceId"] == row.run["workspaceId"] && owner["runId"] == row.run["runId"]
 }
 
 fn initial_state(row: &Row) -> Option<&Value> {

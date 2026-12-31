@@ -140,10 +140,9 @@ fn add_revisions(
     let mut body = parse("evaluation");
     let mut identity = parse("evaluationHead");
     // Use the original subject run, separate from both report producers.
-    body["assignmentIdentity"]["workspaceId"] = rows[0].run["workspaceId"].clone();
-    let mut root = body["assignmentIdentity"].clone();
-    root["goalDigest"] = json!("b".repeat(64));
-    root["runDefinitionDigest"] = json!("c".repeat(64));
+    let subject = roots::source(roots::SUBJECT);
+    body["assignmentIdentity"] = subject["receipt"]["rootAssignmentIdentity"].clone();
+    let root = &subject["runDefinition"];
     for outcome in body["criterionOutcomes"].as_array_mut().unwrap() {
         outcome["evidenceReferences"] = json!([source["digest"]]);
     }
@@ -179,7 +178,7 @@ fn add_revisions(
         }
         rows.push(row);
     }
-    owners::seed(&root)
+    owners::seed(root)
 }
 
 #[test]

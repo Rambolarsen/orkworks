@@ -45,7 +45,16 @@ pub(super) fn capture<'a>(
     let reports = linked_lookup(at, "objects", budget)?;
     let h = &proof.before.predecessor;
     let (object_keys, mut custody) = evidence::read(at, h, budget)?;
-    read_runs(at, h, &mut custody, budget)?;
+    // Parent replacements require their original runtime insertions. Capture
+    // those links before selecting the set of direct proofs.
+    for table in [
+        "run_states",
+        "root_preparations",
+        "parent_attachments",
+        "research_runtime_attachments",
+    ] {
+        read_owner(at, h, table, &mut custody, budget)?;
+    }
     Some(Capture {
         object_keys,
         reports,
@@ -318,19 +327,37 @@ fn scan_keys(
     })
 }
 
-// The initial run value, including lastCommit, is limited to 4096 bytes.
-// Its separate key has two bounded IDs. It is not a control wrapper.
-fn read_runs(
+// The three preparation limits include links but exclude the separate key.
+// The runtime limit covers the complete control wrapper, including its key.
+fn read_owner(
     at: &Transaction<'_>,
     h: &Value,
+    table: &'static str,
     rows: &mut Vec<CustodyRow>,
     budget: &mut Budget,
 ) -> Option<()> {
-    scan_linked(at, "run_states", 4096, budget, |row, b| {
-        let (key, mut committed) = read_pair(row, 2 * 1024 * 1024, h, b)?;
+    let limit = match table {
+        "root_preparations" => 1_081_344,
+        "run_states" | "parent_attachments" | "research_runtime_attachments" => 4096,
+        _ => return None,
+    };
+    scan_linked(at, table, limit, budget, |row, b| {
+        let (key, mut committed) = if table == "research_runtime_attachments" {
+            controls::read(row, limit, h, b)?
+        } else {
+            read_pair(row, 2 * 1024 * 1024, h, b)?
+        };
         let origin = committed.as_object_mut()?.remove("lastCommit")?;
+        if table == "root_preparations" {
+            let receipt = committed.get_mut("receipt")?;
+            if canonical(receipt).ok()?.len() > 4096
+                || receipt.as_object_mut()?.remove("commit")? != origin
+            {
+                return None;
+            }
+        }
         rows.push(CustodyRow {
-            table: "run_states",
+            table,
             key,
             committed,
             origin,
@@ -456,41 +483,71 @@ fn direct_proofs(
 
 #[test]
 fn run_value_limit_excludes_the_key_and_charges_the_whole_scan() {
+    for (table, limit) in [
+        ("run_states", 4096),
+        ("parent_attachments", 4096),
+        ("root_preparations", 1_081_344),
+    ] {
+        check_owner_limit(table, limit);
+    }
+}
+
+#[cfg(test)]
+fn check_owner_limit(table: &'static str, limit: usize) {
     use serde_json::json;
     let mut db = rusqlite::Connection::open_in_memory().unwrap();
-    db.execute_batch("CREATE TABLE run_states (
+    db.execute_batch(&format!("CREATE TABLE {table} (
         key BLOB PRIMARY KEY, value BLOB NOT NULL, last_commit BLOB NOT NULL, sequence INTEGER NOT NULL
-    ) WITHOUT ROWID").unwrap();
+    ) WITHOUT ROWID")).unwrap();
     let h = json!({"storageEpoch":"1".repeat(64), "commitSequence":"11", "changeDigest":"2".repeat(64)});
-    let key =
-        canonical(&json!({"workspaceId":"w", "runId":format!("{}-1", "a".repeat(64))})).unwrap();
+    let key = if table == "parent_attachments" {
+        canonical(&json!("parent")).unwrap()
+    } else {
+        canonical(&json!({"workspaceId":"w", "runId":format!("{}-1", "a".repeat(64))})).unwrap()
+    };
     let link = canonical(&h).unwrap();
-    // Measure the storage envelope independently of the initial-state codec.
+    // Measure the storage envelopes independently of the field codecs.
     let mut value = json!({"padding":"", "lastCommit":h});
-    let n = 4096 - canonical(&value).unwrap().len();
+    if table == "root_preparations" {
+        let receipt = &mut value["receipt"];
+        *receipt = json!({"padding":"", "commit":h});
+        receipt["padding"] = json!("r".repeat(4096 - canonical(receipt).unwrap().len()));
+        assert_eq!(canonical(receipt).unwrap().len(), 4096);
+    }
+    let n = limit - canonical(&value).unwrap().len();
     value["padding"] = json!("x".repeat(n));
     let bytes = canonical(&value).unwrap();
-    assert_eq!(bytes.len(), 4096);
+    assert_eq!(bytes.len(), limit);
     db.execute(
-        "INSERT INTO run_states VALUES(?1,?2,?3,11)",
+        &format!("INSERT INTO {table} VALUES(?1,?2,?3,11)"),
         (&key, &bytes, &link),
     )
     .unwrap();
     let tx = db.transaction().unwrap();
-    let cost = 2 * "run_states".len()
+    let cost = 2 * table.len()
         + "keyBLOBvalueBLOBlast_commitBLOBsequenceINTEGER".len()
         + key.len()
         + bytes.len()
         + link.len()
         + 2;
-    assert_cost(7 + 3, cost, |b| read_runs(&tx, &h, &mut vec![], b));
+    assert_cost(7 + 3, cost, |b| read_owner(&tx, &h, table, &mut vec![], b));
+    let reject = |value: &Value| {
+        tx.execute(
+            &format!("UPDATE {table} SET value=?1"),
+            [canonical(value).unwrap()],
+        )
+        .unwrap();
+        assert!(read_owner(&tx, &h, table, &mut vec![], &mut Budget::new()).is_none());
+    };
     value["padding"] = json!("x".repeat(n + 1));
-    tx.execute(
-        "UPDATE run_states SET value=?1",
-        [canonical(&value).unwrap()],
-    )
-    .unwrap();
-    assert!(read_runs(&tx, &h, &mut vec![], &mut Budget::new()).is_none());
+    reject(&value);
+    if table == "root_preparations" {
+        value["padding"] = json!("");
+        let old = value["receipt"]["padding"].as_str().unwrap();
+        value["receipt"]["padding"] = json!(format!("{old}r"));
+        assert_eq!(canonical(&value["receipt"]).unwrap().len(), 4097);
+        reject(&value);
+    }
 }
 
 #[test]

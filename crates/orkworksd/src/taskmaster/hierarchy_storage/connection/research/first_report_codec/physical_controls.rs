@@ -1,5 +1,5 @@
-//! Compare the six control ranges at H with the already paired retained
-//! rows. The local selection and history also supply the exact outer links.
+//! Compare the five remaining control ranges at H with paired retained
+//! rows. The earlier parent check captures the runtime family.
 //! Other owners still owe their own source codecs and original proofs.
 use super::{read_pair, scan_linked, sequence, Budget, ControlInputs, RegistryProof};
 use crate::taskmaster::hierarchy_storage::connection::research::{
@@ -13,13 +13,12 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 
 // Complete {key,value} limits from the control prefix and lifecycle profile.
-const FAMILIES: [(&str, usize); 6] = [
+const FAMILIES: [(&str, usize); 5] = [
     ("research_lifecycle_state", 16 * 1024),
     ("research_run_controls", 1024 * 1024),
     ("research_collections", 16 * 1024),
     ("research_expectations", 16 * 1024),
     ("research_control_inputs", 64 * 1024),
-    ("research_runtime_attachments", 4 * 1024),
 ];
 
 pub(super) fn check(
@@ -165,10 +164,7 @@ struct Origin<'a> {
 
 impl Origin<'_> {
     fn observe(&mut self, change: &mut Value, seq: u64, consecutive_from: u64) -> Option<()> {
-        let immutable = matches!(
-            change["table"].as_str()?,
-            "research_control_inputs" | "research_runtime_attachments"
-        );
+        let immutable = change["table"] == "research_control_inputs";
         let before = &change["beforeDigest"];
         let after = change["afterDigest"].as_str()?;
         if seq == 1 || seq > self.at || (immutable && (seq != self.at || !before.is_null())) {
@@ -209,7 +205,6 @@ fn originals<'a>(
         .iter()
         .chain(&local.consumers.expectations)
         .chain(&history.inputs)
-        .chain(&history.runtimes)
         .flat_map(|page| &page.entries);
     let mut originals = HashMap::new();
     for row in [local.selection.before.run, local.evidence.selector?]
@@ -226,7 +221,12 @@ fn originals<'a>(
     Some(originals)
 }
 
-fn read(row: &Row<'_>, limit: usize, h: &Value, budget: &mut Budget) -> Option<(Value, Value)> {
+pub(super) fn read(
+    row: &Row<'_>,
+    limit: usize,
+    h: &Value,
+    budget: &mut Budget,
+) -> Option<(Value, Value)> {
     let pair = limit.checked_sub(br#"{"key":,"value":}"#.len())?;
     read_pair(row, pair, h, budget)
 }

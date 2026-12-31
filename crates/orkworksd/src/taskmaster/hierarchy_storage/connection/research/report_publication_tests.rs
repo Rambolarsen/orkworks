@@ -16,6 +16,8 @@ mod custody;
 mod origins;
 #[path = "report_physical_tests.rs"]
 mod physical;
+#[path = "report_root_fixtures.rs"]
+mod roots;
 
 // Independently measured from the two checked-in component vectors. These
 // are canonical keys plus committed bodies, excluding only outer lastCommit.
@@ -24,6 +26,7 @@ const REPORT_BYTES: u64 = 1554 + 483 + 745;
 struct Example {
     custody: Custody,
     run_links: Vec<(Value, Value)>,
+    runtime_links: Vec<(Value, Value)>,
     admission: Vec<u8>,
     selector: Value,
     origins: Vec<(Value, Value)>,
@@ -61,7 +64,8 @@ fn initial_runs(rows: &[Row]) -> Vec<(u64, Row)> {
         custody::owners::seed(&prefix["chain"]["startup"]["context"]["run"]),
     )];
     if rows.iter().any(|r| r.run["runId"] == custody::owners::PEER) {
-        runs.push((4, custody::owners::peer()));
+        // A prior report may already be visible at preparation (seq 6).
+        runs.push((3, custody::owners::peer()));
     }
     runs
 }
@@ -74,6 +78,15 @@ fn with_proofs(rows: Vec<Row>, mutate: impl Fn(u64, &mut Value)) -> Example {
 // These partial format-7 proofs exercise membership and ordering only.
 // They do not establish the authority or full effects of admission.
 fn with_runs(rows: Vec<Row>, runs: Vec<(u64, Row)>, mutate: impl Fn(u64, &mut Value)) -> Example {
+    with_sources(rows, runs, |_, _| {}, mutate)
+}
+
+fn with_sources(
+    mut rows: Vec<Row>,
+    runs: Vec<(u64, Row)>,
+    alter: impl Fn(&Row, &mut roots::Root),
+    mutate: impl Fn(u64, &mut Value),
+) -> Example {
     let (prefix, registry) = vectors();
     let registry = &registry["registryComponents"];
     let source = &prefix["reportAssumption"]["source"];
@@ -82,6 +95,28 @@ fn with_runs(rows: Vec<Row>, runs: Vec<(u64, Row)>, mutate: impl Fn(u64, &mut Va
         "value":{"body":registry["request"]["report"],"digest":source["contentDigest"]}});
     let initial = &prefix["views"][0]["rows"][0];
     let key = &initial["key"];
+    let mut peer_starts = Vec::new();
+    let roots: Vec<_> = runs
+        .iter()
+        .map(|(at, row)| {
+            let runtime = (row.key == *key).then(|| (3, json!({
+            "schemaVersion":1,"attachment":prefix["runtimeHistory"][0]["value"]["body"]["parent"]
+        })));
+            let mut root = roots::Root::new(row, runtime);
+            if row.key["runId"] == custody::owners::PEER && *at == 3 {
+                root.start_peer(4, "a", "b");
+            }
+            alter(row, &mut root);
+            if row.key["runId"] == custody::owners::PEER {
+                for (seq, current) in &root.parents {
+                    let peer = roots::Root::peer_runtime(&row.key, current);
+                    peer_starts.push((*seq, roots::effect(&peer)));
+                    rows.push(peer);
+                }
+            }
+            root
+        })
+        .collect();
     let mut selector = json!({"table":"research_lifecycle_state","key":key,
         "value":{"schemaVersion":1,"body":{"schemaVersion":1,"run":key,
           "summaryVersion":0,"completedResearchPlan":null,"currentSummary":null,
@@ -108,10 +143,15 @@ fn with_runs(rows: Vec<Row>, runs: Vec<(u64, Row)>, mutate: impl Fn(u64, &mut Va
                     .unwrap()
                     .extend([insert(initial), insert(&selector)]);
             }
-            for (_, row) in runs.iter().filter(|(at, _)| *at == seq) {
-                m["changes"].as_array_mut().unwrap().push(insert(&json!({
-                    "table":"run_states", "key":row.key, "value":row.committed
-                })));
+            for ((at, row), root) in runs.iter().zip(&roots) {
+                let changes = m["changes"].as_array_mut().unwrap();
+                if *at == seq {
+                    changes.extend(root.admission(row));
+                }
+                changes.extend(root.replacement(seq));
+            }
+            for (_, effect) in peer_starts.iter().filter(|(at, _)| *at == seq) {
+                m["changes"].as_array_mut().unwrap().push(effect.clone());
             }
             mutate(seq, m);
         },
@@ -133,15 +173,55 @@ fn with_runs(rows: Vec<Row>, runs: Vec<(u64, Row)>, mutate: impl Fn(u64, &mut Va
     let startup: Value = serde_json::from_slice(&local.proofs[&3]).unwrap();
     selector["value"]["lastCommit"] = startup["predecessor"].clone();
     let mut run_links = Vec::new();
-    for (seq, row) in runs {
+    let mut runtime_links = Vec::new();
+    for runtime in retained.rows[0]
+        .entries
+        .iter()
+        .filter(|r| r.table == "research_runtime_attachments" && r.key["kind"] == "parent")
+    {
+        let link = if runtime.run == *key {
+            &local.history.runtimes[0].entries[0]["value"]["lastCommit"]
+        } else {
+            match peer_starts
+                .iter()
+                .find(|(_, change)| change["key"] == runtime.key)
+                .unwrap()
+                .0
+            {
+                4 => &local.p.approved.plan_commit,
+                11 => &local.rows["header"],
+                seq => panic!("no runtime link for {seq}"),
+            }
+        };
+        runtime_links.push((runtime.key.clone(), link.clone()));
+        if sequence(link).unwrap() <= through {
+            custody::owners::prepare(&mut local.p, runtime);
+        }
+    }
+    for ((seq, row), root) in runs.into_iter().zip(roots) {
         let link = match seq {
             2 => &startup["predecessor"],
+            3 => &local.history.runtimes[0].entries[0]["value"]["lastCommit"],
             4 => &local.p.approved.plan_commit,
             6 => &local.p.reservation_commit,
             11 => &local.rows["header"],
             _ => panic!("no link for {seq}"),
         };
         run_links.push((row.key.clone(), link.clone()));
+        let related_rows = root.rows();
+        if related_rows[0].run != row.key {
+            run_links.push((related_rows[0].run.clone(), link.clone()));
+        }
+        for related in related_rows {
+            if seq <= through {
+                if related.table == "parent_attachments" {
+                    custody::owners::prepare(&mut local.p, &root.parent_at(&related.run, through));
+                } else {
+                    custody::owners::prepare(&mut local.p, &related);
+                }
+            }
+            add_retained(&mut retained, related);
+        }
         if seq <= through {
             custody::owners::prepare(&mut local.p, &row);
         }
@@ -169,6 +249,7 @@ fn with_runs(rows: Vec<Row>, runs: Vec<(u64, Row)>, mutate: impl Fn(u64, &mut Va
         }).collect();
     Example {
         run_links,
+        runtime_links,
         admission,
         selector,
         custody: Custody {
@@ -422,13 +503,17 @@ fn one_budget_covers_selection_accounting_and_custody() {
     // example adds three paired rows (the seed at H and the lifecycle
     // selector at both checkpoints), an admission proof, the current
     // selector observation and three terminal probes for custody.
-    let logical = 97 + 6 + 1 + 1 + 3;
+    // Four capability references at both checkpoints. At H the source
+    // and the parent also have independent retained rows and index entries.
+    // The earlier retained pair includes the parent runtime as well.
+    let logical = 97 + 6 + 1 + 1 + 3 + 4 * 2 * 2 + 2 * 2 + 2;
     // Header, report and dependency tables. Then quota and proof schemas,
     // four balance seeks, six distinct proof seeks and one future probe.
     let registry = 43 + 8 + 13 + 4 + 6 + 1;
     // Six control schemas (7 each), pages and EOF probes, seven rows
-    // and a second pass over the six proofs. One seed schema and one row.
-    let controls = 6 * (7 + 2) + 7 + 6 + (7 + 2 + 1);
+    // and a second pass over the six proofs. The seed, source and parent
+    // each have one schema, one page, one row and an EOF probe.
+    let controls = 6 * (7 + 2) + 7 + 6 + 3 * (7 + 2 + 1);
     for _ in 0..4096 - (logical + registry + controls) {
         exact.observe().unwrap();
     }
