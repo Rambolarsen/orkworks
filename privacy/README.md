@@ -268,6 +268,13 @@ probe and install sets, the Rust discovery arrays, uppercase literals in
 `env["KEY"] = value` and `command.env("KEY", value)`. It does not determine
 whether a key contains a secret.
 
+The privacy tests insert and remove a synthetic key in memory in eight
+checked-in allowlists across desktop APM, Rust discovery, terminal status,
+OpenCode session storage and hook diagnostics. They check the reported
+location and that the summary omits key names. If a declaration moves or
+changes shape, verify the replacement and update the test alongside it.
+These checks do not execute the tools or decide which keys are safe.
+
 For **Environment filter additions** and **Environment filter removals**,
 check both sides of the rule. A wider positive match can pass more
 credentials to a tool. A narrower exclusion can do the same. Check which
