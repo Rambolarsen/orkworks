@@ -1,8 +1,8 @@
 use super::super::super::super::super::super::{
-    accounting::{Pool, RetainedUsage},
+    accounting::RetainedUsage,
     first_report_codec::{
         publication::{check_scope, custody::Custody, Publication},
-        registry::RegistryProof,
+        registry::{ControlInputs, RegistryProof},
         Binding,
     },
     retained::Retained,
@@ -18,6 +18,8 @@ const REPORT_BYTES: u64 = 1554 + 483 + 745;
 
 struct Example {
     custody: Custody,
+    origins: Vec<(Value, Value)>,
+    initializer: Vec<u8>,
     local: Packet,
     object: Value,
     retained: Retained,
@@ -40,81 +42,41 @@ fn capture<T>(view: &View, entries: Vec<T>) -> Vec<Page<T>> {
 fn example(rows: Vec<Row>, alter: impl Fn(&mut Value)) -> Example {
     let (prefix, registry) = vectors();
     let registry = &registry["registryComponents"];
-    let stream = &registry["request"]["stream"];
     let source = &prefix["reportAssumption"]["source"];
     let mut object = json!({"table":"objects",
         "key":{"kind":"research-report","identity":source["reportIdentity"]},
         "value":{"body":registry["request"]["report"],"digest":source["contentDigest"]}});
-    let mut effects = [&object, &registry["headRow"], &registry["receiptRow"]]
-        .map(insert)
-        .to_vec();
-    let mut totals = Pool::default();
-    for row in &rows {
-        if row.table == "heads"
-            || row.key["kind"] == "assignment-result"
-            || row.key["kind"] == "assignment-evidence-source"
-        {
-            continue;
-        }
-        totals.workspace += retained_tests::size(row);
-        if row.run["runId"] == stream["runId"] {
-            totals.run += retained_tests::size(row);
-        }
-    }
-    for (owner, used) in [
-        (
-            json!({"kind":"run","workspaceId":stream["workspaceId"],"runId":stream["runId"]}),
-            totals.run,
-        ),
-        (
-            json!({"kind":"workspace","workspaceId":stream["workspaceId"]}),
-            totals.workspace,
-        ),
-    ] {
-        let key = json!({"owner":owner,"resource":"report-retained-bytes"});
-        let digest = |n: u64| {
-            insert(&json!({"table":"quota_usage","key":key,
-            "value":{"used":n.to_string(),"reserved":"0"}}))["afterDigest"]
-                .clone()
-        };
-        effects.push(json!({"table":"quota_usage","key":key,
-            "beforeDigest":digest(used),"afterDigest":digest(used + REPORT_BYTES)}));
-    }
-    effects.sort_by_key(|c| (c["table"].to_string(), canonical(&c["key"]).unwrap()));
-    let local = packet(|seq, m| {
+    let charges::Publication {
+        origins,
+        initializer,
+        packet: local,
+        retained,
+        before,
+        after,
+        ..
+    } = charges::with_rows(rows, None, |seq, m| {
         if seq == 12 {
-            m["changes"]
-                .as_array_mut()
-                .unwrap()
-                .splice(..0, effects.clone());
             alter(m);
         }
     });
+    assert_eq!(after.report.run - before.report.run, REPORT_BYTES);
+    assert_eq!(
+        after.report.workspace - before.report.workspace,
+        REPORT_BYTES
+    );
     let h = &local.prior["objects"].owners[0].view;
-    let c = &local.view.predecessor;
-    object["value"]["lastCommit"] = c.clone();
-    let usage = |link: &Value, delta| RetainedUsage {
-        predecessor: link.clone(),
-        source: Pool::default(),
-        control: Pool::default(),
-        preparation: Pool::default(),
-        report: Pool {
-            run: totals.run + delta,
-            workspace: totals.workspace + delta,
-        },
-    };
+    object["value"]["lastCommit"] = after.predecessor.clone();
     Example {
         custody: Custody {
             profiles: capture(h, vec![]),
             forward: capture(h, vec![]),
             reverse: capture(h, vec![]),
         },
-        retained: Retained {
-            index: capture(h, rows.iter().rev().map(retained_tests::entry).collect()),
-            rows: capture(h, rows),
-        },
-        before: usage(&h.predecessor, 0),
-        after: usage(c, REPORT_BYTES),
+        origins,
+        initializer,
+        retained,
+        before,
+        after,
         object,
         local,
     }
@@ -144,11 +106,21 @@ impl Example {
             "lineage":{"sidecarGeneration":p.rows["child"]["sidecarGeneration"],
                 "launchGeneration":p.rows["child"]["launchGeneration"]},
             "questionIds":r["report"]["questionIds"],"captures":[]});
-        let evidence = Evidence {
-            history: &p.history,
-            prior: &p.prior,
-            view: &p.view,
-            manifests: &p.proofs,
+        let mut manifests = p.proofs.clone();
+        if !self.initializer.is_empty() {
+            manifests.insert(1, self.initializer.clone());
+        }
+        let local = ControlInputs {
+            preparation: &p.p,
+            consumers: &p.consumers,
+            selection: selected(&p.rows),
+            evidence: Evidence {
+                history: &p.history,
+                prior: &p.prior,
+                view: &p.view,
+                manifests: &manifests,
+            },
+            balances: &self.origins,
         };
         Publication {
             custody: &self.custody,
@@ -157,7 +129,7 @@ impl Example {
             profile: &profile,
             task_version: 7,
         }
-        .verify(&p.p, &p.consumers, &selected(&p.rows), &evidence, budget)
+        .verify(&local, budget)
     }
 }
 
@@ -169,6 +141,27 @@ fn prior(table: &'static str, key: Value) -> Row {
         run: json!({"workspaceId":run["workspaceId"],"runId":run["runId"]}),
         committed: json!({"schemaVersion":1,"value":table}),
     }
+}
+
+#[test]
+fn a_verified_report_cannot_hide_an_extra_control_byte() {
+    let mut e = example(vec![], |_| {});
+    assert!(e.read(&mut Budget::new()).is_some());
+    e.after.control.run += 1;
+    e.after.control.workspace += 1;
+    assert!(e.read(&mut Budget::new()).is_none());
+}
+
+#[test]
+fn complete_custody_still_requires_the_original_quota_rows_and_proofs() {
+    let mut e = example(vec![], |_| {});
+    assert!(e.read(&mut Budget::new()).is_some());
+    let row = e.origins.pop().unwrap();
+    assert!(e.read(&mut Budget::new()).is_none());
+    e.origins.push(row);
+    assert!(e.read(&mut Budget::new()).is_some());
+    e.initializer.clear();
+    assert!(e.read(&mut Budget::new()).is_none());
 }
 
 #[test]
@@ -265,8 +258,17 @@ fn check_the_local_run_while_counting_the_entire_workspace() {
     );
     let e = example(vec![foreign, unrelated], |_| {});
     assert_eq!(e.before.report.run, 0);
+    assert_eq!(e.after.report.run, REPORT_BYTES);
     assert!(e.before.report.workspace > 0);
     assert!(e.read(&mut Budget::new()).is_some());
+
+    // These empty custody ranges were valid for a different set of balances.
+    let mut other = example(vec![], |_| {});
+    assert!(other.read(&mut Budget::new()).is_some());
+    assert_ne!(e.before.predecessor, other.before.predecessor);
+    other.custody = e.custody;
+    assert!(other.read(&mut Budget::new()).is_none());
+
     let (table, key) = report_keys()[3].clone();
     let e = example(vec![prior(table, key)], |_| {});
     assert!(e.read(&mut Budget::new()).is_none());
@@ -283,10 +285,10 @@ fn generic_heads_belong_to_their_own_run_and_stream() {
 }
 
 #[test]
-fn one_resealed_manifest_must_contain_both_sets_of_effects() {
-    for i in 0..9 {
+fn one_resealed_manifest_must_cover_registry_controls_and_balances() {
+    for i in 0..11 {
         let e = example(vec![], |m| {
-            assert_eq!(m["changes"].as_array().unwrap().len(), 9);
+            assert_eq!(m["changes"].as_array().unwrap().len(), 11);
             m["changes"][i]["afterDigest"] = json!("e".repeat(64));
         });
         assert!(e.read(&mut Budget::new()).is_none(), "effect {i}");
@@ -294,12 +296,13 @@ fn one_resealed_manifest_must_contain_both_sets_of_effects() {
 }
 
 #[test]
-fn one_allowance_covers_the_last_probe_of_both_projections() {
+fn one_budget_covers_selection_accounting_and_custody() {
     let e = example(vec![], |_| {});
     let mut exact = Budget::new();
-    // 67 selection probes, the descriptor and profile, three registry
-    // rows, two retained ranges, the registry manifest and three custody probes.
-    for _ in 0..4096 - (67 + 2 + 3 + 2 + 1 + 3) {
+    // The 94 observations in the accounting proof include selection,
+    // the retained rows and the original quota links. Custody adds three
+    // terminal probes. Neither layer gets a fresh budget.
+    for _ in 0..4096 - (94 + 3) {
         exact.observe().unwrap();
     }
     let mut short = exact;
@@ -321,44 +324,11 @@ fn rereading_after_a_later_parent_assessment_preserves_the_original_receipt() {
         canonical(&registry["receiptRow"]["value"]["response"]).unwrap()
     );
 
-    let (prefix, _) = vectors();
-    let mut next = prefix["inputs"][1].clone();
-    let mut value = next["value"].take();
-    value["producer"] = p.rows["parent"].clone();
-    let body = &mut value["body"];
-    for field in ["preparationRevision", "inputRevision"] {
-        next["key"][field] = json!(4);
-        body[field] = json!(4);
-    }
-    body["decision"]["inputRevision"] = json!(4);
-    body.as_object_mut().unwrap().remove("inputDigest");
-    body["inputDigest"] = json!(domain("orkworks.preparation-input.v1", body).unwrap());
-    next["value"] = value;
-    let mut current = next["key"].clone();
-    current["inputDigest"] = next["value"]["body"]["inputDigest"].clone();
-    let manifest = json!({"schemaVersion":7,"workspaceId":p.view.workspace,
-        "storageEpoch":e.after.predecessor["storageEpoch"],"commitSequence":"13",
-        "predecessor":e.after.predecessor,"commandKind":"test-only","claim":null,
-        "changes":[insert(&next)]});
-    p.view.predecessor = json!({"storageEpoch":manifest["storageEpoch"],"commitSequence":"13",
-        "changeDigest":domain(CHANGE_DOMAIN,&manifest).unwrap()});
-    next["value"]["lastCommit"] = p.view.predecessor.clone();
-    let h = &mut p.history;
-    h.current = current.clone();
-    h.consumers[0]
-        .entries
-        .push((original.source.clone(), next["key"].clone()));
-    h.consumers[1].offset += 1;
-    h.inputs[0].entries.push(next);
-    h.inputs[1].offset += 1;
-    for page in h.inputs.iter_mut().chain(&mut h.runtimes) {
-        page.view = p.view.clone();
-    }
-    for page in &mut h.consumers {
-        page.view = p.view.clone();
-    }
+    let later = reassess(p);
+    let current = p.history.current.clone();
+    assert_eq!(current["inputRevision"], 4);
     assert!(e.read(&mut Budget::new()).is_none());
-    e.local.proofs.insert(13, canonical(&manifest).unwrap());
+    e.local.proofs.insert(13, later);
     for _ in 0..2 {
         let checked = e.read(&mut Budget::new()).unwrap();
         assert_eq!(checked.request, original.request);
@@ -366,6 +336,12 @@ fn rereading_after_a_later_parent_assessment_preserves_the_original_receipt() {
         assert_eq!(checked.source, original.source);
         assert_eq!(e.local.history.current, current);
     }
+    // The new assessment cannot supply an origin for a balance at H.
+    let original_link = e.origins[0].1["lastCommit"].take();
+    e.origins[0].1["lastCommit"] = e.local.view.predecessor.clone();
+    assert!(e.read(&mut Budget::new()).is_none());
+    e.origins[0].1["lastCommit"] = original_link;
+    assert!(e.read(&mut Budget::new()).is_some());
     e.after.predecessor = e.local.view.predecessor.clone();
     assert!(e.read(&mut Budget::new()).is_none());
 }

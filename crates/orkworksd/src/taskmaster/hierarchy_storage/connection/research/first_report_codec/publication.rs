@@ -1,12 +1,12 @@
-//! Compare two projections of one first report. The reader still owes
-//! physical coverage, the original live task version and all other owners.
-use super::super::{
-    discovery::Budget,
-    ledger::sequence,
-    report_consumers::{proofs::Evidence, Consumers, Selection},
-    ResearchPreparation,
+//! Verify registry, selection, charges and evidence custody for one report.
+//! The reader still owes physical coverage, the original live task version
+//! and the other owners' effects.
+use super::super::{discovery::Budget, report_consumers::proofs::Evidence};
+use super::{
+    decode,
+    registry::{ControlInputs, RegistryProof},
+    Binding, StoredReport, Value,
 };
-use super::{decode, registry::RegistryProof, Binding, StoredReport, Value};
 use crate::taskmaster::root_bootstrap::wire::list;
 use std::collections::{BTreeMap, HashSet};
 
@@ -24,36 +24,25 @@ pub(in super::super) struct Publication<'a> {
 impl Publication<'_> {
     pub(in super::super) fn verify(
         &self,
-        preparation: &ResearchPreparation,
-        consumers: &Consumers,
-        selection: &Selection<'_>,
-        evidence: &Evidence<'_>,
+        local: &ControlInputs<'_>,
         budget: &mut Budget,
     ) -> Option<Binding> {
-        // The descriptor and its independent source profile are additional
-        // projections, even when the object also contains the same bytes.
-        budget.observe()?;
-        budget.charge(self.stored.descriptor.len())?;
-        budget.observe()?;
-        budget.json(self.profile)?;
-        let binding =
-            self.registry
-                .verify(&self.stored, self.profile, self.task_version, budget)?;
-        let origin = &self.registry.after.predecessor;
-        if self.registry.before.predecessor != *selection.before.header
-            || *origin != selection.input["value"]["lastCommit"]
-            || self.registry.manifest != evidence.manifests.get(&sequence(origin)?)?.as_slice()
-        {
-            return None;
-        }
-        evidence.verify(preparation, consumers, &binding, selection, budget)?;
+        // The charge check derives the selection from this report binding
+        // and checks its predecessor, publication manifest and quota origins.
+        let binding = self.registry.verify_charges(
+            &self.stored,
+            self.profile,
+            self.task_version,
+            local,
+            budget,
+        )?;
         check_scope(
             &decode(self.stored.descriptor, 32768).ok()?,
-            selection.before.scope,
+            local.selection.before.scope,
         )?;
-        self.check_keys(&preparation.frozen["runId"], evidence)?;
+        self.check_keys(&local.preparation.frozen["runId"], &local.evidence)?;
         self.custody
-            .check(&self.registry, &preparation.workspace_id, budget)?;
+            .check(&self.registry, &local.preparation.workspace_id, budget)?;
         Some(binding)
     }
 

@@ -53,7 +53,9 @@ impl RegistryProof<'_> {
         self.verify_with(stored, profile, task_version, Some(local), budget)
     }
 
-    pub(in super::super) fn verify(
+    // Only the isolated registry tests omit the original control evidence.
+    #[cfg(test)]
+    pub(super) fn verify(
         &self,
         stored: &StoredReport<'_>,
         profile: &Value,
