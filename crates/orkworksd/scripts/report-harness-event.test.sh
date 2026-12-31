@@ -814,7 +814,9 @@ for required in (
     "ORKWORKS_STATUSLINE_CHAINING",
     "CLAUDE_PROJECT_DIR",
     "CLAUDE_CONFIG_DIR",
-    '/d /s /c `"$upstreamCommand`"',
+    "CLAUDE_CODE_GIT_BASH_PATH",
+    "Format-Win32Arg",
+    "-EncodedCommand",
     'Environment.Remove("ORKWORKS_REPORT_TOKEN")',
     'Environment.Remove("ORKWORKS_PROMPT_HOOK_GENERATION")',
 ):

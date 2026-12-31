@@ -151,9 +151,68 @@ if ($ReportRateLimits) {
 
         if ($upstreamCommand) {
             try {
+                function Format-Win32Arg {
+                    param([string]$Arg)
+                    $escaped = [regex]::Replace($Arg, '(\\*)"', '$1$1\"')
+                    $escaped = [regex]::Replace($escaped, '(\\+)$', '$1$1')
+                    return '"' + $escaped + '"'
+                }
+                function Resolve-ClaudeWindowsBash {
+                    if ($env:CLAUDE_CODE_GIT_BASH_PATH -and [System.IO.File]::Exists($env:CLAUDE_CODE_GIT_BASH_PATH)) {
+                        return $env:CLAUDE_CODE_GIT_BASH_PATH
+                    }
+                    $git = Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+                    if ($git -and $git.Source) {
+                        $gitRoot = Split-Path -Parent (Split-Path -Parent $git.Source)
+                        if ($gitRoot) {
+                            foreach ($rel in @("bin\bash.exe", "usr\bin\bash.exe")) {
+                                $candidate = Join-Path $gitRoot $rel
+                                if ([System.IO.File]::Exists($candidate)) { return $candidate }
+                            }
+                        }
+                    }
+                    $roots = @($env:ProgramFiles, ${env:ProgramFiles(x86)})
+                    if ($env:LOCALAPPDATA) { $roots += (Join-Path $env:LOCALAPPDATA "Programs") }
+                    foreach ($root in $roots) {
+                        if (-not $root) { continue }
+                        foreach ($rel in @("Git\bin\bash.exe", "Git\usr\bin\bash.exe")) {
+                            $candidate = Join-Path $root $rel
+                            if ([System.IO.File]::Exists($candidate)) { return $candidate }
+                        }
+                    }
+                    $sysRoot = if ($env:SystemRoot) { $env:SystemRoot.TrimEnd('\') } else { "" }
+                    $bash = Get-Command bash.exe -CommandType Application -All -ErrorAction SilentlyContinue |
+                        Where-Object {
+                            $src = $_.Source
+                            if (-not $src -or -not [System.IO.File]::Exists($src)) { return $false }
+                            $item = Get-Item -LiteralPath $src -ErrorAction SilentlyContinue
+                            if (-not $item -or $item.Length -le 0) { return $false }
+                            if ($sysRoot -and (
+                                $src.StartsWith("$sysRoot\System32\", [StringComparison]::OrdinalIgnoreCase) -or
+                                $src.StartsWith("$sysRoot\SysWOW64\", [StringComparison]::OrdinalIgnoreCase)
+                            )) {
+                                return $false
+                            }
+                            return $true
+                        } |
+                        Select-Object -First 1
+                    if ($bash -and $bash.Source) { return $bash.Source }
+                    return $null
+                }
+
                 $psi = [System.Diagnostics.ProcessStartInfo]::new()
-                $psi.FileName = if ($env:ComSpec) { $env:ComSpec } else { "cmd.exe" }
-                $psi.Arguments = "/d /s /c `"$upstreamCommand`""
+                $gitBash = Resolve-ClaudeWindowsBash
+                if ($gitBash) {
+                    $psi.FileName = $gitBash
+                    $psi.Arguments = "-c " + (Format-Win32Arg $upstreamCommand)
+                } else {
+                    $psPath = if ($env:SystemRoot) {
+                        Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+                    } else { "" }
+                    $psi.FileName = if ($psPath -and [System.IO.File]::Exists($psPath)) { $psPath } else { "powershell.exe" }
+                    $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($upstreamCommand))
+                    $psi.Arguments = "-NoProfile -NonInteractive -EncodedCommand $encoded"
+                }
                 $psi.UseShellExecute = $false
                 $psi.RedirectStandardInput = $true
                 $psi.RedirectStandardOutput = $true
