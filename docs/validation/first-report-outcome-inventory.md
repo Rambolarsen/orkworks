@@ -145,11 +145,45 @@ The tests rebuild balances, indexes and proofs around an incomplete
 version or altered receipt. They check child and user corrections across
 preparation and read the original acceptance twice after a later assessment.
 
-An entire stream omitted from all supplied sources can still go undetected.
-The reader must establish physical coverage and the latest links at H.
+The combined publication check also requires a [physical comparison](#report-ranges-at-h).
 The command owners still have to prove authorization, original counters,
 complete effects and disposition. These checks grant no publication,
 correction or recovery authority.
+
+## Report ranges at H
+
+The private [SQLite comparison](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/physical.rs)
+borrows one transaction at H. It checks the single format 7 header,
+workspace, epoch and exact predecessor. In that transaction it scans
+every key in `main.objects`, `main.heads`, `main.report_heads` and
+`main.report_receipts` through the end of each table. The keys must match
+the paired retained index in both directions, including other runs.
+A stream present in those tables cannot disappear from all supplied
+ranges together.
+
+For each report object, compact head and receipt the check reads the
+value by primary key and compares the exact bytes, including `lastCommit`.
+The separate `last_commit` BLOB and integer `sequence` must agree with that
+link. It reads only keys for other objects and generic heads. Schema
+checks, pages, keys, repeated lookups, values, links, sequences and end
+probes share the discovery budget. A later header cannot substitute for
+the original snapshot.
+
+Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- report_proofs::stream::publication::physical`.
+The [in-memory tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_physical_tests.rs)
+change SQLite independently of the supplied evidence. They exercise a
+whole omitted stream, a substituted link, competing heads, missing tables
+and a transaction that has already ended.
+
+The tests use the [mechanical fixture](../../crates/orkworksd/src/taskmaster/hierarchy_storage/mechanics/schema.rs)
+for the header, objects and generic heads. They add the two report tables
+in memory with the same four columns and no rowid. They change the link
+and sequence independently while preserving the value. These checks
+cannot establish the provenance or durability of H. The owner
+still needs a qualified full catalog, original proofs, source and index
+coverage outside these ranges, and bounded SQL work. The [production
+opener](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection.rs)
+still refuses the profile before accessing a path.
 
 ## Control charges at publication
 

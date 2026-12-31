@@ -13,6 +13,8 @@ use super::*;
 mod custody;
 #[path = "report_origin_tests.rs"]
 mod origins;
+#[path = "report_physical_tests.rs"]
+mod physical;
 
 // Independently measured from the two checked-in component vectors. These
 // are canonical keys plus committed bodies, excluding only outer lastCommit.
@@ -93,7 +95,11 @@ fn with_proofs(rows: Vec<Row>, mutate: impl Fn(u64, &mut Value)) -> Example {
 }
 
 impl Example {
-    fn read(&self, budget: &mut Budget) -> Option<Binding> {
+    fn read_at(
+        &self,
+        snapshot: &rusqlite::Transaction<'_>,
+        budget: &mut Budget,
+    ) -> Option<Binding> {
         let p = &self.local;
         let registry = &p.rows["registry"];
         let r = &registry["request"];
@@ -140,7 +146,7 @@ impl Example {
             profile: &profile,
             task_version: 7,
         }
-        .verify(&local, budget)
+        .verify(snapshot, &local, budget)
     }
 }
 
@@ -319,8 +325,10 @@ fn one_budget_covers_selection_accounting_and_custody() {
     let mut exact = Budget::new();
     // The 97 observations in the accounting proof include selection,
     // the retained rows and the original quota and report bytes. Custody adds three
-    // terminal probes. Neither layer gets a fresh budget.
-    for _ in 0..4096 - (97 + 3) {
+    // terminal probes. The physical layer checks five table definitions
+    // (5 lookups + 21 columns + 10 page/end probes), scans one header
+    // (3 observations), then exhausts four empty cursors (4 probes).
+    for _ in 0..4096 - (97 + 3 + 43) {
         exact.observe().unwrap();
     }
     let mut short = exact;

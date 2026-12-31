@@ -1,7 +1,10 @@
 //! Verify registry, selection, charges and evidence custody for one report.
-//! The reader still owes physical coverage, the original live task version
-//! and the other owners' effects.
-use super::super::{discovery::Budget, report_consumers::proofs::Evidence};
+//! Compare the report ranges with the borrowed original snapshot. The owner
+//! still owes full catalog coverage, live authority and other owners' effects.
+use super::super::{
+    discovery::Budget,
+    report_consumers::proofs::{stream::report_identity, Evidence},
+};
 use super::{
     decode,
     registry::{ControlInputs, RegistryProof},
@@ -12,6 +15,9 @@ use std::collections::{BTreeMap, HashSet};
 
 #[path = "custody.rs"]
 pub(in super::super) mod custody;
+
+#[path = "physical.rs"]
+mod physical;
 
 pub(in super::super) struct Publication<'a> {
     pub(in super::super) custody: &'a custody::Custody,
@@ -24,6 +30,7 @@ pub(in super::super) struct Publication<'a> {
 impl Publication<'_> {
     pub(in super::super) fn verify(
         &self,
+        snapshot: &rusqlite::Transaction<'_>,
         local: &ControlInputs<'_>,
         budget: &mut Budget,
     ) -> Option<Binding> {
@@ -41,6 +48,7 @@ impl Publication<'_> {
             local.selection.before.scope,
         )?;
         self.check_keys(&local.preparation.frozen["runId"], &local.evidence)?;
+        physical::check(snapshot, &self.registry, local, budget)?;
         self.custody
             .check(&self.registry, &local.preparation.workspace_id, budget)?;
         Some(binding)
@@ -69,7 +77,9 @@ impl Publication<'_> {
         for row in rows {
             match row.table {
                 "heads" if row.key["kind"] == "research-report" => {
-                    if compact.contains(&row.key["identity"]) {
+                    // Check the closed stream key before comparing, even in
+                    // another run outside this producer's owner lookup.
+                    if compact.contains(report_identity("heads", &row.key)?) {
                         return None;
                     }
                 }
