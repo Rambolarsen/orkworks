@@ -332,7 +332,8 @@ fn one_budget_covers_selection_accounting_and_custody() {
     // five distinct proof seeks and the empty range above H.
     // Five control schemas (7 each), five pages and EOF probes,
     // six original rows and another pass over the five proofs through H.
-    for _ in 0..4096 - (97 + 3 + 43 + 13 + 4 + 5 + 1 + 35 + 10 + 6 + 5) {
+    // The dependency table adds seven schema observations and an EOF.
+    for _ in 0..4096 - (97 + 3 + 43 + 13 + 4 + 5 + 1 + 35 + 10 + 6 + 5 + 8) {
         exact.observe().unwrap();
     }
     let mut short = exact;

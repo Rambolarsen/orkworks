@@ -5,13 +5,19 @@ use rusqlite::Connection;
 
 #[path = "report_control_snapshot_tests.rs"]
 mod controls;
+#[path = "report_evidence_snapshot_tests.rs"]
+mod evidence;
 #[path = "report_ledger_snapshot_tests.rs"]
 mod ledger;
 
 const TABLES: [&str; 4] = ["objects", "heads", "report_heads", "report_receipts"];
 
 fn insert(db: &Connection, table: &str, key: &[u8], value: &[u8], fallback: &Value) {
-    assert!(TABLES.contains(&table) || controls::TABLES.contains(&table) || table == "quota_usage");
+    assert!(
+        TABLES.contains(&table)
+            || controls::TABLES.contains(&table)
+            || matches!(table, "quota_usage" | "dependencies")
+    );
     // Some negative tests supply malformed logical bytes. Keep the SQL
     // fixture writable even when only the decoder can reject those bytes.
     let row = serde_json::from_slice::<Value>(value).unwrap_or_default();
@@ -51,6 +57,15 @@ fn snapshot(e: &Example) -> Connection {
         .unwrap();
     }
     controls::seed(&db, e);
+    for edge in e.custody.forward.iter().flat_map(|p| &p.entries) {
+        insert(
+            &db,
+            "dependencies",
+            &canonical(edge).unwrap(),
+            &canonical(&json!({"lastCommit":h})).unwrap(),
+            h,
+        );
+    }
     for row in e.retained.rows.iter().flat_map(|p| &p.entries) {
         if !TABLES.contains(&row.table) {
             continue;
@@ -63,7 +78,14 @@ fn snapshot(e: &Example) -> Connection {
             .flatten()
             .flat_map(|p| &p.entries)
             .find(|(k, _)| k == &key)
-            .map_or_else(|| canonical(&row.committed).unwrap(), |(_, v)| v.clone());
+            .map_or_else(
+                || {
+                    let mut value = row.committed.clone();
+                    value["lastCommit"] = h.clone();
+                    canonical(&value).unwrap()
+                },
+                |(_, v)| v.clone(),
+            );
         insert(&db, row.table, &key, &value, h);
     }
     db

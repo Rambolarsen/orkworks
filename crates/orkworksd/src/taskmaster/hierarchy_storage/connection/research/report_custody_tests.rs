@@ -1,7 +1,7 @@
 use super::*;
 
 #[path = "report_citation_tests.rs"]
-mod citations;
+pub(super) mod citations;
 
 #[path = "report_owner_tests.rs"]
 mod owners;
@@ -15,11 +15,21 @@ fn evidence(source: &Value) -> Row {
 
 // An older report from another run, with no evaluation citing it.
 // Reseal source and lookup keys after mutation to isolate the report join.
-fn historical(alter: impl FnOnce(&mut Value)) -> Example {
+pub(super) fn historical(alter: impl FnOnce(&mut Value)) -> Example {
     with_target(alter, |_| {})
 }
 
 fn with_target(alter: impl FnOnce(&mut Value), alter_report: impl FnOnce(&mut Value)) -> Example {
+    with_sources(alter, alter_report, |_, _| {}).0
+}
+
+// The synthetic proof at H includes the exact immutable effects. It does
+// not qualify the producer command or its disposition.
+fn with_sources<T>(
+    alter: impl FnOnce(&mut Value),
+    alter_report: impl FnOnce(&mut Value),
+    extend: impl FnOnce(&mut Vec<Row>, &mut Vec<Value>) -> T,
+) -> (Example, T) {
     let (prefix, registry) = vectors();
     let mut source = prefix["reportAssumption"]["source"].clone();
     let mut report = registry["registryComponents"]["request"]["report"].clone();
@@ -48,16 +58,36 @@ fn with_target(alter: impl FnOnce(&mut Value), alter_report: impl FnOnce(&mut Va
     let mut rows = origins::other_run();
     rows[0] = target;
     rows.insert(0, consumer);
-    let mut e = example(rows, |_| {});
+    let mut edges = vec![edge];
+    let extended = extend(&mut rows, &mut edges);
+    let objects = rows
+        .iter()
+        .filter(|r| r.table == "objects" && r.key["kind"] != "research-report");
+    let effects: Vec<_> = objects
+        .map(|r| insert(&json!({"table":"objects","key":r.key,"value":r.committed})))
+        .chain(
+            edges
+                .iter()
+                .map(|key| insert(&json!({"table":"dependencies","key":key,"value":{}}))),
+        )
+        .collect();
+    let mut e = with_proofs(rows, |seq, m| {
+        if seq == 11 {
+            m["changes"]
+                .as_array_mut()
+                .unwrap()
+                .extend_from_slice(&effects);
+        }
+    });
     let run = e.retained.rows[0].entries[1].run.clone();
     owners::add_seed(&mut e, &run, "report-parent", &json!("a".repeat(64)));
     let view = &e.retained.rows[0].view;
     e.custody = Custody {
         profiles: capture(view, vec![(identity, profile)]),
-        forward: capture(view, vec![edge.clone()]),
-        reverse: capture(view, vec![edge]),
+        forward: capture(view, edges.clone()),
+        reverse: capture(view, edges),
     };
-    e
+    (e, extended)
 }
 
 #[test]
@@ -77,6 +107,7 @@ fn publication_cannot_create_or_remove_report_evidence() {
         "identity":{"sourceKind":"assignment-result-output"}},"digest":"d".repeat(64)},"purpose":"evaluation-evidence"});
     for (table, key) in [
         ("objects", owner.key),
+        ("objects", output_edge["target"]["key"].clone()),
         ("dependencies", edge),
         ("objects", evaluation["key"].clone()),
         ("heads", head),

@@ -1,7 +1,10 @@
 //! Report evidence retained at the original predecessor. Source owners
 //! supply historical descriptor profiles and both dependency projections,
 //! including uncited evidence. No current head is used to select a version.
-use super::super::super::discovery::{traverse, Budget, Page, View};
+use super::super::super::{
+    discovery::{traverse, Budget, Page, View},
+    report_consumers::proofs::{custody_key, CustodyRow},
+};
 use super::super::{domain, json, reports};
 use super::{RegistryProof, Value};
 use crate::taskmaster::root_bootstrap::wire::exact;
@@ -26,6 +29,7 @@ impl Custody {
         &self,
         proof: &RegistryProof<'_>,
         workspace: &str,
+        stored: &[CustodyRow],
         budget: &mut Budget,
     ) -> Option<()> {
         let view = View {
@@ -106,7 +110,10 @@ impl Custody {
                 return None;
             }
         }
-        for row in objects.filter(|row| row.key["kind"] == "assignment-evaluation") {
+        for row in objects
+            .clone()
+            .filter(|row| row.key["kind"] == "assignment-evaluation")
+        {
             let mut cites_report = false;
             for key in citations::source_keys(row)? {
                 let source = sources.get(key)?;
@@ -132,7 +139,19 @@ impl Custody {
                 return None;
             }
         }
-        Some(())
+        // Neither logical lookup can stand in for the physical rows.
+        let mut bodies: HashMap<_, _> = objects
+            .filter(|r| custody_key(r.table, &r.key))
+            .map(|r| (&r.key, &r.committed))
+            .collect();
+        for row in stored {
+            match row.table {
+                "objects" if bodies.remove(&row.key)? == &row.committed => (),
+                "dependencies" if expected.remove(&row.key) => (),
+                _ => return None,
+            }
+        }
+        (bodies.is_empty() && expected.is_empty()).then_some(())
     }
 }
 
@@ -145,7 +164,7 @@ pub(in super::super::super) fn changes_custody(table: &str, key: &Value) -> bool
     };
     match table {
         "run_states" => true,
-        "objects" => evidence(key) || key["kind"] == "assignment-evaluation",
+        "objects" => custody_key(table, key),
         "heads" => key["kind"] == "assignment-evaluation",
         "dependencies" if key["purpose"] == "evaluation-evidence" => true,
         "dependencies" => ["consumer", "target"].iter().any(|end| {

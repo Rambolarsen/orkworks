@@ -1,17 +1,22 @@
 //! Compare the report projections with the owner's original transaction at H.
-//! Read keys in full, even for other runs. Compare control values with their
-//! retained projections. Never open, advance or repair a store.
-use super::super::super::{ledger::sequence, proof::CHANGE_DOMAIN};
+//! Read keys in full, even for other runs. Compare controls and evidence
+//! with their retained projections. Never open, advance or repair a store.
+use super::super::super::{
+    ledger::sequence, proof::CHANGE_DOMAIN, report_consumers::proofs::CustodyRow,
+};
 use super::{Budget, ControlInputs, RegistryProof};
-use crate::taskmaster::root_bootstrap::wire::canonical;
+use crate::taskmaster::root_bootstrap::wire::{canonical, decode};
 use rusqlite::{Row, Rows, Statement, Transaction};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[path = "physical_controls.rs"]
 mod controls;
+#[path = "physical_evidence.rs"]
+mod evidence;
 
-const TABLES: [&str; 4] = ["objects", "heads", "report_heads", "report_receipts"];
+const TABLES: [&str; 3] = ["heads", "report_heads", "report_receipts"];
 const LINKED_COLUMNS: &[(&str, &str)] = &[
     ("key", "BLOB"),
     ("value", "BLOB"),
@@ -19,16 +24,56 @@ const LINKED_COLUMNS: &[(&str, &str)] = &[
     ("sequence", "INTEGER"),
 ];
 
-pub(super) fn check(
-    at: &Transaction<'_>,
+pub(super) struct Capture<'a> {
+    object_keys: HashSet<Vec<u8>>,
+    reports: Statement<'a>,
+    pub(super) custody: Vec<CustodyRow>,
+}
+
+// Read the assignment origins before computing the set of directly required
+// proofs. Keep the complete object key set for the later inventory comparison.
+pub(super) fn capture<'a>(
+    at: &'a Transaction<'_>,
     proof: &RegistryProof<'_>,
     local: &ControlInputs<'_>,
     budget: &mut Budget,
-) -> Option<()> {
+) -> Option<Capture<'a>> {
     if at.is_autocommit() {
         return None;
     }
     header(at, proof, &local.preparation.workspace_id, budget)?;
+    let reports = linked_lookup(at, "objects", budget)?;
+    let (object_keys, custody) = evidence::read(at, &proof.before.predecessor, budget)?;
+    Some(Capture {
+        object_keys,
+        reports,
+        custody,
+    })
+}
+
+pub(super) fn check(
+    at: &Transaction<'_>,
+    proof: &RegistryProof<'_>,
+    local: &ControlInputs<'_>,
+    mut captured: Capture<'_>,
+    budget: &mut Budget,
+) -> Option<()> {
+    for entry in proof.retained.index.iter().flat_map(|p| &p.entries) {
+        if entry.table == "objects" && !captured.object_keys.remove(&entry.key) {
+            return None;
+        }
+    }
+    if !captured.object_keys.is_empty() {
+        return None;
+    }
+    for (key, value) in local
+        .report_rows
+        .get("objects")?
+        .iter()
+        .flat_map(|p| &p.entries)
+    {
+        linked_row(&mut captured.reports, key, value, budget)?;
+    }
     for table in TABLES {
         // Both projections have already been exhausted, paired and charged.
         // Borrow the index keys so even a shared non-report key must match.
@@ -240,6 +285,21 @@ fn family(
     budget: &mut Budget,
 ) -> Option<()> {
     let mut lookup = linked_lookup(at, table, budget)?;
+    scan_keys(at, table, budget, |key, b| {
+        if let Some(bytes) = expected.remove(key)? {
+            linked_row(&mut lookup, key, bytes, b)?;
+        }
+        Some(())
+    })?;
+    expected.is_empty().then_some(())
+}
+
+fn scan_keys(
+    at: &Transaction<'_>,
+    table: &str,
+    budget: &mut Budget,
+    mut visit: impl FnMut(&[u8], &mut Budget) -> Option<()>,
+) -> Option<()> {
     // No predicate, OFFSET or secondary index can select a subset. The
     // WITHOUT ROWID primary key is also the exact, unique lookup below.
     let mut keys = at
@@ -248,15 +308,44 @@ fn family(
          FROM main.{table} NOT INDEXED"
         ))
         .ok()?;
-    scan(keys.query([]).ok()?, budget, |row, b| {
+    let rows = keys.query([]).ok()?;
+    scan(rows, budget, |row, b| {
         let key = row.get_ref(0).ok()?.as_blob().ok()?;
         b.charge(key.len())?;
-        if let Some(bytes) = expected.remove(key)? {
-            linked_row(&mut lookup, key, bytes, b)?;
-        }
-        Some(())
-    })?;
-    expected.is_empty().then_some(())
+        visit(key, b)
+    })
+}
+
+fn read_pair(
+    row: &Row<'_>,
+    limit: usize,
+    h: &Value,
+    budget: &mut Budget,
+) -> Option<(Value, Value)> {
+    let key = row.get_ref(0).ok()?.as_blob().ok()?;
+    let value = row.get_ref(1).ok()?.as_blob().ok()?;
+    let link = row.get_ref(2).ok()?.as_blob().ok()?;
+    let stored = row.get::<_, i64>(3).ok()?;
+    budget.charge(key.len())?;
+    budget.charge(value.len())?;
+    budget.charge(link.len())?;
+    budget.json(&stored)?;
+    // Both blobs are individually limited by the statement.
+    if key.len() + value.len() > limit {
+        return None;
+    }
+    let key = decode(key, limit).ok()?;
+    let value = decode(value, limit).ok()?;
+    let origin = &value["lastCommit"];
+    let seq = sequence(origin)?;
+    if seq != u64::try_from(stored).ok()?
+        || origin["storageEpoch"] != h["storageEpoch"]
+        || (origin != h && seq >= sequence(h)?)
+        || canonical(origin).ok()? != link
+    {
+        return None;
+    }
+    Some((key, value))
 }
 
 // Evidence::verify has already bound these canonical manifest bytes to

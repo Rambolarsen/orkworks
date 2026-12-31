@@ -4,29 +4,22 @@ pub(super) fn evaluation_ref() -> Value {
     cited(|_| {}).custody.forward[0].entries[1]["consumer"].clone()
 }
 
-#[test]
-fn rating_can_add_a_distinct_output_source() {
-    let mut output = None;
-    let mut e = cited(|body| {
-        let row = evidence(
-            &json!({"schemaVersion":1,"sourceKind":"assignment-result-output",
+pub(in super::super) fn output(body: &Value) -> Row {
+    evidence(
+        &json!({"schemaVersion":1,"sourceKind":"assignment-result-output",
             "assignmentIdentity":body["assignmentIdentity"],"resultRevision":body["resultRevision"],
             "resultDigest":body["resultDigest"],"declarationId":"notes","declarationKind":"text",
             "source":{"kind":"workspace-path","path":"notes.txt"},"sizeBytes":10,"contentDigest":"d".repeat(64)}),
-        );
+    )
+}
+
+#[test]
+fn rating_can_add_a_distinct_output_source() {
+    let e = with_output(|body| {
+        let row = output(body);
         body["rating"]["evidenceReferences"] = json!([row.committed["digest"]]);
-        output = Some(row);
+        Some(row)
     });
-    let row = output.unwrap();
-    for pages in [&mut e.custody.forward, &mut e.custody.reverse] {
-        for i in [1, 2] {
-            let mut edge = pages[0].entries[i].clone();
-            edge["target"] = json!({"key":row.key,"digest":row.committed["digest"]});
-            append(pages, edge);
-        }
-    }
-    append(&mut e.retained.index, retained_tests::entry(&row));
-    append(&mut e.retained.rows, row);
     assert!(e.read(&mut Budget::new()).is_some());
 }
 
@@ -34,18 +27,23 @@ fn rating_can_add_a_distinct_output_source() {
 fn evaluation_owner_and_body_must_match_even_with_reindexed_rows() {
     for owner in [true, false] {
         let mut e = cited(|_| {});
-        let (index, row) = e.retained.rows[0]
+        let row = e.retained.rows[0]
             .entries
             .iter_mut()
-            .enumerate()
-            .find(|(_, row)| row.key["kind"] == "assignment-evaluation")
+            .find(|row| row.key["kind"] == "assignment-evaluation")
             .unwrap();
         if owner {
             row.run["runId"] = json!("other-run");
         } else {
             row.committed["body"]["rating"]["rationale"] = json!("Altered");
         }
-        e.retained.index[0].entries[index] = retained_tests::entry(row);
+        let updated = retained_tests::entry(row);
+        let original = e.retained.index[0]
+            .entries
+            .iter_mut()
+            .find(|entry| entry.table == updated.table && entry.key == updated.key)
+            .unwrap();
+        *original = updated;
         assert!(e.read(&mut Budget::new()).is_none());
     }
 }
@@ -55,9 +53,35 @@ pub(super) fn append<T>(pages: &mut [Page<T>], value: T) {
     pages[1].offset += 1;
 }
 
-pub(super) fn cited(alter: impl FnOnce(&mut Value)) -> Example {
-    let mut e = historical(|_| {});
-    let source = e.custody.forward[0].entries[0]["consumer"].clone();
+pub(in super::super) fn cited(alter: impl FnOnce(&mut Value)) -> Example {
+    with_output(|body| {
+        alter(body);
+        None
+    })
+}
+
+fn with_output(alter: impl FnOnce(&mut Value) -> Option<Row>) -> Example {
+    let (mut e, root) = with_sources(
+        |_| {},
+        |_| {},
+        |rows, edges| add_revisions(rows, edges, alter),
+    );
+    let run = e.retained.rows[0].entries[0].run.clone();
+    owners::add_seed(
+        &mut e,
+        &run,
+        root["parentSessionId"].as_str().unwrap(),
+        &root["bootstrapConfigurationDigest"],
+    );
+    e
+}
+
+fn add_revisions(
+    rows: &mut Vec<Row>,
+    edges: &mut Vec<Value>,
+    alter: impl FnOnce(&mut Value) -> Option<Row>,
+) -> Value {
+    let source = edges[0]["consumer"].clone();
     let vectors: Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../docs/validation/r2-report-vectors.json"
@@ -68,7 +92,7 @@ pub(super) fn cited(alter: impl FnOnce(&mut Value)) -> Example {
     };
     let mut body = parse("evaluation");
     let mut identity = parse("evaluationHead");
-    let run = &e.retained.rows[0].entries[0].run;
+    let run = &rows[0].run;
     for field in ["workspaceId", "runId"] {
         body["assignmentIdentity"][field] = run[field].clone();
     }
@@ -79,7 +103,7 @@ pub(super) fn cited(alter: impl FnOnce(&mut Value)) -> Example {
     for finding in body["findings"].as_array_mut().unwrap() {
         finding["evidenceReference"] = source["digest"].clone();
     }
-    alter(&mut body);
+    let output = alter(&mut body);
     identity["assignmentIdentity"] = body["assignmentIdentity"].clone();
     for revision in 1..=2 {
         body["evaluationRevision"] = json!(revision);
@@ -92,24 +116,22 @@ pub(super) fn cited(alter: impl FnOnce(&mut Value)) -> Example {
         );
         row.committed = json!({"body":body,"digest":digest});
         let edge = json!({"consumer":{"key":row.key,"digest":digest},"target":source,"purpose":"evaluation-evidence"});
-        append(&mut e.retained.index, retained_tests::entry(&row));
-        append(&mut e.retained.rows, row);
-        for pages in [&mut e.custody.forward, &mut e.custody.reverse] {
-            append(pages, edge.clone());
-        }
+        rows.push(row);
+        edges.push(edge);
         body["predecessor"] =
             json!({"kind":"revision","evaluationRevision":revision,"evaluationDigest":digest});
         body["correctionReason"] = json!("Clarify rationale");
         body["rating"]["rationale"] = json!("No quality assessment yet.");
     }
-    let run = e.retained.rows[0].entries[0].run.clone();
-    owners::add_seed(
-        &mut e,
-        &run,
-        root["parentSessionId"].as_str().unwrap(),
-        &root["bootstrapConfigurationDigest"],
-    );
-    e
+    if let Some(row) = output {
+        for i in [1, 2] {
+            let mut edge = edges[i].clone();
+            edge["target"] = json!({"key":row.key,"digest":row.committed["digest"]});
+            edges.push(edge);
+        }
+        rows.push(row);
+    }
+    root
 }
 
 #[test]

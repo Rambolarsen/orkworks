@@ -3,7 +3,7 @@
 use super::super::super::{
     ledger::sequence,
     report_consumers::{
-        proofs::{balances::Balances, covered_history, origins::Pending, Accounting},
+        proofs::{balances::Balances, covered_history, origins::Pending, Accounting, CustodyRow},
         Selection,
     },
     retained::Row,
@@ -27,6 +27,7 @@ impl ControlInputs<'_> {
         &self,
         binding: &Binding,
         registry: &RegistryProof<'_>,
+        custody: &[CustodyRow],
         budget: &mut Budget,
     ) -> Option<Controls> {
         let s = &self.selection;
@@ -54,6 +55,7 @@ impl ControlInputs<'_> {
             Accounting::Publication {
                 balances,
                 report_rows: self.report_rows,
+                custody,
             },
             budget,
         )?;

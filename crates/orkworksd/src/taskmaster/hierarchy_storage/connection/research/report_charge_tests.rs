@@ -351,7 +351,7 @@ impl Publication {
             balances: &self.origins,
             report_rows: &self.report_rows,
         };
-        proof.verify_charges(&stored, &profile, 7, &local, budget)
+        proof.verify_charges(&stored, &profile, 7, &local, &[], budget)
     }
 }
 
