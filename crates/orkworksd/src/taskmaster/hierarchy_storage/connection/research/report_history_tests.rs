@@ -109,10 +109,10 @@ fn corrected(
     rows.extend(second);
     let mut e = with_proofs(rows, |seq, m| {
         let changes = m["changes"].as_array_mut().unwrap();
-        if seq == 6 {
+        if seq == RESERVE {
             changes.extend(effects.clone());
         }
-        if seq == 11 {
+        if seq == H {
             changes.retain(|c| !effects.contains(c));
             let head = changes
                 .iter_mut()
@@ -139,7 +139,7 @@ fn the_explicit_head_requires_its_complete_prefix_and_original_cas() {
         let mut e = corrected(child, |_| {}, |_| {});
         let original = e.read(&mut Budget::new()).unwrap();
         let later = reassess(&mut e.local);
-        e.local.proofs.insert(13, later);
+        e.local.proofs.insert(LATER, later);
         for _ in 0..2 {
             let binding = e.read(&mut Budget::new()).unwrap();
             assert_eq!(binding.response, original.response);
@@ -239,7 +239,7 @@ fn a_generic_head_cannot_compete_with_a_retained_compact_head() {
 fn direct_proofs_cannot_install_a_second_head_for_a_retained_stream() {
     let rows = other_run();
     let key = json!({"kind":"research-report","identity":rows[1].key});
-    for at in [11, 12] {
+    for at in [H, PUBLISH] {
         let e = with_proofs(other_run(), |seq, m| {
             if seq == at {
                 m["changes"].as_array_mut().unwrap().push(

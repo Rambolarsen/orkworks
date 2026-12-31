@@ -33,9 +33,19 @@ pub(in super::super) struct CustodyRow {
     pub(in super::super) origin: Value,
 }
 
+pub(in super::super) fn preparation_quota(key: &Value) -> bool {
+    matches!(
+        key["resource"].as_str(),
+        Some("preparation-retained-bytes" | "preparation-run-count")
+    )
+}
+
 pub(in super::super) fn custody_key(table: &str, key: &Value) -> bool {
     match table {
-        "run_states" | "root_preparations" | "research_runtime_attachments" => true,
+        "run_states"
+        | "root_preparations"
+        | "preparation_artifacts"
+        | "research_runtime_attachments" => true,
         "objects" => matches!(
             key["kind"].as_str(),
             Some("assignment-evidence-source" | "assignment-evaluation")
@@ -157,9 +167,12 @@ impl Evidence<'_> {
             }
             admissions.record(row, seq)?;
             required.insert(seq);
-            if row.table == "parent_attachments" {
-                // The mutable parent row carries only its last write at H.
-                // Require the original reservation and every replacement below.
+            if matches!(
+                row.table,
+                "parent_attachments" | "root_drafts" | "quota_usage"
+            ) {
+                // These keys can change hands or values. Replay their
+                // original writes, including the last one at H, below.
                 continue;
             }
             budget.json(&row.key)?;
@@ -181,7 +194,14 @@ impl Evidence<'_> {
             let link = admission::selector_link(selector, preparation, &before.run["key"], budget)?;
             required.insert(add_link(&mut links, before.header, link)?);
             admissions.require_producer(selection, self.history, &mut membership, budget)?;
-            roots::require(custody, preparation, selection, &mut membership, budget)?;
+            roots::require(
+                custody,
+                preparation,
+                selection,
+                &mut membership,
+                self.manifests.contains_key(&1),
+                budget,
+            )?;
         }
         if !required.iter().eq(self.manifests.keys()) {
             return None;
@@ -220,6 +240,9 @@ impl Evidence<'_> {
             let mut previous = None;
             let mut published = 0;
             let mut expected = membership.remove(&seq).unwrap_or_default();
+            if self.selector.is_some() && seq < publication {
+                roots::check_command(&manifest, &expected)?;
+            }
             if (seq == 1 || !expected.is_empty()) && !manifest["claim"].is_null() {
                 return None;
             }
@@ -242,7 +265,8 @@ impl Evidence<'_> {
                     expected.swap_remove(index);
                 } else if (self.selector.is_some()
                     && seq < publication
-                    && key.0 == "parent_attachments")
+                    && (matches!(key.0, "parent_attachments" | "root_drafts")
+                        || (key.0 == "quota_usage" && preparation_quota(&change["key"]))))
                     || proposals::contradicts(preparation, change, seq, publication)?
                 {
                     return None;

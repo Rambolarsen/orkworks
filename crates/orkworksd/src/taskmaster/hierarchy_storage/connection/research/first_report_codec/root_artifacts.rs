@@ -25,26 +25,20 @@ impl<'a> Artifacts<'a> {
         Some(inventory)
     }
 
-    pub(super) fn check(
-        &mut self,
-        source: &Row,
-        earlier: &mut Self,
-        admitted_before: bool,
-        budget: &mut Budget,
-    ) -> Option<()> {
-        let mut records = self.0.remove(&source.key)?;
-        // An intervening admission may consume a pending draft that already
-        // owned these same bytes. Never allow a retained copy to drift.
-        if let Some(prior) = earlier.0.remove(&source.key) {
-            if prior != records {
-                return None;
-            }
-        } else if admitted_before {
-            return None;
-        }
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
 
-        let bootstrap = &source.committed["bootstrap"];
-        let run = &source.committed["runDefinition"];
+    // Exactly one pending draft or admitted source owns the entire set.
+    pub(super) fn check(&mut self, source: &Row, budget: &mut Budget) -> Option<()> {
+        let mut records = self.0.remove(&source.run)?;
+        let body = match source.table {
+            "root_preparations" => &source.committed,
+            "root_drafts" => &source.committed["draft"],
+            _ => return None,
+        };
+        let bootstrap = &body["bootstrap"];
+        let run = &body["runDefinition"];
         let mut unique = HashMap::new();
         let mut total = 0usize;
         for reference in list(&bootstrap["capabilityEvidence"]["references"], 16, 1).ok()? {

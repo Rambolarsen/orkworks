@@ -11,6 +11,9 @@ pub(super) const SUBJECT: &str =
 pub(super) struct Root {
     pub(super) source: Value,
     pub(super) draft: Value,
+    pub(super) draft_at: u64,
+    pub(super) pending: bool,
+    pub(super) artifacts: Vec<Row>,
     pub(super) reserved: Value,
     pub(super) parents: Vec<(u64, Value)>,
 }
@@ -122,8 +125,15 @@ impl Root {
             "bootstrapConfigurationDigest":d["runDefinition"]["bootstrapConfigurationDigest"]
         }});
         Self {
+            artifacts: Self::artifacts(&source["bootstrap"]),
             source,
             draft,
+            draft_at: match owner {
+                custody::owners::PEER => PEER_DRAFT,
+                SUBJECT => SUBJECT_DRAFT,
+                _ => DRAFT,
+            },
+            pending: false,
             reserved,
             parents: runtime.into_iter().collect(),
         }
@@ -168,13 +178,15 @@ impl Root {
         )
     }
 
-    pub(super) fn rows(&self) -> Vec<Row> {
+    pub(super) fn source_row(&self) -> Row {
         let b = &self.source["bootstrap"];
         let run = json!({"workspaceId":b["workspaceId"],"runId":b["runId"]});
-        let mut rows = vec![
-            retained("root_preparations", run.clone(), &run, self.source.clone()),
-            self.parent_at(&run, u64::MAX),
-        ];
+        retained("root_preparations", run.clone(), &run, self.source.clone())
+    }
+
+    fn artifacts(b: &Value) -> Vec<Row> {
+        let run = json!({"workspaceId":b["workspaceId"],"runId":b["runId"]});
+        let mut rows = vec![];
         static ARTIFACTS: OnceLock<Value> = OnceLock::new();
         let artifacts = &ARTIFACTS.get_or_init(|| {
             serde_json::from_str(include_str!(concat!(
@@ -204,6 +216,16 @@ impl Root {
             ));
         }
         rows
+    }
+
+    pub(super) fn pending_row(&self) -> Row {
+        let d = &self.draft["draft"];
+        retained(
+            "root_drafts",
+            d["workspaceId"].clone(),
+            &json!({"workspaceId":d["workspaceId"],"runId":d["runId"]}),
+            self.draft.clone(),
+        )
     }
 
     pub(super) fn admission(&self, seed: &Row) -> [Value; 4] {

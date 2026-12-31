@@ -1,6 +1,9 @@
 //! Resolve retained ownership at H. A historical seed says nothing about
 //! current run version, tracking slots or visible snapshot changes.
-use super::super::super::super::{ledger::sequence, retained::Row};
+use super::super::super::super::{
+    ledger::sequence,
+    retained::{preparation_table, Row},
+};
 use super::{domain, exact, json, Budget, ControlInputs, CustodyRow, HashMap, HashSet, Value};
 use crate::taskmaster::root_bootstrap::wire::{digest, id};
 
@@ -23,25 +26,19 @@ impl<'a> Seeds<'a> {
         let checkpoint = local.preparation.inventory.as_ref()?;
         let through = sequence(&checkpoint.view.predecessor)?;
         let prior = checkpoint.retained.rows.iter().flat_map(|p| &p.entries);
-        let mut prior_artifacts = artifacts::Artifacts::collect(prior.clone())?;
         let mut artifacts = artifacts::Artifacts::collect(rows.clone())?;
         let immutable = |r: &Row| {
-            matches!(r.table, "run_states" | "root_preparations")
-                || (r.table == "research_runtime_attachments" && r.key["kind"] == "parent")
+            matches!(
+                r.table,
+                "run_states" | "root_preparations" | "preparation_artifacts"
+            ) || (r.table == "research_runtime_attachments" && r.key["kind"] == "parent")
         };
         let mut earlier: HashMap<_, _> = prior
             .filter(|r| immutable(r))
             .map(|r| ((r.table, &r.key), &r.committed))
             .collect();
-        let owner = |table: &str| {
-            matches!(
-                table,
-                "run_states"
-                    | "root_preparations"
-                    | "parent_attachments"
-                    | "research_runtime_attachments"
-            )
-        };
+        let owner =
+            |table: &str| preparation_table(table) || table == "research_runtime_attachments";
         let mut physical: HashMap<_, _> = stored
             .iter()
             .filter(|r| owner(r.table))
@@ -55,18 +52,20 @@ impl<'a> Seeds<'a> {
             if row.committed != original.committed || !owns(row) {
                 return None;
             }
-            let admitted = sequence(&original.origin)? <= through;
-            if immutable(row) && earlier.remove(&key) != admitted.then_some(&row.committed) {
+            let existed = sequence(&original.origin)? <= through;
+            if immutable(row) && earlier.remove(&key) != existed.then_some(&row.committed) {
                 return None;
             }
             if row.table == "run_states" {
                 seeds.push((row, &original.origin));
             } else if row.table == "root_preparations" {
-                artifacts.check(row, &mut prior_artifacts, admitted, budget)?;
+                artifacts.check(row, budget)?;
                 sources.insert(&row.key, (row, &original.origin));
+            } else if row.table == "root_drafts" {
+                artifacts.check(row, budget)?;
             }
         }
-        if !earlier.is_empty() || !physical.is_empty() {
+        if !earlier.is_empty() || !physical.is_empty() || !artifacts.is_empty() {
             return None;
         }
         let mut parents = HashSet::new();
@@ -118,7 +117,8 @@ impl<'a> Seeds<'a> {
 fn owns(row: &Row) -> bool {
     let owner = match row.table {
         "parent_attachments" => &row.committed["attachment"],
-        "research_runtime_attachments" => &row.key,
+        "root_drafts" => &row.committed["draft"],
+        "research_runtime_attachments" | "preparation_artifacts" => &row.key,
         _ => return row.run == row.key,
     };
     owner["workspaceId"] == row.run["workspaceId"] && owner["runId"] == row.run["runId"]

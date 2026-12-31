@@ -141,11 +141,11 @@ fn the_same_invalid_request_digest_in_both_places_is_not_enough() {
 #[test]
 fn admission_must_consume_the_draft_and_reserve_the_original_parent() {
     for (at, table, field) in [
-        (2, "root_drafts", "beforeDigest"),
-        (2, "root_preparations", "afterDigest"),
-        (2, "parent_attachments", "afterDigest"),
-        (3, "parent_attachments", "beforeDigest"),
-        (3, "parent_attachments", "afterDigest"),
+        (ADMIT, "root_drafts", "beforeDigest"),
+        (ADMIT, "root_preparations", "afterDigest"),
+        (ADMIT, "parent_attachments", "afterDigest"),
+        (START, "parent_attachments", "beforeDigest"),
+        (START, "parent_attachments", "afterDigest"),
     ] {
         for omit in [false, true] {
             let e = with_proofs(vec![], |seq, m| {
@@ -258,7 +258,7 @@ fn the_earlier_snapshot_cannot_lose_an_attached_runtime_and_its_charge() {
 
 #[test]
 fn a_historical_report_needs_a_parent_already_attached_before_publication() {
-    for first in [None, Some(11), Some(4)] {
+    for first in [None, Some(H), Some(PEER_START)] {
         let rows = origins::other_run();
         let runs = initial_runs(&rows);
         let e = with_sources(
@@ -277,7 +277,7 @@ fn a_historical_report_needs_a_parent_already_attached_before_publication() {
         assert!(e.local.verify().is_some());
         assert_eq!(
             e.read(&mut Budget::new()).is_some(),
-            first == Some(4),
+            first == Some(PEER_START),
             "{first:?}"
         );
     }
@@ -294,11 +294,11 @@ fn a_resume_after_preparation_replaces_the_actual_prior_attachment() {
             |row, root| {
                 if row.key["runId"] == custody::owners::PEER {
                     // The newer key sorts before the original in SQLite.
-                    root.start_peer(11, "0", "1");
+                    root.start_peer(H, "0", "1");
                 }
             },
             |seq, manifest| {
-                if invalid && seq == 11 {
+                if invalid && seq == H {
                     let changes = manifest["changes"].as_array_mut().unwrap();
                     let parent = changes
                         .iter_mut()
@@ -374,7 +374,7 @@ fn a_relinked_source_or_parent_needs_its_exact_last_write() {
 fn an_unmatched_parent_write_cannot_hide_between_start_and_publication() {
     for replace in [true, false] {
         let e = with_proofs(vec![], |seq, m| {
-            if seq == 11 {
+            if seq == H {
                 let change = json!({
                     "table":"parent_attachments",
                     "key":if replace { "parent-1" } else { "unrelated" },

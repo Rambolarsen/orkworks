@@ -59,9 +59,10 @@ fn with_origins(
 pub(super) fn with_rows(
     mut rows: Vec<Row>,
     extra: Option<(&'static str, Value)>,
-    initial_control: Option<u64>,
+    prefix: Option<(Timeline, &[u64], u64)>,
     mutate: impl Fn(u64, &mut Value),
 ) -> Publication {
+    let (at, earlier, initial_control) = prefix.unwrap_or((ISOLATED, &[], 128));
     let base = packet(|_, _| {});
     let run = &base.rows["run"]["key"];
     let mut index: Vec<_> = rows.iter().rev().map(retained_tests::entry).collect();
@@ -80,7 +81,7 @@ pub(super) fn with_rows(
                 .get_mut(row.table)
                 .unwrap()
                 .push((row.key.clone(), row.committed.clone()));
-            prior_changes.entry(11).or_default().push(insert(
+            prior_changes.entry(at.header()).or_default().push(insert(
                 &json!({"table":row.table,"key":row.key,"value":row.committed}),
             ));
             totals.workspace += retained_tests::size(row);
@@ -200,18 +201,22 @@ pub(super) fn with_rows(
             // Workspace report usage starts at initialization. Run usage
             // starts at admission. Nonzero totals last changed at H.
             let seq = if prior != 0 {
-                let admission = if owner["kind"] == "run" { 2 } else { 1 };
+                let admission = if owner["kind"] == "run" {
+                    at.admission
+                } else {
+                    1
+                };
                 prior_changes.entry(admission).or_default().push(change(
-                    if admission == 2 && resource == "child-control-retained-bytes" {
-                        initial_control.unwrap_or(128)
+                    if admission == at.admission && resource == "child-control-retained-bytes" {
+                        initial_control
                     } else {
                         0
                     },
                 ));
                 origin["beforeDigest"] = json!("d".repeat(64));
-                11
+                at.header()
             } else if owner["kind"] == "run" {
-                2
+                at.admission
             } else {
                 1
             };
@@ -231,8 +236,7 @@ pub(super) fn with_rows(
     mutate(1, &mut init);
     let first = json!({"storageEpoch":epoch,"commitSequence":"1",
         "changeDigest":domain(CHANGE_DOMAIN,&init).unwrap()});
-    let parent_at = if initial_control.is_some() { 3 } else { 2 };
-    let p = timeline(false, parent_at, |seq, m| {
+    let p = timeline(false, at, earlier, |seq, m| {
         if seq == 2 {
             m["predecessor"] = first.clone();
         }
@@ -240,7 +244,7 @@ pub(super) fn with_rows(
         if let Some(prior) = prior_changes.get(&seq) {
             changes.extend(prior.iter().cloned());
         }
-        if seq == 12 {
+        if seq == at.report() {
             changes.extend(extra.clone());
         }
         mutate(seq, m);
@@ -256,8 +260,8 @@ pub(super) fn with_rows(
         } else if key["owner"]["kind"] == "workspace" {
             first.clone()
         } else {
-            let m: Value = serde_json::from_slice(&p.proofs[&2]).unwrap();
-            json!({"storageEpoch":epoch,"commitSequence":"2","changeDigest":domain(CHANGE_DOMAIN,&m).unwrap()})
+            let m: Value = serde_json::from_slice(&p.proofs[&at.admission]).unwrap();
+            json!({"storageEpoch":epoch,"commitSequence":at.admission.to_string(),"changeDigest":domain(CHANGE_DOMAIN,&m).unwrap()})
         };
     }
     let view = &p.prior["objects"].owners[0].view;

@@ -3,7 +3,7 @@
 //! including uncited evidence. No current head is used to select a version.
 use super::super::super::{
     discovery::{traverse, Budget, Page, View},
-    report_consumers::proofs::{custody_key, CustodyRow},
+    report_consumers::proofs::{custody_key, preparation_quota, CustodyRow},
 };
 use super::super::{domain, json, reports};
 use super::{ControlInputs, RegistryProof, Value};
@@ -145,8 +145,11 @@ impl Custody {
             match row.table {
                 "run_states"
                 | "root_preparations"
+                | "root_drafts"
+                | "preparation_artifacts"
+                | "quota_usage"
                 | "parent_attachments"
-                | "research_runtime_attachments" => (), // Paired in the owner check.
+                | "research_runtime_attachments" => (), // Paired with owners or replayed charges.
                 "objects" if bodies.remove(&row.key)? == &row.committed => (),
                 "dependencies" if expected.remove(&row.key) => (),
                 _ => return None,
@@ -169,6 +172,7 @@ pub(in super::super::super) fn changes_custody(table: &str, key: &Value) -> bool
         | "run_states"
         | "parent_attachments"
         | "preparation_artifacts" => true,
+        "quota_usage" => preparation_quota(key),
         "objects" => custody_key(table, key),
         "heads" => key["kind"] == "assignment-evaluation",
         "dependencies" if key["purpose"] == "evaluation-evidence" => true,

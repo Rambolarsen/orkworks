@@ -45,7 +45,7 @@ fn without_report_citations(output_only: bool, change: impl FnOnce(&mut Value)) 
             // Keep the uncited report source and any output edges. Drop
             // both revision-to-report links before building either index.
             edges.drain(1..=2);
-            Some((6, subject))
+            Some((SUBJECT_ADMIT, subject))
         },
     )
 }
@@ -106,20 +106,20 @@ fn with_output(alter: impl FnOnce(&mut Value) -> Option<Row>) -> Example {
     with_sources(
         |_| {},
         |_| {},
-        |rows, edges| Some((6, add_revisions(rows, edges, alter))),
+        |rows, edges| Some((SUBJECT_ADMIT, add_revisions(rows, edges, alter))),
     )
 }
 
 #[test]
 fn an_assignment_evaluation_cannot_admit_its_own_subject() {
-    for at in [6, 11] {
+    for at in [SUBJECT_ADMIT, H] {
         let e = with_sources(
             |_| {},
             |_| {},
             |rows, edges| Some((at, add_revisions(rows, edges, |_| None))),
         );
         assert!(e.local.verify().is_some());
-        assert_eq!(e.read(&mut Budget::new()).is_some(), at == 6);
+        assert_eq!(e.read(&mut Budget::new()).is_some(), at == SUBJECT_ADMIT);
     }
 }
 

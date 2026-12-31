@@ -494,7 +494,8 @@ covers the [original balances and their proofs](first-report-outcome-inventory.m
 both reads of the publication manifest, the [SQLite report ranges](first-report-outcome-inventory.md#report-ranges-at-h),
 the [quota and proof lookups at H](first-report-outcome-inventory.md#quota-rows-and-direct-proofs-at-h),
 the [six control tables](first-report-outcome-inventory.md#physical-control-rows-at-h),
-the [original run records](first-report-outcome-inventory.md#original-run-records-at-h)
+the [original run records](first-report-outcome-inventory.md#original-run-records-at-h),
+the [draft and artifact histories](first-report-outcome-inventory.md#draft-creation-and-capability-artifacts-at-h)
 and the [physical evidence and dependencies](first-report-outcome-inventory.md#physical-evidence-and-dependencies-at-h).
 
 The [offline tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_publication_tests.rs)
@@ -502,7 +503,8 @@ alter each of eleven effects and recompute the manifest digest. These
 effects cover three registry inserts, four local controls and four
 balance changes. After a later parent assessment the tests read the same
 request, receipt and source twice. The in-memory SQLite fixture checks
-the original report, run, control and evidence rows, all four balances and
+the original report, run, control and evidence rows, the four publication
+balances, the preparation counters and
 each required direct proof through H against the supplied records. The reader
 still owes the provenance of that snapshot, coverage of the remaining
 families, the original live task version and shared custody. Durable
@@ -565,8 +567,9 @@ direct insertion proofs. For the producer it also checks the initial
 controls, their run charges and the selector's last write. The
 [root and parent check](first-report-outcome-inventory.md#root-preparations-and-parent-attachments-at-h)
 joins each original preparation to the draft deletion, approval fields,
-parent reservation and subsequent runtime proofs. Original draft creation,
-physical artifact custody and complete admission outcomes remain open.
+parent reservation and subsequent runtime proofs. Each retained capability
+reference also needs the [original draft insertion](first-report-outcome-inventory.md#draft-creation-and-capability-artifacts-at-h)
+and a separate charge. The reader still lacks complete admission outcomes.
 The seed cannot establish live tracking or a visible change. The
 [membership contract](../superpowers/specs/2026-11-12-research-membership-publication-design.md#complete-discovery-and-the-positive-first-report-slice)
 requires separate proof of repository-wide custody, current tracked runs

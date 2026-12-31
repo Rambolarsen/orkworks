@@ -34,11 +34,22 @@ pub(super) struct Row {
 }
 
 #[derive(Default)]
-struct Balances {
+pub(super) struct Balances {
     source: Pool,
-    control: Pool,
-    preparation: Pool,
-    report: Pool,
+    pub(super) control: Pool,
+    pub(super) preparation: Pool,
+    pub(super) report: Pool,
+}
+
+pub(super) fn preparation_table(table: &str) -> bool {
+    matches!(
+        table,
+        "root_drafts"
+            | "root_preparations"
+            | "run_states"
+            | "parent_attachments"
+            | "preparation_artifacts"
+    )
 }
 
 pub(super) fn control_table(table: &str) -> bool {
@@ -68,11 +79,7 @@ pub(super) fn control_table(table: &str) -> bool {
 impl Balances {
     fn pool(&mut self, row: &Row) -> Option<&mut Pool> {
         match row.table {
-            "root_drafts"
-            | "root_preparations"
-            | "run_states"
-            | "parent_attachments"
-            | "preparation_artifacts" => Some(&mut self.preparation),
+            table if preparation_table(table) => Some(&mut self.preparation),
             "report_heads" | "report_receipts" => Some(&mut self.report),
             "objects" if row.key["kind"] == "research-report" => Some(&mut self.report),
             "research_objects" => match row.key["kind"].as_str()? {
@@ -249,13 +256,18 @@ impl Retained {
         inserts: &[Value],
         budget: &mut Budget,
         mut inspect: impl FnMut(&Row, Vec<u8>, &str) -> Option<()>,
-    ) -> Option<(Pool, Pool)> {
-        let mut pool = Pool::default();
-        let mut controls = Pool::default();
+    ) -> Option<Balances> {
+        let mut sums = Balances::default();
         self.paired(view, budget, |row, key, digest| {
             let local = row.run["runId"] == *run_id;
+            if preparation_table(row.table) {
+                return sums
+                    .preparation
+                    .record_occurrence(local, key.len(), &row.committed);
+            }
             if control_table(row.table) {
-                controls.record_occurrence(local, key.len(), &row.committed)?;
+                sums.control
+                    .record_occurrence(local, key.len(), &row.committed)?;
                 return inspect(row, key, digest);
             }
             match row.table {
@@ -270,10 +282,11 @@ impl Retained {
             {
                 return None;
             }
-            pool.record_occurrence(local, key.len(), &row.committed)?;
+            sums.report
+                .record_occurrence(local, key.len(), &row.committed)?;
             inspect(row, key, digest)
         })?;
-        Some((pool, controls))
+        Some(sums)
     }
 }
 

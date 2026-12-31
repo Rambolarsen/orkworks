@@ -2,9 +2,13 @@
 //! These comparisons cannot grant UI approval or prove a native launch.
 use super::super::super::{domain, ledger::sequence, prepared::replace};
 use super::{insertion, BTreeMap, Budget, CustodyRow, ResearchPreparation, Selection, Value};
-use crate::taskmaster::root_bootstrap::wire::{canonical, digest, exact, id};
+use crate::taskmaster::root_bootstrap::wire::{digest, exact, id};
 use serde_json::json;
 use std::collections::HashMap;
+
+#[path = "report_drafts.rs"]
+mod drafts;
+pub(super) use drafts::check_command;
 
 const PARENT: &str = "parent_attachments";
 
@@ -49,7 +53,7 @@ fn consumed(source: &CustodyRow, budget: &mut Budget) -> Option<Value> {
     });
     let hash = domain("orkworks.root-preparation-draft.v1", &draft).ok()?;
     draft["draftDigest"] = json!(hash);
-    if approval["draftDigest"] != hash || canonical(&draft).ok()?.len() > 1_081_344 {
+    if approval["draftDigest"] != hash {
         return None;
     }
     let request = json!({
@@ -74,13 +78,7 @@ fn consumed(source: &CustodyRow, budget: &mut Budget) -> Option<Value> {
     if approval["requestDigest"] != request_hash || body["receipt"] != receipt {
         return None;
     }
-    let mut change = insertion(
-        "root_drafts",
-        &source.key["workspaceId"],
-        json!({"schemaVersion":1,"draft":draft}),
-    )?;
-    change["beforeDigest"] = change["afterDigest"].take();
-    Some(change)
+    Some(json!({"schemaVersion":1,"draft":draft}))
 }
 
 // Join the exact immutable runtime and its key. The selected run's
@@ -137,10 +135,12 @@ pub(super) fn require(
     preparation: &ResearchPreparation,
     selection: &Selection<'_>,
     expected: &mut BTreeMap<u64, Vec<Value>>,
+    initialized: bool,
     budget: &mut Budget,
 ) -> Option<()> {
     let checkpoint = preparation.inventory.as_ref()?;
     let through = sequence(&checkpoint.view.predecessor)?;
+    let mut drafts = drafts::Drafts::new(rows, preparation, through)?;
     let mut earlier: HashMap<_, _> = checkpoint
         .retained
         .rows
@@ -180,10 +180,12 @@ pub(super) fn require(
             "bootstrapConfigurationDigest":bootstrap["bootstrapConfigurationDigest"]
         }});
         budget.json(&reserved)?;
-        expected.entry(at).or_default().extend([
-            consumed(source, budget)?,
-            insertion(PARENT, parent, reserved.clone())?,
-        ]);
+        let draft = consumed(source, budget)?;
+        drafts.admit(source, draft, &reserved, expected, budget)?;
+        expected
+            .entry(at)
+            .or_default()
+            .push(insertion(PARENT, parent, reserved.clone())?);
 
         // Start with the reservation. A new generation replaces the last
         // attached generation, even if intervening unrelated proofs were pruned.
@@ -196,6 +198,7 @@ pub(super) fn require(
                 return None;
             }
             let next = attached(&reserved, runtime, budget)?;
+            drafts.attach(runtime, parent, &value, &next)?;
             let change = replace(PARENT, parent, value, next.clone())?;
             expected.entry(seq).or_default().push(change);
             if seq <= through {
@@ -218,5 +221,8 @@ pub(super) fn require(
             producer(&history, through, preparation, selection)?;
         }
     }
-    (starts.is_empty() && earlier.is_empty() && current.is_empty()).then_some(())
+    if !starts.is_empty() || !earlier.is_empty() || !current.is_empty() {
+        return None;
+    }
+    drafts.finish(expected, initialized, budget)
 }
