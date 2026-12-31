@@ -55,6 +55,8 @@ acceptance. Paths below are relative to `crates/orkworksd/src/`.
   against the supplied assessments, preparation inventory and reservation.
 - [x] Check [retained report evidence](../../validation/first-report-producer-contract.md#retained-report-evidence)
   against the exact original reports and both dependency lookups at H.
+- [x] Check [retained evaluation citations](../../validation/first-report-producer-contract.md#retained-evaluation-citations)
+  against supplied evidence sources in both directions, including older revisions.
 - [ ] Establish physical coverage and original dispositions, then check
   other owner families, shared custody and dependent runs. The remaining
   effect codecs and publication proofs still require independent sources.
