@@ -862,6 +862,31 @@ sl_nopy_esc="$(printf '%s' '{"model":"Opus"}' |
       --event StatusLine --report-rate-limits)"
 test "$sl_nopy_esc" = 'custom "quoted" ok'
 
+# Unicode escapes (\u00e9, surrogate pairs) in unrelated fields AND in command decode cleanly in shell-only PATH.
+printf '%s' '{"language":"\u00e9","statusLine":{"type":"command","command":"printf '\''caf\u00e9 \uD83D\uDE80'\''"}}' \
+  > "$sl_root/no-py-proj/.claude/settings.json"
+sl_nopy_uni="$(printf '%s' '{"model":"Opus"}' |
+  env -u ORKWORKS_SESSION_ID -u ORKWORKS_PORT -u CLAUDE_CONFIG_DIR \
+    PATH="$shell_only_bin" HOME="$sl_root/no-py-home" CLAUDE_PROJECT_DIR="$sl_root/no-py-proj" \
+    bash "$reporter" --marker "orkworks:harness-integration:v2:claude-code" \
+      --event StatusLine --report-rate-limits)"
+test "$sl_nopy_uni" = 'café 🚀'
+
+# Oversized (>256 KiB) settings file is skipped in shell-only PATH.
+python3 - "$sl_root/no-py-proj/.claude/settings.json" <<'PY'
+import json, pathlib, sys
+pathlib.Path(sys.argv[1]).write_text(json.dumps({
+    "padding": "x" * (260 * 1024),
+    "statusLine": {"type": "command", "command": "printf huge"},
+}))
+PY
+sl_nopy_huge="$(printf '%s' '{"model":"Opus"}' |
+  env -u ORKWORKS_SESSION_ID -u ORKWORKS_PORT -u CLAUDE_CONFIG_DIR \
+    PATH="$shell_only_bin" HOME="$sl_root/bad-home" CLAUDE_PROJECT_DIR="$sl_root/no-py-proj" \
+    bash "$reporter" --marker "orkworks:harness-integration:v2:claude-code" \
+      --event StatusLine --report-rate-limits)"
+test -z "$sl_nopy_huge"
+
 # Malformed JSON in shell-only PATH fails safe silently.
 printf '{broken-json' > "$sl_root/no-py-proj/.claude/settings.json"
 sl_nopy_bad_err="$sl_root/nopy-bad.err"

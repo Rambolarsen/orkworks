@@ -69,9 +69,10 @@ done
 # Rate-limits mode: read stdin verbatim (preserving trailing newlines), extract
 # validated `rate_limits.five_hour` / `seven_day` and resolve any shadowed
 # project/user `statusLine` command (preferring python3, falling back to node
-# or a strict POSIX awk JSON parser when python3 is absent from PATH), POST
-# rate limits if inside an OrkWorks session, and delegate to the upstream
-# `statusLine` command with OrkWorks auth tokens stripped.
+# or a strict POSIX awk JSON parser for chaining-only when python3 and node are
+# absent from PATH), POST rate limits if inside an OrkWorks session, and
+# delegate to the upstream `statusLine` command with OrkWorks auth tokens
+# stripped.
 if [ "$report_rate_limits" = "yes" ]; then
   payload=""
   IFS= read -r -d '' payload || true
@@ -239,7 +240,7 @@ process.stdout.write(rlJson + "\n" + upstreamCmd);
         continue
       fi
       awk_out=""
-      IFS= read -r -d '' awk_out < <(awk '
+      IFS= read -r -d '' awk_out < <(LC_ALL=C awk '
 function skip_ws() {
   while (pos <= slen) {
     c = substr(src, pos, 1)
@@ -253,7 +254,23 @@ function hex_val(ch, idx) {
   if (idx > 16) return idx - 7
   return idx - 1
 }
-function parse_string(   out, c, e, h1, h2, h3, h4, code) {
+function read_hex4(   h1, h2, h3, h4) {
+  if (pos + 3 > slen) return -1
+  h1 = hex_val(substr(src, pos, 1))
+  h2 = hex_val(substr(src, pos + 1, 1))
+  h3 = hex_val(substr(src, pos + 2, 1))
+  h4 = hex_val(substr(src, pos + 3, 1))
+  if (h1 < 0 || h2 < 0 || h3 < 0 || h4 < 0) return -1
+  pos += 4
+  return ((h1 * 16 + h2) * 16 + h3) * 16 + h4
+}
+function utf8_encode(cp) {
+  if (cp <= 127) return sprintf("%c", cp)
+  if (cp <= 2047) return sprintf("%c%c", 192 + int(cp / 64), 128 + (cp % 64))
+  if (cp <= 65535) return sprintf("%c%c%c", 224 + int(cp / 4096), 128 + (int(cp / 64) % 64), 128 + (cp % 64))
+  return sprintf("%c%c%c%c", 240 + int(cp / 262144), 128 + (int(cp / 4096) % 64), 128 + (int(cp / 64) % 64), 128 + (cp % 64))
+}
+function parse_string(   out, c, e, code, low, cp) {
   if (substr(src, pos, 1) != "\"") return 0
   pos++
   out = ""
@@ -272,16 +289,20 @@ function parse_string(   out, c, e, h1, h2, h3, h4, code) {
       else if (e == "r") out = out "\r"
       else if (e == "t") out = out "\t"
       else if (e == "u") {
-        if (pos + 3 > slen) return 0
-        h1 = hex_val(substr(src, pos, 1))
-        h2 = hex_val(substr(src, pos + 1, 1))
-        h3 = hex_val(substr(src, pos + 2, 1))
-        h4 = hex_val(substr(src, pos + 3, 1))
-        if (h1 < 0 || h2 < 0 || h3 < 0 || h4 < 0) return 0
-        pos += 4
-        code = ((h1 * 16 + h2) * 16 + h3) * 16 + h4
-        if (code <= 0 || code > 127) return 0
-        out = out sprintf("%c", code)
+        code = read_hex4()
+        if (code < 0) return 0
+        if (code >= 55296 && code <= 56319) {
+          if (substr(src, pos, 2) != "\\u") return 0
+          pos += 2
+          low = read_hex4()
+          if (low < 56320 || low > 57343) return 0
+          cp = 65536 + (code - 55296) * 1024 + (low - 56320)
+          out = out utf8_encode(cp)
+        } else if (code >= 56320 && code <= 57343) {
+          return 0
+        } else if (code > 0) {
+          out = out utf8_encode(code)
+        }
       } else return 0
     } else {
       out = out c
