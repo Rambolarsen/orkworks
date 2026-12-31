@@ -16,9 +16,9 @@ expected_steps=(
   'Skill preflight'
   'Rust formatting'
   'Ollama route policy dependency graph'
+  'OpenCode reporter tests'
   'Rust build'
   'Rust tests'
-  'OpenCode reporter tests'
   'Desktop type-check'
   'Desktop tests'
   'Desktop build'
@@ -39,7 +39,7 @@ for step in "${expected_steps[@]}"; do
 done
 
 grep -Fq 'cargo build --locked --manifest-path' <<<"$output"
-grep -Fq 'node --test crates/orkworksd/scripts/opencode-session-reporter.test.mjs' <<<"$output"
+test "$(grep -Fc 'node --test crates/orkworksd/scripts/opencode-session-reporter.test.mjs' <<<"$output")" -eq 1
 test "$(grep -Fc 'sync-repo-skills.mjs --check' <<<"$output")" -eq 2
 grep -Fq 'worktree-check.sh --local-only' <<<"$output"
 

@@ -518,6 +518,14 @@ jobs:
       - name: Record resolved toolchain versions
         run: bash scripts/toolchain-versions.sh
 
+      - name: Test OpenCode session reporter
+        if: matrix.group == 'runtime'
+        run: node --test crates/orkworksd/scripts/opencode-session-reporter.test.mjs
+
+      - name: Test POSIX harness reporter diagnostics
+        if: matrix.group == 'runtime'
+        run: bash crates/orkworksd/scripts/report-harness-event.test.sh
+
       - name: Install Electron knowledge test dependencies for host Node
         working-directory: apps/desktop
         run: pnpm install --frozen-lockfile
@@ -612,14 +620,6 @@ jobs:
           test_name=privacy_authority::tests::native_recovery::real_desktop_recovery_revokes_before_native_settings_publication
           cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- --list --exact "$test_name" | grep -Fqx "$test_name: test"
           cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- --exact "$test_name" --include-ignored
-
-      - name: Test OpenCode session reporter
-        if: matrix.group == 'runtime'
-        run: node --test crates/orkworksd/scripts/opencode-session-reporter.test.mjs
-
-      - name: Test POSIX harness reporter diagnostics
-        if: matrix.group == 'runtime'
-        run: bash crates/orkworksd/scripts/report-harness-event.test.sh
 
   scanner:
     name: Git scanner comparison

@@ -59,17 +59,21 @@ esac
   chmodSync(join(root, 'bin/pnpm'), 0o755);
   write('bin/python3', '#!/bin/sh\necho 3\n');
   chmodSync(join(root, 'bin/python3'), 0o755);
-  const result = (...args) => spawnSync('bash', [join(root, 'scripts/verify-repo.sh'), ...args], {
-    encoding: 'utf8',
-    env: {
+  const result = (...args) => {
+    const childEnv = {
       ...process.env,
       DISPLAY: ':99',
       ...extraEnv,
       PATH: [join(root, 'bin'), process.env.PATH].join(delimiter),
       VERIFIER_CARGO_MARKER: join(root, 'cargo-reached'),
       VERIFIER_PNPM_MARKER: join(root, 'pnpm-reached'),
-    },
-  });
+    };
+    delete childEnv.NODE_TEST_CONTEXT;
+    return spawnSync('bash', [join(root, 'scripts/verify-repo.sh'), ...args], {
+      encoding: 'utf8',
+      env: childEnv,
+    });
+  };
   return {
     root,
     syncSkills,
@@ -823,4 +827,122 @@ with open(".git/orkworks-verify.lock", "a") as lock:
   } });
   assert.equal(probe.status, 0, probe.stdout + probe.stderr);
   assert.ok(f.reached());
+});
+
+test('failing OpenCode reporter test stops --rust before Cargo compilation and runs once when passing', t => {
+  const f = fixture(t);
+  const reporterCount = join(f.root, 'reporter-runs');
+  f.write(
+    'bin/cargo',
+    `#!/bin/sh
+case "$*" in
+  --version) echo "cargo 1.85.0" ;;
+  "fmt --version") echo "rustfmt 1.8.0" ;;
+  fmt*) exit 0 ;;
+  *) printf reached > "$VERIFIER_CARGO_MARKER"; exit 77 ;;
+esac
+`,
+  );
+  chmodSync(join(f.root, 'bin/cargo'), 0o755);
+  f.write('scripts/check-ollama-route-policy.sh', '#!/bin/sh\nexit 0\n');
+  chmodSync(join(f.root, 'scripts/check-ollama-route-policy.sh'), 0o755);
+  f.write('scripts/test-rust.sh', '#!/bin/sh\nprintf reached > "$VERIFIER_CARGO_MARKER"\nexit 76\n');
+  chmodSync(join(f.root, 'scripts/test-rust.sh'), 0o755);
+
+  // Failing integrity pin must abort before Cargo compilation or Rust tests.
+  f.write(
+    'crates/orkworksd/scripts/opencode-session-reporter.test.mjs',
+    `import assert from 'node:assert/strict';
+import { appendFileSync } from 'node:fs';
+import test from 'node:test';
+test('simulated stale pin failure', () => {
+  appendFileSync(${JSON.stringify(reporterCount)}, 'run\\n');
+  assert.fail('stale session-metadata.py integrity pin');
+});
+`,
+  );
+  const failed = f.result('--rust');
+  assert.notEqual(failed.status, 0, failed.stdout + failed.stderr);
+  assert.equal(f.reached(), false, failed.stdout + failed.stderr);
+  assert.match(failed.stdout, /OpenCode reporter tests/);
+  assert.match(failed.stderr, /failed: OpenCode reporter tests/);
+  assert.doesNotMatch(failed.stdout, /Rust build|Rust tests/);
+  assert.equal(readFileSync(reporterCount, 'utf8').trim().split('\n').length, 1);
+
+  // Passing reporter suite runs exactly once and proceeds to Cargo compilation.
+  rmSync(reporterCount);
+  f.write(
+    'crates/orkworksd/scripts/opencode-session-reporter.test.mjs',
+    `import { appendFileSync } from 'node:fs';
+import test from 'node:test';
+test('passing reporter suite', () => {
+  appendFileSync(${JSON.stringify(reporterCount)}, 'run\\n');
+});
+`,
+  );
+  const passed = f.result('--rust');
+  assert.equal(passed.status, 77, passed.stdout + passed.stderr);
+  assert.equal(f.reached(), true, passed.stdout + passed.stderr);
+  assert.match(passed.stdout, /OpenCode reporter tests[\s\S]*Rust build/);
+  assert.equal(readFileSync(reporterCount, 'utf8').trim().split('\n').length, 1);
+});
+
+test('PR and Main CI run reporter tests once after Node setup and before Cargo compilation', () => {
+  const opencodeCmd = 'node --test crates/orkworksd/scripts/opencode-session-reporter.test.mjs';
+  const posixCmd = 'bash crates/orkworksd/scripts/report-harness-event.test.sh';
+
+  const prCi = readFileSync(join(scripts, '../.github/workflows/pr-ci.yml'), 'utf8').replaceAll('\r\n', '\n');
+  const prRustMatch = prCi.match(/^  rust:\n([\s\S]*?)\n  scanner:\n/m);
+  assert.ok(prRustMatch, 'expected rust job block in pr-ci.yml');
+  const prRust = prRustMatch[1];
+
+  for (const [label, cmd] of [
+    ['Test OpenCode session reporter', opencodeCmd],
+    ['Test POSIX harness reporter diagnostics', posixCmd],
+  ]) {
+    assert.equal(prRust.split(cmd).length - 1, 1, `expected single invocation of ${cmd} in pr-ci.yml rust job`);
+    const expectedStep =
+      `      - name: ${label}\n` +
+      `        if: matrix.group == 'runtime'\n` +
+      `        run: ${cmd}`;
+    assert.ok(prRust.includes(expectedStep), `expected runtime-gated step for ${label} in pr-ci.yml`);
+  }
+
+  const prNode = prRust.indexOf('uses: actions/setup-node@v4');
+  const prToolchain = prRust.indexOf('bash scripts/toolchain-versions.sh');
+  const prOpencode = prRust.indexOf(opencodeCmd);
+  const prPosix = prRust.indexOf(posixCmd);
+  const prRustCache = prRust.indexOf('uses: Swatinem/rust-cache@v2');
+  const prSqliteCompile = prRust.indexOf('cargo check --locked --features sqlite-activation');
+  const prRustTests = prRust.indexOf('bash scripts/test-rust.sh');
+  assert.ok(prNode > -1 && prToolchain > prNode, 'expected Node setup before toolchain record in pr-ci.yml');
+  assert.ok(prOpencode > prToolchain, 'expected OpenCode reporter test after Node/toolchain setup in pr-ci.yml');
+  assert.ok(prPosix > prOpencode, 'expected POSIX reporter test after OpenCode reporter test in pr-ci.yml');
+  assert.ok(prRustCache > prPosix, 'expected reporter tests before rust-cache in pr-ci.yml');
+  assert.ok(prSqliteCompile > prPosix && prRustTests > prPosix, 'expected reporter tests before Cargo work in pr-ci.yml');
+
+  const prGateMatch = prCi.match(/^  rust-gate:\n([\s\S]*?)\n  windows-inference:\n/m);
+  assert.ok(prGateMatch, 'expected rust-gate job in pr-ci.yml');
+  assert.match(prGateMatch[1], /^    needs: \[changes, rust, scanner\]$/m);
+  assert.match(prGateMatch[1], /test "\$\{\{ needs\.rust\.result \}\}" = success/);
+
+  const mainCi = readFileSync(join(scripts, '../.github/workflows/main-ci.yml'), 'utf8').replaceAll('\r\n', '\n');
+  const mainRustMatch = mainCi.match(/^  rust:\n([\s\S]*)$/m);
+  assert.ok(mainRustMatch, 'expected rust job block in main-ci.yml');
+  const mainRust = mainRustMatch[1];
+
+  for (const cmd of [opencodeCmd, posixCmd]) {
+    assert.equal(mainRust.split(cmd).length - 1, 1, `expected single invocation of ${cmd} in main-ci.yml rust job`);
+  }
+
+  const mainNode = mainRust.indexOf('uses: actions/setup-node@v4');
+  const mainToolchain = mainRust.indexOf('bash scripts/toolchain-versions.sh');
+  const mainOpencode = mainRust.indexOf(opencodeCmd);
+  const mainPosix = mainRust.indexOf(posixCmd);
+  const mainRustCache = mainRust.indexOf('uses: Swatinem/rust-cache@v2');
+  const mainRustTests = mainRust.indexOf('bash scripts/test-rust.sh');
+  assert.ok(mainNode > -1 && mainToolchain > mainNode, 'expected Node setup before toolchain record in main-ci.yml');
+  assert.ok(mainOpencode > mainToolchain, 'expected OpenCode reporter test after Node/toolchain setup in main-ci.yml');
+  assert.ok(mainPosix > mainOpencode, 'expected POSIX reporter test after OpenCode reporter test in main-ci.yml');
+  assert.ok(mainRustCache > mainPosix && mainRustTests > mainPosix, 'expected reporter tests before Cargo work in main-ci.yml');
 });

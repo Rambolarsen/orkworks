@@ -390,12 +390,12 @@ if [ "$run_rust" -eq 1 ]; then
     cargo fmt --manifest-path "$repo_root/crates/orkworksd/Cargo.toml" --check
   run_step 'Ollama route policy dependency graph' \
     bash "$repo_root/scripts/check-ollama-route-policy.sh"
+  run_step 'OpenCode reporter tests' \
+    run_in_directory "$repo_root" node --test crates/orkworksd/scripts/opencode-session-reporter.test.mjs
   run_step 'Rust build' \
     cargo build --locked --manifest-path "$repo_root/crates/orkworksd/Cargo.toml"
   run_step 'Rust tests' \
     bash "$repo_root/scripts/test-rust.sh"
-  run_step 'OpenCode reporter tests' \
-    run_in_directory "$repo_root" node --test crates/orkworksd/scripts/opencode-session-reporter.test.mjs
 fi
 if [ "$run_desktop" -eq 1 ]; then
   run_step 'Desktop type-check' run_desktop_typecheck
