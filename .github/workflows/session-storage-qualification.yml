@@ -1,6 +1,8 @@
 # Evidence for docs/superpowers/plans/2026-12-22-sqlite-activation.md, steps 8a and 9:
-# the SQLite session storage in a build with the `sqlite-activation` feature. Packaged
-# builds do not have it. Only synthetic data in temporary folders is used.
+# the SQLite session storage in a build with the `sqlite-activation` feature.
+# Opted-in development and the owner's macOS arm64 and Windows x64 personal builds
+# enable it; signed releases still have it off. Only synthetic data in temporary
+# folders is used.
 
 name: Session storage qualification
 

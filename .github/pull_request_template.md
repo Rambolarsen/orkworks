@@ -54,6 +54,11 @@ Maintainers may self-review. Recheck after each push. Keep real data and private
      state why this PR is exempt (e.g. docs-only). Automated bot reviews alone
      do not satisfy this gate. -->
 
+- Method:
+- Reviewed code head SHA:
+- Effort:
+- Findings & disposition:
+
 ## Review comments
 
 <!-- Record how review comments were handled so reviewers and future

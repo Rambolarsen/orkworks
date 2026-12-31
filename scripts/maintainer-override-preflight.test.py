@@ -398,6 +398,9 @@ class MaintainerOverridePreflightTests(unittest.TestCase):
             (pair + "Method: native review\nDisposition: Fixed one, another pending owner review", ["findingsDisposition"]),
             (pair + "Method: native review\nFindings & disposition: Fixed the race.\n- Crash still unresolved.", ["findingsDisposition"]),
             (pair + "Method: native review\nFindings: Fixed one.\n- Crash not\n  fixed.", ["findingsDisposition"]),
+            (pair + "Method: native review\nFindings: Fixed one. Another remains open.", ["findingsDisposition"]),
+            (pair + "Method: native review\nFindings: Fixed the race. One review finding is still open.", ["findingsDisposition"]),
+            (pair + "Method: native review\nFindings: Fixed the race; no findings remain open.\n- Another remains\n  open.", ["findingsDisposition"]),
             ("Method: native review\nNo findings.", ["reviewedSha", "effort"]),
         ]:
             with self.subTest(record=record):
@@ -408,6 +411,8 @@ class MaintainerOverridePreflightTests(unittest.TestCase):
     def test_explicit_review_outcomes(self):
         for outcome in ["No findings.", "**Findings:** Fixed a race in cleanup.",
                         "Findings & disposition: All findings addressed; no unresolved findings.",
+                        "Findings & disposition: All findings addressed; no findings remain open.",
+                        "Findings & disposition: All findings addressed; zero review issues are still open.",
                         "Findings: Fixed the pending-request cleanup race.",
                         "Findings: Fixed the pending request cleanup race.",
                         "Findings & disposition:\n- Fixed the race.\n- Addressed the crash.",
@@ -416,6 +421,24 @@ class MaintainerOverridePreflightTests(unittest.TestCase):
             with self.subTest(outcome=outcome):
                 body = VALID_BODY.replace("Findings & disposition: None.", outcome)
                 self.assertTrue(self.evaluate_review(body)["satisfied"])
+
+    def test_pull_request_template_has_empty_review_fields(self):
+        template = (REPO_ROOT / ".github" / "pull_request_template.md").read_text()
+        section = template.split("## Code review\n", 1)[1].split("\n## ", 1)[0]
+        labels = {
+            "Method": "requesting-code-review",
+            "Reviewed code head SHA": HEAD_SHA,
+            "Effort": "low",
+            "Findings & disposition": "No findings.",
+        }
+        for label in labels:
+            self.assertIn(f"- {label}:\n", section)
+        review = self.evaluate_review(template)
+        self.assertFalse(review["satisfied"])
+        self.assertCountEqual(review["missingFields"], ["method", "reviewedSha", "effort", "findingsDisposition"])
+        for label, value in labels.items():
+            template = template.replace(f"- {label}:\n", f"- {label}: {value}\n", 1)
+        self.assertTrue(self.evaluate_review(template)["satisfied"])
 
     def test_incomplete_artifact_cannot_borrow_inline_method_or_hidden_text(self):
         body = "## Code review\nMethod: native review\nhttps://github.com/owner/repo/pull/42#issuecomment-999"
