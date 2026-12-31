@@ -292,7 +292,49 @@ class ReadinessDashboardTest(unittest.TestCase):
 
 
 class EnvironmentSourceRegressionTest(unittest.TestCase):
-    """Delete one real guard at a time in memory, without executing the source."""
+    """Edit one real environment safeguard at a time in memory, without executing the source."""
+
+    def test_allowlist_edits(self):
+        desktop = "apps/desktop/electron/skillInstall.ts"
+        discovery = "crates/orkworksd/src/harness/detect.rs"
+        for path, anchor in [
+            (desktop, "const probeKeys = new Set(["),
+            (desktop, "const windowsProbeKeys = new Set(["),
+            (desktop, "const installKeys = new Set(["),
+            (discovery, "const COMMON: &[&str] = &["),
+            (discovery, "const WINDOWS: &[&str] = &["),
+            ("crates/orkworksd/src/runtime/terminal_status_launch.rs", "for key in ["),
+            ("crates/orkworksd/src/opencode_session_store.rs", "for key in ["),
+            ("scripts/claude-hook-diagnostics.py", "SAFE_ENV_KEYS = ("),
+        ]:
+            with self.subTest(path=path, anchor=anchor):
+                self.check_allowlist(path, anchor)
+
+    def check_allowlist(self, path, anchor):
+        lines = (Path(__file__).resolve().parents[1] / path).read_text(encoding="utf-8").splitlines()
+        matches = [i for i, line in enumerate(lines) if line.lstrip().startswith(anchor)]
+        self.assertEqual(len(matches), 1, "Review missing or ambiguous allowlist")
+        index = matches[0]
+        edited = lines.copy()
+        key = "SYNTHETIC_TEST_CREDENTIAL"
+        self.assertFalse(any(key in line for line in lines), "Choose a fresh synthetic key")
+        if path.endswith(".py"):
+            # The diagnostics tuple shares one line with the existing keys.
+            edited[index] = lines[index].replace(anchor, f'{anchor}"{key}", ', 1)
+        else:
+            self.assertEqual(lines[index].strip(), anchor, "Review allowlist layout")
+            index += 1
+            edited.insert(index, f'    "{key}",')
+
+        names = re.findall(r"\b[A-Z][A-Z0-9_]+\b", edited[index])
+        for change, before, after in [("additions", lines, edited), ("removals", edited, lines)]:
+            with self.subTest(change=change):
+                report = source_report(unified_diff(before, after, "a/" + path, "b/" + path,
+                                                    n=80, lineterm=""))
+                location = f"Environment allowlist {change} (1): `{path}:{index + 1}`"
+                self.assertTrue(location in report, f"Expected {location}")
+                self.assertFalse(any(name in report for name in names),
+                                 "Environment name leaked into summary")
 
     def check_removals(self, path, guards, function=None):
         lines = (Path(__file__).resolve().parents[1] / path).read_text(encoding="utf-8").splitlines()
