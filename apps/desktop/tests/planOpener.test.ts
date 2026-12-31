@@ -101,7 +101,12 @@ test("retains sidecar-resolved terminal document identity", async () => {
 test("starts the sidecar with the plan token without startup workspace adoption", async () => {
   const mainSource = await readFile(new URL("../electron/main.ts", import.meta.url), "utf8");
 
-  assert.match(mainSource, /env: \{ \.\.\.process\.env, ORKWORKS_OPEN_PLAN_TOKEN: openPlanToken, ORKWORKS_RENDERER_TOKEN: rendererToken \}/);
+  const sidecarEnv = mainSource.match(/env: \{\s*\.\.\.process\.env,\s*ORKWORKS_OPEN_PLAN_TOKEN: openPlanToken,\s*ORKWORKS_RENDERER_TOKEN: rendererToken,\s*([^}]+)\}/);
+  assert.ok(sidecarEnv, "the sidecar receives both dedicated tokens");
+  assert.equal(
+    sidecarEnv[1].trim(),
+    'ORKWORKS_CLAUDE_NATIVE_ATTENTION: compareClaude && process.env.ORKWORKS_CLAUDE_NATIVE_ATTENTION === "1" ? "1" : "0",',
+  );
   // The renderer credential is a separate secret, never the privileged plan token.
   assert.match(mainSource, /const rendererToken = randomBytes\(32\)\.toString\("hex"\);/);
   assert.doesNotMatch(mainSource, /returnValue = [^;]*openPlanToken/);
