@@ -5,6 +5,7 @@ use super::super::super::{
     domain,
     ledger::sequence,
     prepared::{self, replace, SummaryUsage},
+    proof::ASSIGNMENT_RESOURCES as SUBJECT,
 };
 use super::{insertion, BTreeMap, Budget, CustodyRow, ResearchPreparation, Selection, Value};
 use crate::taskmaster::root_bootstrap::wire::{exact, id, number};
@@ -39,7 +40,7 @@ impl<'a> Admissions<'a> {
         if row.table == "root_preparations" {
             self.sources.push(row);
         }
-        if row.table == "summary_state" {
+        if row.table == "summary_state" && row.key["kind"] == "root" {
             self.summaries += 1;
         }
         if row.table != "run_states" {
@@ -219,28 +220,21 @@ fn initial_control(root: &Value, budget: &mut Budget) -> Option<Value> {
     }}))
 }
 
-const SUBJECT: [&str; 5] = [
-    "reporting-receipt-bytes",
-    "assignment-record-bytes",
-    "result-payload-bytes",
-    "evaluation-artifact-bytes",
-    "evaluation-artifact-read-bytes",
-];
 const CONTROL: &str = "child-control-retained-bytes";
 const SOURCE: &str = "child-source-retained-bytes";
 const REPORT: &str = "report-retained-bytes";
 
 pub(in super::super::super) fn admission_quota(key: &Value) -> bool {
+    let owner = &key["owner"];
+    if owner["kind"] == "assignment" {
+        return true;
+    }
     let Some(resource) = key["resource"].as_str() else {
         return false;
     };
-    let owner = &key["owner"];
     match owner["kind"].as_str() {
-        Some("workspace") => prepared::summary_cap(resource).is_some(),
+        Some("workspace") => resource == SOURCE || prepared::summary_cap(resource).is_some(),
         Some("run") => SUBJECT.contains(&resource) || matches!(resource, CONTROL | REPORT | SOURCE),
-        Some("assignment") => {
-            owner["assignmentIdentity"]["kind"] == "root" && SUBJECT.contains(&resource)
-        }
         _ => false,
     }
 }

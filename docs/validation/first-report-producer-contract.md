@@ -571,7 +571,13 @@ and charges with the complete set of changes in that admission. The
 joins each original preparation to the draft deletion, approval fields,
 parent reservation and subsequent runtime proofs. Each retained capability
 reference also needs the [original draft insertion](first-report-outcome-inventory.md#draft-creation-and-capability-artifacts-at-h)
-and a separate charge. Profile selection, predecessor provenance, fresh
+and a separate charge.
+
+For the publishing child, the [attachment check](first-report-outcome-inventory.md#original-child-attachment-at-h)
+requires the original assignment, authorization and ordinary lineage in
+the same snapshot. It compares the preparation proof, initial summary,
+five assignment balances and source charges. The stored links cannot
+establish live child authority. Profile selection, predecessor provenance, fresh
 ownership and command dispositions still require independent evidence.
 The seed cannot establish live tracking or a visible change. The
 [membership contract](../superpowers/specs/2026-11-12-research-membership-publication-design.md#complete-discovery-and-the-positive-first-report-slice)

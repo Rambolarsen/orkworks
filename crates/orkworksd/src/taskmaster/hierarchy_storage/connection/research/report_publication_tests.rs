@@ -12,6 +12,8 @@ use super::*;
 
 #[path = "report_admission_fixtures.rs"]
 mod admitted;
+#[path = "report_attachment_fixtures.rs"]
+mod attached;
 #[path = "report_custody_tests.rs"]
 mod custody;
 #[path = "report_draft_fixtures.rs"]
@@ -42,12 +44,22 @@ const AT: Timeline = Timeline {
     admission: ADMIT,
     parent: START,
     plan: PLAN,
+    // Leave an unobserved command between attachment and PRIOR.
+    header: 18,
 };
 const RESERVE: u64 = AT.reservation();
+const ATTACH: u64 = RESERVE + 3;
 const H: u64 = AT.header();
 const PRIOR: u64 = H - 1;
 const PUBLISH: u64 = AT.report();
 const LATER: u64 = PUBLISH + 1;
+
+fn prior_predecessor() -> Value {
+    let mut link = example(vec![], |_| {}).local.p.commit;
+    link["commitSequence"] = json!((PRIOR - 1).to_string());
+    link["changeDigest"] = json!(format!("{:064x}", PRIOR - 1));
+    link
+}
 
 struct Example {
     custody: Custody,
@@ -294,8 +306,12 @@ fn with_sources(
         }
         add_retained(&mut retained, row);
     }
+    let source_usage = attached::record(&mut local.p, &mut admissions, &mut retained, mutate);
+    assert!(separate.insert(ATTACH, local.p.manifest.clone()).is_none());
     for usage in [&mut before, &mut after] {
         usage.preparation = drafts.usage(key);
+        usage.source.run = source_usage.run;
+        usage.source.workspace = source_usage.workspace;
     }
     assert_eq!(after.report.run - before.report.run, REPORT_BYTES);
     assert_eq!(
@@ -591,7 +607,11 @@ fn one_budget_covers_selection_accounting_and_custody() {
     // One predecessor, the summary schema and row, eleven additional
     // root balances and three workspace summary counters.
     let admission = 1 + (7 + 2 + 1) + 11 + 3;
-    for _ in 0..4096 - (logical + registry + controls + preparation + admission) {
+    // Eight retained source rows and their index. Four nonempty assignment
+    // families, one plan object, two empty alternative families. The child
+    // summary and five ledgers, workspace source counter and proof (three passes).
+    let child = 8 * 2 + 4 * (7 + 2 + 1) + 1 + 2 * (7 + 1) + 1 + 5 + 1 + 3;
+    for _ in 0..4096 - (logical + registry + controls + preparation + admission + child) {
         exact.observe().unwrap();
     }
     let mut short = exact;

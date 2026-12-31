@@ -107,12 +107,14 @@ struct Timeline {
     admission: u64,
     parent: u64,
     plan: u64,
+    header: u64,
 }
 
 const ISOLATED: Timeline = Timeline {
     admission: 2,
     parent: 2,
     plan: 4,
+    header: 11,
 };
 
 impl Timeline {
@@ -120,7 +122,7 @@ impl Timeline {
         self.plan + 2
     }
     const fn header(self) -> u64 {
-        self.reservation() + 5
+        self.header
     }
     const fn report(self) -> u64 {
         self.header() + 1
@@ -183,9 +185,6 @@ fn timeline(
     steps.insert(at.plan, proposed);
     for (seq, effects) in steps {
         let prev = commits.get(&(seq - 1)).cloned().unwrap_or_else(|| {
-            if seq == at.header() - 1 {
-                return p.commit.clone();
-            }
             json!({
             "storageEpoch":p.commit["storageEpoch"],"commitSequence":(seq-1).to_string(),
             "changeDigest":format!("{:064x}",seq-1)})

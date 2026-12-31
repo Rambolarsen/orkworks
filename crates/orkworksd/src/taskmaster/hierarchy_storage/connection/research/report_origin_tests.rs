@@ -162,13 +162,13 @@ fn insertion_of(row: &Row) -> Value {
 }
 
 // The other run's report keys require the proof before H. Its
-// predecessor is preparation, outside this projection.
+// immediate predecessor is outside this projection.
 pub(super) fn report_before_h(
     mut rows: Vec<Row>,
     mut effects: Vec<Value>,
     at_h: &[Value],
 ) -> (Example, Value) {
-    let prev = example(vec![], |_| {}).local.p.commit;
+    let prev = prior_predecessor();
     let reports = other_run();
     effects.extend(reports.iter().map(insertion_of));
     effects.sort_by_cached_key(|v| (v["table"].to_string(), canonical(&v["key"]).unwrap()));

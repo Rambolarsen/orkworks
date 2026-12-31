@@ -98,7 +98,7 @@ fn the_same_total_cannot_stand_in_for_the_original_commit_link() {
 #[test]
 fn every_required_direct_proof_through_h_must_be_in_storage() {
     let e = example(vec![], |_| {});
-    for seq in [1, DRAFT, ADMIT, START, PLAN, RESERVE, H] {
+    for seq in [1, DRAFT, ADMIT, START, PLAN, RESERVE, ATTACH, H] {
         let mut db = snapshot(&e);
         assert!(accepted(&e, &mut db));
         assert_eq!(
@@ -149,15 +149,14 @@ fn publication_and_later_proofs_cannot_already_exist_in_the_before_image() {
 fn unrelated_ledgers_and_empty_temporary_tables_do_not_replace_main() {
     let e = example(vec![], |_| {});
     let mut db = snapshot(&e);
-    let (key, value) = &e.origins[0];
-    let mut unrelated = key.clone();
-    unrelated["owner"] = json!({"kind":"workspace","workspaceId":"workspace-1"});
-    unrelated["resource"] = json!("child-source-retained-bytes");
+    let unrelated = json!({"owner":{"kind":"workspace","workspaceId":"workspace-1"},
+        "resource":"summary-pending-count"});
+    let value = json!({"used":"0","reserved":"0","lastCommit":e.proof_link(1)});
     insert(
         &db,
         "quota_usage",
         &canonical(&unrelated).unwrap(),
-        &canonical(value).unwrap(),
+        &canonical(&value).unwrap(),
         &e.before.predecessor,
     );
     db.execute_batch(
@@ -181,7 +180,7 @@ fn physical_types_and_redundant_columns_cannot_disagree() {
         "UPDATE commit_proof SET body = CAST(replace(CAST(body AS TEXT), 'test-only', 'peer-only') AS BLOB) WHERE sequence = 4",
         "UPDATE commit_proof SET body = zeroblob(2097153) WHERE sequence = 4",
         "UPDATE commit_proof SET change_digest = CAST(change_digest AS BLOB) WHERE sequence = 12",
-        "UPDATE commit_proof SET change_digest = lower(hex(zeroblob(32))) WHERE sequence = 17",
+        "UPDATE commit_proof SET change_digest = lower(hex(zeroblob(32))) WHERE sequence = 18",
         "UPDATE commit_proof SET body = CAST(body || x'20' AS BLOB) WHERE sequence = 4",
     ] {
         let mut db = snapshot(&e);

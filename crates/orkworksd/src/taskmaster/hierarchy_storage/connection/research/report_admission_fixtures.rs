@@ -74,6 +74,7 @@ pub(super) struct History {
     steps: BTreeMap<u64, Vec<Value>>,
     control: u64,
     summary: [u64; 3],
+    child_before: Option<[u64; 3]>,
 }
 
 impl History {
@@ -117,6 +118,9 @@ impl History {
                 // A peer admitted after a gap can encounter an already
                 // populated workspace. Its counters last changed at PLAN.
                 h.set_summary(PLAN, usage);
+            }
+            if *at > ATTACH {
+                h.child_summary();
             }
             let [count, row_bytes, lineage_bytes] = h.summary;
             h.before.insert(
@@ -172,7 +176,68 @@ impl History {
             }
             h.store(*at, "summary_state", identity, body);
         }
+        h.child_summary();
         h
+    }
+
+    // Independent material and sizes from research-authorization-components.
+    // A later root sees the child's charge if and only if the summary fit.
+    fn child_summary(&mut self) {
+        if self.child_before.is_some() {
+            return;
+        }
+        self.child_before = Some(self.summary);
+        let (prefix, _) = vectors();
+        let id = &prefix["chain"]["assignment"]["assignmentIdentity"];
+        let [count, rows, lineage] = self.summary;
+        let body = if count < 4096 && rows + 1485 <= 268_435_456 && lineage + 955 <= 67_108_864 {
+            let material = json!({
+                "schemaVersion":1,"assignmentIdentity":id,"accepted":{"kind":"none"},
+                "criteriaSnapshotDigest":"63aac4ac7db337c6b11fc8e93160eebbc84f93397e2bcfedf06a22e75aa49ad7",
+                "rubricSnapshotDigest":"558e8a4028f0f03077426949895a71b7cdfb4d38b32227d790fa9f4b6ba1ff59",
+                "overall":"unassessed","requiredFindings":[],"requiredOutcomes":[
+                    {"target":{"kind":"criterion","id":"C1"},"disposition":"unassessed"},
+                    {"target":{"kind":"quality-dimension","id":"correctness"},"disposition":"unassessed"},
+                    {"target":{"kind":"rating"},"disposition":"unassessed"}
+                ]
+            });
+            let row = json!({"schemaVersion":1,"assignmentIdentity":id,"summaryRevision":"1",
+                "state":{"kind":"current","material":material}});
+            assert_eq!(canonical(&row).unwrap().len(), 1485);
+            assert_eq!(canonical(&material).unwrap().len(), 955);
+            self.set_summary(ATTACH, [count + 1, rows + 1485, lineage + 955]);
+            json!({"subjectRevision":"1","admission":"initialized","row":row,
+                "checkpoint":{"summaryRevision":"1","material":material}})
+        } else {
+            json!({"subjectRevision":"1","admission":"never-initialized","row":null,"checkpoint":null})
+        };
+        self.store(ATTACH, "summary_state", id, body);
+        for resource in [
+            "assignment-record-bytes",
+            "evaluation-artifact-bytes",
+            "evaluation-artifact-read-bytes",
+            "reporting-receipt-bytes",
+            "result-payload-bytes",
+        ] {
+            let key =
+                json!({"owner":{"kind":"assignment","assignmentIdentity":id},"resource":resource});
+            self.store(
+                ATTACH,
+                "quota_usage",
+                &key,
+                json!({"used":"0","reserved":"0"}),
+            );
+        }
+    }
+
+    pub(super) fn summary_at_attachment(&self, predecessor: Value) -> SummaryUsage {
+        let [count, row_bytes, lineage_bytes] = self.child_before.unwrap();
+        SummaryUsage {
+            predecessor,
+            count,
+            row_bytes,
+            lineage_bytes,
+        }
     }
 
     fn store(&mut self, at: u64, table: &'static str, key: &Value, body: Value) {

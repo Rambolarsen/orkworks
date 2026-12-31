@@ -190,7 +190,8 @@ The reader scans `main.quota_usage` in the same transaction. It requires
 the four original run and workspace balances for
 `report-retained-bytes` and `child-control-retained-bytes`, including
 zero balances. It also collects every [preparation counter](#draft-creation-and-capability-artifacts-at-h),
-the [root admission balances](#original-research-admissions) and the three
+the [root admission balances](#original-research-admissions),
+the [child and source balances](#original-child-attachment-at-h) and the three
 workspace counters used to decide summary capacity.
 The canonical value, separate commit link and sequence
 must agree with the [recount and origin checks](#control-charges-at-publication).
@@ -363,7 +364,55 @@ and [root summary examples](root-preparation-effects.md). They change
 SQLite independently of the proofs and recompute proofs with altered effects.
 The caller still owes the original profile, authoritative predecessor
 captures, complete evidence of fresh ownership and the command disposition.
-Child summaries and later root summary transitions require their own checks.
+Later root summary transitions require their own checks.
+
+## Original child attachment at H
+
+The [attachment check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_attachment.rs)
+follows the frozen reservation to the original `research-source-attach`
+commit. The same SQLite transaction that supplies the report history must
+contain that exact proof, the child’s ordinary lineage, authorization,
+attachment and assignment source. The reader checks the excluded
+`linkage.preparationCommit` against the outer commit and both stored link
+columns. An alternative child source, authorization or attachment cannot
+claim the same assignment.
+
+For the single-task example, the [preparation proof](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/proof.rs)
+derives the following changes from the allocated controls and original
+counters. The command has a null claim.
+
+| Effect | Initialized | Never initialized |
+| --- | ---: | ---: |
+| Insert lineage, attachment, assignment source and authorization | 4 | 4 |
+| Create five zero assignment balances | 5 | 5 |
+| Advance run, task and launch controls and create the prepared session | 4 | 4 |
+| Insert the initial summary or its capacity marker | 1 | 1 |
+| Update the three workspace summary counters | 3 | 0 |
+| Charge source and control bytes to run and workspace | 4 | 4 |
+| **Total** | **21** | **18** |
+
+The reader compares the complete `research_objects` range with the
+retained rows and direct insertion proofs. The earlier source occurrences
+must survive at H. Only the four new assignment occurrences may increase
+source usage in this example. The report itself leaves those bytes
+unchanged. A child runtime needs room for a separate spawn intent and
+successful spawn after preparation.
+
+Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- publication::physical::attachment::`.
+The [tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_attachment_snapshot_tests.rs)
+use the [prefix](research-prefix-components.json) and
+[authorization](research-authorization-components.json) examples. With
+two-digit links, the four earlier source occurrences occupy 6,726 bytes
+and the four inserts add 16,285 bytes. The initial child summary adds
+1,485 row bytes and 955 lineage bytes. The tests remove each effect and
+recompute the proof and its links. They also change the stored rows while
+leaving the logical evidence intact.
+
+This projection requires one prepared child. A second child, later
+summary transition or additional source change needs its own evidence.
+The storage owner still has to qualify the earlier source and control
+reads, the paired ordinary session, live authority and command
+dispositions. A retained permit cannot authorize a new launch.
 
 ## Root preparations and parent attachments at H
 

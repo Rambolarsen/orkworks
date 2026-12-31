@@ -131,7 +131,7 @@ fn empty_dependency_projections_still_require_the_main_table() {
 }
 
 pub(super) fn before_h(rows: Vec<Row>, before: &[Value], at_h: &[Value]) -> (Example, Value) {
-    let prev = example(vec![], |_| {}).local.p.commit;
+    let prev = prior_predecessor();
     let manifest = json!({"schemaVersion":7, "workspaceId":"workspace-1",
         "storageEpoch":prev["storageEpoch"], "commitSequence":PRIOR.to_string(), "predecessor":prev,
         "commandKind":"test-only", "claim":null, "changes":before});

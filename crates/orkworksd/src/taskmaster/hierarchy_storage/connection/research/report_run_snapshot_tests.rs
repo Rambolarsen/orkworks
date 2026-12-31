@@ -351,7 +351,7 @@ fn updated_selector() -> Example {
 fn a_gap_cannot_allow_the_summary_version_to_go_backwards() {
     let mut e = updated_selector();
     assert!(e.read(&mut Budget::new()).is_some());
-    // The proof at preparation is outside this projection. A gap permits an
+    // The proof after preparation is outside this projection. A gap permits an
     // unknown replacement, but the summary counter can never decrease.
     assert!(!e.local.proofs.contains_key(&(PRIOR - 1)));
     let retained = &mut e.local.p.inventory.as_mut().unwrap().retained;

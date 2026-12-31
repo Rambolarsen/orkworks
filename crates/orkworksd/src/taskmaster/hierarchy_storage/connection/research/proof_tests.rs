@@ -21,7 +21,7 @@ fn order(changes: &mut [Value]) {
     });
 }
 
-fn relink(row: &mut ResearchPreparation, manifest: &Value) {
+pub(super) fn relink(row: &mut ResearchPreparation, manifest: &Value) {
     row.manifest = crate::taskmaster::root_bootstrap::wire::canonical(manifest).unwrap();
     let digest = domain("orkworks.hierarchy-storage-change.v7", manifest).unwrap();
     set_digest(row, &digest);
