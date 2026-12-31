@@ -1,7 +1,9 @@
 use super::super::super::super::{
     domain, first_report_codec::input::history::History, proof::CHANGE_DOMAIN,
 };
-use super::super::super::proofs::{origins::Links, stream::PriorReports, Accounting, Evidence};
+use super::super::super::proofs::{
+    origins::ReportRows, stream::PriorReports, Accounting, Evidence,
+};
 use super::*;
 
 #[path = "report_charge_tests.rs"]

@@ -23,7 +23,7 @@ pub(in super::super) mod stream;
 pub(in super::super) enum Accounting<'a> {
     Publication {
         balances: balances::Balances<'a>,
-        report_links: &'a origins::Links,
+        report_rows: &'a origins::ReportRows,
     },
     #[cfg(test)]
     SelectionOnly,
@@ -73,24 +73,21 @@ impl Evidence<'_> {
         let mut required = BTreeSet::from([publication]);
         // Isolated selection tests omit accounting. Publication requires both
         // balances and report rows in the same direct proof set.
-        let (mut balances, mut reports) = match accounting {
+        let (mut balances, mut reports, report_links) = match accounting {
             Accounting::Publication {
                 balances,
-                report_links,
-            } => (
-                balances,
-                Some(origins::Origins::read(
-                    report_links,
-                    &local.view,
-                    publication,
-                    &mut links,
-                    &mut required,
-                    budget,
-                )?),
-            ),
+                report_rows,
+            } => {
+                let (rows, originals) =
+                    origins::Origins::read(report_rows, &local.view, publication, budget)?;
+                (balances, Some(rows), originals)
+            }
             #[cfg(test)]
-            Accounting::SelectionOnly => (balances::Balances::default(), None),
+            Accounting::SelectionOnly => (balances::Balances::default(), None, Vec::new()),
         };
+        for link in &report_links {
+            required.insert(add_link(&mut links, before.header, link)?);
+        }
         balances.require(before.header, &mut links, &mut required)?;
         let mut controls = BTreeMap::new();
         for (i, link) in [0, 2, 3].into_iter().zip(&local.prior) {
@@ -140,17 +137,11 @@ impl Evidence<'_> {
                 links.get(&seq)?,
                 &links,
             )?;
-            // Fold the checked preparation inventory into the ordered proofs
-            // before observing the first later commit. A missing proof at
-            // preparation ends the preceding chain of known changes.
+            // Compare the proven prefix with the paired preparation snapshot
+            // before observing the first subsequent commit.
             if seq > prepared {
-                if let (Some(rows), Some(inventory)) = (&mut reports, checkpoint.take()) {
-                    let since = if self.manifests.contains_key(&prepared) {
-                        consecutive_from
-                    } else {
-                        prepared.checked_add(1)?
-                    };
-                    rows.prepared(inventory, since, budget)?;
+                if let (Some(rows), Some(inventory)) = (&reports, checkpoint.take()) {
+                    rows.prepared(inventory)?;
                 }
             }
             // A supplied manifest accounts for unchanged rows too. Only

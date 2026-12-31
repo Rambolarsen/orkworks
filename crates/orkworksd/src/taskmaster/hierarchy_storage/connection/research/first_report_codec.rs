@@ -35,10 +35,7 @@ impl StoredReport<'_> {
         task_version: u32,
         origin: &Value,
     ) -> Option<Binding> {
-        if self.head.len() > 512
-            || self.receipt_key.len().checked_add(self.receipt.len())? > 2048
-            || !(1..=2_147_483_647).contains(&task_version)
-        {
+        if self.head.len() > 512 || self.receipt_key.len().checked_add(self.receipt.len())? > 2048 {
             return None;
         }
         commit(origin).ok()?;
@@ -52,42 +49,65 @@ impl StoredReport<'_> {
         {
             return None;
         }
-        let head = json!({
-            "reportId": report["reportId"], "reportVersion": 1, "contentDigest": report["contentDigest"]
-        });
-        if self.head
-            != canonical(&json!({"schemaVersion":1,"head":head,"lastCommit":origin})).ok()?
+        let accepted = acceptance(stream, &report, task_version.into(), &Value::Null, origin)?;
+        if self.head != canonical(&accepted.head).ok()?
+            || self.receipt != canonical(&accepted.receipt).ok()?
         {
-            return None;
-        }
-
-        // Derive both closed values from the same submission fields. Never
-        // trust a stored request digest or a detached response as input.
-        let mut request = json!({
-            "schemaVersion":1, "operation":"submitResearchReport", "expectedTaskVersion":task_version,
-            "expectedRunVersion":null, "expectedReportHead":null
-        });
-        let mut receipt = request.clone();
-        request["stream"] = stream.clone();
-        request["report"] = report;
-        let bytes = canonical(&request).ok()?;
-        if bytes.len() > 32768 {
-            return None;
-        }
-        receipt["requestDigest"] =
-            json!(domain("orkworks.research-report-request.v1", &request).ok()?);
-        receipt["response"] = json!({"schemaVersion":1,"acceptedHead":head});
-        receipt["lastCommit"] = origin.clone();
-        if self.receipt != canonical(&receipt).ok()? {
             return None;
         }
         Some(Binding {
             origin: origin.clone(),
-            source: reports::evidence_source(&request["report"], &stream["workspaceId"]).ok()?,
-            request: bytes,
-            response: canonical(&receipt["response"]).ok()?,
+            source: reports::evidence_source(&report, &stream["workspaceId"]).ok()?,
+            request: accepted.request,
+            response: canonical(&accepted.receipt["response"]).ok()?,
         })
     }
+}
+
+pub(super) struct Acceptance {
+    pub(super) head: Value,
+    pub(super) receipt: Value,
+    pub(super) request: Vec<u8>,
+}
+
+// Reconstruct the closed v1 registry fields from a descriptor and its
+// predecessor. A historical counter alone cannot prove the original CAS.
+pub(super) fn acceptance(
+    stream: &Value,
+    report: &Value,
+    counter: u64,
+    previous: &Value,
+    origin: &Value,
+) -> Option<Acceptance> {
+    if !(1..=2_147_483_647).contains(&counter) {
+        return None;
+    }
+    let (operation, task, run) = match report["author"]["kind"].as_str()? {
+        "child" => ("submitResearchReport", Some(counter), None),
+        "user" if !previous.is_null() => ("correctResearchReport", None, Some(counter)),
+        _ => return None,
+    };
+    let head = json!({"reportId":report["reportId"],"reportVersion":report["reportVersion"],
+        "contentDigest":report["contentDigest"]});
+    let mut receipt = json!({
+        "schemaVersion":1,"operation":operation,"expectedTaskVersion":task,
+        "expectedRunVersion":run,"expectedReportHead":previous
+    });
+    let mut request = receipt.clone();
+    request["stream"] = stream.clone();
+    request["report"] = report.clone();
+    let bytes = canonical(&request).ok()?;
+    if bytes.len() > 32768 {
+        return None;
+    }
+    receipt["requestDigest"] = json!(domain("orkworks.research-report-request.v1", &request).ok()?);
+    receipt["response"] = json!({"schemaVersion":1,"acceptedHead":head});
+    receipt["lastCommit"] = origin.clone();
+    Some(Acceptance {
+        head: json!({"schemaVersion":1,"head":head,"lastCommit":origin}),
+        receipt,
+        request: bytes,
+    })
 }
 
 #[cfg(test)]

@@ -11,7 +11,7 @@ mod balances;
 
 pub(super) struct Publication {
     pub(super) origins: Vec<(Value, Value)>,
-    pub(super) report_links: Links,
+    pub(super) report_rows: ReportRows,
     pub(super) initializer: Vec<u8>,
     pub(super) packet: Packet,
     pub(super) retained: Retained,
@@ -75,7 +75,10 @@ pub(super) fn with_rows(
         if matches!(row.table, "report_heads" | "report_receipts")
             || (row.table == "objects" && row.key["kind"] == "research-report")
         {
-            reports.get_mut(row.table).unwrap().push(row.key.clone());
+            reports
+                .get_mut(row.table)
+                .unwrap()
+                .push((row.key.clone(), row.committed.clone()));
             prior_changes.entry(11).or_default().push(insert(
                 &json!({"table":row.table,"key":row.key,"value":row.committed}),
             ));
@@ -255,16 +258,22 @@ pub(super) fn with_rows(
         source: Pool::default(),
         preparation: Pool::default(),
     };
-    let report_links = reports
+    let report_rows = reports
         .into_iter()
-        .map(|(table, keys)| {
-            let entries = keys.into_iter().map(|key| (key, h.clone())).collect();
+        .map(|(table, rows)| {
+            let entries = rows
+                .into_iter()
+                .map(|(key, mut body)| {
+                    body["lastCommit"] = h.clone();
+                    (canonical(&key).unwrap(), canonical(&body).unwrap())
+                })
+                .collect();
             (table, capture(view, entries))
         })
         .collect();
     Publication {
         origins,
-        report_links,
+        report_rows,
         // Only a zero workspace report balance still points to commit 1.
         initializer: if totals.workspace == 0 {
             canonical(&init).unwrap()
@@ -322,7 +331,7 @@ impl Publication {
                 manifests: &proofs,
             },
             balances: &self.origins,
-            report_links: &self.report_links,
+            report_rows: &self.report_rows,
         };
         proof.verify_charges(&stored, &profile, 7, &local, budget)
     }

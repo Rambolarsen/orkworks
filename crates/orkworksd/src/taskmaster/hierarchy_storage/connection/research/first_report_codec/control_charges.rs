@@ -53,7 +53,7 @@ impl ControlInputs<'_> {
             s,
             Accounting::Publication {
                 balances,
-                report_links: self.report_links,
+                report_rows: self.report_rows,
             },
             budget,
         )?;

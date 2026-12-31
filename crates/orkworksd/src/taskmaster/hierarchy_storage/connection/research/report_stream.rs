@@ -24,6 +24,16 @@ fn same_stream(key: &Value, owner: &Value) -> bool {
         .all(|field| key[field] == owner[field])
 }
 
+// Only project after report_identity has checked the full physical key.
+pub(super) fn stream_key(identity: &Value) -> Value {
+    Value::Object(
+        STREAM
+            .split_whitespace()
+            .map(|field| (field.to_owned(), identity[field].clone()))
+            .collect(),
+    )
+}
+
 pub(in super::super) fn check(
     prior: &PriorReports,
     preparation: &ResearchPreparation,

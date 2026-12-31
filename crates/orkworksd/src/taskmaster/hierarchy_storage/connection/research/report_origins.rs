@@ -1,30 +1,27 @@
-//! Direct lastCommit evidence for the workspace's retained report rows at H.
-//! The reader still owes physical coverage and each command's authorization.
+//! Every retained version has a direct insertion proof for its immutable
+//! object and receipt. Those same proofs must advance the one compact head.
+//! Later observations can disprove this history but cannot supply it.
 use super::super::super::discovery::Inventory;
 use super::super::{canonical, sequence, traverse, Page};
-use super::{add_link, stream::report_identity, BTreeMap, BTreeSet, Budget, Value, View};
+use super::{insertion, stream::report_identity, BTreeMap, Budget, Value, View};
 
-const TABLES: [&str; 3] = ["objects", "report_heads", "report_receipts"];
+#[path = "report_history.rs"]
+mod history;
 
-// Independent key and outer lastCommit observations, including each empty probe.
-pub(in super::super::super) type Links = BTreeMap<&'static str, Vec<Page<(Value, Value)>>>;
+// Canonical physical key and value bytes at H, including the outer link.
+pub(in super::super::super) type ReportRows = BTreeMap<&'static str, Vec<Page<(Vec<u8>, Vec<u8>)>>>;
 pub(in super::super::super) type Pending = BTreeMap<(String, Vec<u8>), Value>;
 
-enum Origin {
-    Required(u64),
-    Proven(Value), // digest at H, even after a subsequent head replacement
-    Later,         // first observed at or after publication
-}
-
+#[derive(Default)]
 struct Row {
-    origin: Origin,
-    previous: Option<(u64, Value)>,
+    // One insertion, followed only for heads by up to seven replacements.
+    versions: Vec<(u64, Value)>,
+    observed: usize,
+    later: Option<(u64, Value)>,
 }
 
 pub(super) struct Origins {
     rows: BTreeMap<&'static str, BTreeMap<Vec<u8>, Row>>,
-    // First possible change after a known absence.
-    first: u64,
     publication: u64,
 }
 
@@ -34,57 +31,48 @@ fn report(table: &str, key: &Value) -> bool {
 }
 
 impl Origins {
-    pub(super) fn read<'a>(
-        ranges: &'a Links,
+    pub(super) fn read(
+        ranges: &ReportRows,
         view: &View,
         publication: u64,
-        links: &mut BTreeMap<u64, &'a Value>,
-        required: &mut BTreeSet<u64>,
         budget: &mut Budget,
-    ) -> Option<Self> {
-        if ranges.len() != TABLES.len() {
-            return None;
-        }
-        let mut rows = BTreeMap::new();
-        for table in TABLES {
-            let mut originals = BTreeMap::new();
-            traverse(ranges.get(table)?, view, budget, |(key, link), b| {
-                b.json(key)?;
-                b.json(link)?;
-                let at = add_link(links, &view.predecessor, link)?;
-                if at == 1 || report_identity(table, key)?["workspaceId"] != view.workspace {
-                    return None;
-                }
-                required.insert(at);
-                b.json(key)?; // canonical key retained until the row/index join
-                let row = Row {
-                    origin: Origin::Required(at),
-                    previous: None,
-                };
-                originals
-                    .insert(canonical(key).ok()?, row)
-                    .is_none()
-                    .then_some(())
-            })?;
-            rows.insert(table, originals);
-        }
-        Some(Self {
-            rows,
-            first: 2,
+    ) -> Option<(Self, Vec<Value>)> {
+        let mut origins = Self {
+            rows: BTreeMap::new(),
             publication,
-        })
+        };
+        let links = history::resolve(ranges, view, &mut origins, budget)?;
+        Some((origins, links))
     }
 
-    // Cross the preparation snapshot once, between proofs. The paired index
-    // already proves a unique canonical key and body digest for every row.
-    pub(super) fn prepared(
+    fn record(
         &mut self,
-        inventory: &Inventory,
-        consecutive_from: u64,
+        table: &'static str,
+        key: &Value,
+        mut value: Value,
+        seq: u64,
         budget: &mut Budget,
     ) -> Option<()> {
-        let p = sequence(&inventory.view.predecessor)?;
-        self.first = p.checked_add(1)?;
+        value.as_object_mut()?.remove("lastCommit")?;
+        budget.json(key)?;
+        let row = self
+            .rows
+            .entry(table)
+            .or_default()
+            .entry(canonical(key).ok()?)
+            .or_default();
+        if !row.versions.is_empty() && table != "report_heads" {
+            return None;
+        }
+        let digest = insertion(table, key, value)?["afterDigest"].take();
+        budget.json(&digest)?;
+        row.versions.push((seq, digest));
+        Some(())
+    }
+
+    // Cross the already paired preparation index once, between proofs. All
+    // versions through this checkpoint have to match, even across gaps.
+    pub(super) fn prepared(&self, inventory: &Inventory) -> Option<()> {
         let retained = &inventory.retained;
         let mut unmatched_keys = retained
             .rows
@@ -96,33 +84,16 @@ impl Origins {
             .rows
             .values()
             .flat_map(|r| r.values())
-            .filter(|row| row.previous.is_some())
+            .filter(|row| row.observed > 0)
             .count();
         for entry in retained.index.iter().flat_map(|page| &page.entries) {
-            let Some(row) = self
-                .rows
-                .get_mut(entry.table)
-                .and_then(|r| r.get_mut(&entry.key))
-            else {
+            let Some(row) = self.rows.get(entry.table).and_then(|r| r.get(&entry.key)) else {
                 continue;
             };
-            // Only exact report keys at H can match, even in the shared objects table.
             unmatched_keys = unmatched_keys.checked_sub(1)?;
-            if let Some((last, after)) = &row.previous {
-                unmatched_proofs = unmatched_proofs.checked_sub(1)?;
-                if *last >= consecutive_from && *after != entry.digest {
-                    return None;
-                }
-            } else if consecutive_from <= 2 {
+            unmatched_proofs = unmatched_proofs.checked_sub(1)?;
+            if row.versions.get(row.observed.checked_sub(1)?)?.1 != entry.digest {
                 return None;
-            }
-            match &row.origin {
-                Origin::Proven(digest) if *digest == entry.digest => (),
-                Origin::Required(at) if *at > p && entry.table == "report_heads" => {
-                    budget.charge(entry.digest.len())?;
-                    row.previous = Some((p, Value::String(entry.digest.clone())));
-                }
-                _ => return None,
             }
         }
         (unmatched_keys == 0 && unmatched_proofs == 0).then_some(())
@@ -137,65 +108,72 @@ impl Origins {
         consecutive_from: u64,
         budget: &mut Budget,
     ) -> Option<()> {
-        if !report(table, &change["key"]) {
-            return Some(());
-        }
-        let rows = self.rows.get_mut(table)?;
-        let published = seq >= self.publication;
-        if published && !rows.contains_key(key) {
-            budget.charge(key.len())?;
-            rows.insert(
-                key.to_vec(),
-                Row {
-                    origin: Origin::Later,
-                    previous: None,
-                },
-            );
-        }
-        let row = rows.get_mut(key)?;
+        let table = match table {
+            // A proof may expose a competing head missing from the captured
+            // rows. The stream key was validated by stream::disjoint.
+            "heads" if change["key"]["kind"] == "research-report" => {
+                let identity = &change["key"]["identity"];
+                budget.json(identity)?;
+                let stream = canonical(identity).ok()?;
+                return (!self
+                    .rows
+                    .get("report_heads")
+                    .is_some_and(|heads| heads.contains_key(&stream)))
+                .then_some(());
+            }
+            "objects" if change["key"]["kind"] == "research-report" => "objects",
+            "report_heads" => "report_heads",
+            "report_receipts" => "report_receipts",
+            _ => return Some(()),
+        };
+        let rows = self.rows.entry(table).or_default();
         let before = &change["beforeDigest"];
         let after = &change["afterDigest"];
-        if seq == 1 || after.is_null() || (table != "report_heads" && !before.is_null()) {
+        if seq < self.publication {
+            let row = rows.get_mut(key)?;
+            let (at, expected) = row.versions.get(row.observed)?;
+            let prior = row.versions[..row.observed]
+                .last()
+                .map_or(&Value::Null, |v| &v.1);
+            if *at != seq || prior != before || expected != after {
+                return None;
+            }
+            row.observed += 1;
+            return Some(());
+        }
+
+        // Beyond H only some proofs may be available. A gap can hide a
+        // replacement, never a deletion or a second insertion.
+        if after.is_null() || (table != "report_heads" && !before.is_null()) {
             return None;
         }
-        // H and preparation are independent checkpoints. A gap can conceal
-        // a head replacement, never a deletion or a second insertion.
-        let first = if published {
-            self.publication
-        } else {
-            self.first
-        };
-        if let Some((last, digest)) = &row.previous {
-            let known = last.checked_add(1)?.max(first) >= consecutive_from;
+        if !rows.contains_key(key) {
+            budget.charge(key.len())?;
+            rows.insert(key.to_vec(), Row::default());
+        }
+        let row = rows.get_mut(key)?;
+        if let Some((last, digest)) = row.later.as_ref().or_else(|| row.versions.last()) {
+            let known = last.checked_add(1)?.max(self.publication) >= consecutive_from;
             if before.is_null() || (known && digest != before) {
                 return None;
             }
-        } else if consecutive_from <= first && !before.is_null() {
+        } else if consecutive_from <= self.publication && !before.is_null() {
             return None;
         }
-        match row.origin {
-            Origin::Required(at) if seq == at => {
-                budget.json(after)?;
-                row.origin = Origin::Proven(after.clone());
-            }
-            Origin::Required(at) if seq < at && table == "report_heads" => (),
-            Origin::Proven(_) | Origin::Later if published => (),
-            _ => return None,
-        }
-        row.previous = Some((seq, after.clone()));
+        budget.json(after)?;
+        row.later = Some((seq, after.clone()));
         Some(())
     }
 
     pub(super) fn finish(self) -> Option<Pending> {
         let mut pending = Pending::new();
         for (table, rows) in self.rows {
-            for (key, row) in rows {
-                match row.origin {
-                    Origin::Required(_) => return None,
-                    Origin::Proven(digest) => {
-                        pending.insert((table.to_owned(), key), digest);
-                    }
-                    Origin::Later => (),
+            for (key, mut row) in rows {
+                if row.observed != row.versions.len() {
+                    return None;
+                }
+                if let Some((_, digest)) = row.versions.pop() {
+                    pending.insert((table.to_owned(), key), digest);
                 }
             }
         }

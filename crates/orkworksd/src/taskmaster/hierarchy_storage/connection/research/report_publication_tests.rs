@@ -21,7 +21,7 @@ const REPORT_BYTES: u64 = 1554 + 483 + 745;
 struct Example {
     custody: Custody,
     origins: Vec<(Value, Value)>,
-    report_links: Links,
+    report_rows: ReportRows,
     initializer: Vec<u8>,
     local: Packet,
     object: Value,
@@ -47,7 +47,7 @@ fn with_proofs(rows: Vec<Row>, mutate: impl Fn(u64, &mut Value)) -> Example {
         "value":{"body":registry["request"]["report"],"digest":source["contentDigest"]}});
     let charges::Publication {
         origins,
-        report_links,
+        report_rows,
         initializer,
         packet: local,
         retained,
@@ -62,14 +62,27 @@ fn with_proofs(rows: Vec<Row>, mutate: impl Fn(u64, &mut Value)) -> Example {
     );
     let h = &local.prior["objects"].owners[0].view;
     object["value"]["lastCommit"] = after.predecessor.clone();
+    let request = &registry["request"];
+    let profiles = retained.rows[0].entries.iter()
+        .filter(|r| r.table == "objects" && r.key["kind"] == "research-report")
+        .map(|row| {
+            let id = &row.key["identity"];
+            let mut stream = request["stream"].clone();
+            for field in ["runId", "reservationId"] {
+                stream[field] = id[field].clone();
+            }
+            (id.clone(), json!({"stream":stream,
+                "lineage":{"sidecarGeneration":id["sidecarGeneration"],"launchGeneration":id["launchGeneration"]},
+                "questionIds":request["report"]["questionIds"],"captures":[]}))
+        }).collect();
     Example {
         custody: Custody {
-            profiles: capture(h, vec![]),
+            profiles: capture(h, profiles),
             forward: capture(h, vec![]),
             reverse: capture(h, vec![]),
         },
         origins,
-        report_links,
+        report_rows,
         initializer,
         retained,
         before,
@@ -118,7 +131,7 @@ impl Example {
                 manifests: &manifests,
             },
             balances: &self.origins,
-            report_links: &self.report_links,
+            report_rows: &self.report_rows,
         };
         Publication {
             custody: &self.custody,
@@ -209,13 +222,22 @@ fn a_valid_descriptor_must_also_match_the_approved_scope() {
 #[test]
 fn the_run_owners_and_the_retained_keys_must_agree_in_both_directions() {
     for (table, mut key) in report_keys() {
-        let stream = match table {
-            "objects" | "heads" => &mut key["identity"],
-            "report_receipts" => &mut key["stream"],
-            _ => &mut key,
+        let rows = if table == "heads" {
+            key["identity"]["reservationId"] = json!("other");
+            vec![prior(table, key.clone())]
+        } else {
+            origins::alternate("reservationId", "other")
         };
-        stream["reservationId"] = json!("other");
-        let mut e = example(vec![prior(table, key.clone())], |_| {});
+        let mut e = example(rows, |_| {});
+        for row in &e.retained.rows[0].entries {
+            if let Some(range) = e.local.prior.get_mut(row.table) {
+                if row.table == table {
+                    key = row.key.clone();
+                } else {
+                    range.owners = pages(&range.owners[0].view, vec![row.key.clone()]);
+                }
+            }
+        }
         assert!(
             e.read(&mut Budget::new()).is_none(),
             "{table} missing owner"
@@ -246,15 +268,13 @@ fn the_run_owners_and_the_retained_keys_must_agree_in_both_directions() {
 
 #[test]
 fn check_the_local_run_while_counting_the_entire_workspace() {
-    let (table, key) = report_keys()[0].clone();
-    let mut foreign = prior(table, key);
-    foreign.key["identity"]["runId"] = json!("other");
-    foreign.run["runId"] = json!("other");
+    let mut rows = origins::other_run();
     let unrelated = prior(
         "objects",
         json!({"kind":"assignment-result","identity":report_keys()[1].1}),
     );
-    let e = example(vec![foreign, unrelated], |_| {});
+    rows.push(unrelated);
+    let e = example(rows, |_| {});
     assert_eq!(e.before.report.run, 0);
     assert_eq!(e.after.report.run, REPORT_BYTES);
     assert!(e.before.report.workspace > 0);
@@ -298,7 +318,7 @@ fn one_budget_covers_selection_accounting_and_custody() {
     let e = example(vec![], |_| {});
     let mut exact = Budget::new();
     // The 97 observations in the accounting proof include selection,
-    // the retained rows and the original quota and report links. Custody adds three
+    // the retained rows and the original quota and report bytes. Custody adds three
     // terminal probes. Neither layer gets a fresh budget.
     for _ in 0..4096 - (97 + 3) {
         exact.observe().unwrap();
