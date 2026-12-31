@@ -300,6 +300,39 @@ pub(crate) async fn report_harness_session(
                     completion,
                 );
             }
+            // A delayed start can arrive after an idle sample. Recheck job
+            // membership inside the writer before replacing the old display.
+            if observed.active {
+                let runtime = state
+                    .sessions
+                    .lock()
+                    .unwrap()
+                    .get(&id)
+                    .filter(|h| h.runtime.claude_native)
+                    .map(|h| h.runtime.identity());
+                if let Some(runtime) = runtime {
+                    let generation = generation.unwrap().to_owned();
+                    let app = SessionApplication::new(state.clone());
+                    let check_id = id.clone();
+                    tokio::task::spawn_blocking(move || {
+                        app.publish_claude(
+                            &id,
+                            runtime,
+                            crate::metadata::attention_mutations::PromptStatus::Work,
+                            move |h| {
+                                h.info.attention.as_deref() != Some("working")
+                                    && h.runtime.committed_input_sequence == delivery.0
+                                    && crate::runtime::prompt_authority::registry()
+                                        .claude_work_pending(
+                                            &check_id,
+                                            &generation,
+                                            &native_session_id,
+                                        )
+                            },
+                        );
+                    });
+                }
+            }
             let active = observed.active;
             let idle_conflict = active && idle;
             log_claude_jobs(active, idle_conflict, observed.evidence);

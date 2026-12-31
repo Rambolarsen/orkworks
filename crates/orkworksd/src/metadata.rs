@@ -811,7 +811,9 @@ pub(crate) fn canonical_attention(raw: Option<&str>) -> Option<String> {
     match raw {
         Some("waiting_for_input") => Some("needs_you".into()),
         Some("stale" | "done") => Some("idle".into()),
-        Some("working" | "idle" | "blocked" | "failed" | "capped") => raw.map(str::to_string),
+        Some("unknown" | "working" | "idle" | "blocked" | "failed" | "capped") => {
+            raw.map(str::to_string)
+        }
         _ => None,
     }
 }
@@ -2459,7 +2461,7 @@ impl MetadataStore {
         self.merge_prompt_authority_status_record(id, attention_mutations::PromptStatus::Idle)
     }
 
-    fn merge_prompt_authority_status_record(
+    pub(crate) fn merge_prompt_authority_status_record(
         &self,
         id: &str,
         status: attention_mutations::PromptStatus,
@@ -3012,6 +3014,15 @@ fn terminal_output_exceeds_line_limit(path: &Path, max_lines: usize) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn claude_native_unknown_is_an_explicit_attention_value() {
+        assert_eq!(
+            super::canonical_attention(Some("unknown")).as_deref(),
+            Some("unknown")
+        );
+        assert_eq!(super::canonical_attention(None), None);
+    }
+
     use super::*;
 
     #[test]

@@ -38,7 +38,7 @@ fixture and version/feature evidence are added beside the binding.
 ### Claude Code 2.1.352 interactive inventory
 
 [Native inventory comparison](../validation/claude-interactive-inventory.md)
-has no attention authority under [ADR 0153](../adr/0153-harness-attention.md).
+has no attention authority outside the [development trial](#try-native-claude-attention-in-development).
 The [disposable macOS probe](../validation/claude-interactive-inventory.md#installed-clear-pairs-on-macos)
 observed paired clear hooks and matching inventory IDs on fresh and
 exact-resumed launches, including abbreviated input. The old ID remained
@@ -73,7 +73,7 @@ Only the active authenticated launch and previously bound native ID can
 contribute. The sidecar retains at most 256 active and completed child
 digests per launch, separately from the parent task snapshot. Reservation
 of a typed reset discards this evidence even on cancellation. Revocation
-and replacement also discard it. HTTP 202 acknowledges comparison only.
+and replacement also discard it. HTTP 202 acknowledges receipt only.
 Debug fields `active` and `idle_conflict` describe positive delegated
 evidence and whether it conflicts with displayed Idle. False cannot prove
 readiness. The `evidence` field distinguishes `ParentStop`, `Started` and
@@ -130,8 +130,8 @@ repeated empty reports. Recover on a newly matched submission with
 newer committed input or the automatic continuation below. Keep tracked children and ambiguous starts across
 submissions. A pending prompt wins over work.
 An idle candidate requires an empty parent Stop, no outstanding jobs and
-independent idle evidence. Unknown covers missing readiness. No candidate
-changes attention, retention eligibility or identity.
+independent idle evidence. Unknown covers missing readiness. Outside the development trial, candidates never change attention or
+retention eligibility. They never establish identity.
 
 Claude can submit a new prompt without a keystroke. For comparison only,
 allow an unseen digest at unchanged input on the very next prompt receipt
@@ -145,7 +145,7 @@ Require the same input and prompt receipt counter throughout those reports.
 An intervening job, Escape or submission consumes the opportunity. The
 submission cannot clear busy tasks. Its own matching empty Stop and fresh
 idle evidence are still required. A delayed unseen submission can mimic
-this pattern, so keep the result diagnostic.
+this pattern, so keep production results diagnostic.
 
 ### Inspect Claude comparisons in development
 
@@ -157,6 +157,31 @@ Claude session for attribution. The channel includes no identifiers.
 A job label and a foreground comparison arrive independently. A missing
 record can mean a dropped, stale or unavailable observation. Never infer
 Idle from silence or Jobs inactive. Packaged apps do not enable the channel.
+
+### Try native Claude attention in development
+
+On Apple silicon, use Claude Code 2.1.352 at the verified Homebrew path.
+Check that the owned Claude integration and reporters are current. Start
+the development desktop with a debug sidecar from the same checkout.
+
+```sh
+ORKWORKS_CLAUDE_NATIVE_ATTENTION=1 pnpm --dir apps/desktop dev
+```
+
+The [ADR 0164 trial](../adr/0164-claude-foreground-readiness.md#amendment-2026-12-31--opt-in-development-attention)
+requires the development argument and full active bundle. Allow up to four
+seconds for the verified inventory image at launch. Missing or late evidence
+leaves the original policy in place. Recheck qualification on every launch,
+including exact resume. Unset the flag and restart to end the trial.
+
+Qualified sessions start Unknown. Accepted submission and active work can
+show Working before the first notification. Only the authenticated prompt
+path opens Needs You. An inventory wait alone cannot fabricate a request.
+Ignore delayed idle notifications. Require a matching empty Stop and fresh
+idle sample for Idle. Unknown appears in Other and cannot trigger an alert.
+Peon retains descriptions. Preserve user and agent ownership, outstanding
+requests, failures, blocks and capacity. Disable active automatic archival
+for these runs. No change to historical cleanup or Taskmaster permissions.
 
 ### Claude clear comparison
 

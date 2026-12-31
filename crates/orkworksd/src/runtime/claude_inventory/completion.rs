@@ -167,7 +167,35 @@ pub(crate) fn schedule(
         });
         drop(_transition);
         if let Some(candidate) = result {
+            use crate::metadata::attention_mutations::PromptStatus;
+            let status = match candidate {
+                Some(Candidate::Working) => PromptStatus::Work,
+                Some(Candidate::Idle) => PromptStatus::Idle,
+                // Only the authenticated notification route opens a request.
+                Some(Candidate::NeedsYou) | None => PromptStatus::Unknown,
+            };
             log_result(candidate);
+            if inspect(&state, &id, |r| Some(r.claude_native)) != Some(true) {
+                return;
+            }
+            tokio::task::spawn_blocking(move || {
+                let id_for_check = id.clone();
+                let app = crate::session_application::SessionApplication::new(state);
+                app.publish_claude(&id, turn.identity.clone(), status, move |h| {
+                    event.current()
+                        && turn.current(&h.runtime)
+                        && h.runtime.peon_output_revision == output
+                        && registry().inventory_eligible(
+                            &id_for_check,
+                            &generation,
+                            &native,
+                            true,
+                            &after,
+                        )
+                        && (status != PromptStatus::Idle
+                            || !h.runtime.claude_background.active(Instant::now()))
+                });
+            });
         }
     });
 }

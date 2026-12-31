@@ -39,9 +39,9 @@ export function nextAutoArchiveCountdownRefreshMs(
 
 /** Returns a key only while this session is eligible for an archive warning notification. */
 export function autoArchiveWarningKey(
-  session: Pick<SessionInfo, "id" | "autoArchiveWarning" | "sessionState" | "favorited">,
+  session: Pick<SessionInfo, "id" | "autoArchiveWarning" | "sessionState" | "favorited" | "attention">,
 ): string | null {
-  if (session.sessionState !== "active" || session.favorited === true) return null;
+  if (session.attention === "unknown" || session.sessionState !== "active" || session.favorited === true) return null;
   const warnedAt = session.autoArchiveWarning?.warnedAt;
   if (!warnedAt) return null;
   return `${session.id}:${warnedAt}`;

@@ -211,3 +211,15 @@ test("live status counts use exclusive buckets and the same distinct attention I
   assert.equal(counts.working + counts.idle + counts.attention + counts.capped + counts.other, 11);
   assert.deepEqual(countLiveSessionStatuses([]), {working: 0, idle: 0, attention: 0, capped: 0, other: 0, needsInput: 0, blocked: 0, failed: 0});
 });
+
+test("native uncertainty is neither idle nor an actionable alert", () => {
+  const live = session("native", "alive", "unknown");
+  assert.equal(sessionAttentionStatus(live), "unknown");
+  assert.equal(needsAttention(sessionAttentionStatus(live)), false);
+  const counts = countLiveSessionStatuses([live]);
+  assert.equal(counts.idle, 0);
+  assert.equal(counts.other, 1);
+  const actions = buildActionsOverview([live], "ready", [], "ready");
+  assert.equal(actions.sessionCount, 0);
+  assert.equal(actions.rows[0]?.group, "Unknown");
+});

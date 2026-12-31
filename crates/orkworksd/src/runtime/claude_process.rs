@@ -129,7 +129,16 @@ type ImageSlot = std::sync::OnceLock<Arc<crate::privacy_authority::InventoryImag
 impl Owner {
     // Only waiters retain prepared images. Never hold the waiter lifetime
     // marker, registry or prompt fence while copying or validating a build.
-    pub(super) fn prepare(&self, pid: u32, store: Arc<crate::privacy_authority::Store>) {
+    pub(super) fn verified(&self) -> bool {
+        self.image
+            .get()
+            .is_some_and(|image| image.command().is_some())
+    }
+    pub(super) fn prepare(
+        &self,
+        pid: u32,
+        store: Arc<crate::privacy_authority::Store>,
+    ) -> tokio::task::JoinHandle<()> {
         use crate::privacy_authority::InventoryImage;
         static SHARED: tokio::sync::Mutex<Weak<InventoryImage>> =
             tokio::sync::Mutex::const_new(Weak::new());
@@ -154,7 +163,7 @@ impl Owner {
                 Some(image)
             })
             .await;
-        });
+        })
     }
 }
 

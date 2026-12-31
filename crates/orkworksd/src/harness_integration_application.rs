@@ -209,7 +209,7 @@ impl HarnessIntegrationApplication {
     }
 
     pub(crate) fn prompt_attention_launch_ready(&self, harness_id: &str, executable: &str) -> bool {
-        prompt_attention_launch_ready(&self.state, harness_id, executable, None)
+        prompt_attention_launch_ready(&self.state, harness_id, executable, None, false)
     }
 
     pub(crate) fn prompt_attention_launch_ready_in(
@@ -218,7 +218,7 @@ impl HarnessIntegrationApplication {
         executable: &str,
         target_dir: &Path,
     ) -> bool {
-        prompt_attention_launch_ready(&self.state, harness_id, executable, Some(target_dir))
+        prompt_attention_launch_ready(&self.state, harness_id, executable, Some(target_dir), false)
     }
 
     fn revoke_snapshot(
@@ -923,11 +923,49 @@ fn prompt_harness_for_integration_adapter(adapter_id: &str) -> Option<&'static s
     }
 }
 
+fn native_claude_requested(
+    flag: Option<&std::ffi::OsStr>,
+    custom_config: bool,
+    args: impl Iterator<Item = std::ffi::OsString>,
+) -> bool {
+    flag == Some(std::ffi::OsStr::new("1"))
+        && !custom_config
+        && args.eq([std::ffi::OsString::from("--dev-claude-status")])
+}
+
+#[test]
+fn claude_native_requires_current_dev_client_and_default_inventory() {
+    use std::ffi::{OsStr, OsString};
+    let dev = || [OsString::from("--dev-claude-status")].into_iter();
+    let on = Some(OsStr::new("1"));
+    assert!(native_claude_requested(on, false, dev()));
+    assert!(!native_claude_requested(on, true, dev()));
+    assert!(!native_claude_requested(None, false, dev()));
+    assert!(!native_claude_requested(on, false, std::iter::empty()));
+}
+
+pub(crate) fn native_claude_launch_ready(
+    state: &AppState,
+    executable: &str,
+    target_dir: Option<&Path>,
+) -> bool {
+    cfg!(all(
+        debug_assertions,
+        target_os = "macos",
+        target_arch = "aarch64"
+    )) && native_claude_requested(
+        std::env::var_os("ORKWORKS_CLAUDE_NATIVE_ATTENTION").as_deref(),
+        std::env::var_os("CLAUDE_CONFIG_DIR").is_some(),
+        std::env::args_os().skip(1),
+    ) && prompt_attention_launch_ready(state, "claude-code", executable, target_dir, true)
+}
+
 fn prompt_attention_launch_ready(
     state: &AppState,
     harness_id: &str,
     executable: &str,
     target_dir: Option<&Path>,
+    full_bundle: bool,
 ) -> bool {
     let workspace_guard = state.workspace.lock().unwrap();
     let Some(workspace) = workspace_guard.as_ref() else {
@@ -964,6 +1002,14 @@ fn prompt_attention_launch_ready(
         detected_tool: Some(&detected_tool),
         reporter_assets: &reporter_assets,
     };
+    if full_bundle {
+        use crate::harness::integration::{handler, IntegrationActivation, IntegrationOwnership};
+        return handler(binding).status(&ctx).is_ok_and(|s| {
+            s.registration == IntegrationRegistration::Installed
+                && s.activation == IntegrationActivation::Active
+                && s.ownership == IntegrationOwnership::OrkWorks
+        });
+    }
     crate::harness::integration::prompt_attention_hook_ready(binding, &ctx)
 }
 

@@ -54,6 +54,7 @@ impl SeenSummary {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub(crate) enum PromptStatus {
+    Unknown,
     Wait,
     Work,
     Idle,
@@ -61,6 +62,7 @@ pub(crate) enum PromptStatus {
 impl PromptStatus {
     fn observed_status(self) -> &'static str {
         match self {
+            Self::Unknown => "unknown",
             Self::Wait => "waiting_for_input",
             Self::Work => "working",
             Self::Idle => "idle",

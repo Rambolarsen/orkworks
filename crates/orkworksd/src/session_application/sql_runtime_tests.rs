@@ -625,3 +625,91 @@ async fn a_codex_report_waits_in_its_mailbox_while_the_store_is_away() {
     assert!(report.exists());
     clear_workflow_report_token(f.id);
 }
+
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn claude_native_child_start_during_idle_save_restores_work() {
+    use crate::metadata::attention_mutations::PromptStatus;
+    use crate::runtime::prompt_authority::ClaudeJobs;
+    let f = Fixture::new(
+        "native-start-during-idle",
+        "claude-code",
+        Some("native-one"),
+    )
+    .await;
+    authorise(f.id, "native-one");
+    let runtime = f.live(|h| {
+        h.runtime.claude_native = true;
+        h.runtime.identity()
+    });
+    let id = f.id;
+    let send = |status| {
+        let run = runtime.clone();
+        f.blocking(move |app| app.publish_claude(id, run, status, |_| true))
+    };
+    send(PromptStatus::Work).await;
+    assert_eq!(f.shown().as_deref(), Some("working"));
+    let mut held = test_worker::hold_next_internal(&f.store, f.id);
+    let start = async {
+        held.entered().await;
+        let mut job = identity(id, "native-one", "claude_jobs");
+        job.req.prompt_hook_generation = Some(GENERATION.into());
+        job.claude_jobs = Some((
+            ClaudeJobs::SubagentStart {
+                agent: "a".repeat(64),
+            },
+            None,
+        ));
+        assert_eq!(
+            report_harness_session(f.state.clone(), job).await,
+            HarnessReportOutcome::Accepted
+        );
+        drop(held);
+    };
+    tokio::join!(send(PromptStatus::Idle), start);
+    f.until("active job after idle save", |m| {
+        m.attention.as_deref() == Some("working")
+    })
+    .await;
+    assert_eq!(f.shown().as_deref(), Some("working"));
+    withdraw_authority(f.id);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claude_native_keeps_peon_descriptive() {
+    let _guard = crate::runtime::peon_runtime::diagnostic_test_guard();
+    let f = Fixture::new(
+        "native-claude-descriptions",
+        "claude-code",
+        Some("native-one"),
+    )
+    .await;
+    let runtime = f.live(|h| {
+        h.runtime.claude_native = true;
+        h.runtime.identity()
+    });
+    let id = f.id;
+    let write = runtime.clone();
+    f.blocking(move |app| {
+        app.publish_claude(
+            id,
+            write,
+            crate::metadata::attention_mutations::PromptStatus::Unknown,
+            |_| true,
+        )
+    })
+    .await;
+    let (_attempt, view) = crate::runtime::peon_runtime::begin_test_attempt(&f.state, id, runtime);
+    assert!(
+        observe(&f, &view, &f.capture())
+            .await
+            .unwrap()
+            .inference_persisted
+    );
+    f.settled().await;
+    let saved = f.record().await;
+    assert_eq!(saved.attention.as_deref(), Some("unknown"));
+    assert_eq!(saved.summary.as_deref(), Some("Moved the port"));
+    assert_eq!(f.shown(), saved.attention);
+    assert!(saved.detected_question.is_none());
+}

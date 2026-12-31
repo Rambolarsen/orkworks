@@ -2820,6 +2820,72 @@ mod tests {
         );
     }
 
+    #[test]
+    fn claude_native_json_checks_launch_policy_and_freshness_before_writing() {
+        use crate::metadata::attention_mutations::PromptStatus;
+        let (_dir, state, id, _, _) = claude_reset_fixture();
+        let app = crate::session_application::SessionApplication::new(state.clone());
+        let shown = || state.sessions.lock().unwrap()[&id].info.attention.clone();
+        let saved = || {
+            state
+                .workspace
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .metadata
+                .read_session(&id)
+                .unwrap()
+                .attention
+        };
+        let runtime = state.sessions.lock().unwrap()[&id].runtime.identity();
+        let initial = shown();
+        app.publish_claude(&id, runtime.clone(), PromptStatus::Idle, |_| true);
+        assert_eq!(shown(), initial);
+        assert_eq!(saved().as_deref(), Some("needs_you"));
+        {
+            let mut handles = state.sessions.lock().unwrap();
+            let h = handles.get_mut(&id).unwrap();
+            h.runtime.claude_native = true;
+            h.info.attention = Some("working".into());
+            h.info.provenance.attention_source = Some("process".into());
+        }
+        app.publish_claude(&id, runtime.clone(), PromptStatus::Idle, |_| false);
+        assert_eq!(shown().as_deref(), Some("working"));
+        app.publish_claude(&id, runtime.clone(), PromptStatus::Unknown, |_| true);
+        assert_eq!(shown().as_deref(), Some("unknown"));
+        assert_eq!(saved(), shown());
+        app.publish_claude(&id, runtime.clone(), PromptStatus::Idle, |_| true);
+        assert_eq!(saved().as_deref(), Some("idle"));
+        assert_eq!(shown(), saved());
+        state
+            .sessions
+            .lock()
+            .unwrap()
+            .get_mut(&id)
+            .unwrap()
+            .info
+            .provenance
+            .attention_source = Some("user".into());
+        app.publish_claude(&id, runtime, PromptStatus::Work, |_| true);
+        assert_eq!(saved().as_deref(), Some("idle"));
+        state
+            .sessions
+            .lock()
+            .unwrap()
+            .get_mut(&id)
+            .unwrap()
+            .info
+            .provenance
+            .attention_source = Some("process".into());
+        app.revoke_prompt_authority_for_harness("claude-code")
+            .unwrap();
+        assert_eq!(saved(), None);
+        assert_eq!(shown(), None);
+        crate::runtime::prompt_authority::registry().remove(&id);
+        crate::runtime::terminal_runtime::clear_workflow_report_token(&id);
+    }
+
     fn claude_reset_fixture() -> (tempfile::TempDir, Arc<AppState>, String, String, String) {
         let dir = tempfile::tempdir().unwrap();
         let state = test_app_state_with_workspace(dir.path());

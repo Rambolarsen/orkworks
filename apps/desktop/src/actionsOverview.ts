@@ -21,10 +21,10 @@ export interface ActionRow {
 
 const GROUPS: Record<string, string> = {
   needs_you: "Needs You", waiting_for_input: "Needs You", blocked: "Blocked", failed: "Failed",
-  done: "Done", stale: "Stale", working: "Working", idle: "Idle",
+  done: "Done", stale: "Stale", working: "Working", idle: "Idle", unknown: "Unknown",
 };
 const ATTENTION_GROUPS = ["Needs You", "Blocked", "Failed"] as const;
-const ORDER = ["Needs You", "Blocked", "Failed", "Done", "Stale", "Working", "Idle"];
+const ORDER = ["Needs You", "Blocked", "Failed", "Done", "Stale", "Working", "Idle", "Unknown"];
 
 export function canonicalAttentionSessionIds(sessions: readonly SessionInfo[]): string[] {
   const seen = new Set<string>();
