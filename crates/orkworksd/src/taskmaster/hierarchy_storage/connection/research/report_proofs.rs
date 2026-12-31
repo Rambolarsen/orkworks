@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "report_admission.rs"]
 mod admission;
+pub(in super::super) use admission::{admission_quota, Before as AdmissionBefore};
 #[path = "report_balances.rs"]
 pub(in super::super) mod balances;
 #[path = "report_origins.rs"]
@@ -46,6 +47,7 @@ pub(in super::super) fn custody_key(table: &str, key: &Value) -> bool {
         | "root_preparations"
         | "preparation_artifacts"
         | "research_runtime_attachments" => true,
+        "summary_state" => key["kind"] == "root",
         "objects" => matches!(
             key["kind"].as_str(),
             Some("assignment-evidence-source" | "assignment-evaluation")
@@ -66,6 +68,7 @@ pub(in super::super) enum Accounting<'a> {
 }
 
 pub(in super::super) struct Evidence<'a> {
+    pub(in super::super) admissions: &'a BTreeMap<u64, AdmissionBefore>,
     // Only the isolated selection and accounting tests omit lifecycle evidence.
     pub(in super::super) selector: Option<&'a Value>,
     pub(in super::super) history: &'a History,
@@ -128,6 +131,9 @@ impl Evidence<'_> {
         for link in &report_links {
             required.insert(add_link(&mut links, before.header, link)?);
         }
+        if self.selector.is_some() {
+            balances.extend(custody, budget)?;
+        }
         balances.require(before.header, &mut links, &mut required)?;
         let mut controls = BTreeMap::new();
         for (i, link) in [0, 2, 3].into_iter().zip(&local.prior) {
@@ -161,6 +167,11 @@ impl Evidence<'_> {
         }
         let mut admissions = admission::Admissions::default();
         for row in custody {
+            if row.table == "quota_usage" && admission_quota(&row.key) {
+                // Balance origins, including workspace initialization, are
+                // already bound to their direct proofs above.
+                continue;
+            }
             let seq = add_link(&mut links, before.header, &row.origin)?;
             if seq == 1 {
                 return None;
@@ -193,7 +204,20 @@ impl Evidence<'_> {
         if let Some(selector) = self.selector {
             let link = admission::selector_link(selector, preparation, &before.run["key"], budget)?;
             required.insert(add_link(&mut links, before.header, link)?);
-            admissions.require_producer(selection, self.history, &mut membership, budget)?;
+            admissions.require(
+                selection,
+                self.history,
+                self.admissions,
+                &mut membership,
+                budget,
+            )?;
+            if self.manifests.contains_key(&1) {
+                admission::initialize(
+                    &self.view.workspace,
+                    membership.entry(1).or_default(),
+                    budget,
+                )?;
+            }
             roots::require(
                 custody,
                 preparation,
@@ -242,6 +266,12 @@ impl Evidence<'_> {
             let mut expected = membership.remove(&seq).unwrap_or_default();
             if self.selector.is_some() && seq < publication {
                 roots::check_command(&manifest, &expected)?;
+                if let Some(prior) = self.admissions.get(&seq) {
+                    if prior.summary.predecessor != manifest["predecessor"] {
+                        return None;
+                    }
+                    balances.admit(prior, &expected, seq, consecutive_from, budget)?;
+                }
             }
             if (seq == 1 || !expected.is_empty()) && !manifest["claim"].is_null() {
                 return None;

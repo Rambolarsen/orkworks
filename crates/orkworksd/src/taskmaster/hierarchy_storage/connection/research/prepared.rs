@@ -22,9 +22,18 @@ pub(super) struct SummaryUsage {
 
 pub(super) const RUN_FIELDS: &str = "schemaVersion profile workspaceId runId parentSessionId runDefinitionDigest bootstrapConfigurationDigest repositoryBindingDigest sourceWorktreeBindingDigest runVersion state currentInput planReferences currentPlan pendingPlan parentRuntime blockers stageContinueRequired pendingClarification pauseReason resumeTarget";
 
-const COUNT: &str = "summary-row-count";
-const ROWS: &str = "summary-row-bytes";
-const LINEAGE: &str = "summary-lineage-bytes";
+pub(super) const COUNT: &str = "summary-row-count";
+pub(super) const ROWS: &str = "summary-row-bytes";
+pub(super) const LINEAGE: &str = "summary-lineage-bytes";
+
+pub(super) fn summary_cap(resource: &str) -> Option<u64> {
+    match resource {
+        COUNT => Some(4096),
+        ROWS => Some(256 * 1024 * 1024),
+        LINEAGE => Some(64 * 1024 * 1024),
+        _ => None,
+    }
+}
 
 pub(super) fn replace(table: &str, key: &Value, before: Value, after: Value) -> Option<Value> {
     let mut change = insertion(table, key, after)?;
@@ -169,34 +178,48 @@ impl ResearchPreparation {
         if usage.predecessor != self.authorization["body"]["intent"]["expectedCommit"] {
             return None;
         }
-        let material = self.initial_material()?;
-        let row = json!({"schemaVersion":1,"assignmentIdentity":self.frozen,"summaryRevision":"1",
+        usage.append_initial(
+            &self.frozen,
+            &self.source["criteria"],
+            &self.source["rubric"],
+            changes,
+        )
+    }
+}
+
+impl SummaryUsage {
+    // Both root and child admissions compare the original M0 with the
+    // three counters at their own predecessor, never a later summary.
+    pub(super) fn append_initial(
+        &self,
+        identity: &Value,
+        criteria: &Value,
+        rubric: &Value,
+        changes: &mut Vec<Value>,
+    ) -> Option<()> {
+        let material = initial_material(identity, criteria, rubric)?;
+        let row = json!({"schemaVersion":1,"assignmentIdentity":identity,"summaryRevision":"1",
             "state":{"kind":"current","material":material}});
         let resources = [
-            (COUNT, usage.count, 1, 4096),
-            (
-                ROWS,
-                usage.row_bytes,
-                canonical(&row).ok()?.len() as u64,
-                256 * 1024 * 1024,
-            ),
+            (COUNT, self.count, 1),
+            (ROWS, self.row_bytes, canonical(&row).ok()?.len() as u64),
             (
                 LINEAGE,
-                usage.lineage_bytes,
+                self.lineage_bytes,
                 canonical(&material).ok()?.len() as u64,
-                64 * 1024 * 1024,
             ),
         ];
         let mut fits = true;
-        for (_, used, delta, cap) in resources {
+        for (resource, used, delta) in resources {
+            let cap = summary_cap(resource)?;
             if used > cap {
                 return None;
             }
             fits &= used.checked_add(delta)? <= cap;
         }
         let summary = if fits {
-            for (resource, used, delta, _) in resources {
-                let key = json!({"owner":{"kind":"workspace","workspaceId":self.workspace_id},"resource":resource});
+            for (resource, used, delta) in resources {
+                let key = json!({"owner":{"kind":"workspace","workspaceId":identity["workspaceId"]},"resource":resource});
                 let counters = |n: u64| json!({"used":n.to_string(),"reserved":"0"});
                 changes.push(replace(
                     "quota_usage",
@@ -211,42 +234,41 @@ impl ResearchPreparation {
         } else {
             json!({"subjectRevision":"1","row":null,"checkpoint":null,"admission":"never-initialized"})
         };
-        changes.push(insertion("summary_state", &self.frozen, summary)?);
+        changes.push(insertion("summary_state", identity, summary)?);
         Some(())
     }
+}
 
-    fn initial_material(&self) -> Option<Value> {
-        let rubric = &self.source["rubric"];
-        validate_rubric(rubric).ok()?;
-        let mut snapshot = self.source["criteria"].clone();
-        criteria(&snapshot, false).ok()?;
-        snapshot
-            .as_array_mut()?
-            .sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
-        let mut outcomes = BTreeMap::new();
-        let mut add = |target: Value| {
-            outcomes.insert(
-                canonical(&target).ok()?,
-                json!({"target":target,"disposition":"unassessed"}),
-            );
-            Some(())
-        };
-        for c in snapshot.as_array()? {
-            if c["requirement"] == "required" {
-                add(json!({"kind":"criterion","id":c["id"]}))?;
-            }
+fn initial_material(identity: &Value, source: &Value, rubric: &Value) -> Option<Value> {
+    validate_rubric(rubric).ok()?;
+    let mut snapshot = source.clone();
+    criteria(&snapshot, false).ok()?;
+    snapshot
+        .as_array_mut()?
+        .sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+    let mut outcomes = BTreeMap::new();
+    let mut add = |target: Value| {
+        outcomes.insert(
+            canonical(&target).ok()?,
+            json!({"target":target,"disposition":"unassessed"}),
+        );
+        Some(())
+    };
+    for c in snapshot.as_array()? {
+        if c["requirement"] == "required" {
+            add(json!({"kind":"criterion","id":c["id"]}))?;
         }
-        for d in rubric["dimensions"].as_array()? {
-            add(json!({"kind":"quality-dimension","id":d["id"]}))?;
-        }
-        add(json!({"kind":"rating"}))?;
-        Some(json!({
-            "schemaVersion":1,"assignmentIdentity":self.frozen,"accepted":{"kind":"none"},
-            "criteriaSnapshotDigest":domain("orkworks.criteria-snapshot.v1",&snapshot).ok()?,
-            "rubricSnapshotDigest":domain("orkworks.rubric-snapshot.v1",rubric).ok()?,
-            "overall":"unassessed","requiredOutcomes":outcomes.into_values().collect::<Vec<_>>(),"requiredFindings":[]
-        }))
     }
+    for d in rubric["dimensions"].as_array()? {
+        add(json!({"kind":"quality-dimension","id":d["id"]}))?;
+    }
+    add(json!({"kind":"rating"}))?;
+    Some(json!({
+        "schemaVersion":1,"assignmentIdentity":identity,"accepted":{"kind":"none"},
+        "criteriaSnapshotDigest":domain("orkworks.criteria-snapshot.v1",&snapshot).ok()?,
+        "rubricSnapshotDigest":domain("orkworks.rubric-snapshot.v1",rubric).ok()?,
+        "overall":"unassessed","requiredOutcomes":outcomes.into_values().collect::<Vec<_>>(),"requiredFindings":[]
+    }))
 }
 
 fn wrapper(body: &Value) -> Value {

@@ -4,7 +4,7 @@
 use super::super::super::{
     ledger::sequence,
     proof::CHANGE_DOMAIN,
-    report_consumers::proofs::{preparation_quota, CustodyRow},
+    report_consumers::proofs::{admission_quota, preparation_quota, CustodyRow},
 };
 use super::{Budget, ControlInputs, RegistryProof};
 use crate::taskmaster::root_bootstrap::wire::{canonical, decode};
@@ -54,6 +54,7 @@ pub(super) fn capture<'a>(
         "preparation_artifacts",
         "run_states",
         "root_preparations",
+        "summary_state",
         "parent_attachments",
         "research_runtime_attachments",
     ] {
@@ -322,8 +323,8 @@ fn scan_keys(
 }
 
 // The four report and control balances are exact before-images. Discover
-// preparation counters independently, including other runs and the pending
-// draft. A missing or extra owner must not disappear behind a point lookup.
+// preparation and admission counters independently, including other runs and
+// the pending draft. A point lookup can miss extra owners.
 fn read_balances(
     at: &Transaction<'_>,
     h: &Value,
@@ -338,7 +339,9 @@ fn read_balances(
     let limit = 2 * 1024 * 1024;
     scan_linked(at, "quota_usage", limit, budget, |row, b| {
         let (key, mut committed) = read_pair(row, limit, h, b)?;
-        if preparation_quota(&key) {
+        if balances.iter().any(|(k, v)| *k == key && *v == committed) {
+            remaining = remaining.checked_sub(1)?;
+        } else if preparation_quota(&key) || admission_quota(&key) {
             let origin = committed.as_object_mut()?.remove("lastCommit")?;
             rows.push(CustodyRow {
                 table: "quota_usage",
@@ -346,8 +349,6 @@ fn read_balances(
                 committed,
                 origin,
             });
-        } else if balances.iter().any(|(k, v)| *k == key && *v == committed) {
-            remaining = remaining.checked_sub(1)?;
         }
         Some(())
     })?;
@@ -365,7 +366,7 @@ fn read_owner(
 ) -> Option<()> {
     let limit = match table {
         "root_preparations" | "root_drafts" => 1_081_344,
-        "preparation_artifacts" => 2 * 1024 * 1024,
+        "preparation_artifacts" | "summary_state" => 2 * 1024 * 1024,
         "run_states" | "parent_attachments" | "research_runtime_attachments" => 4096,
         _ => return None,
     };
@@ -376,6 +377,15 @@ fn read_owner(
             read_pair(row, 2 * 1024 * 1024, h, b)?
         };
         let origin = committed.as_object_mut()?.remove("lastCommit")?;
+        if table == "summary_state" {
+            if key["kind"] != "root" {
+                return Some(());
+            }
+            let checkpoint = committed.get_mut("checkpoint")?;
+            if !checkpoint.is_null() && checkpoint.as_object_mut()?.remove("applied")? != origin {
+                return None;
+            }
+        }
         if table == "root_preparations" {
             let receipt = committed.get_mut("receipt")?;
             if canonical(receipt).ok()?.len() > 4096

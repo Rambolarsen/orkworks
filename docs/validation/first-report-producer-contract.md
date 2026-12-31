@@ -563,13 +563,16 @@ First publication cannot change these seeds.
 
 The [physical check](first-report-outcome-inventory.md#original-run-records-at-h)
 joins the complete `run_states` range at H to the earlier inventory and
-direct insertion proofs. For the producer it also checks the initial
-controls, their run charges and the selector's last write. The
+direct insertion proofs. It checks the publisher's last selector write.
+For each retained research root, the [admission check](first-report-outcome-inventory.md#original-research-admissions)
+compares the original controls, fresh balances, summary capacity decision
+and charges with the complete set of changes in that admission. The
 [root and parent check](first-report-outcome-inventory.md#root-preparations-and-parent-attachments-at-h)
 joins each original preparation to the draft deletion, approval fields,
 parent reservation and subsequent runtime proofs. Each retained capability
 reference also needs the [original draft insertion](first-report-outcome-inventory.md#draft-creation-and-capability-artifacts-at-h)
-and a separate charge. The reader still lacks complete admission outcomes.
+and a separate charge. Profile selection, predecessor provenance, fresh
+ownership and command dispositions still require independent evidence.
 The seed cannot establish live tracking or a visible change. The
 [membership contract](../superpowers/specs/2026-11-12-research-membership-publication-design.md#complete-discovery-and-the-positive-first-report-slice)
 requires separate proof of repository-wide custody, current tracked runs

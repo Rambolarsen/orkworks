@@ -78,7 +78,9 @@ impl<'a> Drafts<'a> {
                         return None;
                     }
                 }
-                "quota_usage" => drafts.history.retain(row)?,
+                "quota_usage" if super::super::preparation_quota(&row.key) => {
+                    drafts.history.retain(row)?
+                }
                 _ => (),
             }
         }
@@ -143,6 +145,15 @@ impl<'a> Drafts<'a> {
         let run = source.key["runId"].as_str()?;
         let at = sequence(&source.origin)?;
         let state = self.states.remove(&source.key)?;
+        // These immutable insertions also belong to the closed admission
+        // effect set. Neither can move to another command.
+        for row in [source, state] {
+            expected.entry(at).or_default().push(insertion(
+                row.table,
+                &row.key,
+                row.committed.clone(),
+            )?);
+        }
         let mut charge = Charge::default();
         charge.remove_original(&self.workspace, &draft)?;
         charge.record(&source.key, None, &source.committed)?;
@@ -235,7 +246,17 @@ pub(in super::super) fn check_command(manifest: &Value, expected: &[Value]) -> O
                 }))
             .then_some(())
         }
-        Some(_) => (kind == "subject-preparation").then_some(()),
+        // The draft deletion, three other core rows, controls, summary,
+        // thirteen new ledgers and three replacements total 23. An
+        // initialized summary also replaces three workspace counters.
+        Some(_) => (kind == "subject-preparation"
+            && matches!(expected.len(), 23 | 26)
+            && manifest["changes"].as_array()?.len() == expected.len())
+        .then_some(()),
+        None if kind == "initialize-store" => {
+            (manifest["changes"].as_array()?.len() == expected.len() && expected.len() == 14)
+                .then_some(())
+        }
         None => (!matches!(
             kind,
             "root-draft-prepare" | "subject-preparation" | "root-draft-cancel"

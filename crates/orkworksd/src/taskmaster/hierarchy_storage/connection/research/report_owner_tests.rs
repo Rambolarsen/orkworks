@@ -34,8 +34,11 @@ pub(in super::super) fn peer() -> Row {
 pub(in super::super) fn prepare(p: &mut ResearchPreparation, seed: &Row) {
     let retained = &mut p.inventory.as_mut().unwrap().retained;
     let usage = p.retained_usage.as_mut().unwrap();
-    let runtime = seed.table == "research_runtime_attachments";
-    let pool = if runtime {
+    let control = matches!(
+        seed.table,
+        "research_runtime_attachments" | "research_run_controls" | "research_lifecycle_state"
+    );
+    let pool = if control {
         &mut usage.control
     } else {
         &mut usage.preparation
@@ -47,7 +50,7 @@ pub(in super::super) fn prepare(p: &mut ResearchPreparation, seed: &Row) {
     if local {
         pool.run += size;
     }
-    if local && !runtime && seed.table != "preparation_artifacts" {
+    if local && !control && seed.table != "preparation_artifacts" {
         let old = retained.rows[0]
             .entries
             .iter_mut()

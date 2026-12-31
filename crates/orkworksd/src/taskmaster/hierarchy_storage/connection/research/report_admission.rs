@@ -1,13 +1,27 @@
-//! The publishing run predates its runtimes, proposals and reports. Rebuild
-//! its two initial controls and their charges independently of today's run
-//! version. Other runs supply their own immutable seeds, not this profile.
-use super::super::super::{accounting::Charge, domain, ledger::sequence};
+//! Reconstruct the first controls, fresh quotas and summary of each
+//! admitted research root, including runs other than the publisher.
+use super::super::super::{
+    accounting::Charge,
+    domain,
+    ledger::sequence,
+    prepared::{self, replace, SummaryUsage},
+};
 use super::{insertion, BTreeMap, Budget, CustodyRow, ResearchPreparation, Selection, Value};
 use crate::taskmaster::root_bootstrap::wire::{exact, id, number};
 use serde_json::json;
 
+// Captured at the original research admission's immediate predecessor.
+// The caller must qualify the profile and the supplied snapshot.
+pub(in super::super::super) struct Before {
+    pub(in super::super::super) run: Value,
+    pub(in super::super::super) summary: SummaryUsage,
+    pub(in super::super::super) workspace_control: u64,
+}
+
 #[derive(Default)]
 pub(super) struct Admissions<'a> {
+    sources: Vec<&'a CustodyRow>,
+    summaries: usize,
     seeds: BTreeMap<&'a str, u64>,
     parents: BTreeMap<&'a str, u64>,
 }
@@ -21,6 +35,12 @@ impl<'a> Admissions<'a> {
                 .entry(id(&row.key["runId"]).ok()?)
                 .and_modify(|at| *at = (*at).min(seq))
                 .or_insert(seq);
+        }
+        if row.table == "root_preparations" {
+            self.sources.push(row);
+        }
+        if row.table == "summary_state" {
+            self.summaries += 1;
         }
         if row.table != "run_states" {
             return Some(());
@@ -41,15 +61,22 @@ impl<'a> Admissions<'a> {
         Some(())
     }
 
-    pub(super) fn require_producer(
+    pub(super) fn require(
         &self,
         selection: &Selection<'_>,
         history: &super::History,
+        snapshots: &BTreeMap<u64, Before>,
         expected: &mut BTreeMap<u64, Vec<Value>>,
         budget: &mut Budget,
     ) -> Option<()> {
         let root = selection.before.root;
         let at = *self.seeds.get(root["runId"].as_str()?)?;
+        if snapshots.len() != self.seeds.len()
+            || self.sources.len() != snapshots.len()
+            || self.summaries != snapshots.len()
+        {
+            return None;
+        }
         for row in history
             .runtimes
             .iter()
@@ -60,8 +87,24 @@ impl<'a> Admissions<'a> {
                 return None;
             }
         }
-        let changes = controls(root, budget)?;
-        expected.insert(at, changes).is_none().then_some(())
+        for source in &self.sources {
+            let seq = sequence(&source.origin)?;
+            let before = snapshots.get(&seq)?;
+            budget.observe()?;
+            budget.json(&before.run)?;
+            budget.json(&before.summary.predecessor)?;
+            if before.run != source.key
+                || *self.seeds.get(source.key["runId"].as_str()?)? != seq
+                || (seq == at && source.committed["runDefinition"] != *root)
+            {
+                return None;
+            }
+            let changes = before.effects(source, budget)?;
+            if expected.insert(seq, changes).is_some() {
+                return None;
+            }
+        }
+        Some(())
     }
 
     // Each original object has exactly one direct insertion through H.
@@ -176,45 +219,117 @@ fn initial_control(root: &Value, budget: &mut Budget) -> Option<Value> {
     }}))
 }
 
-fn controls(root: &Value, budget: &mut Budget) -> Option<Vec<Value>> {
-    let key = json!({"workspaceId": root["workspaceId"], "runId": root["runId"]});
-    let run = initial_control(root, budget)?;
-    let selector = json!({"schemaVersion": 1, "body": {
-        "schemaVersion": 1,
-        "run": key,
-        "summaryVersion": 0,
-        "completedResearchPlan": null,
-        "currentSummary": null,
-        "pendingStageContinue": null,
-        "finishDisposition": null
-    }});
-    let mut charge = Charge::default();
-    let mut effects = Vec::new();
-    for (table, body) in [
-        ("research_run_controls", run),
-        ("research_lifecycle_state", selector),
-    ] {
-        charge.record(&key, None, &body)?;
-        budget.json(&body)?;
-        effects.push(insertion(table, &key, body)?);
+const SUBJECT: [&str; 5] = [
+    "reporting-receipt-bytes",
+    "assignment-record-bytes",
+    "result-payload-bytes",
+    "evaluation-artifact-bytes",
+    "evaluation-artifact-read-bytes",
+];
+const CONTROL: &str = "child-control-retained-bytes";
+const SOURCE: &str = "child-source-retained-bytes";
+const REPORT: &str = "report-retained-bytes";
+
+pub(in super::super::super) fn admission_quota(key: &Value) -> bool {
+    let Some(resource) = key["resource"].as_str() else {
+        return false;
+    };
+    let owner = &key["owner"];
+    match owner["kind"].as_str() {
+        Some("workspace") => prepared::summary_cap(resource).is_some(),
+        Some("run") => SUBJECT.contains(&resource) || matches!(resource, CONTROL | REPORT | SOURCE),
+        Some("assignment") => {
+            owner["assignmentIdentity"]["kind"] == "root" && SUBJECT.contains(&resource)
+        }
+        _ => false,
     }
-    let owner = json!({"kind":"run","workspaceId":root["workspaceId"],"runId":root["runId"]});
-    for (resource, used) in [
-        (
-            "child-control-retained-bytes",
-            charge.apply(0, 8 * 1024 * 1024)?,
-        ),
-        ("report-retained-bytes", 0),
-    ] {
-        let quota = json!({"owner":owner,"resource":resource});
-        effects.push(insertion(
+}
+
+fn counters(used: u64) -> Value {
+    json!({"used":used.to_string(),"reserved":"0"})
+}
+
+fn fresh(owner: &Value, resource: &str, used: u64) -> Option<Value> {
+    let key = json!({"owner":owner,"resource":resource});
+    insertion("quota_usage", &key, counters(used))
+}
+
+// The two preparation rows are already reconstructed by the draft replay.
+pub(super) fn initialize(
+    workspace: &str,
+    expected: &mut Vec<Value>,
+    budget: &mut Budget,
+) -> Option<()> {
+    let owner = json!({"kind":"workspace","workspaceId":workspace});
+    for resource in SUBJECT.into_iter().chain([
+        CONTROL,
+        SOURCE,
+        REPORT,
+        prepared::COUNT,
+        prepared::ROWS,
+        prepared::LINEAGE,
+        "summary-pending-count",
+    ]) {
+        let change = fresh(&owner, resource, 0)?;
+        budget.json(&change)?;
+        expected.push(change);
+    }
+    Some(())
+}
+
+impl Before {
+    fn effects(&self, source: &CustodyRow, budget: &mut Budget) -> Option<Vec<Value>> {
+        let root = &source.committed["runDefinition"];
+        let key = &source.key;
+        let run = initial_control(root, budget)?;
+        let selector = json!({"schemaVersion": 1, "body": {
+            "schemaVersion": 1,
+            "run": key,
+            "summaryVersion": 0,
+            "completedResearchPlan": null,
+            "currentSummary": null,
+            "pendingStageContinue": null,
+            "finishDisposition": null
+        }});
+        let mut charge = Charge::default();
+        let mut effects = Vec::new();
+        for (table, body) in [
+            ("research_run_controls", run),
+            ("research_lifecycle_state", selector),
+        ] {
+            charge.record(key, None, &body)?;
+            budget.json(&body)?;
+            effects.push(insertion(table, key, body)?);
+        }
+        let identity = &source.committed["receipt"]["rootAssignmentIdentity"];
+        let assignment = json!({"kind":"assignment","assignmentIdentity":identity});
+        let owner = json!({"kind":"run","workspaceId":key["workspaceId"],"runId":key["runId"]});
+        for resource in SUBJECT {
+            effects.push(fresh(&owner, resource, 0)?);
+            effects.push(fresh(&assignment, resource, 0)?);
+        }
+        effects.push(fresh(&owner, SOURCE, 0)?);
+        effects.push(fresh(&owner, REPORT, 0)?);
+        effects.push(fresh(&owner, CONTROL, charge.apply(0, 8 * 1024 * 1024)?)?);
+        let workspace = json!({"kind":"workspace","workspaceId":key["workspaceId"]});
+        effects.push(replace(
             "quota_usage",
-            &quota,
-            json!({"used":used.to_string(),"reserved":"0"}),
+            &json!({"owner":workspace,"resource":CONTROL}),
+            counters(self.workspace_control),
+            counters(charge.apply(self.workspace_control, 64 * 1024 * 1024)?),
         )?);
+        let bootstrap = &source.committed["bootstrap"];
+        budget.json(&bootstrap["assignment"]["criteria"])?;
+        budget.json(&bootstrap["rubric"])?;
+        self.summary.append_initial(
+            identity,
+            &bootstrap["assignment"]["criteria"],
+            &bootstrap["rubric"],
+            &mut effects,
+        )?;
+        for effect in &effects {
+            budget.json(effect)?;
+        }
+        Some(effects)
     }
-    for effect in &effects {
-        budget.json(&effect["key"])?;
-    }
-    Some(effects)
 }

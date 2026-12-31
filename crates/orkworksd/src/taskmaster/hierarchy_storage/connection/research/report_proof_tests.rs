@@ -2,7 +2,7 @@ use super::super::super::super::{
     domain, first_report_codec::input::history::History, proof::CHANGE_DOMAIN,
 };
 use super::super::super::proofs::{
-    origins::ReportRows, stream::PriorReports, Accounting, Evidence,
+    origins::ReportRows, stream::PriorReports, Accounting, AdmissionBefore, Evidence,
 };
 use super::*;
 
@@ -42,6 +42,7 @@ impl Packet {
 
     fn verify_with(&self, budget: &mut Budget) -> Option<[Value; 4]> {
         Evidence {
+            admissions: &BTreeMap::new(),
             selector: None,
             history: &self.history,
             prior: &self.prior,

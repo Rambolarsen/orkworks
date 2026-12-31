@@ -1,0 +1,232 @@
+//! Independent research initialization and root-summary examples. The
+//! published roots use the same criteria and rubric as the producer.
+use super::*;
+use crate::taskmaster::hierarchy_storage::connection::research::prepared::SummaryUsage;
+use std::{collections::HashMap, sync::OnceLock};
+
+const CONTROL: &str = "child-control-retained-bytes";
+const REPORT: &str = "report-retained-bytes";
+const SUMMARY: [&str; 3] = [
+    "summary-row-count",
+    "summary-row-bytes",
+    "summary-lineage-bytes",
+];
+
+fn catalog() -> &'static Value {
+    static CATALOG: OnceLock<Value> = OnceLock::new();
+    CATALOG.get_or_init(|| {
+        serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../docs/validation/research-initialization-components.json"
+        )))
+        .unwrap()
+    })
+}
+
+fn summary(identity: &Value) -> Value {
+    let mut body = roots::example_row("target-admitted", "summary_state", custody::owners::PEER);
+    body.as_object_mut().unwrap().remove("lastCommit");
+    body["checkpoint"]
+        .as_object_mut()
+        .unwrap()
+        .remove("applied");
+    body["row"]["assignmentIdentity"] = identity.clone();
+    body["row"]["state"]["material"]["assignmentIdentity"] = identity.clone();
+    body["checkpoint"]["material"]["assignmentIdentity"] = identity.clone();
+    body
+}
+
+fn peer_controls(seed: &Row, source: &Value, selector: &Value) -> [Row; 2] {
+    let mut run = catalog()["admissions"][0]["initialControl"]["value"].clone();
+    run.as_object_mut().unwrap().remove("lastCommit");
+    for field in [
+        "workspaceId",
+        "runId",
+        "parentSessionId",
+        "runDefinitionDigest",
+        "bootstrapConfigurationDigest",
+        "repositoryBindingDigest",
+        "sourceWorktreeBindingDigest",
+    ] {
+        run["body"][field] = source["runDefinition"][field].clone();
+    }
+    let input = &mut run["body"]["currentInput"];
+    input["runId"] = seed.key["runId"].clone();
+    input["inputDigest"] = seed.committed["state"]["inputDigest"].clone();
+    let mut lifecycle = selector["value"].clone();
+    lifecycle["body"]["run"] = seed.key.clone();
+    [
+        ("research_run_controls", run),
+        ("research_lifecycle_state", lifecycle),
+    ]
+    .map(|(table, committed)| Row {
+        table,
+        key: seed.key.clone(),
+        run: seed.key.clone(),
+        committed,
+    })
+}
+
+#[derive(Default)]
+pub(super) struct History {
+    pub(super) before: BTreeMap<u64, AdmissionBefore>,
+    pub(super) stored: HashMap<(&'static str, Value), (u64, Value)>,
+    steps: BTreeMap<u64, Vec<Value>>,
+    control: u64,
+    summary: [u64; 3],
+}
+
+impl History {
+    pub(super) fn new(
+        runs: &[(u64, Row)],
+        roots: &[roots::Root],
+        selector: &Value,
+        rows: &mut Vec<Row>,
+    ) -> Self {
+        let mut h = Self::default();
+        for row in catalog()["workspaceInitialization"].as_array().unwrap() {
+            let key = &row["key"];
+            let resource = key["resource"].as_str().unwrap();
+            // The draft and publication fixtures supply the other four.
+            if !matches!(
+                resource,
+                CONTROL | REPORT | "preparation-retained-bytes" | "preparation-run-count"
+            ) {
+                h.steps.entry(1).or_default().push(insert(row));
+            }
+        }
+        let mut ordered: Vec<_> = runs.iter().zip(roots).collect();
+        ordered.sort_by_key(|((at, _), _)| *at);
+        for ((at, seed), root) in ordered {
+            if root.pending {
+                continue;
+            }
+            let local = seed.key == selector["key"];
+            let size = if local {
+                1190 + 388
+            } else {
+                let controls = peer_controls(seed, &root.source, selector);
+                let size = controls.iter().map(retained_tests::size).sum();
+                for row in controls {
+                    h.store(*at, row.table, &row.key, row.committed.clone());
+                    rows.push(row);
+                }
+                size
+            };
+            if let Some(usage) = root.summary_before {
+                // A peer admitted after a gap can encounter an already
+                // populated workspace. Its counters last changed at PLAN.
+                h.set_summary(PLAN, usage);
+            }
+            let [count, row_bytes, lineage_bytes] = h.summary;
+            h.before.insert(
+                *at,
+                AdmissionBefore {
+                    run: seed.key.clone(),
+                    workspace_control: h.control,
+                    summary: SummaryUsage {
+                        predecessor: Value::Null,
+                        count,
+                        row_bytes,
+                        lineage_bytes,
+                    },
+                },
+            );
+            let identity = &root.source["receipt"]["rootAssignmentIdentity"];
+            for row in catalog()["admissions"][0]["newResourceRows"]
+                .as_array()
+                .unwrap()
+            {
+                let mut key = row["key"].clone();
+                let mut body = row["value"].clone();
+                body.as_object_mut().unwrap().remove("lastCommit");
+                if key["owner"]["kind"] == "assignment" {
+                    key["owner"]["assignmentIdentity"] = identity.clone();
+                } else {
+                    if local && matches!(key["resource"].as_str().unwrap(), CONTROL | REPORT) {
+                        continue;
+                    }
+                    key["owner"]["runId"] = seed.key["runId"].clone();
+                    if key["resource"] == CONTROL {
+                        body["used"] = json!(size.to_string());
+                    }
+                }
+                h.store(*at, "quota_usage", &key, body);
+            }
+            // Two negative cases admit at H itself. The charge fixture
+            // already writes the combined workspace balance at H.
+            if *at != H {
+                h.replace(*at, CONTROL, h.control, h.control + size);
+            }
+            h.control += size;
+            let mut body = summary(identity);
+            let row = canonical(&body["row"]).unwrap().len() as u64;
+            let lineage = canonical(&body["checkpoint"]["material"]).unwrap().len() as u64;
+            if count < 4096
+                && row_bytes + row <= 268_435_456
+                && lineage_bytes + lineage <= 67_108_864
+            {
+                h.set_summary(*at, [count + 1, row_bytes + row, lineage_bytes + lineage]);
+            } else {
+                body = json!({"subjectRevision":"1","admission":"never-initialized","row":null,"checkpoint":null});
+            }
+            h.store(*at, "summary_state", identity, body);
+        }
+        h
+    }
+
+    fn store(&mut self, at: u64, table: &'static str, key: &Value, body: Value) {
+        let change = insert(&json!({"table":table, "key":key,"value":body}));
+        self.steps.entry(at).or_default().push(change);
+        self.stored.insert((table, key.clone()), (at, body));
+    }
+
+    fn replace(&mut self, at: u64, resource: &str, old: u64, next: u64) {
+        let key =
+            json!({"owner":{"kind":"workspace","workspaceId":"workspace-1"},"resource":resource});
+        let body = |n: u64| json!({"used":n.to_string(),"reserved":"0"});
+        let effect = |n| insert(&json!({"table":"quota_usage","key":key,"value":body(n)}));
+        let mut change = effect(next);
+        change["beforeDigest"] = effect(old)["afterDigest"].take();
+        self.steps.entry(at).or_default().push(change);
+        if resource != CONTROL {
+            self.stored.insert(("quota_usage", key), (at, body(next)));
+        }
+    }
+
+    fn set_summary(&mut self, at: u64, next: [u64; 3]) {
+        for (i, resource) in SUMMARY.iter().enumerate() {
+            if next[i] != self.summary[i] {
+                self.replace(at, resource, self.summary[i], next[i]);
+            }
+        }
+        self.summary = next;
+    }
+
+    pub(super) fn apply(&self, seq: u64, m: &mut Value) {
+        let changes = m["changes"].as_array_mut().unwrap();
+        if let Some(effects) = self.steps.get(&seq) {
+            changes.extend_from_slice(effects);
+        }
+        if seq == H && self.before.contains_key(&PRIOR) {
+            let change = changes
+                .iter_mut()
+                .find(|c| {
+                    c["key"]["resource"] == CONTROL && c["key"]["owner"]["kind"] == "workspace"
+                })
+                .unwrap();
+            let previous = self.steps[&PRIOR]
+                .iter()
+                .find(|c| c["key"] == change["key"])
+                .unwrap();
+            change["beforeDigest"] = previous["afterDigest"].clone();
+        }
+    }
+
+    pub(super) fn bind(&mut self, proofs: &BTreeMap<u64, Vec<u8>>) {
+        for (seq, before) in &mut self.before {
+            let m: Value = serde_json::from_slice(&proofs[seq]).unwrap();
+            before.summary.predecessor = m["predecessor"].clone();
+        }
+    }
+}
