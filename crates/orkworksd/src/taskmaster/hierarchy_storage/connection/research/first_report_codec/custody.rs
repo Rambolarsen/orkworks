@@ -7,10 +7,13 @@ use super::{RegistryProof, Value};
 use crate::taskmaster::root_bootstrap::wire::exact;
 use std::collections::{HashMap, HashSet};
 
+#[path = "citations.rs"]
+mod citations;
+
 pub(in super::super::super) struct Custody {
     // One original (ReportIdentity, source profile) per protected version.
     pub(in super::super::super) profiles: Vec<Page<(Value, Value)>>,
-    // Full dependency keys from report evidence and to retained reports.
+    // Full evaluation-to-source and report-source-to-report keys.
     pub(in super::super::super) forward: Vec<Page<Value>>,
     pub(in super::super::super) reverse: Vec<Page<Value>>,
 }
@@ -32,7 +35,7 @@ impl Custody {
             profiles.insert(&pair.0, &pair.1).is_none().then_some(())
         })?;
         // Registry verification already paired and charged these rows with
-        // their independent owner index. Do not infer edges from citations.
+        // their independent owner index. Include even uncited sources.
         let objects = proof
             .retained
             .rows
@@ -50,12 +53,21 @@ impl Custody {
             }
         }
         let mut expected = HashSet::new();
-        for row in objects.filter(|row| row.key["kind"] == "assignment-evidence-source") {
+        let mut sources = HashMap::new();
+        for row in objects
+            .clone()
+            .filter(|row| row.key["kind"] == "assignment-evidence-source")
+        {
             exact(&row.key, "kind identity").ok()?;
             exact(&row.committed, "body digest").ok()?;
             let source = &row.key["identity"];
             let digest = domain("orkworks.assignment-evidence-source.v1", source).ok()?;
-            if source != &row.committed["body"] || row.committed["digest"] != digest {
+            if source != &row.committed["body"]
+                || row.committed["digest"] != digest
+                || sources
+                    .insert(row.committed["digest"].as_str()?, row)
+                    .is_some()
+            {
                 return None;
             }
             match source["sourceKind"].as_str()? {
@@ -91,6 +103,17 @@ impl Custody {
         if !profiles.is_empty() {
             return None;
         }
+        for row in objects.filter(|row| row.key["kind"] == "assignment-evaluation") {
+            for key in citations::source_keys(row)? {
+                let source = sources.get(key)?;
+                let edge = json!({"consumer":{"key":row.key,"digest":row.committed["digest"]},
+                    "target":{"key":source.key,"digest":key},"purpose":"evaluation-evidence"});
+                budget.json(&edge)?;
+                if !expected.insert(edge) {
+                    return None;
+                }
+            }
+        }
         for pages in [&self.forward, &self.reverse] {
             let mut seen = HashSet::new();
             traverse(pages, &view, budget, |edge, b| {
@@ -113,7 +136,9 @@ pub(in super::super::super) fn changes_custody(table: &str, key: &Value) -> bool
             && k["identity"]["sourceKind"] == "research-report"
     };
     match table {
-        "objects" => evidence(key),
+        "objects" => evidence(key) || key["kind"] == "assignment-evaluation",
+        "heads" => key["kind"] == "assignment-evaluation",
+        "dependencies" if key["purpose"] == "evaluation-evidence" => true,
         "dependencies" => ["consumer", "target"].iter().any(|end| {
             let k = &key[*end]["key"];
             k["kind"] == "research-report" || evidence(k)

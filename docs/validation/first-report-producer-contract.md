@@ -517,8 +517,24 @@ Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkwo
 
 This verifies the [source-to-report mapping](../superpowers/specs/2026-10-29-report-publication-profile-design.md#complete-consumer-discovery-and-retained-edges)
 within supplied workspace projections. It cannot establish physical
-coverage, evaluation-to-source membership, repository-wide shared custody
-or which dependent runs require invalidation.
+coverage, repository-wide shared custody or which dependent runs require
+invalidation.
+
+### Retained evaluation citations
+
+At H the [citation check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/citations.rs)
+reads every supplied retained evaluation, including earlier revisions.
+It binds the evaluation reference to the body and owner run. Each distinct
+source key cited by criteria, quality dimensions, the rating or findings
+must resolve to the exact retained evidence object. A dispute can reuse
+only a source already cited by that revision. Repeating a citation across
+locations creates one dependency per revision and source.
+
+Both dependency lookups must contain the full set of evaluation-to-source
+and source-to-report keys. First publication cannot change evaluations or
+their evidence links at C. The reader still owes complete owner ranges and
+validated records, including assignment output provenance. Subject, result,
+reviewer authority, disposition and eligibility checks remain open.
 
 ### Restart check on 2026-12-30
 

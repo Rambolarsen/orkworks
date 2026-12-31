@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "report_citation_tests.rs"]
+mod citations;
+
 fn evidence(source: &Value) -> Row {
     let key = json!({"kind":"assignment-evidence-source","identity":source});
     let mut row = prior("objects", key);
@@ -52,7 +55,20 @@ fn publication_cannot_create_or_remove_report_evidence() {
     let edge = json!({"consumer":{"key":owner.key,"digest":owner.committed["digest"]},
         "target":{"key":{"kind":"research-report","identity":source["reportIdentity"]},
         "digest":source["contentDigest"]},"purpose":"evaluation-evidence"});
-    for (table, key) in [("objects", owner.key), ("dependencies", edge)] {
+    let evaluation = citations::evaluation_ref();
+    let mut head = evaluation["key"].clone();
+    let stream = head["identity"].as_object_mut().unwrap();
+    stream.remove("evaluationDigest");
+    stream.remove("evaluationRevision");
+    let output_edge = json!({"consumer":evaluation,"target":{"key":{"kind":"assignment-evidence-source",
+        "identity":{"sourceKind":"assignment-result-output"}},"digest":"d".repeat(64)},"purpose":"evaluation-evidence"});
+    for (table, key) in [
+        ("objects", owner.key),
+        ("dependencies", edge),
+        ("objects", evaluation["key"].clone()),
+        ("heads", head),
+        ("dependencies", output_edge),
+    ] {
         for deletion in [false, true] {
             let e = example(vec![], |m| {
                 let mut change = json!({"table":table,"key":key,"beforeDigest":null,"afterDigest":"d".repeat(64)});
