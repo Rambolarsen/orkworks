@@ -326,9 +326,9 @@ fn one_budget_covers_selection_accounting_and_custody() {
     // The 97 observations in the accounting proof include selection,
     // the retained rows and the original quota and report bytes. Custody adds three
     // terminal probes. The physical layer checks five table definitions
-    // (5 lookups + 13 columns + 10 page/end probes), scans one header
+    // (5 lookups + 21 columns + 10 page/end probes), scans one header
     // (3 observations), then exhausts four empty cursors (4 probes).
-    for _ in 0..4096 - (97 + 3 + 35) {
+    for _ in 0..4096 - (97 + 3 + 43) {
         exact.observe().unwrap();
     }
     let mut short = exact;

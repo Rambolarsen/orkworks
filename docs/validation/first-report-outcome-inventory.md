@@ -163,9 +163,11 @@ ranges together.
 
 For each report object, compact head and receipt the check reads the
 value by primary key and compares the exact bytes, including `lastCommit`.
-It reads only keys for other objects and generic heads. Schema checks,
-pages, keys, repeated lookups, values and end probes share the discovery
-budget. A later header cannot substitute for the original snapshot.
+The separate `last_commit` BLOB and integer `sequence` must agree with that
+link. It reads only keys for other objects and generic heads. Schema
+checks, pages, keys, repeated lookups, values, links, sequences and end
+probes share the discovery budget. A later header cannot substitute for
+the original snapshot.
 
 Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- report_proofs::stream::publication::physical`.
 The [in-memory tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_physical_tests.rs)
@@ -173,9 +175,11 @@ change SQLite independently of the supplied evidence. They exercise a
 whole omitted stream, a substituted link, competing heads, missing tables
 and a transaction that has already ended.
 
-The fixture uses the [mechanical header columns](../../crates/orkworksd/src/taskmaster/hierarchy_storage/mechanics/schema.rs)
-and four canonical key and value BLOB tables with primary keys and no
-rowid. It cannot establish the provenance or durability of H. The owner
+The tests use the [mechanical fixture](../../crates/orkworksd/src/taskmaster/hierarchy_storage/mechanics/schema.rs)
+for the header, objects and generic heads. They add the two report tables
+in memory with the same four columns and no rowid. They change the link
+and sequence independently while preserving the value. These checks
+cannot establish the provenance or durability of H. The owner
 still needs a qualified full catalog, original proofs, source and index
 coverage outside these ranges, and bounded SQL work. The [production
 opener](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection.rs)

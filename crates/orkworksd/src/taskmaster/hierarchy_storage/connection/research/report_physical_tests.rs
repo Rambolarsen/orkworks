@@ -5,33 +5,39 @@ use rusqlite::Connection;
 
 const TABLES: [&str; 4] = ["objects", "heads", "report_heads", "report_receipts"];
 
-fn insert(db: &Connection, table: &str, key: &[u8], value: &[u8]) {
+fn insert(db: &Connection, table: &str, key: &[u8], value: &[u8], fallback: &Value) {
     assert!(TABLES.contains(&table));
+    // Some negative tests supply malformed logical bytes. Keep the SQL
+    // fixture writable even when only the decoder can reject those bytes.
+    let row = serde_json::from_slice::<Value>(value).unwrap_or_default();
+    let link = row.get("lastCommit").unwrap_or(fallback);
+    let seq = link["commitSequence"]
+        .as_str()
+        .and_then(|s| s.parse::<i64>().ok())
+        .unwrap_or(0);
     db.execute(
-        &format!("INSERT INTO {table} (key, value) VALUES (?1, ?2)"),
-        (key, value),
+        &format!("INSERT INTO {table} (key, value, last_commit, sequence) VALUES (?1, ?2, ?3, ?4)"),
+        (key, value, canonical(link).unwrap(), seq),
     )
     .unwrap();
 }
 
 fn snapshot(e: &Example) -> Connection {
     let db = Connection::open_in_memory().unwrap();
-    db.execute_batch(
-        "CREATE TABLE store_header (
-             singleton INTEGER PRIMARY KEY, schema_version INTEGER NOT NULL,
-             workspace_id TEXT NOT NULL, storage_epoch TEXT NOT NULL, latest BLOB NOT NULL
-         );",
-    )
-    .unwrap();
+    // Exercise the existing header, objects and heads tables directly.
+    crate::taskmaster::hierarchy_storage::mechanics::schema::create_catalog(&db).unwrap();
     let h = &e.local.rows["header"];
     db.execute(
         "INSERT INTO store_header VALUES (1, 7, 'workspace-1', ?1, ?2)",
         (h["storageEpoch"].as_str().unwrap(), canonical(h).unwrap()),
     )
     .unwrap();
-    for table in TABLES {
+    for table in ["report_heads", "report_receipts"] {
         db.execute_batch(&format!(
-            "CREATE TABLE {table} (key BLOB PRIMARY KEY, value BLOB NOT NULL) WITHOUT ROWID;"
+            "CREATE TABLE {table} (
+                 key BLOB PRIMARY KEY, value BLOB NOT NULL,
+                 last_commit BLOB NOT NULL, sequence INTEGER NOT NULL
+             ) WITHOUT ROWID;"
         ))
         .unwrap();
     }
@@ -48,7 +54,7 @@ fn snapshot(e: &Example) -> Connection {
             .flat_map(|p| &p.entries)
             .find(|(k, _)| k == &key)
             .map_or_else(|| canonical(&row.committed).unwrap(), |(_, v)| v.clone());
-        insert(&db, row.table, &key, &value);
+        insert(&db, row.table, &key, &value, h);
     }
     db
 }
@@ -81,6 +87,7 @@ fn a_whole_stream_missing_from_every_logical_range_is_still_visible_at_h() {
             row.table,
             &canonical(&row.key).unwrap(),
             &canonical(&value).unwrap(),
+            &e.before.predecessor,
         );
     }
     assert!(!accepted(&e, &mut db));
@@ -91,7 +98,13 @@ fn an_empty_capture_cannot_hide_a_physical_head_for_this_stream() {
     let e = example(vec![], |_| {});
     let mut db = snapshot(&e);
     let (table, key) = report_keys()[3].clone();
-    insert(&db, table, &canonical(&key).unwrap(), b"{}");
+    insert(
+        &db,
+        table,
+        &canonical(&key).unwrap(),
+        b"{}",
+        &e.before.predecessor,
+    );
     assert!(!accepted(&e, &mut db));
 }
 
@@ -115,6 +128,25 @@ fn a_same_length_link_substitution_in_storage_invalidates_the_receipt() {
 }
 
 #[test]
+fn every_report_requires_both_physical_link_columns_to_match_its_value() {
+    let e = example(origins::other_run(), |_| {});
+    for table in ["objects", "report_heads", "report_receipts"] {
+        for change in [
+            "sequence = sequence + 1",
+            "sequence = CAST(sequence AS BLOB)",
+            "last_commit = CAST(last_commit AS TEXT)",
+            "last_commit = zeroblob(length(last_commit))",
+        ] {
+            let mut db = snapshot(&e);
+            assert!(accepted(&e, &mut db));
+            let sql = format!("UPDATE {table} SET {change}");
+            assert_eq!(db.execute(&sql, []).unwrap(), 1);
+            assert!(!accepted(&e, &mut db), "{sql}");
+        }
+    }
+}
+
+#[test]
 fn all_empty_ranges_still_require_the_original_header_and_real_tables() {
     let e = example(vec![], |_| {});
     for sql in [
@@ -127,6 +159,8 @@ fn all_empty_ranges_still_require_the_original_header_and_real_tables() {
         "DROP TABLE objects",
         "DROP TABLE heads",
         "DROP TABLE report_heads",
+        "DROP TABLE heads;
+         CREATE TABLE heads(key BLOB PRIMARY KEY, value BLOB NOT NULL) WITHOUT ROWID",
     ] {
         let mut db = snapshot(&e);
         db.execute_batch(sql).unwrap();
@@ -180,8 +214,10 @@ fn an_empty_view_or_temporary_shadow_does_not_prove_an_empty_range() {
         "DROP TABLE report_heads;
          CREATE TABLE report_heads(key BLOB, value BLOB)",
         "DROP TABLE objects;
-         CREATE TABLE objects(key BLOB PRIMARY KEY, value BLOB AS (x'00')) WITHOUT ROWID",
-        "INSERT INTO store_header SELECT 2, schema_version, workspace_id, storage_epoch, latest FROM store_header",
+         CREATE TABLE objects(key BLOB PRIMARY KEY, value BLOB AS (x'00'),
+             last_commit BLOB NOT NULL, sequence INTEGER NOT NULL) WITHOUT ROWID",
+        "PRAGMA ignore_check_constraints=ON;
+         INSERT INTO store_header SELECT 2, schema_version, workspace_id, storage_epoch, latest FROM store_header",
     ] {
         let mut db = snapshot(&e);
         db.execute_batch(sql).unwrap();

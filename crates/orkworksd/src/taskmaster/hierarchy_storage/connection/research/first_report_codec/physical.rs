@@ -158,13 +158,36 @@ fn header(
     seen.then_some(())
 }
 
+// The history check has already validated the complete canonical value.
+// Extract only its outer link to check both redundant storage columns.
+fn report_link(bytes: &[u8]) -> Option<(Vec<u8>, i64)> {
+    #[derive(serde::Deserialize)]
+    struct Link {
+        #[serde(rename = "lastCommit")]
+        commit: serde_json::Value,
+    }
+    let Link { commit } = serde_json::from_slice(bytes).ok()?;
+    let seq = super::super::super::ledger::sequence(&commit)?;
+    Some((canonical(&commit).ok()?, i64::try_from(seq).ok()?))
+}
+
 fn family(
     at: &Transaction<'_>,
     table: &str,
     mut expected: HashMap<&[u8], Option<&[u8]>>,
     budget: &mut Budget,
 ) -> Option<()> {
-    table_shape(at, table, &[("key", "BLOB"), ("value", "BLOB")], budget)?;
+    table_shape(
+        at,
+        table,
+        &[
+            ("key", "BLOB"),
+            ("value", "BLOB"),
+            ("last_commit", "BLOB"),
+            ("sequence", "INTEGER"),
+        ],
+        budget,
+    )?;
     // No predicate, OFFSET or secondary index can select a subset. The
     // WITHOUT ROWID primary key is also the exact, unique lookup below.
     let mut keys = at
@@ -175,8 +198,10 @@ fn family(
         .ok()?;
     let mut lookup = at
         .prepare(&format!(
-            "SELECT CASE WHEN typeof(value)='blob' AND length(value)=?2 THEN value END
-         FROM main.{table} NOT INDEXED WHERE key=?1"
+            "SELECT CASE WHEN typeof(value)='blob' AND length(value)=?2 THEN value END,
+                    CASE WHEN typeof(last_commit)='blob' AND length(last_commit)=?3 THEN last_commit END,
+                    CASE WHEN typeof(sequence)='integer' THEN sequence END
+             FROM main.{table} NOT INDEXED WHERE key=?1"
         ))
         .ok()?;
     scan(keys.query([]).ok()?, budget, |row, b| {
@@ -186,10 +211,17 @@ fn family(
             b.observe()?;
             b.charge(key.len())?;
             b.charge(bytes.len())?;
+            let (link, sequence) = report_link(bytes)?;
+            b.charge(link.len())?;
+            b.json(&sequence)?;
             let size = i64::try_from(bytes.len()).ok()?;
-            let mut found = lookup.query((key, size)).ok()?;
-            let value = found.next().ok()??.get_ref(0).ok()?.as_blob().ok()?;
-            if value != bytes {
+            let link_size = i64::try_from(link.len()).ok()?;
+            let mut found = lookup.query((key, size, link_size)).ok()?;
+            let report = found.next().ok()??;
+            if report.get_ref(0).ok()?.as_blob().ok()? != bytes
+                || report.get_ref(1).ok()?.as_blob().ok()? != link
+                || report.get::<_, i64>(2).ok()? != sequence
+            {
                 return None;
             }
         }
@@ -201,24 +233,35 @@ fn family(
 #[test]
 fn the_last_probe_and_the_second_copy_of_a_report_key_must_fit() {
     let mut db = rusqlite::Connection::open_in_memory().unwrap();
-    db.execute_batch(
-        "CREATE TABLE objects (key BLOB PRIMARY KEY, value BLOB NOT NULL) WITHOUT ROWID;
-         INSERT INTO objects VALUES (x'61', x'7b7d'), (x'62', zeroblob(32768));",
+    crate::taskmaster::hierarchy_storage::mechanics::schema::create_catalog(&db).unwrap();
+    let link = serde_json::json!({
+        "storageEpoch":"1".repeat(64), "changeDigest":"2".repeat(64), "commitSequence":"12"
+    });
+    let bytes = canonical(&serde_json::json!({"lastCommit":link})).unwrap();
+    let commit = canonical(&link).unwrap();
+    db.execute(
+        "INSERT INTO objects VALUES (x'61', ?1, ?2, 12), (x'62', zeroblob(32768), ?2, 12)",
+        (&bytes, &commit),
     )
     .unwrap();
     let tx = db.transaction().unwrap();
-    // Table lookup, column page with two columns and EOF, two-key page
-    // with one value lookup and EOF. The unrelated value stays unread.
-    let observations = 1 + 4 + 5;
-    let bytes = 2 * "objects".len() + "keyBLOBvalueBLOB".len() + b"aba{}".len();
+    // Table lookup, four columns with a page and EOF, two keys with one
+    // value lookup, a page and EOF. The unrelated value stays unread.
+    let observations = 1 + 6 + 5;
+    let cost = 2 * "objects".len()
+        + "keyBLOBvalueBLOBlast_commitBLOBsequenceINTEGER".len()
+        + b"aba".len()
+        + bytes.len()
+        + commit.len()
+        + "12".len();
     let mut exact = Budget::new();
     for _ in 0..4096 - observations {
         exact.observe().unwrap();
     }
-    exact.charge(16 * 1024 * 1024 - bytes).unwrap();
+    exact.charge(16 * 1024 * 1024 - cost).unwrap();
     let read = |budget: &mut Budget| {
         let rows = HashMap::from([
-            (b"a".as_slice(), Some(b"{}".as_slice())),
+            (b"a".as_slice(), Some(bytes.as_slice())),
             (b"b".as_slice(), None),
         ]);
         family(&tx, "objects", rows, budget)
