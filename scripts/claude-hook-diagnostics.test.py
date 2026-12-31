@@ -169,18 +169,24 @@ class ClaudeHookDiagnosticsTests(unittest.TestCase):
     def test_shell_command_uses_claude_project_dir_and_strips_orkworks_tokens(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            home = root.resolve() / "home"
+            home.mkdir()
             scripts_dir = root / "scripts"
             scripts_dir.mkdir()
             hook = scripts_dir / "check.sh"
             hook.write_text(
                 "#!/usr/bin/env bash\n"
-                "if [ -n \"${ORKWORKS_REPORT_TOKEN:-}\" ]; then exit 9; fi\n"
-                "exit 0\n",
+                '[ "$HOME" = "$CLAUDE_PROJECT_DIR/home" ] || exit 8\n'
+                '[ -z "${ORKWORKS_REPORT_TOKEN+x}${OPENAI_API_KEY+x}${GH_TOKEN+x}${UNRELATED_SECRET+x}" ] || exit 9\n',
                 encoding="utf-8",
             )
             hook.chmod(hook.stat().st_mode | stat.S_IXUSR)
 
-            with patch.dict(os.environ, {"ORKWORKS_REPORT_TOKEN": "secret-token"}, clear=False):
+            with patch.dict(os.environ, {
+                "HOME": str(home), "PATH": "/usr/bin:/bin",
+                "ORKWORKS_REPORT_TOKEN": "synthetic", "OPENAI_API_KEY": "synthetic",
+                "GH_TOKEN": "synthetic", "UNRELATED_SECRET": "",
+            }, clear=True):
                 outcome = self.module.probe_hook(
                     {"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/check.sh\""},
                     event="Stop",

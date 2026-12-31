@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  chmod,
   mkdtemp,
   mkdir,
   writeFile,
@@ -95,6 +96,47 @@ async function fixture(t: any, help = "  --target TEXT\n  --only [apm|mcp]\n  --
     count: () => confirmations,
   };
 }
+test("APM children receive only stage-appropriate credentials", {
+  skip: process.platform === "win32",
+}, async (t) => {
+  const { root, home, workspace, source } = await fixture(t);
+  const executable = join(root, "apm");
+  await writeFile(executable, `#!/bin/sh
+set -eu
+[ "$HOME" = "\${0%/*}/home" ] || exit 1
+[ -z "\${ORKWORKS_API_TOKEN+x}\${OPENAI_API_KEY+x}\${UNRELATED_SECRET+x}" ] || exit 2
+case "$1:\${2-}" in
+  --version:*) stage=version; echo 'CLI version 0.35.0' ;;
+  install:--help) stage=help; printf '  --target TEXT\\n  --only [apm|mcp]\\n  --dry-run\\n  --global\\n  --trust-bin / --no-trust-bin\\n' ;;
+  install:*) case " $* " in
+    *" --dry-run "*) stage=preview ;;
+    *) stage=install ;;
+  esac ;;
+  *) exit 3 ;;
+esac
+case "$stage" in
+  version|help) [ -z "\${GH_TOKEN+x}" ] || exit 4 ;;
+  preview|install) [ "$GH_TOKEN" = "git auth" ] || exit 5 ;;
+esac
+echo "$stage" >> "$HOME/stages"
+`);
+  await chmod(executable, 0o700);
+  const installer = new SkillInstaller({
+    home,
+    workspace: () => workspace,
+    executable: async () => executable,
+    confirm: async () => true,
+    env: {
+      ...installEnv, HOME: home, ORKWORKS_API_TOKEN: "synthetic",
+      OPENAI_API_KEY: "synthetic", UNRELATED_SECRET: "",
+    },
+  });
+  const preview = await installer.preview({ scope: "workspace", source, target: "codex" });
+  assert.equal(preview.available, true);
+  assert.equal((await installer.install(preview.id)).ok, true);
+  assert.equal(await readFile(join(home, "stages"), "utf8"), "version\nhelp\npreview\ninstall\n");
+});
+
 test("previews in private storage and only installs the confirmed workspace destination", async (t) => {
   const f = await fixture(t);
   const preview = await f.installer.preview({

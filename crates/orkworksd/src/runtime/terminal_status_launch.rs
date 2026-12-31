@@ -519,6 +519,57 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn version_probe_limits_environment() {
+        use std::os::unix::fs::PermissionsExt;
+
+        // Re-enter only this test so parallel tests never see the synthetic keys.
+        const CHILD: &str = "ORKWORKS_VERSION_PROBE_FIXTURE";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "runtime::terminal_status_launch::tests::version_probe_limits_environment",
+                ])
+                .env_clear()
+                .env(CHILD, "1")
+                .env("PATH", "/usr/bin:/bin")
+                .env("HOME", "/synthetic-home")
+                .env("ORKWORKS_REPORT_TOKEN", "synthetic")
+                .env("OPENAI_API_KEY", "synthetic")
+                .env("GH_TOKEN", "synthetic")
+                .env("UNRELATED_SECRET", "")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "isolated version probe test did not pass"
+            );
+            return;
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let executable = root.path().join("fake-avy");
+        std::fs::write(
+            &executable,
+            r#"#!/bin/sh
+[ "$1" = "--version" ] && [ "$HOME" = "/synthetic-home" ] || exit 1
+[ -z "${ORKWORKS_REPORT_TOKEN+x}${OPENAI_API_KEY+x}${GH_TOKEN+x}${UNRELATED_SECRET+x}" ] || exit 2
+echo 1.5.25
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut command = CommandSpec {
+            program: executable.to_str().unwrap().into(),
+            args: vec![],
+            cwd: root.path().to_str().unwrap().into(),
+        };
+        assert!(prepare_fixture(&mut command).await.is_some());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn antigravity_qualified_probe_pins_canonical_executable_and_falls_back_without_mutation()
     {
         use std::os::unix::fs::{symlink, PermissionsExt};
