@@ -12,8 +12,10 @@ event=""
 # session POSTs entirely — the sidecar canonicalizes/rejects the path.
 report_plan_path="no"
 # Rate-limits mode: set by Claude's installed statusLine command passing
-# `--report-rate-limits`. Forwards only validated `rate_limits` windows
-# (five_hour / seven_day) to `/sessions/:id/rate-limits` and exits silently.
+# `--report-rate-limits`. Forwards validated `rate_limits` windows
+# (five_hour / seven_day) to `/sessions/:id/rate-limits`, then delegates the
+# exact stdin payload to any lower-precedence project/user `statusLine` command
+# (`.claude/settings.json` or `${CLAUDE_CONFIG_DIR:-~/.claude}/settings.json`).
 report_rate_limits="no"
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -63,6 +65,125 @@ while [ $# -gt 0 ]; do
       ;;
   esac
 done
+
+# Rate-limits mode: read stdin verbatim (preserving trailing newlines), extract
+# validated `rate_limits.five_hour` / `seven_day` and resolve any shadowed
+# project/user `statusLine` command in one Python pass, POST rate limits if
+# inside an OrkWorks session, and delegate to the upstream `statusLine` command
+# with OrkWorks auth tokens stripped.
+if [ "$report_rate_limits" = "yes" ]; then
+  payload=""
+  IFS= read -r -d '' payload || true
+  rl_and_cmd=""
+  IFS= read -r -d '' rl_and_cmd < <(printf '%s' "$payload" | \
+    python3 -c 'import json, os, sys
+
+MAX_SETTINGS_BYTES = 256 * 1024
+OWNED_TOKENS = (
+    "orkworks:harness-integration:",
+    "--report-rate-limits",
+    "-ReportRateLimits",
+)
+
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    data = None
+
+rl_json = ""
+if isinstance(data, dict):
+    rl = data.get("rate_limits")
+    if isinstance(rl, dict):
+        out = {}
+        for src, dst in (("five_hour", "fiveHour"), ("seven_day", "sevenDay")):
+            entry = rl.get(src)
+            if not isinstance(entry, dict):
+                continue
+            used = entry.get("used_percentage")
+            if isinstance(used, bool) or not isinstance(used, (int, float)):
+                continue
+            item = {"usedPercentage": used}
+            resets = entry.get("resets_at")
+            if not isinstance(resets, bool) and isinstance(resets, (int, float, str)):
+                item["resetsAt"] = resets
+            out[dst] = item
+        if out:
+            rl_json = json.dumps(out, separators=(",", ":"))
+
+upstream_cmd = ""
+if os.environ.get("ORKWORKS_STATUSLINE_CHAINING") != "1":
+    project_dir = os.environ.get("CLAUDE_PROJECT_DIR") or ""
+    if not project_dir and isinstance(data, dict):
+        ws = data.get("workspace")
+        if isinstance(ws, dict) and isinstance(ws.get("project_dir"), str) and ws["project_dir"]:
+            project_dir = ws["project_dir"]
+        elif isinstance(data.get("cwd"), str) and data["cwd"]:
+            project_dir = data["cwd"]
+    if not project_dir:
+        try:
+            project_dir = os.getcwd()
+        except OSError:
+            project_dir = ""
+
+    candidates = []
+    if project_dir:
+        candidates.append(os.path.join(project_dir, ".claude", "settings.json"))
+    cfg_dir = os.environ.get("CLAUDE_CONFIG_DIR") or ""
+    if cfg_dir:
+        candidates.append(os.path.join(cfg_dir, "settings.json"))
+    else:
+        home = os.environ.get("HOME") or ""
+        if home:
+            candidates.append(os.path.join(home, ".claude", "settings.json"))
+
+    for path in candidates:
+        try:
+            with open(path, "rb") as fh:
+                raw = fh.read(MAX_SETTINGS_BYTES + 1)
+            if len(raw) > MAX_SETTINGS_BYTES:
+                continue
+            doc = json.loads(raw.decode("utf-8"))
+        except Exception:
+            continue
+        if not isinstance(doc, dict) or "statusLine" not in doc:
+            continue
+        sl = doc["statusLine"]
+        if sl is None:
+            break
+        if not isinstance(sl, dict):
+            continue
+        cmd = sl.get("command")
+        if isinstance(cmd, str) and any(tok in cmd for tok in OWNED_TOKENS):
+            continue
+        if sl.get("type") == "command" and isinstance(cmd, str) and cmd.strip():
+            upstream_cmd = cmd
+            break
+
+sys.stdout.write(rl_json + "\n" + upstream_cmd)' 2>/dev/null) || true
+
+  rate_limits_payload="${rl_and_cmd%%$'\n'*}"
+  if [ "$rl_and_cmd" = "$rate_limits_payload" ]; then
+    upstream_status_line=""
+  else
+    upstream_status_line="${rl_and_cmd#*$'\n'}"
+  fi
+
+  if [ -n "${ORKWORKS_SESSION_ID:-}" ] && [ -n "${ORKWORKS_PORT:-}" ] && [ -n "$rate_limits_payload" ]; then
+    printf '%s\n' "header = \"Authorization: Bearer ${ORKWORKS_REPORT_TOKEN:-}\"" |
+    curl --config - -sS --max-time 5 --connect-timeout 2 -X POST \
+      "http://127.0.0.1:$ORKWORKS_PORT/sessions/$ORKWORKS_SESSION_ID/rate-limits" \
+      -H "Content-Type: application/json" \
+      -d "$rate_limits_payload" >/dev/null 2>&1 || true
+  fi
+
+  if [ -n "$upstream_status_line" ] && [ "${ORKWORKS_STATUSLINE_CHAINING:-}" != "1" ]; then
+    printf '%s' "$payload" | env -u ORKWORKS_REPORT_TOKEN -u ORKWORKS_PROMPT_HOOK_GENERATION \
+      ORKWORKS_STATUSLINE_CHAINING=1 \
+      sh -c "$upstream_status_line"
+    exit $?
+  fi
+  exit 0
+fi
 
 # Capture once, before parsing or network I/O. UUID filenames carry no order.
 diagnostic_observed=""
@@ -121,46 +242,6 @@ print(((ti.get("file_path") if isinstance(ti, dict) else None) or "") if isinsta
         esac
         ;;
     esac
-  fi
-  exit 0
-fi
-
-# Rate-limits mode: extract only `rate_limits.five_hour` and `rate_limits.seven_day`
-# (`used_percentage` and optional `resets_at`) from Claude's statusLine JSON payload
-# and POST them to `/sessions/:id/rate-limits`. Never echoes to stdout.
-if [ "$report_rate_limits" = "yes" ]; then
-  if [ -n "${ORKWORKS_SESSION_ID:-}" ] && [ -n "${ORKWORKS_PORT:-}" ]; then
-    rate_limits_payload="$(printf '%s' "$payload" | \
-      python3 -c 'import json,sys
-try:
-    data = json.load(sys.stdin)
-except Exception:
-    sys.exit(0)
-rl = data.get("rate_limits") if isinstance(data, dict) else None
-if not isinstance(rl, dict):
-    sys.exit(0)
-out = {}
-for src, dst in (("five_hour", "fiveHour"), ("seven_day", "sevenDay")):
-    entry = rl.get(src)
-    if not isinstance(entry, dict):
-        continue
-    used = entry.get("used_percentage")
-    if isinstance(used, bool) or not isinstance(used, (int, float)):
-        continue
-    item = {"usedPercentage": used}
-    resets = entry.get("resets_at")
-    if not isinstance(resets, bool) and isinstance(resets, (int, float, str)):
-        item["resetsAt"] = resets
-    out[dst] = item
-if out:
-    print(json.dumps(out, separators=(",", ":")))' 2>/dev/null)" || true
-    if [ -n "$rate_limits_payload" ]; then
-      printf '%s\n' "header = \"Authorization: Bearer ${ORKWORKS_REPORT_TOKEN:-}\"" |
-      curl --config - -sS --max-time 5 --connect-timeout 2 -X POST \
-        "http://127.0.0.1:$ORKWORKS_PORT/sessions/$ORKWORKS_SESSION_ID/rate-limits" \
-        -H "Content-Type: application/json" \
-        -d "$rate_limits_payload" >/dev/null 2>&1 || true
-    fi
   fi
   exit 0
 fi

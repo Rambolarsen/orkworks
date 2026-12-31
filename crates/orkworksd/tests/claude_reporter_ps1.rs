@@ -197,3 +197,97 @@ for ($i=0; $i -lt $cases.Count; $i++) {
         }
     }
 }
+
+#[test]
+fn claude_reporter_powershell_chains_user_status_line_and_strips_auth_tokens() {
+    let dir = tempfile::tempdir().unwrap();
+    let user_claude = dir.path().join(".claude");
+    std::fs::create_dir_all(&user_claude).unwrap();
+    let upstream_script = dir.path().join("upstream-sl.ps1");
+    let capture_env = dir.path().join("upstream-env.txt");
+    std::fs::write(
+        &upstream_script,
+        r#"
+$raw = [Console]::In.ReadToEnd()
+$lines = @(
+    "chaining=$($env:ORKWORKS_STATUSLINE_CHAINING)"
+    "token=$($env:ORKWORKS_REPORT_TOKEN)"
+    "gen=$($env:ORKWORKS_PROMPT_HOOK_GENERATION)"
+    "stdin=$raw"
+)
+[IO.File]::WriteAllLines($env:TEST_SL_CAPTURE, $lines)
+[Console]::Out.Write("[win-user] ok")
+"#,
+    )
+    .unwrap();
+    let upstream_cmd = format!(
+        "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{}\"",
+        upstream_script.display()
+    );
+    std::fs::write(
+        user_claude.join("settings.json"),
+        serde_json::to_vec(&json!({
+            "statusLine": {
+                "type": "command",
+                "command": upstream_cmd
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let reporter =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/report-harness-event.ps1");
+    let payload =
+        r#"{"model":{"display_name":"Opus"},"rate_limits":{"five_hour":{"used_percentage":25.0}}}"#;
+    let mut child = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+        ])
+        .arg(&reporter)
+        .args([
+            "-Marker",
+            "orkworks:harness-integration:v2:claude-code",
+            "-Event",
+            "StatusLine",
+            "-ReportRateLimits",
+        ])
+        .env_remove("PSModulePath")
+        .env_remove("CLAUDE_PROJECT_DIR")
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env_remove("ORKWORKS_SESSION_ID")
+        .env_remove("ORKWORKS_PORT")
+        .env("USERPROFILE", dir.path())
+        .env("ORKWORKS_REPORT_TOKEN", "secret-token")
+        .env("ORKWORKS_PROMPT_HOOK_GENERATION", "secret-gen")
+        .env("TEST_SL_CAPTURE", &capture_env)
+        .current_dir(dir.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(&mut child.stdin.take().unwrap(), payload.as_bytes()).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "[win-user] ok");
+    let captured = std::fs::read_to_string(&capture_env).unwrap();
+    assert!(captured.contains("chaining=1"), "{captured}");
+    assert!(
+        captured.contains("token=\r\n") || captured.contains("token=\n"),
+        "{captured}"
+    );
+    assert!(
+        captured.contains("gen=\r\n") || captured.contains("gen=\n"),
+        "{captured}"
+    );
+    assert!(captured.contains(payload), "{captured}");
+}

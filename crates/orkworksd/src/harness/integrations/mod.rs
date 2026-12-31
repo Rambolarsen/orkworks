@@ -247,12 +247,12 @@ impl JsonHookHandler {
 
     fn probe_document(
         &self,
-        ctx: &IntegrationContext<'_>,
+        _ctx: &IntegrationContext<'_>,
         document: &Map<String, Value>,
         reporter: &Path,
     ) -> Result<FragmentState, IntegrationError> {
         if self.contract.harness_id == "claude-code" {
-            claude::probe_for_workspace(document, reporter, ctx.workspace, &self.contract)
+            claude::probe_for_contract(document, reporter, &self.contract)
         } else {
             (self.probe)(document, reporter)
         }
@@ -260,12 +260,12 @@ impl JsonHookHandler {
 
     fn merge_document(
         &self,
-        ctx: &IntegrationContext<'_>,
+        _ctx: &IntegrationContext<'_>,
         document: &mut Map<String, Value>,
         reporter: &Path,
     ) -> Result<(), IntegrationError> {
         if self.contract.harness_id == "claude-code" {
-            claude::merge_for_workspace(document, reporter, ctx.workspace, &self.contract)
+            claude::merge_for_contract(document, reporter, &self.contract)
         } else {
             (self.merge)(document, reporter)
         }

@@ -67,9 +67,12 @@ if ($ReportPlanPath) {
 }
 
 if ($ReportRateLimits) {
+    $data = $null
+    try {
+        $data = $payload | ConvertFrom-Json
+    } catch {}
     if ($sessionId -and $port) {
         try {
-            $data = $payload | ConvertFrom-Json
             if ($data -is [System.Management.Automation.PSCustomObject] -and $data.rate_limits -is [System.Management.Automation.PSCustomObject]) {
                 $out = @{}
                 foreach ($pair in @(@("five_hour", "fiveHour"), @("seven_day", "sevenDay"))) {
@@ -90,6 +93,87 @@ if ($ReportRateLimits) {
                 }
             }
         } catch {}
+    }
+
+    if ($env:ORKWORKS_STATUSLINE_CHAINING -cne "1") {
+        $upstreamCommand = ""
+        try {
+            $projectDir = $env:CLAUDE_PROJECT_DIR
+            if (-not $projectDir -and $data -is [System.Management.Automation.PSCustomObject]) {
+                if ($data.workspace -is [System.Management.Automation.PSCustomObject] -and $data.workspace.project_dir -is [string] -and $data.workspace.project_dir) {
+                    $projectDir = $data.workspace.project_dir
+                } elseif ($data.cwd -is [string] -and $data.cwd) {
+                    $projectDir = $data.cwd
+                }
+            }
+            if (-not $projectDir) {
+                $projectDir = (Get-Location).Path
+            }
+
+            $candidates = New-Object System.Collections.Generic.List[string]
+            if ($projectDir) {
+                $candidates.Add((Join-Path $projectDir ".claude\settings.json"))
+            }
+            if ($env:CLAUDE_CONFIG_DIR) {
+                $candidates.Add((Join-Path $env:CLAUDE_CONFIG_DIR "settings.json"))
+            } elseif ($env:USERPROFILE) {
+                $candidates.Add((Join-Path $env:USERPROFILE ".claude\settings.json"))
+            } elseif ($env:HOME) {
+                $candidates.Add((Join-Path $env:HOME ".claude\settings.json"))
+            }
+
+            foreach ($candidate in $candidates) {
+                if (-not [System.IO.File]::Exists($candidate)) { continue }
+                try {
+                    $info = [System.IO.FileInfo]::new($candidate)
+                    if ($info.Length -gt 262144) { continue }
+                    $doc = [System.IO.File]::ReadAllText($candidate, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+                } catch { continue }
+                if ($doc -isnot [System.Management.Automation.PSCustomObject]) { continue }
+                $slProp = $null
+                foreach ($prop in $doc.PSObject.Properties) {
+                    if ($prop.Name -ceq "statusLine") { $slProp = $prop; break }
+                }
+                if ($null -eq $slProp) { continue }
+                $sl = $slProp.Value
+                if ($null -eq $sl) { break }
+                if ($sl -isnot [System.Management.Automation.PSCustomObject]) { continue }
+                $cmd = if ($sl.command -is [string]) { $sl.command } else { "" }
+                if ($cmd -and ($cmd.Contains("orkworks:harness-integration:") -or $cmd.Contains("--report-rate-limits") -or $cmd.Contains("-ReportRateLimits"))) {
+                    continue
+                }
+                if ($sl.type -ceq "command" -and $cmd.Trim()) {
+                    $upstreamCommand = $cmd
+                    break
+                }
+            }
+        } catch {}
+
+        if ($upstreamCommand) {
+            try {
+                $psi = [System.Diagnostics.ProcessStartInfo]::new()
+                $psi.FileName = if ($env:ComSpec) { $env:ComSpec } else { "cmd.exe" }
+                $psi.Arguments = "/d /c $upstreamCommand"
+                $psi.UseShellExecute = $false
+                $psi.RedirectStandardInput = $true
+                $psi.RedirectStandardOutput = $true
+                $psi.RedirectStandardError = $false
+                [void]$psi.Environment.Remove("ORKWORKS_REPORT_TOKEN")
+                [void]$psi.Environment.Remove("ORKWORKS_PROMPT_HOOK_GENERATION")
+                $psi.Environment["ORKWORKS_STATUSLINE_CHAINING"] = "1"
+                $proc = [System.Diagnostics.Process]::Start($psi)
+                $outStream = [Console]::OpenStandardOutput()
+                $stdoutTask = $proc.StandardOutput.BaseStream.CopyToAsync($outStream)
+                $payloadBytes = [System.Text.UTF8Encoding]::new($false).GetBytes($payload)
+                $proc.StandardInput.BaseStream.Write($payloadBytes, 0, $payloadBytes.Length)
+                $proc.StandardInput.BaseStream.Flush()
+                $proc.StandardInput.Close()
+                $stdoutTask.Wait()
+                $outStream.Flush()
+                $proc.WaitForExit()
+                exit $proc.ExitCode
+            } catch {}
+        }
     }
     exit
 }
