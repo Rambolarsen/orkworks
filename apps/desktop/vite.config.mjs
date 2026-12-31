@@ -33,7 +33,7 @@ export default defineConfig(({ command, mode, isPreview }) => {
 
   return {
     plugins: [react(), development && orklorePreview],
-    define: { __ORKLORE_PREVIEW_URL__: JSON.stringify(development && previewPath) },
+    define: { __ORKLORE_SESSION_TRIAL__: 'false', __ORKLORE_PREVIEW_URL__: JSON.stringify(development && previewPath) },
     base: "./",
     build: {
       outDir: "dist",

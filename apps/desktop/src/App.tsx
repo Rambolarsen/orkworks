@@ -1,3 +1,4 @@
+import { useSessionTrial } from "./useSessionTrial";
 import { isUnverifiedAdvice } from './advice.ts';
 import { isSessionAlive } from "./sessionRuntimeState";
 import orkworksIcon from "../build/icon-dark.svg?no-inline";
@@ -236,6 +237,7 @@ function App() {
   const permissionGeneration = settingsWorkspaceGeneration(
     backendStatus, isSwitchingWorkspace, sessionAdmissionEnabled, shellNavigation.workspaceGeneration,
   );
+  const trial = useSessionTrial(workspace?.workspaceIdentity, permissionGeneration);
   const permissionWorkspace = workspace?.workspaceIdentity ?? workspace?.path;
   const taskmasterHistory = useMemo(() => permissionGeneration !== null && permissionWorkspace
     ? createTaskmasterHistory(permissionWorkspace)
@@ -993,6 +995,7 @@ function App() {
           <img className="titlebar-icon" src={orkworksIcon} alt="" draggable={false} />
           <span className="titlebar-text">OrkWorks</span>
         </div>
+        {trial?.indicator}
         {workspace && workspaceHistoryDiagnostic && (
           <span className="titlebar-history-warning" role="alert" title={workspaceHistoryDiagnostic.message}>
             Workspace history unavailable
@@ -1221,6 +1224,7 @@ function App() {
           initialSettings={settings}
           currentWorkspacePath={workspace?.workspaceIdentity ?? workspace?.path ?? null}
           workspaceGeneration={permissionGeneration}
+          sessionTrial={trial?.settings}
           taskmasterHistory={taskmasterHistory}
           updateStatus={updateState.status}
           updateCurrentVersion={updateState.currentVersion}
