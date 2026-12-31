@@ -261,10 +261,13 @@ pub(crate) async fn report_harness_session(
                     handle.info.lifecycle.clone(),
                     handle.info.lifecycle_phase.clone(),
                     displays_idle(handle.info.attention.as_deref()),
-                    handle.runtime.committed_input_sequence,
+                    (
+                        handle.runtime.committed_input_sequence,
+                        handle.runtime.hook_receipt_sequence,
+                    ),
                 )
             });
-        let Some((lifecycle, phase, idle, committed_input)) = live_phase else {
+        let Some((lifecycle, phase, idle, delivery)) = live_phase else {
             return HarnessReportOutcome::BadRequest;
         };
         match (lifecycle.as_str(), phase.as_str()) {
@@ -283,7 +286,7 @@ pub(crate) async fn report_harness_session(
                 &native_session_id,
                 event,
                 prompt,
-                committed_input,
+                delivery,
             ) else {
                 return HarnessReportOutcome::BadRequest;
             };

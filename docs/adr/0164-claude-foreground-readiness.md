@@ -57,8 +57,12 @@ to the existing authenticated submission and job routes. Keep the raw ID
 in the reporter. Treat the digest as linkable within the launch. It supplies
 no authentication, execution order or authority over attention.
 
-Require a matching prompt and exactly one fresh committed input for
-positive Idle evidence. Keep prior child membership across submissions.
+Require a matching prompt for positive Idle evidence. Normally a submission
+needs exactly one fresh committed input. Claude can also submit automatically
+after delegated work. Allow a single fresh digest at unchanged input after
+the [observed sequence](../validation/claude-interactive-inventory.md#automatic-submission-after-delegated-work).
+Arrival order cannot prove causality. Keep prior child membership and busy
+tasks across submissions. Require independent foreground evidence as before.
 Discard prompt evidence on tracker reset and withhold Idle when the bounded
 history fills. Older integrations still supply work evidence. Rollback
 requires no migration. A legitimate finish can remain Unknown after a
