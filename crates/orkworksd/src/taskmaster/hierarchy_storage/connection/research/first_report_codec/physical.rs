@@ -30,7 +30,7 @@ pub(super) struct Capture<'a> {
     pub(super) custody: Vec<CustodyRow>,
 }
 
-// Read the assignment origins before computing the set of directly required
+// Read run and assignment origins before computing the set of required
 // proofs. Keep the complete object key set for the later inventory comparison.
 pub(super) fn capture<'a>(
     at: &'a Transaction<'_>,
@@ -43,7 +43,9 @@ pub(super) fn capture<'a>(
     }
     header(at, proof, &local.preparation.workspace_id, budget)?;
     let reports = linked_lookup(at, "objects", budget)?;
-    let (object_keys, custody) = evidence::read(at, &proof.before.predecessor, budget)?;
+    let h = &proof.before.predecessor;
+    let (object_keys, mut custody) = evidence::read(at, h, budget)?;
+    read_runs(at, h, &mut custody, budget)?;
     Some(Capture {
         object_keys,
         reports,
@@ -316,6 +318,48 @@ fn scan_keys(
     })
 }
 
+// The initial run value, including lastCommit, is limited to 4096 bytes.
+// Its separate key has two bounded IDs. It is not a control wrapper.
+fn read_runs(
+    at: &Transaction<'_>,
+    h: &Value,
+    rows: &mut Vec<CustodyRow>,
+    budget: &mut Budget,
+) -> Option<()> {
+    scan_linked(at, "run_states", 4096, budget, |row, b| {
+        let (key, mut committed) = read_pair(row, 2 * 1024 * 1024, h, b)?;
+        let origin = committed.as_object_mut()?.remove("lastCommit")?;
+        rows.push(CustodyRow {
+            table: "run_states",
+            key,
+            committed,
+            origin,
+        });
+        Some(())
+    })
+}
+
+// Read every row. Oversized or mistyped fields must fail the scan, never
+// disappear behind a predicate. Callers also enforce the family's total.
+fn scan_linked(
+    at: &Transaction<'_>,
+    table: &'static str,
+    limit: usize,
+    budget: &mut Budget,
+    visit: impl FnMut(&Row<'_>, &mut Budget) -> Option<()>,
+) -> Option<()> {
+    table_shape(at, table, LINKED_COLUMNS, budget)?;
+    let mut sql = at.prepare(&format!(
+        "SELECT CASE WHEN typeof(key)='blob' AND length(key)<=?1 THEN key END,
+                CASE WHEN typeof(value)='blob' AND length(value)<=?1 THEN value END,
+                CASE WHEN typeof(last_commit)='blob' AND length(last_commit)<=?1 THEN last_commit END,
+                CASE WHEN typeof(sequence)='integer' THEN sequence END
+         FROM main.{table} NOT INDEXED"
+    )).ok()?;
+    let rows = sql.query([i64::try_from(limit).ok()?]).ok()?;
+    scan(rows, budget, visit)
+}
+
 fn read_pair(
     row: &Row<'_>,
     limit: usize,
@@ -408,6 +452,45 @@ fn direct_proofs(
             .ok()?;
     }
     Some(())
+}
+
+#[test]
+fn run_value_limit_excludes_the_key_and_charges_the_whole_scan() {
+    use serde_json::json;
+    let mut db = rusqlite::Connection::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE run_states (
+        key BLOB PRIMARY KEY, value BLOB NOT NULL, last_commit BLOB NOT NULL, sequence INTEGER NOT NULL
+    ) WITHOUT ROWID").unwrap();
+    let h = json!({"storageEpoch":"1".repeat(64), "commitSequence":"11", "changeDigest":"2".repeat(64)});
+    let key =
+        canonical(&json!({"workspaceId":"w", "runId":format!("{}-1", "a".repeat(64))})).unwrap();
+    let link = canonical(&h).unwrap();
+    // Measure the storage envelope independently of the initial-state codec.
+    let mut value = json!({"padding":"", "lastCommit":h});
+    let n = 4096 - canonical(&value).unwrap().len();
+    value["padding"] = json!("x".repeat(n));
+    let bytes = canonical(&value).unwrap();
+    assert_eq!(bytes.len(), 4096);
+    db.execute(
+        "INSERT INTO run_states VALUES(?1,?2,?3,11)",
+        (&key, &bytes, &link),
+    )
+    .unwrap();
+    let tx = db.transaction().unwrap();
+    let cost = 2 * "run_states".len()
+        + "keyBLOBvalueBLOBlast_commitBLOBsequenceINTEGER".len()
+        + key.len()
+        + bytes.len()
+        + link.len()
+        + 2;
+    assert_cost(7 + 3, cost, |b| read_runs(&tx, &h, &mut vec![], b));
+    value["padding"] = json!("x".repeat(n + 1));
+    tx.execute(
+        "UPDATE run_states SET value=?1",
+        [canonical(&value).unwrap()],
+    )
+    .unwrap();
+    assert!(read_runs(&tx, &h, &mut vec![], &mut Budget::new()).is_none());
 }
 
 #[test]

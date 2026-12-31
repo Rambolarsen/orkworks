@@ -1,5 +1,5 @@
 //! Direct format-7 membership for retained inputs, runtimes, reports,
-//! balances, evidence and local selection at the original publication.
+//! balances, historical runs, evidence and the original local selection.
 //! Other effects and operation authorization belong to the command
 //! owner. These projections cannot establish a complete publication.
 use super::super::{
@@ -11,6 +11,8 @@ use super::{add_link, Binding, Budget, Consumers, ResearchPreparation, Selection
 use crate::taskmaster::root_bootstrap::wire::decode;
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "report_admission.rs"]
+mod admission;
 #[path = "report_balances.rs"]
 pub(in super::super) mod balances;
 #[path = "report_origins.rs"]
@@ -31,6 +33,7 @@ pub(in super::super) struct CustodyRow {
 
 pub(in super::super) fn custody_key(table: &str, key: &Value) -> bool {
     match table {
+        "run_states" => true,
         "objects" => matches!(
             key["kind"].as_str(),
             Some("assignment-evidence-source" | "assignment-evaluation")
@@ -51,6 +54,8 @@ pub(in super::super) enum Accounting<'a> {
 }
 
 pub(in super::super) struct Evidence<'a> {
+    // Only the isolated selection and accounting tests omit lifecycle evidence.
+    pub(in super::super) selector: Option<&'a Value>,
     pub(in super::super) history: &'a History,
     pub(in super::super) prior: &'a stream::PriorReports,
     pub(in super::super) view: &'a View,
@@ -142,10 +147,14 @@ impl Evidence<'_> {
                 return None;
             }
         }
+        let mut admissions = admission::Admissions::default();
         for row in custody {
             let seq = add_link(&mut links, before.header, &row.origin)?;
             if seq == 1 {
                 return None;
+            }
+            if row.table == "run_states" {
+                admissions.record(row, seq)?;
             }
             required.insert(seq);
             budget.json(&row.key)?;
@@ -154,6 +163,11 @@ impl Evidence<'_> {
             if immutable.insert(key, (seq, change)).is_some() {
                 return None;
             }
+        }
+        if let Some(selector) = self.selector {
+            let link = admission::selector_link(selector, preparation, &before.run["key"], budget)?;
+            required.insert(add_link(&mut links, before.header, link)?);
+            admissions.require_producer(selection, self.history, &mut membership, budget)?;
         }
         if !required.iter().eq(self.manifests.keys()) {
             return None;
@@ -227,6 +241,9 @@ impl Evidence<'_> {
                 {
                     // A direct proof contradicts the supplied complete pages.
                     return None;
+                }
+                if reports.is_some() && seq < publication && key.0 == "objects" {
+                    admissions.precedes(&change["key"], seq)?;
                 }
                 if let Some(&(origin, expected)) = controls.get(&key) {
                     if seq == origin {

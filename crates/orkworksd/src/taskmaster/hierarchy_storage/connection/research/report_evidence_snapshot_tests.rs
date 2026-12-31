@@ -6,7 +6,7 @@ fn two_revisions() -> Example {
     custody::citations::cited(|_| {})
 }
 
-fn replace(db: &Connection, table: &str, key: &Value, alter: impl FnOnce(&mut Value)) {
+pub(super) fn replace(db: &Connection, table: &str, key: &Value, alter: impl FnOnce(&mut Value)) {
     let key = canonical(key).unwrap();
     let select = format!("SELECT value FROM {table} WHERE key = ?1");
     let bytes: Vec<u8> = db.query_row(&select, [&key], |row| row.get(0)).unwrap();
@@ -130,7 +130,7 @@ fn empty_dependency_projections_still_require_the_main_table() {
     assert!(!accepted(&e, &mut db));
 }
 
-fn at_ten(rows: Vec<Row>, before: &[Value], at_h: &[Value]) -> (Example, Value) {
+pub(super) fn at_ten(rows: Vec<Row>, before: &[Value], at_h: &[Value]) -> (Example, Value) {
     let prev = packet(|_, _| {}).p.commit;
     let manifest = json!({"schemaVersion":7, "workspaceId":"workspace-1",
         "storageEpoch":prev["storageEpoch"], "commitSequence":"10", "predecessor":prev,
@@ -205,12 +205,7 @@ fn custody_cannot_precede_the_report_or_be_added_after_the_source() {
             .rows
             .into_iter()
             .flat_map(|p| p.entries)
-            .filter(|r| {
-                matches!(
-                    r.table,
-                    "objects" | "report_heads" | "report_receipts" | "run_states"
-                )
-            })
+            .filter(|r| matches!(r.table, "objects" | "report_heads" | "report_receipts"))
             .collect();
         let mut early = vec![effect(&rows[0])];
         let mut late = vec![];
@@ -246,7 +241,7 @@ fn a_source_can_protect_an_earlier_report_but_its_link_cannot_lag() {
             .rows
             .into_iter()
             .flat_map(|p| p.entries)
-            .filter(|r| r.key == *key || r.table == "run_states")
+            .filter(|r| r.key == *key)
             .collect();
         let source = effect(&rows[0]);
         let mut effects = vec![];

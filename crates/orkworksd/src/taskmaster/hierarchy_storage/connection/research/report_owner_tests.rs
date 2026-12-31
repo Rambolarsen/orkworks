@@ -1,24 +1,73 @@
+//! Historical producers and subjects have independent original admissions.
 use super::*;
-use citations::{append, cited};
+use citations::cited;
 
-// The historical report and its citing assignment belong to different runs.
-// Supply their original seeds independently of the dependency projections.
-pub(super) fn add_seed(e: &mut Example, run: &Value, parent: &str, bootstrap: &Value) {
+pub(in super::super) const PEER: &str =
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-2";
+
+pub(in super::super) fn seed(root: &Value) -> Row {
+    let run = json!({"workspaceId":root["workspaceId"],"runId":root["runId"]});
     let input = json!({"schemaVersion":1,"workspaceId":run["workspaceId"],"runId":run["runId"],
-        "preparationRevision":1,"inputRevision":1,"goalDigest":"b".repeat(64),
-        "bootstrapConfigurationDigest":bootstrap,"decision":null,"records":[]});
+        "preparationRevision":1,"inputRevision":1,"goalDigest":root["goalDigest"],
+        "bootstrapConfigurationDigest":root["bootstrapConfigurationDigest"],"decision":null,"records":[]});
     let state = json!({"schemaVersion":1,"workspaceId":run["workspaceId"],"runId":run["runId"],
-        "parentSessionId":parent,"runDefinitionDigest":"c".repeat(64),
-        "bootstrapConfigurationDigest":bootstrap,"runVersion":1,"state":"assessing",
+        "parentSessionId":root["parentSessionId"],"runDefinitionDigest":root["runDefinitionDigest"],
+        "bootstrapConfigurationDigest":root["bootstrapConfigurationDigest"],"runVersion":1,"state":"assessing",
         "preparationRevision":1,"inputRevision":1,
         "inputDigest":domain("orkworks.preparation-input.v1",&input).unwrap(),
         "planReferences":[],"currentPlan":null,"parentRuntime":null,"blockers":[],
         "stageContinueRequired":false,"pendingClarification":null,"pauseReason":null,"resumeTarget":null});
-    let mut row = prior("run_states", run.clone());
-    row.run = run.clone();
-    row.committed = json!({"schemaVersion":1,"initialInput":input,"state":state});
-    append(&mut e.retained.index, retained_tests::entry(&row));
-    append(&mut e.retained.rows, row);
+    Row {
+        table: "run_states",
+        key: run.clone(),
+        run,
+        committed: json!({"schemaVersion":1,"initialInput":input,"state":state}),
+    }
+}
+
+pub(in super::super) fn peer() -> Row {
+    seed(
+        &json!({"runId":PEER,"workspaceId":"workspace-1","parentSessionId":"report-parent",
+        "goalDigest":"b".repeat(64),"runDefinitionDigest":"c".repeat(64),
+        "bootstrapConfigurationDigest":"a".repeat(64)}),
+    )
+}
+
+// Preparation has its own earlier retained index and byte count. Replace
+// the accounting-only placeholder with a full initial run at that checkpoint.
+pub(in super::super) fn prepare(p: &mut ResearchPreparation, seed: &Row) {
+    let retained = &mut p.inventory.as_mut().unwrap().retained;
+    let pool = &mut p.retained_usage.as_mut().unwrap().preparation;
+    let entry = retained_tests::entry(seed);
+    let size = retained_tests::size(seed);
+    pool.workspace += size;
+    if seed.run["runId"] == p.frozen["runId"] {
+        let old = retained.rows[0]
+            .entries
+            .iter_mut()
+            .find(|r| r.table == "run_states")
+            .unwrap();
+        let prior = retained_tests::size(old);
+        pool.workspace -= prior;
+        pool.run = pool.run - prior + size;
+        old.committed = seed.committed.clone();
+        *retained.index[0]
+            .entries
+            .iter_mut()
+            .find(|r| r.table == "run_states")
+            .unwrap() = entry;
+    } else {
+        append(
+            &mut retained.rows,
+            Row {
+                table: seed.table,
+                key: seed.key.clone(),
+                run: seed.run.clone(),
+                committed: seed.committed.clone(),
+            },
+        );
+        append(&mut retained.index, entry);
+    }
 }
 
 fn remove_last<T>(pages: &mut [Page<T>]) {

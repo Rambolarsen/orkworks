@@ -45,7 +45,7 @@ fn with_origins(
     alter: impl Fn(&mut Vec<Value>),
     mutate: impl Fn(u64, &mut Value),
 ) -> Publication {
-    with_rows(vec![], extra, |seq, m| {
+    with_rows(vec![], extra, None, |seq, m| {
         if seq == 12 {
             alter(m["changes"].as_array_mut().unwrap());
         } else {
@@ -59,6 +59,7 @@ fn with_origins(
 pub(super) fn with_rows(
     mut rows: Vec<Row>,
     extra: Option<(&'static str, Value)>,
+    initial_control: Option<u64>,
     mutate: impl Fn(u64, &mut Value),
 ) -> Publication {
     let base = packet(|_, _| {});
@@ -130,7 +131,7 @@ pub(super) fn with_rows(
         old += size(key, &committed);
         if matches!(
             table,
-            "research_control_inputs" | "research_runtime_attachments"
+            "research_control_inputs" | "research_runtime_attachments" | "research_lifecycle_state"
         ) {
             next += size(key, &committed);
         }
@@ -202,7 +203,7 @@ pub(super) fn with_rows(
                 let admission = if owner["kind"] == "run" { 2 } else { 1 };
                 prior_changes.entry(admission).or_default().push(change(
                     if admission == 2 && resource == "child-control-retained-bytes" {
-                        128
+                        initial_control.unwrap_or(128)
                     } else {
                         0
                     },
@@ -230,7 +231,8 @@ pub(super) fn with_rows(
     mutate(1, &mut init);
     let first = json!({"storageEpoch":epoch,"commitSequence":"1",
         "changeDigest":domain(CHANGE_DOMAIN,&init).unwrap()});
-    let p = packet(|seq, m| {
+    let parent_at = if initial_control.is_some() { 3 } else { 2 };
+    let p = timeline(false, parent_at, |seq, m| {
         if seq == 2 {
             m["predecessor"] = first.clone();
         }
@@ -254,7 +256,8 @@ pub(super) fn with_rows(
         } else if key["owner"]["kind"] == "workspace" {
             first.clone()
         } else {
-            p.history.runtimes[0].entries[0]["value"]["lastCommit"].clone()
+            let m: Value = serde_json::from_slice(&p.proofs[&2]).unwrap();
+            json!({"storageEpoch":epoch,"commitSequence":"2","changeDigest":domain(CHANGE_DOMAIN,&m).unwrap()})
         };
     }
     let view = &p.prior["objects"].owners[0].view;
@@ -343,6 +346,7 @@ impl Publication {
             consumers: &p.consumers,
             selection: selected(&p.rows),
             evidence: Evidence {
+                selector: None,
                 history: &p.history,
                 prior: &p.prior,
                 view: &p.view,

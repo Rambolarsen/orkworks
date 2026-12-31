@@ -50,12 +50,8 @@ impl Publication<'_> {
             local.selection.before.scope,
         )?;
         self.check_keys(&local.preparation.frozen["runId"], &local.evidence)?;
-        self.custody.check(
-            &self.registry,
-            &local.preparation.workspace_id,
-            &captured.custody,
-            budget,
-        )?;
+        self.custody
+            .check(&self.registry, local, &captured.custody, budget)?;
         physical::check(snapshot, &self.registry, local, captured, budget)?;
         Some(binding)
     }

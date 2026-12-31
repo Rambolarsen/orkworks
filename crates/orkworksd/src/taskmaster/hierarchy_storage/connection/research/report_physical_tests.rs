@@ -9,6 +9,8 @@ mod controls;
 mod evidence;
 #[path = "report_ledger_snapshot_tests.rs"]
 mod ledger;
+#[path = "report_run_snapshot_tests.rs"]
+mod runs;
 
 const TABLES: [&str; 4] = ["objects", "heads", "report_heads", "report_receipts"];
 
@@ -16,7 +18,7 @@ fn insert(db: &Connection, table: &str, key: &[u8], value: &[u8], fallback: &Val
     assert!(
         TABLES.contains(&table)
             || controls::TABLES.contains(&table)
-            || matches!(table, "quota_usage" | "dependencies")
+            || matches!(table, "quota_usage" | "dependencies" | "run_states")
     );
     // Some negative tests supply malformed logical bytes. Keep the SQL
     // fixture writable even when only the decoder can reject those bytes.
@@ -44,7 +46,7 @@ fn snapshot(e: &Example) -> Connection {
         (h["storageEpoch"].as_str().unwrap(), canonical(h).unwrap()),
     )
     .unwrap();
-    for table in ["report_heads", "report_receipts"]
+    for table in ["report_heads", "report_receipts", "run_states"]
         .into_iter()
         .chain(controls::TABLES)
     {
@@ -57,6 +59,29 @@ fn snapshot(e: &Example) -> Connection {
         .unwrap();
     }
     controls::seed(&db, e);
+    for row in e
+        .retained
+        .rows
+        .iter()
+        .flat_map(|p| &p.entries)
+        .filter(|r| r.table == "run_states")
+    {
+        let mut value = row.committed.clone();
+        value["lastCommit"] = e
+            .run_links
+            .iter()
+            .find(|(k, _)| *k == row.key)
+            .unwrap()
+            .1
+            .clone();
+        insert(
+            &db,
+            row.table,
+            &canonical(&row.key).unwrap(),
+            &canonical(&value).unwrap(),
+            h,
+        );
+    }
     for edge in e.custody.forward.iter().flat_map(|p| &p.entries) {
         insert(
             &db,
@@ -224,7 +249,7 @@ fn missing_or_substituted_physical_keys_and_wrong_blob_types_fail_closed() {
             "DELETE FROM __table__",
             "UPDATE __table__ SET key = CAST(key AS TEXT)",
             "UPDATE __table__ SET value = CAST(value AS TEXT)",
-            "UPDATE __table__ SET key = CAST(replace(CAST(key AS TEXT), 'other-run', 'wrong-run') AS BLOB)",
+            "UPDATE __table__ SET key = CAST(replace(CAST(key AS TEXT), 'workspace-1', 'workspace-2') AS BLOB)",
             "UPDATE __table__ SET value = CAST(value || x'20' AS BLOB)",
         ] {
             let mut db = snapshot(&e);

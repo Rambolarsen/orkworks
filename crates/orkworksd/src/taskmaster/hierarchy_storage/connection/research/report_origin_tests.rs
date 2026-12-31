@@ -4,7 +4,7 @@ use super::*;
 mod history;
 
 pub(super) fn other_run() -> Vec<Row> {
-    alternate("runId", "other-run")
+    alternate("runId", custody::owners::PEER)
 }
 
 pub(super) fn alternate(field: &str, value: &str) -> Vec<Row> {

@@ -1,9 +1,7 @@
-//! Compare the five control ranges at H with the already paired retained
+//! Compare the six control ranges at H with the already paired retained
 //! rows. The local selection and history also supply the exact outer links.
 //! Other owners still owe their own source codecs and original proofs.
-use super::{
-    read_pair, scan, sequence, table_shape, Budget, ControlInputs, RegistryProof, LINKED_COLUMNS,
-};
+use super::{read_pair, scan_linked, sequence, Budget, ControlInputs, RegistryProof};
 use crate::taskmaster::hierarchy_storage::connection::research::{
     ledger::{add_link, check_manifest},
     report_consumers::proofs::covered_history,
@@ -14,8 +12,9 @@ use rusqlite::{Row, Transaction};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 
-// Complete canonical {key,value} wrapper limits from the control prefix.
-const FAMILIES: [(&str, usize); 5] = [
+// Complete {key,value} limits from the control prefix and lifecycle profile.
+const FAMILIES: [(&str, usize); 6] = [
+    ("research_lifecycle_state", 16 * 1024),
     ("research_run_controls", 1024 * 1024),
     ("research_collections", 16 * 1024),
     ("research_expectations", 16 * 1024),
@@ -52,22 +51,12 @@ pub(super) fn check(
             .map(|entry| (entry.key.as_slice(), entry.digest.as_str()))
             .collect();
         let mut expected = originals(local, table, through)?;
-        table_shape(at, table, LINKED_COLUMNS, budget)?;
-        // Keep every key visible. Oversize and mistyped columns fail the
-        // read rather than disappearing behind a WHERE clause.
-        let mut sql = at.prepare(&format!(
-            "SELECT CASE WHEN typeof(key)='blob' AND length(key)<=?1 THEN key END,
-                    CASE WHEN typeof(value)='blob' AND length(value)<=?1 THEN value END,
-                    CASE WHEN typeof(last_commit)='blob' AND length(last_commit)<=?1 THEN last_commit END,
-                    CASE WHEN typeof(sequence)='integer' THEN sequence END
-             FROM main.{table} NOT INDEXED"
-        )).ok()?;
-        let rows = sql.query([i64::try_from(limit).ok()?]).ok()?;
-        scan(rows, budget, |row, b| {
+        scan_linked(at, table, limit, budget, |row, b| {
             let (key, mut value) = read(row, limit, h, b)?;
             let original = retained.remove(&key)?;
             if key["workspaceId"] != original.run["workspaceId"]
                 || key["runId"] != original.run["runId"]
+                || (table == "research_lifecycle_state" && key != original.run)
             {
                 return None;
             }
@@ -79,7 +68,10 @@ pub(super) fn check(
                 || (key["runId"] == local.selection.before.root["runId"]
                     && matches!(
                         table,
-                        "research_run_controls" | "research_collections" | "research_expectations"
+                        "research_run_controls"
+                            | "research_lifecycle_state"
+                            | "research_collections"
+                            | "research_expectations"
                     ))
             {
                 return None;
@@ -220,7 +212,10 @@ fn originals<'a>(
         .chain(&history.runtimes)
         .flat_map(|page| &page.entries);
     let mut originals = HashMap::new();
-    for row in std::iter::once(local.selection.before.run).chain(rows) {
+    for row in [local.selection.before.run, local.evidence.selector?]
+        .into_iter()
+        .chain(rows)
+    {
         if row["table"] == table
             && sequence(&row["value"]["lastCommit"])? <= through
             && originals.insert(&row["key"], &row["value"]).is_some()
@@ -254,7 +249,7 @@ fn the_complete_control_wrapper_and_all_four_columns_must_fit() {
     let check = |limit, budget: &mut Budget| {
         let mut sql = db.prepare("SELECT ?1, ?2, ?3, 8").unwrap();
         let rows = sql.query((&key, &value, &link)).unwrap();
-        scan(rows, budget, |row, b| read(row, limit, &h, b).map(drop))
+        super::scan(rows, budget, |row, b| read(row, limit, &h, b).map(drop))
     };
     // Page, row, EOF.
     let cost = key.len() + value.len() + link.len() + 1;

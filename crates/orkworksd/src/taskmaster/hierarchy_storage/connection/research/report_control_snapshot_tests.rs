@@ -3,7 +3,8 @@
 use super::super::super::super::insert as insertion_of;
 use super::*;
 
-pub(super) const TABLES: [&str; 5] = [
+pub(super) const TABLES: [&str; 6] = [
+    "research_lifecycle_state",
     "research_collections",
     "research_expectations",
     "research_run_controls",
@@ -11,9 +12,9 @@ pub(super) const TABLES: [&str; 5] = [
     "research_runtime_attachments",
 ];
 
-// These are the six rows in the original example. Neither the new child
+// These are the seven rows in the original example. Neither the new child
 // input nor any later parent decision was present in the database at H.
-fn originals(e: &Example) -> [&Value; 6] {
+fn originals(e: &Example) -> [&Value; 7] {
     let p = &e.local;
     [
         &p.consumers.collections[0].entries[0],
@@ -22,6 +23,7 @@ fn originals(e: &Example) -> [&Value; 6] {
         &p.rows["assessment"],
         &p.history.runtimes[0].entries[0],
         &p.history.runtimes[0].entries[1],
+        &e.selector,
     ]
 }
 
@@ -153,10 +155,10 @@ fn a_peer_collection_must_match_its_workspace_charge_and_snapshot() {
     assert!(e.before.control.workspace > e.before.control.run);
     let mut db = snapshot(&e);
     assert!(!accepted(&e, &mut db));
-    // Commit 3 has no direct proof. Its digest is known from proof 4.
-    let prior: Value = serde_json::from_slice(&e.local.proofs[&4]).unwrap();
+    // Commit 5 has no direct proof. Its digest is known from proof 6.
+    let prior: Value = serde_json::from_slice(&e.local.proofs[&6]).unwrap();
     peer["value"]["lastCommit"] = prior["predecessor"].clone();
-    assert_eq!(peer["value"]["lastCommit"]["commitSequence"], "3");
+    assert_eq!(peer["value"]["lastCommit"]["commitSequence"], "5");
     put(&db, &peer);
     assert!(accepted(&e, &mut db));
     for (path, replacement) in [
