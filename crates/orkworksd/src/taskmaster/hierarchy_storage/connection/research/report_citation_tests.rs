@@ -23,6 +23,53 @@ fn rating_can_add_a_distinct_output_source() {
     assert!(e.read(&mut Budget::new()).is_some());
 }
 
+fn without_report_citations(output_only: bool, change: impl FnOnce(&mut Value)) -> Example {
+    with_sources(
+        |_| {},
+        |_| {},
+        |rows, edges| {
+            let subject = add_revisions(rows, edges, |body| {
+                change(&mut body["assignmentIdentity"]);
+                for outcome in body["criterionOutcomes"].as_array_mut().unwrap() {
+                    outcome["outcome"] = json!("unassessed");
+                    outcome["evidenceReferences"] = json!([]);
+                    outcome["rationale"] = json!("No assessment.");
+                }
+                body["findings"] = json!([]);
+                output_only.then(|| {
+                    let row = output(body);
+                    body["rating"]["evidenceReferences"] = json!([row.committed["digest"]]);
+                    row
+                })
+            });
+            // Keep the uncited report source and any output edges. Drop
+            // both revision-to-report links before building either index.
+            edges.drain(1..=2);
+            Some((6, subject))
+        },
+    )
+}
+
+#[test]
+fn an_output_only_evaluation_must_name_the_admitted_parent() {
+    let valid = without_report_citations(true, |_| {});
+    assert!(valid.read(&mut Budget::new()).is_some());
+    let changed = without_report_citations(true, |id| {
+        id["parentSessionId"] = json!("wrong-parent");
+    });
+    assert!(changed.read(&mut Budget::new()).is_none());
+}
+
+#[test]
+fn an_unassessed_root_still_needs_its_original_bootstrap() {
+    let valid = without_report_citations(false, |_| {});
+    assert!(valid.read(&mut Budget::new()).is_some());
+    let changed = without_report_citations(false, |id| {
+        id["bootstrapConfigurationDigest"] = json!("0".repeat(64));
+    });
+    assert!(changed.read(&mut Budget::new()).is_none());
+}
+
 #[test]
 fn evaluation_owner_and_body_must_match_even_with_reindexed_rows() {
     for owner in [true, false] {

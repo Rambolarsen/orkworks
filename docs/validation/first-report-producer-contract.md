@@ -552,10 +552,12 @@ authority, disposition and eligibility checks remain open.
 The [owner check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/owners.rs)
 checks each [historical seed](../superpowers/specs/2026-10-28-root-preparation-effects-design.md)
 against its workspace, run, initial input and input digest. Every retained
-report and assignment evaluation needs a run admitted before its insertion,
-even when no evaluation cites the report. The two runs may differ. The
-assignment must name the same parent. Root assignments must also match
-the bootstrap configuration. First publication cannot change these seeds.
+report and assignment evaluation needs a run admitted before its insertion.
+The report producer and evaluation subject can belong to different runs.
+The assignment must name its run's parent. A root assignment must also
+match that run's bootstrap configuration. These checks apply even when
+the evaluation cites only assignment output or has no citations.
+First publication cannot change these seeds.
 
 The [physical check](first-report-outcome-inventory.md#original-run-records-at-h)
 joins the complete `run_states` range at H to the earlier inventory and

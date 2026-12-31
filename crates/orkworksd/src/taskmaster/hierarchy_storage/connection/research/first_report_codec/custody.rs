@@ -114,19 +114,16 @@ impl Custody {
             .clone()
             .filter(|row| row.key["kind"] == "assignment-evaluation")
         {
-            let mut cites_report = false;
-            for key in citations::source_keys(row)? {
+            let keys = citations::source_keys(row)?;
+            owners.check_assignment(row)?;
+            for key in keys {
                 let source = sources.get(key)?;
-                cites_report |= source.key["identity"]["sourceKind"] == "research-report";
                 let edge = json!({"consumer":{"key":row.key,"digest":row.committed["digest"]},
                     "target":{"key":source.key,"digest":key},"purpose":"evaluation-evidence"});
                 budget.json(&edge)?;
                 if !expected.insert(edge) {
                     return None;
                 }
-            }
-            if cites_report {
-                owners.check_assignment(row)?;
             }
         }
         for pages in [&self.forward, &self.reverse] {
