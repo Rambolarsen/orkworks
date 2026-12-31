@@ -130,20 +130,20 @@ fn empty_dependency_projections_still_require_the_main_table() {
     assert!(!accepted(&e, &mut db));
 }
 
-pub(super) fn at_ten(rows: Vec<Row>, before: &[Value], at_h: &[Value]) -> (Example, Value) {
-    let prev = packet(|_, _| {}).p.commit;
+pub(super) fn before_h(rows: Vec<Row>, before: &[Value], at_h: &[Value]) -> (Example, Value) {
+    let prev = example(vec![], |_| {}).local.p.commit;
     let manifest = json!({"schemaVersion":7, "workspaceId":"workspace-1",
-        "storageEpoch":prev["storageEpoch"], "commitSequence":"10", "predecessor":prev,
+        "storageEpoch":prev["storageEpoch"], "commitSequence":PRIOR.to_string(), "predecessor":prev,
         "commandKind":"test-only", "claim":null, "changes":before});
-    let link = json!({"storageEpoch":prev["storageEpoch"], "commitSequence":"10",
+    let link = json!({"storageEpoch":prev["storageEpoch"], "commitSequence":PRIOR.to_string(),
         "changeDigest":domain(CHANGE_DOMAIN, &manifest).unwrap()});
     let mut e = with_proofs(rows, |seq, m| {
-        if seq == 11 {
+        if seq == H {
             m["predecessor"] = link.clone();
             m["changes"].as_array_mut().unwrap().extend_from_slice(at_h);
         }
     });
-    e.local.proofs.insert(10, canonical(&manifest).unwrap());
+    e.local.proofs.insert(PRIOR, canonical(&manifest).unwrap());
     (e, link)
 }
 
@@ -166,16 +166,16 @@ fn an_independent_source_requires_its_own_direct_proof_in_both_places() {
     let row = output_source();
     let key = row.key.clone();
     let change = effect(&row);
-    let (mut e, link) = at_ten(vec![row], &[change], &[]);
+    let (mut e, link) = before_h(vec![row], &[change], &[]);
     let mut db = snapshot(&e);
     replace(&db, "objects", &key, |v| v["lastCommit"] = link);
     assert!(accepted(&e, &mut db));
-    let proof = e.local.proofs.remove(&10).unwrap();
+    let proof = e.local.proofs.remove(&PRIOR).unwrap();
     assert!(!accepted(&e, &mut db));
-    e.local.proofs.insert(10, proof);
+    e.local.proofs.insert(PRIOR, proof);
     assert!(accepted(&e, &mut db));
     assert_eq!(
-        db.execute("DELETE FROM commit_proof WHERE sequence=10", [])
+        db.execute("DELETE FROM commit_proof WHERE sequence=?1", [PRIOR as i64])
             .unwrap(),
         1
     );
@@ -186,7 +186,7 @@ fn an_independent_source_requires_its_own_direct_proof_in_both_places() {
 fn a_known_write_cannot_disappear_from_both_storage_and_the_inventory() {
     let change = effect(&output_source());
     let e = with_proofs(vec![], |seq, m| {
-        if seq == 11 {
+        if seq == H {
             m["changes"].as_array_mut().unwrap().push(change.clone());
         }
     });
@@ -215,9 +215,9 @@ fn custody_cannot_precede_the_report_or_be_added_after_the_source() {
         } else {
             early.insert(0, link_change);
         }
-        // All individual commitments are correct. The source is at 10,
-        // its dependency at 10 or 11, and the target report only at 11.
-        let (mut e, link) = at_ten(rows, &early, &late);
+        // All individual commitments are correct. The source precedes H,
+        // its dependency may follow, and the target report only appears at H.
+        let (mut e, link) = before_h(rows, &early, &late);
         let view = &e.retained.rows[0].view;
         e.custody.forward = capture(view, vec![edge.clone()]);
         e.custody.reverse = capture(view, vec![edge.clone()]);
@@ -253,15 +253,15 @@ fn a_source_can_protect_an_earlier_report_but_its_link_cannot_lag() {
         } else {
             at_h.push(source);
         }
-        let (mut e, ten) = origins::report_at_ten(rows, effects, &at_h);
-        e.local.proofs.insert(10, canonical(&ten).unwrap());
+        let (mut e, previous) = origins::report_before_h(rows, effects, &at_h);
+        e.local.proofs.insert(PRIOR, canonical(&previous).unwrap());
         let view = &e.retained.rows[0].view;
         e.custody.forward = capture(view, vec![edge.clone()]);
         e.custody.reverse = capture(view, vec![edge.clone()]);
         let mut db = snapshot(&e);
         if delayed {
-            let link = json!({"storageEpoch":ten["storageEpoch"],"commitSequence":"10",
-                "changeDigest":domain(CHANGE_DOMAIN, &ten).unwrap()});
+            let link = json!({"storageEpoch":previous["storageEpoch"],"commitSequence":PRIOR.to_string(),
+                "changeDigest":domain(CHANGE_DOMAIN, &previous).unwrap()});
             replace(&db, "objects", key, |v| v["lastCommit"] = link);
         }
         assert_eq!(accepted(&e, &mut db), !delayed);

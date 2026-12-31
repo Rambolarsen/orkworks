@@ -114,7 +114,7 @@ fn the_workspace_scan_rejects_an_extra_physical_control_in_each_family() {
 fn neither_the_publication_nor_a_later_assessment_belongs_in_the_snapshot() {
     let mut e = example(vec![], |_| {});
     let later = reassess(&mut e.local);
-    e.local.proofs.insert(13, later);
+    e.local.proofs.insert(LATER, later);
     assert_eq!(e.local.history.inputs[0].entries.len(), 3);
     for row in &e.local.history.inputs[0].entries[1..] {
         let mut db = snapshot(&e);
@@ -155,19 +155,25 @@ fn a_peer_collection_must_match_its_workspace_charge_and_snapshot() {
     assert!(e.before.control.workspace > e.before.control.run);
     let mut db = snapshot(&e);
     assert!(!accepted(&e, &mut db));
-    // Commit 5 has no direct proof. Its digest is known from proof 6.
-    let prior: Value = serde_json::from_slice(&e.local.proofs[&6]).unwrap();
+    // Approval has no direct proof. Its digest is known from reservation.
+    let prior: Value = serde_json::from_slice(&e.local.proofs[&RESERVE]).unwrap();
     peer["value"]["lastCommit"] = prior["predecessor"].clone();
-    assert_eq!(peer["value"]["lastCommit"]["commitSequence"], "5");
+    assert_eq!(
+        peer["value"]["lastCommit"]["commitSequence"],
+        (PLAN + 1).to_string()
+    );
     put(&db, &peer);
     assert!(accepted(&e, &mut db));
     for (path, replacement) in [
         ("/body/collectionVersion", json!(99)),
         ("/lastCommit/storageEpoch", json!("b".repeat(64))),
         ("/lastCommit/changeDigest", json!("a".repeat(64))),
-        ("/lastCommit/commitSequence", json!("8")),
+        (
+            "/lastCommit/commitSequence",
+            json!((RESERVE + 2).to_string()),
+        ),
         ("/lastCommit/commitSequence", json!("2")),
-        ("/lastCommit/commitSequence", json!("12")),
+        ("/lastCommit/commitSequence", json!(PUBLISH.to_string())),
         // A real proof whose changes omit this collection.
         ("/lastCommit", e.before.predecessor.clone()),
     ] {
@@ -185,7 +191,7 @@ fn a_peer_collection_must_match_its_workspace_charge_and_snapshot() {
 
 fn with_peer_change(rows: Vec<Row>, change: Value) -> Example {
     with_proofs(rows, |seq, manifest| {
-        if seq == 11 {
+        if seq == H {
             manifest["changes"]
                 .as_array_mut()
                 .unwrap()
@@ -206,7 +212,7 @@ fn a_proven_peer_write_cannot_disappear_from_both_storage_and_the_inventory() {
 fn a_proven_peer_runtime_must_be_an_insertion() {
     for replace in [false, true] {
         let e = with_proofs(origins::other_run(), |seq, manifest| {
-            if seq == 4 {
+            if seq == PEER_START {
                 let change = manifest["changes"]
                     .as_array_mut()
                     .unwrap()
@@ -240,7 +246,7 @@ fn a_visible_peer_change_must_match_its_origin_and_committed_value() {
 
         // Even a valid earlier link cannot explain away the write at H.
         remove(&db, &peer);
-        let prior: Value = serde_json::from_slice(&e.local.proofs[&4]).unwrap();
+        let prior: Value = serde_json::from_slice(&e.local.proofs[&PLAN]).unwrap();
         peer["value"]["lastCommit"] = prior["predecessor"].clone();
         put(&db, &peer);
         assert!(!accepted(&e, &mut db));
@@ -249,16 +255,16 @@ fn a_visible_peer_change_must_match_its_origin_and_committed_value() {
 
 #[test]
 fn peer_writes_must_agree_across_consecutive_proofs() {
-    // A gap after 6 can hide a replacement, but never a second insertion.
+    // A gap after reservation can hide a replacement, but never a second insertion.
     for (start, prior, valid) in [
-        (10, "original", true),
-        (10, "different", false),
-        (10, "absent", false),
-        (6, "different", true),
-        (6, "absent", false),
+        (PRIOR, "original", true),
+        (PRIOR, "different", false),
+        (PRIOR, "absent", false),
+        (RESERVE, "different", true),
+        (RESERVE, "absent", false),
     ] {
         let (_, mut peer) = peer_collection();
-        peer["value"]["body"]["collectionVersion"] = json!(if start == 6 { 3 } else { 2 });
+        peer["value"]["body"]["collectionVersion"] = json!(if start == RESERVE { 3 } else { 2 });
         let row = peer_row("research_collections", &peer);
         let mut first = peer.clone();
         first["value"]["body"]["collectionVersion"] = json!(1);
@@ -269,15 +275,15 @@ fn peer_writes_must_agree_across_consecutive_proofs() {
             "different" => json!("f".repeat(64)),
             _ => Value::Null,
         };
-        let e = if start == 10 {
-            let (mut e, manifest) = origins::report_at_ten(vec![row], vec![insert], &[update]);
-            e.local.proofs.insert(10, canonical(&manifest).unwrap());
+        let e = if start == PRIOR {
+            let (mut e, manifest) = origins::report_before_h(vec![row], vec![insert], &[update]);
+            e.local.proofs.insert(PRIOR, canonical(&manifest).unwrap());
             e
         } else {
             with_proofs(vec![row], |seq, m| {
                 let change = match seq {
-                    6 => &insert,
-                    11 => &update,
+                    RESERVE => &insert,
+                    H => &update,
                     _ => return,
                 };
                 m["changes"].as_array_mut().unwrap().push(change.clone());

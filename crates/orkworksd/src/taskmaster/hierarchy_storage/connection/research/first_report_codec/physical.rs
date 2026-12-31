@@ -2,7 +2,9 @@
 //! Read keys in full, even for other runs. Compare controls and evidence
 //! with their retained projections. Never open, advance or repair a store.
 use super::super::super::{
-    ledger::sequence, proof::CHANGE_DOMAIN, report_consumers::proofs::CustodyRow,
+    ledger::sequence,
+    proof::CHANGE_DOMAIN,
+    report_consumers::proofs::{preparation_quota, CustodyRow},
 };
 use super::{Budget, ControlInputs, RegistryProof};
 use crate::taskmaster::root_bootstrap::wire::{canonical, decode};
@@ -48,6 +50,8 @@ pub(super) fn capture<'a>(
     // Parent replacements require their original runtime insertions. Capture
     // those links before selecting the set of direct proofs.
     for table in [
+        "root_drafts",
+        "preparation_artifacts",
         "run_states",
         "root_preparations",
         "parent_attachments",
@@ -55,6 +59,7 @@ pub(super) fn capture<'a>(
     ] {
         read_owner(at, h, table, &mut custody, budget)?;
     }
+    read_balances(at, h, local.balances, &mut custody, budget)?;
     Some(Capture {
         object_keys,
         reports,
@@ -112,17 +117,6 @@ pub(super) fn check(
         family(at, table, expected, budget)?;
     }
 
-    // Balances::read required the four distinct keys and checked each
-    // amount against the retained usage. Other owners have their own rows.
-    let mut quota = linked_lookup(at, "quota_usage", budget)?;
-    for (key, value) in local.balances {
-        linked_row(
-            &mut quota,
-            &canonical(key).ok()?,
-            &canonical(value).ok()?,
-            budget,
-        )?;
-    }
     direct_proofs(
         at,
         sequence(&proof.before.predecessor)?,
@@ -327,7 +321,40 @@ fn scan_keys(
     })
 }
 
-// The three preparation limits include links but exclude the separate key.
+// The four report and control balances are exact before-images. Discover
+// preparation counters independently, including other runs and the pending
+// draft. A missing or extra owner must not disappear behind a point lookup.
+fn read_balances(
+    at: &Transaction<'_>,
+    h: &Value,
+    balances: &[(Value, Value)],
+    rows: &mut Vec<CustodyRow>,
+    budget: &mut Budget,
+) -> Option<()> {
+    if balances.len() != 4 {
+        return None;
+    }
+    let mut remaining = balances.len();
+    let limit = 2 * 1024 * 1024;
+    scan_linked(at, "quota_usage", limit, budget, |row, b| {
+        let (key, mut committed) = read_pair(row, limit, h, b)?;
+        if preparation_quota(&key) {
+            let origin = committed.as_object_mut()?.remove("lastCommit")?;
+            rows.push(CustodyRow {
+                table: "quota_usage",
+                key,
+                committed,
+                origin,
+            });
+        } else if balances.iter().any(|(k, v)| *k == key && *v == committed) {
+            remaining = remaining.checked_sub(1)?;
+        }
+        Some(())
+    })?;
+    (remaining == 0).then_some(())
+}
+
+// Preparation value limits include links but exclude the separate key.
 // The runtime limit covers the complete control wrapper, including its key.
 fn read_owner(
     at: &Transaction<'_>,
@@ -337,7 +364,8 @@ fn read_owner(
     budget: &mut Budget,
 ) -> Option<()> {
     let limit = match table {
-        "root_preparations" => 1_081_344,
+        "root_preparations" | "root_drafts" => 1_081_344,
+        "preparation_artifacts" => 2 * 1024 * 1024,
         "run_states" | "parent_attachments" | "research_runtime_attachments" => 4096,
         _ => return None,
     };
@@ -487,6 +515,8 @@ fn run_value_limit_excludes_the_key_and_charges_the_whole_scan() {
         ("run_states", 4096),
         ("parent_attachments", 4096),
         ("root_preparations", 1_081_344),
+        ("root_drafts", 1_081_344),
+        ("preparation_artifacts", 2 * 1024 * 1024),
     ] {
         check_owner_limit(table, limit);
     }
@@ -500,11 +530,13 @@ fn check_owner_limit(table: &'static str, limit: usize) {
         key BLOB PRIMARY KEY, value BLOB NOT NULL, last_commit BLOB NOT NULL, sequence INTEGER NOT NULL
     ) WITHOUT ROWID")).unwrap();
     let h = json!({"storageEpoch":"1".repeat(64), "commitSequence":"11", "changeDigest":"2".repeat(64)});
-    let key = if table == "parent_attachments" {
-        canonical(&json!("parent")).unwrap()
-    } else {
-        canonical(&json!({"workspaceId":"w", "runId":format!("{}-1", "a".repeat(64))})).unwrap()
-    };
+    let key = canonical(&match table {
+        "parent_attachments" => json!("parent"),
+        "root_drafts" => json!("w"),
+        "preparation_artifacts" => json!({"workspaceId":"w","runId":"run","referenceId":"ref"}),
+        _ => json!({"workspaceId":"w", "runId":format!("{}-1", "a".repeat(64))}),
+    })
+    .unwrap();
     let link = canonical(&h).unwrap();
     // Measure the storage envelopes independently of the field codecs.
     let mut value = json!({"padding":"", "lastCommit":h});
@@ -514,10 +546,11 @@ fn check_owner_limit(table: &'static str, limit: usize) {
         receipt["padding"] = json!("r".repeat(4096 - canonical(receipt).unwrap().len()));
         assert_eq!(canonical(receipt).unwrap().len(), 4096);
     }
-    let n = limit - canonical(&value).unwrap().len();
+    // The general row limit includes the key, even for the largest family.
+    let n = limit.min(2 * 1024 * 1024 - key.len()) - canonical(&value).unwrap().len();
     value["padding"] = json!("x".repeat(n));
     let bytes = canonical(&value).unwrap();
-    assert_eq!(bytes.len(), limit);
+    assert_eq!(bytes.len(), limit.min(2 * 1024 * 1024 - key.len()));
     db.execute(
         &format!("INSERT INTO {table} VALUES(?1,?2,?3,11)"),
         (&key, &bytes, &link),

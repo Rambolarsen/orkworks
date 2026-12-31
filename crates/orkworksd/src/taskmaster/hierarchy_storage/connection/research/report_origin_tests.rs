@@ -56,7 +56,7 @@ fn a_direct_proof_exposes_an_omission_from_both_retained_ranges() {
     assert!(example(vec![], |_| {}).read(&mut Budget::new()).is_some());
     for row in other_run() {
         let e = with_proofs(vec![], |seq, m| {
-            if seq == 11 {
+            if seq == H {
                 m["changes"].as_array_mut().unwrap().push(insert(
                     &json!({"table":row.table,"key":row.key,"value":row.committed}),
                 ));
@@ -161,25 +161,25 @@ fn insertion_of(row: &Row) -> Value {
     insert(&json!({"table":row.table,"key":row.key,"value":row.committed}))
 }
 
-// The other run's report keys require proof 10. H links to 10, whose
-// predecessor is preparation at 9, outside this projection.
-pub(super) fn report_at_ten(
+// The other run's report keys require the proof before H. Its
+// predecessor is preparation, outside this projection.
+pub(super) fn report_before_h(
     mut rows: Vec<Row>,
     mut effects: Vec<Value>,
     at_h: &[Value],
 ) -> (Example, Value) {
-    let prev = packet(|_, _| {}).p.commit;
+    let prev = example(vec![], |_| {}).local.p.commit;
     let reports = other_run();
     effects.extend(reports.iter().map(insertion_of));
     effects.sort_by_cached_key(|v| (v["table"].to_string(), canonical(&v["key"]).unwrap()));
     rows.extend(reports);
     let manifest = json!({"schemaVersion":7,"workspaceId":"workspace-1",
-        "storageEpoch":prev["storageEpoch"],"commitSequence":"10","predecessor":prev,
+        "storageEpoch":prev["storageEpoch"],"commitSequence":PRIOR.to_string(),"predecessor":prev,
         "commandKind":"test-only","claim":null,"changes":effects});
-    let link = json!({"storageEpoch":prev["storageEpoch"],"commitSequence":"10",
+    let link = json!({"storageEpoch":prev["storageEpoch"],"commitSequence":PRIOR.to_string(),
         "changeDigest":domain(CHANGE_DOMAIN, &manifest).unwrap()});
     let mut e = with_proofs(rows, |seq, m| {
-        if seq == 11 {
+        if seq == H {
             m["predecessor"] = link.clone();
             let changes = m["changes"].as_array_mut().unwrap();
             changes.retain(|c| !effects.contains(c));
@@ -195,9 +195,9 @@ pub(super) fn report_at_ten(
 
 #[test]
 fn linked_reports_require_their_own_proof_but_not_every_predecessor() {
-    let (mut e, manifest) = report_at_ten(vec![], vec![], &[]);
+    let (mut e, manifest) = report_before_h(vec![], vec![], &[]);
     assert!(e.read(&mut Budget::new()).is_none());
-    e.local.proofs.insert(10, canonical(&manifest).unwrap());
+    e.local.proofs.insert(PRIOR, canonical(&manifest).unwrap());
     assert!(e.read(&mut Budget::new()).is_some());
     let pages = e.report_rows.get_mut("report_heads").unwrap();
     pages[0].entries[0].1 = relink(&pages[0].entries[0].1, &e.before.predecessor);
@@ -210,10 +210,10 @@ fn preparation_must_keep_an_earlier_proven_report_intact() {
     for replace in [false, true] {
         let mut e = with_proofs(other_run(), |seq, m| {
             let changes = m["changes"].as_array_mut().unwrap();
-            if seq == 6 {
+            if seq == RESERVE {
                 changes.extend(effects.clone());
             }
-            if seq == 11 {
+            if seq == H {
                 changes.retain(|c| !effects.contains(c));
             }
         });
@@ -248,7 +248,7 @@ fn a_later_proof_cannot_rewrite_or_invent_a_head_at_h() {
         change["beforeDigest"] = before;
         change["afterDigest"] = json!("f".repeat(64));
         let later = reassess_with(&mut e.local, |changes| changes.insert(0, change));
-        e.local.proofs.insert(13, later);
+        e.local.proofs.insert(LATER, later);
         assert!(e.local.verify().is_some());
         let reread = e.read(&mut Budget::new());
         assert_eq!(reread.is_some(), accepted, "retained {retained}");
@@ -264,14 +264,14 @@ fn each_retained_row_needs_both_its_link_and_its_own_effect() {
         let table = row.table;
         let effect = insertion_of(&row);
         let mut e = with_proofs(other_run(), |seq, m| {
-            if seq == 11 {
+            if seq == H {
                 m["changes"]
                     .as_array_mut()
                     .unwrap()
                     .retain(|c| c != &effect);
             }
         });
-        // Commit 11 still proves the other rows. Pointing to it is insufficient.
+        // H still proves the other rows. Pointing to it is insufficient.
         assert!(e.local.verify().is_some());
         assert!(
             e.read(&mut Budget::new()).is_none(),

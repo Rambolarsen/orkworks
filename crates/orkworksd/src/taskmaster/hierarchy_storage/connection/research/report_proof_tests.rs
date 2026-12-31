@@ -96,21 +96,52 @@ fn packet(alter: impl Fn(u64, &mut Value)) -> Packet {
 }
 
 fn with_history(replaced: bool, alter: impl Fn(u64, &mut Value)) -> Packet {
-    timeline(replaced, 2, alter)
+    timeline(replaced, ISOLATED, &[], alter)
 }
 
-// The combined publication fixture separates admission from parent startup.
-fn timeline(replaced: bool, parent_at: u64, alter: impl Fn(u64, &mut Value)) -> Packet {
+// Isolated control tests start with a parent. Physical snapshots also
+// supply the draft, admission and any earlier runs as distinct proofs.
+#[derive(Clone, Copy)]
+struct Timeline {
+    admission: u64,
+    parent: u64,
+    plan: u64,
+}
+
+const ISOLATED: Timeline = Timeline {
+    admission: 2,
+    parent: 2,
+    plan: 4,
+};
+
+impl Timeline {
+    const fn reservation(self) -> u64 {
+        self.plan + 2
+    }
+    const fn header(self) -> u64 {
+        self.reservation() + 5
+    }
+    const fn report(self) -> u64 {
+        self.header() + 1
+    }
+}
+
+fn timeline(
+    replaced: bool,
+    at: Timeline,
+    extra: &[u64],
+    alter: impl Fn(u64, &mut Value),
+) -> Packet {
     let (mut prefix, _) = vectors();
-    let (mut p, mut consumers, mut rows) = selection_at(11);
+    let (mut p, mut consumers, mut rows) = selection_at(at.header());
     let earlier =
         replaced.then(|| replacement::prepare(&mut prefix, &mut p, &mut consumers, &mut rows));
     let mut runtimes = prefix["runtimeHistory"].as_array().unwrap().clone();
     let mut predecessor = p.inventory.as_ref().unwrap().view.predecessor.clone();
-    predecessor["commitSequence"] = json!("8");
-    p.history.allocation_intent["commitSequence"] = json!("7");
+    predecessor["commitSequence"] = json!((at.reservation() + 2).to_string());
+    p.history.allocation_intent["commitSequence"] = json!((at.reservation() + 1).to_string());
     p.allocation_commit = predecessor.clone();
-    p.commit["commitSequence"] = json!("9");
+    p.commit["commitSequence"] = json!((at.reservation() + 3).to_string());
     super::super::super::super::ledger_tests::bind_predecessor(&mut p, predecessor);
     let changes = check(&p, &consumers, &rows, &mut Budget::new()).unwrap();
     let mut proposed = proposal(&p.approved.plan, &rows["assessment"], &prefix["views"][1]);
@@ -128,12 +159,15 @@ fn timeline(replaced: bool, parent_at: u64, alter: impl Fn(u64, &mut Value)) -> 
     );
     let reserved = vec![prior(0), prior(2), reservation];
     let mut steps = BTreeMap::from([
-        (parent_at, vec![insert(&runtimes[0])]),
-        (6, reserved),
-        (11, vec![run, insert(&runtimes[1])]),
-        (12, changes.to_vec()),
+        (at.parent, vec![insert(&runtimes[0])]),
+        (at.reservation(), reserved),
+        (at.header(), vec![run, insert(&runtimes[1])]),
+        (at.report(), changes.to_vec()),
     ]);
-    steps.entry(2).or_default();
+    steps.entry(at.admission).or_default();
+    for seq in extra {
+        steps.entry(*seq).or_default();
+    }
     if let Some(old) = &earlier {
         steps.insert(3, old.proposed.clone());
         proposed[0]["beforeDigest"] = old.proposed[0]["afterDigest"].clone();
@@ -145,9 +179,12 @@ fn timeline(replaced: bool, parent_at: u64, alter: impl Fn(u64, &mut Value)) -> 
             )
         });
     }
-    steps.insert(4, proposed);
+    steps.insert(at.plan, proposed);
     for (seq, effects) in steps {
         let prev = commits.get(&(seq - 1)).cloned().unwrap_or_else(|| {
+            if seq == at.header() - 1 {
+                return p.commit.clone();
+            }
             json!({
             "storageEpoch":p.commit["storageEpoch"],"commitSequence":(seq-1).to_string(),
             "changeDigest":format!("{:064x}",seq-1)})
@@ -159,16 +196,16 @@ fn timeline(replaced: bool, parent_at: u64, alter: impl Fn(u64, &mut Value)) -> 
         proofs.insert(seq, canonical(&m).unwrap());
         commits.insert(seq, link);
     }
-    let (h, c) = (&commits[&11], &commits[&12]);
-    p.approved.plan_commit = commits[&4].clone();
-    let approval = json!({"storageEpoch":h["storageEpoch"], "commitSequence":"5",
-        "changeDigest":format!("{:064x}",5)});
+    let (h, c) = (&commits[&at.header()], &commits[&at.report()]);
+    p.approved.plan_commit = commits[&at.plan].clone();
+    let approval = json!({"storageEpoch":h["storageEpoch"], "commitSequence":(at.plan+1).to_string(),
+        "changeDigest":format!("{:064x}",at.plan+1)});
     p.approved.approval["lastCommit"] = approval.clone();
     p.approved.approval["receipt"]["commit"] = approval;
-    p.reservation_commit = commits[&6].clone();
+    p.reservation_commit = commits[&at.reservation()].clone();
     assert!(p.check_approval().is_some());
-    rows["assessment"]["value"]["lastCommit"] = commits[&4].clone();
-    runtimes[0]["value"]["lastCommit"] = commits[&parent_at].clone();
+    rows["assessment"]["value"]["lastCommit"] = commits[&at.plan].clone();
+    runtimes[0]["value"]["lastCommit"] = commits[&at.parent].clone();
     runtimes[1]["value"]["lastCommit"] = h.clone();
     rows["header"] = h.clone();
     rows["run"]["value"]["lastCommit"] = h.clone();
@@ -203,7 +240,7 @@ fn timeline(replaced: bool, parent_at: u64, alter: impl Fn(u64, &mut Value)) -> 
     if let Some(mut old) = earlier {
         old.input["value"]["lastCommit"] = commits[&3].clone();
         inputs.push(old.input);
-        consumers.expectations[0].entries[1]["value"]["lastCommit"] = commits[&4].clone();
+        consumers.expectations[0].entries[1]["value"]["lastCommit"] = commits[&at.plan].clone();
     }
     let history = History {
         inputs: pages(&view, inputs),
@@ -299,6 +336,8 @@ fn reassess(p: &mut Packet) -> Vec<u8> {
 }
 
 fn reassess_with(p: &mut Packet, alter: impl FnOnce(&mut Vec<Value>)) -> Vec<u8> {
+    let next = (super::super::super::super::ledger::sequence(&p.view.predecessor).unwrap() + 1)
+        .to_string();
     let mut inputs = p.history.inputs[0].entries.clone();
     let mut fresh = inputs[1].clone();
     for field in ["inputRevision", "preparationRevision"] {
@@ -313,11 +352,11 @@ fn reassess_with(p: &mut Packet, alter: impl FnOnce(&mut Vec<Value>)) -> Vec<u8>
     p.history.current = fresh["key"].clone();
     p.history.current["inputDigest"] = fresh["value"]["body"]["inputDigest"].clone();
     let mut m = json!({"schemaVersion":7,"workspaceId":p.view.workspace,
-        "storageEpoch":p.view.predecessor["storageEpoch"],"commitSequence":"13",
+        "storageEpoch":p.view.predecessor["storageEpoch"],"commitSequence":next,
         "predecessor":p.view.predecessor,"commandKind":"test-only","claim":null,
         "changes":[insert(&fresh)]});
     alter(m["changes"].as_array_mut().unwrap());
-    p.view.predecessor = json!({"storageEpoch":m["storageEpoch"],"commitSequence":"13",
+    p.view.predecessor = json!({"storageEpoch":m["storageEpoch"],"commitSequence":next,
         "changeDigest":domain(CHANGE_DOMAIN,&m).unwrap()});
     fresh["value"]["lastCommit"] = p.view.predecessor.clone();
     let mut pairs = p.history.consumers[0].entries.clone();

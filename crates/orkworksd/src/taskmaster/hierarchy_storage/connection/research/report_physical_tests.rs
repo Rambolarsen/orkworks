@@ -5,6 +5,8 @@ use rusqlite::Connection;
 
 #[path = "report_control_snapshot_tests.rs"]
 mod controls;
+#[path = "report_draft_snapshot_tests.rs"]
+mod drafts;
 #[path = "report_evidence_snapshot_tests.rs"]
 mod evidence;
 #[path = "report_ledger_snapshot_tests.rs"]
@@ -25,6 +27,8 @@ fn insert(db: &Connection, table: &str, key: &[u8], value: &[u8], fallback: &Val
                 "quota_usage"
                     | "dependencies"
                     | "run_states"
+                    | "root_drafts"
+                    | "preparation_artifacts"
                     | "root_preparations"
                     | "parent_attachments"
             )
@@ -59,6 +63,8 @@ fn snapshot(e: &Example) -> Connection {
         "report_heads",
         "report_receipts",
         "run_states",
+        "root_drafts",
+        "preparation_artifacts",
         "root_preparations",
         "parent_attachments",
     ]
@@ -77,11 +83,17 @@ fn snapshot(e: &Example) -> Connection {
     for row in e.retained.rows.iter().flat_map(|p| &p.entries).filter(|r| {
         matches!(
             r.table,
-            "run_states" | "root_preparations" | "parent_attachments"
+            "run_states"
+                | "root_preparations"
+                | "parent_attachments"
+                | "root_drafts"
+                | "preparation_artifacts"
         ) || (r.table == "research_runtime_attachments" && r.run["runId"] == custody::owners::PEER)
     }) {
         let mut value = row.committed.clone();
-        let link = if row.table == "research_runtime_attachments" {
+        let link = if matches!(row.table, "root_drafts" | "preparation_artifacts") {
+            &e.proof_link(e.drafts.origins[&row.run])
+        } else if row.table == "research_runtime_attachments" {
             &e.runtime_links
                 .iter()
                 .find(|(key, _)| *key == row.key)
@@ -144,6 +156,17 @@ fn snapshot(e: &Example) -> Connection {
 }
 
 impl Example {
+    fn proof_link(&self, seq: u64) -> Value {
+        if seq == 1 {
+            return super::drafts::link(&self.initializer);
+        }
+        let bytes = self
+            .roots
+            .get(&seq)
+            .unwrap_or_else(|| &self.local.proofs[&seq]);
+        super::drafts::link(bytes)
+    }
+
     pub(super) fn read(&self, budget: &mut Budget) -> Option<Binding> {
         let mut db = snapshot(self);
         let at = db.transaction().unwrap();
@@ -314,7 +337,7 @@ fn a_later_header_or_ended_transaction_cannot_supply_the_original_snapshot() {
     let mut e = example(origins::other_run(), |_| {});
     let mut db = snapshot(&e);
     let later = reassess(&mut e.local);
-    e.local.proofs.insert(13, later);
+    e.local.proofs.insert(LATER, later);
     let at = db.transaction().unwrap();
     let response = e.read_at(&at, &mut Budget::new()).unwrap().response;
     assert_eq!(

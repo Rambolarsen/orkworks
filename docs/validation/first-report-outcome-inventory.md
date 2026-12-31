@@ -178,17 +178,19 @@ and a transaction that has already ended.
 
 The tests use the [mechanical fixture](../../crates/orkworksd/src/taskmaster/hierarchy_storage/mechanics/schema.rs)
 for the header, objects, dependencies, generic heads, quotas and proofs.
-They add two report tables, [original run records](#original-run-records-at-h)
+They add two report tables, [original run records](#original-run-records-at-h),
+[drafts and capability artifacts](#draft-creation-and-capability-artifacts-at-h)
 and six [control tables](#physical-control-rows-at-h) in memory with the
 same four columns and no rowid.
 They change the link and sequence independently while preserving the value.
 
 ## Quota rows and direct proofs at H
 
-The same transaction must contain all four original `main.quota_usage`
-rows. The reader looks up the exact run and workspace keys for both
+The reader scans `main.quota_usage` in the same transaction. It requires
+the four original run and workspace balances for
 `report-retained-bytes` and `child-control-retained-bytes`, including
-zero balances. The canonical value, separate commit link and sequence
+zero balances. It also collects every [preparation counter](#draft-creation-and-capability-artifacts-at-h).
+The canonical value, separate commit link and sequence
 must agree with the [recount and origin checks](#control-charges-at-publication).
 An unrelated ledger cannot stand in for a missing one.
 
@@ -348,9 +350,43 @@ Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkwo
 The [tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_root_snapshot_tests.rs)
 combine retained examples with partial synthetic manifests in memory.
 They exercise missing tables, reindexed substitutions, an omitted runtime
-and a resume across preparation. They leave the original draft creation,
-physical artifact custody, preparation charges, UI authority, native
-startup and complete command outcomes unproven.
+and a resume across preparation.
+
+## Draft creation and capability artifacts at H
+
+Admission deletes the workspace draft. The remaining capability rows
+still point to its creation. The [draft check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_drafts.rs)
+reads all of `main.root_drafts` and `main.preparation_artifacts` in the
+same transaction. Each reference needs its own immutable insertion in
+the same `root-draft-prepare` proof as the exact draft. That proof must
+precede the `subject-preparation` that consumed it. A later draft may
+reuse the workspace key only after the previous one has been consumed.
+
+If another run was awaiting approval at child preparation, the earlier
+inventory must contain that draft and its artifacts. Admission between
+then and H keeps the artifact rows and their original commit links. A
+draft still pending at H owns its references without an admitted source.
+Both tables must exist even when no draft remains.
+
+The [charge check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_preparation_charges.rs)
+applies the [preparation limits](../superpowers/specs/2026-10-29-root-preparation-budgets-design.md#named-proposed-decisions).
+It counts each canonical key and committed body, including repeated
+content under different reference IDs. Draft creation adds one run.
+Admission replaces the draft charge with the source, initial state and
+reserved parent. A later parent attachment changes the byte counters only
+when its size changes. The last actual writes must agree with the stored
+run and workspace byte counters and workspace run count. Publication
+preserves the recounted preparation totals.
+
+Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- publication::physical::drafts:: run_value_limit_excludes`.
+The [tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_draft_snapshot_tests.rs)
+use in-memory tables and partial format 7 histories. The target draft in
+the [root examples](root-preparation-effects.md) charges 19,259 bytes
+for the draft and five references to four distinct contents.
+The check covers retained owners. It cannot reconstruct discarded drafts,
+prove UI authorization or native startup, or establish the complete
+admission outcome. Contradictory or missing required evidence leaves
+the report unavailable.
 
 ## Control charges at publication
 

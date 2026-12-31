@@ -81,7 +81,11 @@ fn the_original_producer_definition_and_goal_are_independent_of_the_seed() {
         root[field] = json!("0".repeat(64));
         // Recalculate the input digest, both owner indexes, the insertion
         // and its links. Only the independently selected root contradicts it.
-        let e = with_runs(vec![], vec![(2, custody::owners::seed(&root))], |_, _| {});
+        let e = with_runs(
+            vec![],
+            vec![(ADMIT, custody::owners::seed(&root))],
+            |_, _| {},
+        );
         assert!(e.local.verify().is_some());
         assert!(e.read(&mut Budget::new()).is_none(), "{field}");
     }
@@ -91,7 +95,7 @@ fn the_original_producer_definition_and_goal_are_independent_of_the_seed() {
 fn an_original_link_needs_the_exact_insertion() {
     for case in 0..3 {
         let e = with_proofs(vec![], |seq, m| {
-            if seq == 2 {
+            if seq == ADMIT {
                 let changes = m["changes"].as_array_mut().unwrap();
                 let i = changes
                     .iter()
@@ -115,7 +119,7 @@ fn an_original_link_needs_the_exact_insertion() {
 fn a_report_cannot_create_its_own_run() {
     let rows = origins::other_run();
     let mut runs = initial_runs(&rows);
-    runs[1].0 = 11;
+    runs[1].0 = H;
     let e = with_runs(rows, runs, |_, _| {});
     assert!(e.local.verify().is_some());
     assert!(e.read(&mut Budget::new()).is_none());
@@ -123,12 +127,12 @@ fn a_report_cannot_create_its_own_run() {
 
 #[test]
 fn run_creation_must_precede_the_parent_and_create_both_ledgers() {
-    for seq in [2, 4] {
+    for seq in [ADMIT, PLAN] {
         let mut runs = initial_runs(&[]);
         runs[0].0 = seq;
         let e = with_runs(vec![], runs, |_, _| {});
         assert!(e.local.verify().is_some());
-        assert_eq!(e.read(&mut Budget::new()).is_some(), seq == 2);
+        assert_eq!(e.read(&mut Budget::new()).is_some(), seq == ADMIT);
     }
 }
 
@@ -141,7 +145,7 @@ fn the_original_control_and_selector_determine_the_admission_charge() {
         "claim",
     ] {
         let e = with_proofs(vec![], |seq, m| {
-            if seq != 2 {
+            if seq != ADMIT {
                 return;
             }
             if case == "claim" {
@@ -181,7 +185,7 @@ fn a_run_id_requires_a_canonical_epoch_and_positive_sequence() {
         body["state"]["runId"] = json!(run);
         body["state"]["inputDigest"] =
             json!(domain("orkworks.preparation-input.v1", &body["initialInput"]).unwrap());
-        rows.push((4, peer));
+        rows.push((PEER_ADMIT, peer));
         let e = with_runs(vec![], rows, |_, _| {});
         assert!(e.local.verify().is_some());
         assert!(e.read(&mut Budget::new()).is_none(), "{run}");
@@ -190,24 +194,17 @@ fn a_run_id_requires_a_canonical_epoch_and_positive_sequence() {
 
 #[test]
 fn a_run_admitted_after_preparation_needs_its_own_direct_proof() {
-    let row = custody::owners::peer();
-    let root = super::super::roots::Root::new(&row, None);
-    let mut changes = root.admission(&row);
-    changes.sort_by_cached_key(|change| change["table"].to_string());
-    let (mut e, link) = evidence::at_ten(vec![], &changes, &[]);
-    e.run_links.push((row.key.clone(), link));
-    for related in root.rows() {
-        add_retained(&mut e.retained, related);
-    }
-    add_retained(&mut e.retained, row);
+    let mut runs = initial_runs(&[]);
+    runs.push((PRIOR, custody::owners::peer()));
+    let mut e = with_runs(vec![], runs, |_, _| {});
     let mut db = snapshot(&e);
     assert!(accepted(&e, &mut db));
-    let proof = e.local.proofs.remove(&10).unwrap();
+    let proof = e.roots.remove(&PRIOR).unwrap();
     assert!(!accepted(&e, &mut db));
-    e.local.proofs.insert(10, proof);
+    e.roots.insert(PRIOR, proof);
     assert!(accepted(&e, &mut db));
     assert_eq!(
-        db.execute("DELETE FROM commit_proof WHERE sequence=10", [])
+        db.execute("DELETE FROM commit_proof WHERE sequence=?1", [PRIOR as i64])
             .unwrap(),
         1
     );
@@ -225,11 +222,12 @@ fn the_physical_run_range_cannot_hide_an_extra_record_or_a_damaged_column() {
     let mut body = row.committed;
     body["lastCommit"] = e.before.predecessor.clone();
     db.execute(
-        "INSERT INTO main.run_states VALUES (?1, ?2, ?3, 11)",
+        "INSERT INTO main.run_states VALUES (?1, ?2, ?3, ?4)",
         (
             canonical(&row.key).unwrap(),
             canonical(&body).unwrap(),
             canonical(&e.before.predecessor).unwrap(),
+            H as i64,
         ),
     )
     .unwrap();
@@ -239,7 +237,7 @@ fn the_physical_run_range_cannot_hide_an_extra_record_or_a_damaged_column() {
         "value=CAST(value AS TEXT)",
         "last_commit=CAST(last_commit AS TEXT)",
         "value=CAST(value || x'20' AS BLOB)",
-        "sequence=3",
+        "sequence=sequence+1",
         "last_commit=x'00'",
     ] {
         let mut db = snapshot(&e);
@@ -268,7 +266,7 @@ fn no_replacement_or_unaccounted_insertion_can_disappear_from_the_proofs() {
             change["afterDigest"] = json!(retained_tests::entry(&row).digest);
         }
         let e = with_proofs(vec![], |seq, m| {
-            if seq == 11 {
+            if seq == H {
                 m["changes"].as_array_mut().unwrap().push(change.clone());
             }
         });
@@ -309,14 +307,14 @@ fn a_proven_admission_cannot_be_relinked_to_an_unproven_selector() {
     let mut e = example(vec![], |_| {});
     let mut db = snapshot(&e);
     assert!(accepted(&e, &mut db));
-    let five = &e.local.p.approved.approval["lastCommit"];
-    assert_eq!(five["commitSequence"], "5");
-    assert!(!e.local.proofs.contains_key(&5));
+    let approval = &e.local.p.approved.approval["lastCommit"];
+    assert_eq!(approval["commitSequence"], (PLAN + 1).to_string());
+    assert!(!e.local.proofs.contains_key(&(PLAN + 1)));
     evidence::replace(&db, "research_lifecycle_state", &e.selector["key"], |v| {
-        v["lastCommit"] = five.clone();
+        v["lastCommit"] = approval.clone();
     });
     assert!(!accepted(&e, &mut db));
-    e.selector["value"]["lastCommit"] = five.clone();
+    e.selector["value"]["lastCommit"] = approval.clone();
     assert!(!accepted(&e, &mut db));
 }
 
@@ -328,7 +326,7 @@ fn updated_selector() -> Example {
     current["value"]["body"]["summaryVersion"] = json!(1);
     let mut change = insertion_of(&current);
     change["beforeDigest"] = insertion_of(&initial)["afterDigest"].clone();
-    let (mut e, link) = evidence::at_ten(vec![], &[change], &[]);
+    let (mut e, link) = evidence::before_h(vec![], &[change], &[]);
     current["value"]["lastCommit"] = link;
     e.selector = current;
     let row = e.retained.rows[0]
@@ -353,9 +351,9 @@ fn updated_selector() -> Example {
 fn a_gap_cannot_allow_the_summary_version_to_go_backwards() {
     let mut e = updated_selector();
     assert!(e.read(&mut Budget::new()).is_some());
-    // The proof at 9 is outside this projection. A gap permits an
+    // The proof at preparation is outside this projection. A gap permits an
     // unknown replacement, but the summary counter can never decrease.
-    assert!(!e.local.proofs.contains_key(&9));
+    assert!(!e.local.proofs.contains_key(&(PRIOR - 1)));
     let retained = &mut e.local.p.inventory.as_mut().unwrap().retained;
     let prior = retained.rows[0]
         .entries
@@ -379,11 +377,11 @@ fn the_last_selector_write_needs_its_own_proof_and_cannot_borrow_admission() {
     let mut e = updated_selector();
     let mut db = snapshot(&e);
     assert!(accepted(&e, &mut db));
-    let proof = e.local.proofs.remove(&10).unwrap();
+    let proof = e.local.proofs.remove(&PRIOR).unwrap();
     assert!(!accepted(&e, &mut db));
-    e.local.proofs.insert(10, proof);
+    e.local.proofs.insert(PRIOR, proof);
     assert_eq!(
-        db.execute("DELETE FROM commit_proof WHERE sequence=10", [])
+        db.execute("DELETE FROM commit_proof WHERE sequence=?1", [PRIOR as i64])
             .unwrap(),
         1
     );
@@ -405,7 +403,7 @@ fn a_fully_resealed_seed_cannot_share_another_runs_parent() {
     let mut peer = custody::owners::peer();
     peer.committed["state"]["parentSessionId"] =
         runs[0].1.committed["state"]["parentSessionId"].clone();
-    runs.push((4, peer));
+    runs.push((PEER_ADMIT, peer));
     let e = with_runs(vec![], runs, |_, _| {});
     assert!(e.local.verify().is_some());
     assert!(e.read(&mut Budget::new()).is_none());

@@ -129,7 +129,7 @@ impl RegistryProof<'_> {
             Some(proof) => Some(proof.controls(&binding, self, custody, budget)?),
             None => None,
         };
-        let (reports, prior) = self.retained.publication_pools(
+        let sums = self.retained.publication_pools(
             &view,
             &stream["runId"],
             &expected,
@@ -141,14 +141,19 @@ impl RegistryProof<'_> {
                 Some(())
             },
         )?;
-        if reports != self.before.report {
+        // Publication leaves every preparation occurrence in place. Count
+        // them at H even when the same wrong total is supplied twice.
+        if sums.report != self.before.report
+            || sums.preparation != self.before.preparation
+            || sums.preparation != self.after.preparation
+        {
             return None;
         }
         check_limits(self.before)?;
         check_limits(self.after)?;
         self.quota_changes(stream, REPORT, charge, &mut expected)?;
         if let Some(c) = controls {
-            if prior != self.before.control || !c.pending.is_empty() {
+            if sums.control != self.before.control || !c.pending.is_empty() {
                 return None;
             }
             self.quota_changes(stream, CONTROL, c.charge, &mut expected)?;

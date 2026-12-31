@@ -1,5 +1,5 @@
 use super::super::super::super::super::super::{
-    accounting::RetainedUsage,
+    accounting::{Pool, RetainedUsage},
     first_report_codec::{
         publication::{check_scope, custody::Custody, Publication},
         registry::{ControlInputs, RegistryProof},
@@ -12,6 +12,8 @@ use super::*;
 
 #[path = "report_custody_tests.rs"]
 mod custody;
+#[path = "report_draft_fixtures.rs"]
+mod drafts;
 #[path = "report_origin_tests.rs"]
 mod origins;
 #[path = "report_physical_tests.rs"]
@@ -23,11 +25,34 @@ mod roots;
 // are canonical keys plus committed bodies, excluding only outer lastCommit.
 const REPORT_BYTES: u64 = 1554 + 483 + 745;
 
+// Only occupied slots have direct proofs. The workspace can have one
+// pending draft at a time, including when a peer spans preparation.
+const DRAFT: u64 = 2;
+const ADMIT: u64 = 3;
+const START: u64 = 4;
+const PEER_DRAFT: u64 = 5;
+const PEER_ADMIT: u64 = 6;
+const PEER_START: u64 = 7;
+const SUBJECT_DRAFT: u64 = 8;
+const SUBJECT_ADMIT: u64 = 9;
+const PLAN: u64 = 10;
+const AT: Timeline = Timeline {
+    admission: ADMIT,
+    parent: START,
+    plan: PLAN,
+};
+const RESERVE: u64 = AT.reservation();
+const H: u64 = AT.header();
+const PRIOR: u64 = H - 1;
+const PUBLISH: u64 = AT.report();
+const LATER: u64 = PUBLISH + 1;
+
 struct Example {
     custody: Custody,
     run_links: Vec<(Value, Value)>,
     runtime_links: Vec<(Value, Value)>,
-    admission: Vec<u8>,
+    drafts: drafts::History,
+    roots: BTreeMap<u64, Vec<u8>>,
     selector: Value,
     origins: Vec<(Value, Value)>,
     report_rows: ReportRows,
@@ -41,7 +66,7 @@ struct Example {
 
 fn example(rows: Vec<Row>, alter: impl Fn(&mut Value)) -> Example {
     with_proofs(rows, |seq, m| {
-        if seq == 12 {
+        if seq == PUBLISH {
             alter(m);
         }
     })
@@ -60,12 +85,12 @@ fn add_retained(retained: &mut Retained, row: Row) {
 fn initial_runs(rows: &[Row]) -> Vec<(u64, Row)> {
     let (prefix, _) = vectors();
     let mut runs = vec![(
-        2,
+        ADMIT,
         custody::owners::seed(&prefix["chain"]["startup"]["context"]["run"]),
     )];
     if rows.iter().any(|r| r.run["runId"] == custody::owners::PEER) {
-        // A prior report may already be visible at preparation (seq 6).
-        runs.push((3, custody::owners::peer()));
+        // A prior report may already be visible at preparation.
+        runs.push((PEER_ADMIT, custody::owners::peer()));
     }
     runs
 }
@@ -99,14 +124,17 @@ fn with_sources(
     let roots: Vec<_> = runs
         .iter()
         .map(|(at, row)| {
-            let runtime = (row.key == *key).then(|| (3, json!({
+            let runtime = (row.key == *key).then(|| (START, json!({
             "schemaVersion":1,"attachment":prefix["runtimeHistory"][0]["value"]["body"]["parent"]
         })));
             let mut root = roots::Root::new(row, runtime);
-            if row.key["runId"] == custody::owners::PEER && *at == 3 {
-                root.start_peer(4, "a", "b");
+            if row.key["runId"] == custody::owners::PEER && *at == PEER_ADMIT {
+                root.start_peer(PEER_START, "a", "b");
             }
             alter(row, &mut root);
+            if root.pending {
+                root.parents.clear();
+            }
             if row.key["runId"] == custody::owners::PEER {
                 for (seq, current) in &root.parents {
                     let peer = roots::Root::peer_runtime(&row.key, current);
@@ -117,6 +145,13 @@ fn with_sources(
             root
         })
         .collect();
+    let drafts = drafts::History::new(&runs, &roots);
+    let earlier = drafts
+        .steps
+        .keys()
+        .copied()
+        .filter(|s| *s > 1)
+        .collect::<Vec<_>>();
     let mut selector = json!({"table":"research_lifecycle_state","key":key,
         "value":{"schemaVersion":1,"body":{"schemaVersion":1,"run":key,
           "summaryVersion":0,"completedResearchPlan":null,"currentSummary":null,
@@ -129,34 +164,36 @@ fn with_sources(
         initializer,
         packet: mut local,
         mut retained,
-        before,
-        after,
+        mut before,
+        mut after,
         ..
     } = charges::with_rows(
         rows,
         Some(("research_lifecycle_state", selector.clone())),
-        Some(1190 + 388),
+        Some((AT, &earlier, 1190 + 388)),
         |seq, m| {
-            if seq == 2 {
+            if seq == ADMIT {
                 m["changes"]
                     .as_array_mut()
                     .unwrap()
                     .extend([insert(initial), insert(&selector)]);
             }
-            for ((at, row), root) in runs.iter().zip(&roots) {
-                let changes = m["changes"].as_array_mut().unwrap();
-                if *at == seq {
-                    changes.extend(root.admission(row));
-                }
-                changes.extend(root.replacement(seq));
-            }
+            drafts.apply(seq, m);
             for (_, effect) in peer_starts.iter().filter(|(at, _)| *at == seq) {
                 m["changes"].as_array_mut().unwrap().push(effect.clone());
             }
             mutate(seq, m);
         },
     );
-    let admission = local.proofs.remove(&2).unwrap();
+    let mut separate = BTreeMap::new();
+    local.proofs.retain(|&seq, proof| {
+        if matches!(seq, START | PLAN | RESERVE | H | PUBLISH) {
+            return true;
+        }
+        separate.insert(seq, std::mem::take(proof));
+        false
+    });
+    let link = |seq| drafts::link(&separate[&seq]);
     let lifecycle = Row {
         table: "research_lifecycle_state",
         key: key.clone(),
@@ -170,8 +207,7 @@ fn with_sources(
     let captured = local.p.inventory.as_mut().unwrap();
     let through = sequence(&captured.view.predecessor).unwrap();
     add_retained(&mut captured.retained, lifecycle);
-    let startup: Value = serde_json::from_slice(&local.proofs[&3]).unwrap();
-    selector["value"]["lastCommit"] = startup["predecessor"].clone();
+    selector["value"]["lastCommit"] = link(ADMIT);
     let mut run_links = Vec::new();
     let mut runtime_links = Vec::new();
     for runtime in retained.rows[0]
@@ -180,7 +216,7 @@ fn with_sources(
         .filter(|r| r.table == "research_runtime_attachments" && r.key["kind"] == "parent")
     {
         let link = if runtime.run == *key {
-            &local.history.runtimes[0].entries[0]["value"]["lastCommit"]
+            local.history.runtimes[0].entries[0]["value"]["lastCommit"].clone()
         } else {
             match peer_starts
                 .iter()
@@ -188,32 +224,44 @@ fn with_sources(
                 .unwrap()
                 .0
             {
-                4 => &local.p.approved.plan_commit,
-                11 => &local.rows["header"],
-                seq => panic!("no runtime link for {seq}"),
+                H => local.rows["header"].clone(),
+                seq => link(seq),
             }
         };
-        runtime_links.push((runtime.key.clone(), link.clone()));
-        if sequence(link).unwrap() <= through {
+        if sequence(&link).unwrap() <= through {
             custody::owners::prepare(&mut local.p, runtime);
         }
+        runtime_links.push((runtime.key.clone(), link));
     }
-    for ((seq, row), root) in runs.into_iter().zip(roots) {
-        let link = match seq {
-            2 => &startup["predecessor"],
-            3 => &local.history.runtimes[0].entries[0]["value"]["lastCommit"],
-            4 => &local.p.approved.plan_commit,
-            6 => &local.p.reservation_commit,
-            11 => &local.rows["header"],
-            _ => panic!("no link for {seq}"),
-        };
-        run_links.push((row.key.clone(), link.clone()));
-        let related_rows = root.rows();
-        if related_rows[0].run != row.key {
-            run_links.push((related_rows[0].run.clone(), link.clone()));
+    for ((seq, row), mut root) in runs.into_iter().zip(roots) {
+        let mut related_rows = Vec::new();
+        if root.pending {
+            related_rows.push(root.pending_row());
+        } else {
+            let origin = match seq {
+                PLAN => local.p.approved.plan_commit.clone(),
+                H => local.rows["header"].clone(),
+                _ => link(seq),
+            };
+            run_links.push((row.key.clone(), origin.clone()));
+            let source = root.source_row();
+            if source.run != row.key {
+                run_links.push((source.run.clone(), origin));
+            }
+            let parent = root.parent_at(&source.run, u64::MAX);
+            related_rows.push(source);
+            related_rows.push(parent);
         }
+        if root.draft_at <= through && (root.pending || seq > through) {
+            custody::owners::prepare(&mut local.p, &root.pending_row());
+        }
+        related_rows.append(&mut root.artifacts);
         for related in related_rows {
-            if seq <= through {
+            if related.table == "preparation_artifacts" {
+                if root.draft_at <= through {
+                    custody::owners::prepare(&mut local.p, &related);
+                }
+            } else if !root.pending && seq <= through {
                 if related.table == "parent_attachments" {
                     custody::owners::prepare(&mut local.p, &root.parent_at(&related.run, through));
                 } else {
@@ -222,10 +270,16 @@ fn with_sources(
             }
             add_retained(&mut retained, related);
         }
+        if root.pending {
+            continue;
+        }
         if seq <= through {
             custody::owners::prepare(&mut local.p, &row);
         }
         add_retained(&mut retained, row);
+    }
+    for usage in [&mut before, &mut after] {
+        usage.preparation = drafts.usage(key);
     }
     assert_eq!(after.report.run - before.report.run, REPORT_BYTES);
     assert_eq!(
@@ -250,7 +304,8 @@ fn with_sources(
     Example {
         run_links,
         runtime_links,
-        admission,
+        drafts,
+        roots: separate,
         selector,
         custody: Custody {
             profiles: capture(h, profiles),
@@ -288,7 +343,7 @@ impl Example {
             retained: &self.retained,
             object_key: &canonical(&self.object["key"]).unwrap(),
             object_value: &canonical(&self.object["value"]).unwrap(),
-            manifest: p.proofs.get(&12)?,
+            manifest: p.proofs.get(&PUBLISH)?,
             before: &self.before,
             after: &self.after,
         };
@@ -297,7 +352,7 @@ impl Example {
                 "launchGeneration":p.rows["child"]["launchGeneration"]},
             "questionIds":r["report"]["questionIds"],"captures":[]});
         let mut manifests = p.proofs.clone();
-        manifests.insert(2, self.admission.clone());
+        manifests.extend(self.roots.clone());
         if !self.initializer.is_empty() {
             manifests.insert(1, self.initializer.clone());
         }
@@ -501,20 +556,21 @@ fn one_budget_covers_selection_accounting_and_custody() {
     let mut exact = Budget::new();
     // The isolated accounting check costs 97 observations. The combined
     // example adds three paired rows (the seed at H and the lifecycle
-    // selector at both checkpoints), an admission proof, the current
+    // selector at both checkpoints), draft and admission proofs, the current
     // selector observation and three terminal probes for custody.
     // Four capability references at both checkpoints. At H the source
     // and the parent also have independent retained rows and index entries.
     // The earlier retained pair includes the parent runtime as well.
-    let logical = 97 + 6 + 1 + 1 + 3 + 4 * 2 * 2 + 2 * 2 + 2;
+    let logical = 97 + 6 + 2 + 1 + 3 + 4 * 2 * 2 + 2 * 2 + 2;
     // Header, report and dependency tables. Then quota and proof schemas,
-    // four balance seeks, six distinct proof seeks and one future probe.
-    let registry = 43 + 8 + 13 + 4 + 6 + 1;
+    // seven quota rows plus page and EOF, seven proof seeks and one future probe.
+    let registry = 43 + 8 + 13 + (7 + 2) + 7 + 1;
     // Six control schemas (7 each), pages and EOF probes, seven rows
-    // and a second pass over the six proofs. The seed, source and parent
-    // each have one schema, one page, one row and an EOF probe.
-    let controls = 6 * (7 + 2) + 7 + 6 + 3 * (7 + 2 + 1);
-    for _ in 0..4096 - (logical + registry + controls) {
+    // and a second pass over the seven proofs.
+    let controls = 6 * (7 + 2) + 7 + 7;
+    // Seed, source and parent. Empty draft table and four artifact occurrences.
+    let preparation = 3 * (7 + 2 + 1) + (7 + 1) + (7 + 2 + 4);
+    for _ in 0..4096 - (logical + registry + controls + preparation) {
         exact.observe().unwrap();
     }
     let mut short = exact;
@@ -540,7 +596,7 @@ fn rereading_after_a_later_parent_assessment_preserves_the_original_receipt() {
     let current = p.history.current.clone();
     assert_eq!(current["inputRevision"], 4);
     assert!(e.read(&mut Budget::new()).is_none());
-    e.local.proofs.insert(13, later);
+    e.local.proofs.insert(LATER, later);
     for _ in 0..2 {
         let checked = e.read(&mut Budget::new()).unwrap();
         assert_eq!(checked.request, original.request);

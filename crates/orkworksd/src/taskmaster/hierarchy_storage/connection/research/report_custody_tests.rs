@@ -75,7 +75,7 @@ fn with_sources(
         )
         .collect();
     let mut e = with_runs(rows, runs, |seq, m| {
-        if seq == 11 {
+        if seq == H {
             m["changes"]
                 .as_array_mut()
                 .unwrap()
@@ -116,6 +116,11 @@ fn publication_cannot_create_or_remove_report_evidence() {
         ("root_preparations", prior("objects", Value::Null).run),
         ("parent_attachments", json!("parent-1")),
         ("root_drafts", json!("workspace-1")),
+        (
+            "quota_usage",
+            json!({"owner":{"kind":"workspace","workspaceId":"workspace-1"},
+                "resource":"preparation-retained-bytes"}),
+        ),
         (
             "preparation_artifacts",
             json!({"workspaceId":"workspace-1",
