@@ -805,7 +805,105 @@ sl_huge_out="$(printf '%s' '{"model":"Sonnet"}' |
       --event StatusLine --report-rate-limits)"
 test -z "$sl_huge_out"
 
-# 9. PowerShell reporter static contract check for statusLine chaining & guards.
+# 9. Parser fallbacks when python3 is absent from PATH:
+#    - With `node` available, both rate-limits POST and statusLine chaining work.
+#    - With a shell-only PATH (no python3/node/jq/perl), POSIX awk still
+#      discovers and chains custom statusLine commands while enforcing
+#      token stripping, recursion guards, explicit null stop, and 256 KiB cap.
+shell_only_bin="$sl_root/shell-only-bin"
+mkdir -p "$shell_only_bin"
+for tool in sh bash env awk wc printf cat; do
+  tool_path="$(command -v "$tool" || true)"
+  if [ -n "$tool_path" ]; then
+    ln -sf "$tool_path" "$shell_only_bin/$tool"
+  fi
+done
+mkdir -p "$sl_root/no-py-home/.claude" "$sl_root/no-py-proj/.claude"
+printf '%s' '{"other":{"statusLine":{"type":"command","command":"printf wrong"}},"statusLine":{"type":"command","command":"printf '\''%s|%s|%s|%s'\'' \"${ORKWORKS_STATUSLINE_CHAINING:-}\" \"${ORKWORKS_REPORT_TOKEN:-}\" \"${ORKWORKS_PROMPT_HOOK_GENERATION:-}\" \"$(cat)\""}}' \
+  > "$sl_root/no-py-home/.claude/settings.json"
+
+sl_nopy_err="$sl_root/nopy.err"
+sl_nopy_out="$(printf '%s' '{"model":"Opus"}' |
+  env -u ORKWORKS_SESSION_ID -u ORKWORKS_PORT -u CLAUDE_PROJECT_DIR -u CLAUDE_CONFIG_DIR \
+    PATH="$shell_only_bin" HOME="$sl_root/no-py-home" \
+    ORKWORKS_REPORT_TOKEN='report-token-secret' \
+    ORKWORKS_PROMPT_HOOK_GENERATION='generation-secret' \
+    bash "$reporter" --marker "orkworks:harness-integration:v2:claude-code" \
+      --event StatusLine --report-rate-limits 2>"$sl_nopy_err")"
+test ! -s "$sl_nopy_err"
+test "$sl_nopy_out" = '1|||{"model":"Opus"}'
+
+# Explicit `"statusLine": null` in project settings suppresses user fallback in shell-only PATH.
+printf '%s' '{"statusLine":null}' > "$sl_root/no-py-proj/.claude/settings.json"
+sl_nopy_null="$(printf '%s' '{"model":"Opus"}' |
+  env -u ORKWORKS_SESSION_ID -u ORKWORKS_PORT -u CLAUDE_CONFIG_DIR \
+    PATH="$shell_only_bin" HOME="$sl_root/no-py-home" CLAUDE_PROJECT_DIR="$sl_root/no-py-proj" \
+    bash "$reporter" --marker "orkworks:harness-integration:v2:claude-code" \
+      --event StatusLine --report-rate-limits)"
+test -z "$sl_nopy_null"
+
+# Owned marker in project settings falls through to user settings in shell-only PATH.
+printf '%s' '{"statusLine":{"type":"command","command":"report-harness-event.sh --marker orkworks:harness-integration:v2:claude-code --report-rate-limits"}}' \
+  > "$sl_root/no-py-proj/.claude/settings.json"
+sl_nopy_loop="$(printf '%s' '{"model":"Opus"}' |
+  env -u ORKWORKS_SESSION_ID -u ORKWORKS_PORT -u CLAUDE_CONFIG_DIR \
+    PATH="$shell_only_bin" HOME="$sl_root/no-py-home" CLAUDE_PROJECT_DIR="$sl_root/no-py-proj" \
+    bash "$reporter" --marker "orkworks:harness-integration:v2:claude-code" \
+      --event StatusLine --report-rate-limits)"
+test "$sl_nopy_loop" = '1|||{"model":"Opus"}'
+
+# Escaped quotes and backslashes in JSON command decode cleanly in shell-only PATH.
+printf '%s' '{"statusLine":{"type":"command","command":"printf '\''custom \"quoted\" ok'\''"}}' \
+  > "$sl_root/no-py-proj/.claude/settings.json"
+sl_nopy_esc="$(printf '%s' '{"model":"Opus"}' |
+  env -u ORKWORKS_SESSION_ID -u ORKWORKS_PORT -u CLAUDE_CONFIG_DIR \
+    PATH="$shell_only_bin" HOME="$sl_root/no-py-home" CLAUDE_PROJECT_DIR="$sl_root/no-py-proj" \
+    bash "$reporter" --marker "orkworks:harness-integration:v2:claude-code" \
+      --event StatusLine --report-rate-limits)"
+test "$sl_nopy_esc" = 'custom "quoted" ok'
+
+# Malformed JSON in shell-only PATH fails safe silently.
+printf '{broken-json' > "$sl_root/no-py-proj/.claude/settings.json"
+sl_nopy_bad_err="$sl_root/nopy-bad.err"
+sl_nopy_bad_out="$(printf '%s' '{"model":"Opus"}' |
+  env -u ORKWORKS_SESSION_ID -u ORKWORKS_PORT -u CLAUDE_CONFIG_DIR \
+    PATH="$shell_only_bin" HOME="$sl_root/bad-home" CLAUDE_PROJECT_DIR="$sl_root/no-py-proj" \
+    bash "$reporter" --marker "orkworks:harness-integration:v2:claude-code" \
+      --event StatusLine --report-rate-limits 2>"$sl_nopy_bad_err")"
+test -z "$sl_nopy_bad_out"
+test ! -s "$sl_nopy_bad_err"
+
+# When node is available (without python3), both rate_limits POST and chaining work.
+if command -v node >/dev/null 2>&1; then
+  node_only_bin="$sl_root/node-only-bin"
+  mkdir -p "$node_only_bin"
+  for tool in sh bash env printf cat; do
+    tool_path="$(command -v "$tool" || true)"
+    if [ -n "$tool_path" ]; then
+      ln -sf "$tool_path" "$node_only_bin/$tool"
+    fi
+  done
+  ln -sf "$(command -v node)" "$node_only_bin/node"
+  ln -sf "$temp_dir/bin/curl" "$node_only_bin/curl"
+  sl_node_bodies="$sl_root/node.bodies"
+  : > "$sl_node_bodies"
+  sl_node_out="$(printf '%s' '{"rate_limits":{"five_hour":{"used_percentage":42.5,"resets_at":1800000000}}}' |
+    env -u ORKWORKS_CODEX_SESSION_REPORT_DIR -u CLAUDE_PROJECT_DIR -u CLAUDE_CONFIG_DIR \
+      PATH="$node_only_bin" HOME="$sl_root/no-py-home" \
+      ORKWORKS_SESSION_ID='orkworks-session-secret' ORKWORKS_PORT='4567' \
+      ORKWORKS_REPORT_TOKEN='report-token-secret' \
+      TEST_HTTP_STATUS='204' TEST_CURL_BODIES_FILE="$sl_node_bodies" \
+      bash "$reporter" --marker "orkworks:harness-integration:v2:claude-code" \
+        --event StatusLine --report-rate-limits)"
+  test "$sl_node_out" = '1|||{"rate_limits":{"five_hour":{"used_percentage":42.5,"resets_at":1800000000}}}'
+  python3 - "$sl_node_bodies" <<'PY'
+import json, pathlib, sys
+bodies = [json.loads(line) for line in pathlib.Path(sys.argv[1]).read_text().splitlines() if line.strip()]
+assert bodies == [{"fiveHour": {"usedPercentage": 42.5, "resetsAt": 1800000000}}], bodies
+PY
+fi
+
+# 10. PowerShell reporter static contract check for statusLine chaining & guards.
 python3 - "$script_dir/report-harness-event.ps1" <<'PY'
 from pathlib import Path
 import sys
