@@ -22,8 +22,12 @@ impl ResearchPreparation {
         let Ok(manifest) = decode(&self.manifest, 2 * 1024 * 1024) else {
             return false;
         };
+        self.matches_attachment_manifest(&manifest)
+    }
+
+    pub(super) fn matches_attachment_manifest(&self, manifest: &Value) -> bool {
         let predecessor = &self.authorization["body"]["intent"]["expectedCommit"];
-        exact(&manifest, "schemaVersion workspaceId storageEpoch commitSequence predecessor commandKind claim changes").is_ok()
+        exact(manifest, "schemaVersion workspaceId storageEpoch commitSequence predecessor commandKind claim changes").is_ok()
             && manifest["schemaVersion"] == 7
             && manifest["workspaceId"] == self.workspace_id
             && manifest["storageEpoch"] == self.commit["storageEpoch"]
@@ -37,7 +41,7 @@ impl ResearchPreparation {
                 .and_then(|s| s.parse::<u64>().ok())
                 .and_then(|n| n.checked_add(1))
                 .is_some_and(|n| self.commit["commitSequence"] == n.to_string())
-            && domain(CHANGE_DOMAIN, &manifest).is_ok_and(|hash| self.commit["changeDigest"] == hash)
+            && domain(CHANGE_DOMAIN, manifest).is_ok_and(|hash| self.commit["changeDigest"] == hash)
             && manifest["changes"].as_array().is_some_and(|changes| self.matches_changes(changes).is_some())
     }
 

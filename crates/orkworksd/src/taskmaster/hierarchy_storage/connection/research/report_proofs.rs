@@ -14,6 +14,8 @@ use std::collections::{BTreeMap, BTreeSet};
 #[path = "report_admission.rs"]
 mod admission;
 pub(in super::super) use admission::{admission_quota, Before as AdmissionBefore};
+#[path = "report_attachment.rs"]
+pub(in super::super) mod attachment;
 #[path = "report_balances.rs"]
 pub(in super::super) mod balances;
 #[path = "report_origins.rs"]
@@ -42,12 +44,15 @@ pub(in super::super) fn preparation_quota(key: &Value) -> bool {
 }
 
 pub(in super::super) fn custody_key(table: &str, key: &Value) -> bool {
+    if attachment::assignment_row(table, key) {
+        return true;
+    }
     match table {
         "run_states"
         | "root_preparations"
         | "preparation_artifacts"
-        | "research_runtime_attachments" => true,
-        "summary_state" => key["kind"] == "root",
+        | "research_runtime_attachments"
+        | "summary_state" => true,
         "objects" => matches!(
             key["kind"].as_str(),
             Some("assignment-evidence-source" | "assignment-evaluation")
@@ -202,6 +207,13 @@ impl Evidence<'_> {
             }
         }
         if let Some(selector) = self.selector {
+            required.insert(attachment::require(
+                preparation,
+                before.header,
+                &mut links,
+                custody,
+                budget,
+            )?);
             let link = admission::selector_link(selector, preparation, &before.run["key"], budget)?;
             required.insert(add_link(&mut links, before.header, link)?);
             admissions.require(
@@ -232,6 +244,7 @@ impl Evidence<'_> {
         }
         let mut missing = immutable.len().checked_add(controls.len())?;
         let prepared = super::sequence(predecessor)?;
+        let attached = super::sequence(&preparation.commit)?;
         let mut checkpoint = Some(inventory);
         let mut consecutive_from = 1;
         for (&seq, bytes) in self.manifests {
@@ -264,13 +277,42 @@ impl Evidence<'_> {
             let mut previous = None;
             let mut published = 0;
             let mut expected = membership.remove(&seq).unwrap_or_default();
+            if self.selector.is_some()
+                && seq <= publication
+                && (manifest["commandKind"] == "research-source-attach") != (seq == attached)
+            {
+                return None;
+            }
             if self.selector.is_some() && seq < publication {
                 roots::check_command(&manifest, &expected)?;
                 if let Some(prior) = self.admissions.get(&seq) {
                     if prior.summary.predecessor != manifest["predecessor"] {
                         return None;
                     }
-                    balances.admit(prior, &expected, seq, consecutive_from, budget)?;
+                    balances.admit(
+                        &prior.run["workspaceId"],
+                        &prior.summary,
+                        &expected,
+                        seq,
+                        consecutive_from,
+                        budget,
+                    )?;
+                }
+                if seq == attached {
+                    if !expected.is_empty()
+                        || bytes != &preparation.manifest
+                        || !preparation.matches_attachment_manifest(&manifest)
+                    {
+                        return None;
+                    }
+                    balances.admit(
+                        &preparation.frozen["workspaceId"],
+                        &preparation.summary_usage,
+                        changes,
+                        seq,
+                        consecutive_from,
+                        budget,
+                    )?;
                 }
             }
             if (seq == 1 || !expected.is_empty()) && !manifest["claim"].is_null() {
@@ -307,6 +349,10 @@ impl Evidence<'_> {
                     }
                     missing = missing.checked_sub(1)?;
                 } else if covered_history(key.0, &change["key"], selection)
+                    || (self.selector.is_some()
+                        && seq <= publication
+                        && (key.0 == "research_objects"
+                            || attachment::assignment_row(key.0, &change["key"])))
                     || (reports.is_some()
                         && seq < publication
                         && custody_key(key.0, &change["key"]))
@@ -344,9 +390,9 @@ impl Evidence<'_> {
                 }
                 if let Some(rows) = &mut reports {
                     rows.observe(key.0, &key.1, change, seq, consecutive_from, budget)?;
-                }
-                if key.0 == "quota_usage" {
-                    balances.observe(&key.1, change, seq, publication, consecutive_from)?;
+                    if key.0 == "quota_usage" {
+                        balances.observe(&key.1, change, seq, publication, consecutive_from)?;
+                    }
                 }
                 previous = Some(key);
             }

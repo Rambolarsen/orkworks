@@ -4,10 +4,10 @@
 use super::super::super::{
     ledger::sequence,
     proof::CHANGE_DOMAIN,
-    report_consumers::proofs::{admission_quota, preparation_quota, CustodyRow},
+    report_consumers::proofs::{admission_quota, attachment, preparation_quota, CustodyRow},
 };
 use super::{Budget, ControlInputs, RegistryProof};
-use crate::taskmaster::root_bootstrap::wire::{canonical, decode};
+use crate::taskmaster::root_bootstrap::wire::{canonical, decode, exact};
 use rusqlite::{Row, Rows, Statement, Transaction};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -55,6 +55,12 @@ pub(super) fn capture<'a>(
         "run_states",
         "root_preparations",
         "summary_state",
+        "ordinary_child_lineage",
+        "research_attachments",
+        "research_preparation_authorizations",
+        "research_objects",
+        "child_preparation_authorizations",
+        "child_attachments",
         "parent_attachments",
         "research_runtime_attachments",
     ] {
@@ -118,6 +124,7 @@ pub(super) fn check(
         family(at, table, expected, budget)?;
     }
 
+    attachment::retained(local.preparation, proof.retained, &captured.custody)?;
     direct_proofs(
         at,
         sequence(&proof.before.predecessor)?,
@@ -366,7 +373,13 @@ fn read_owner(
 ) -> Option<()> {
     let limit = match table {
         "root_preparations" | "root_drafts" => 1_081_344,
-        "preparation_artifacts" | "summary_state" => 2 * 1024 * 1024,
+        "preparation_artifacts"
+        | "summary_state"
+        | "research_preparation_authorizations"
+        | "child_preparation_authorizations"
+        | "research_objects"
+        | "ordinary_child_lineage" => 2 * 1024 * 1024,
+        "research_attachments" | "child_attachments" => 16 * 1024,
         "run_states" | "parent_attachments" | "research_runtime_attachments" => 4096,
         _ => return None,
     };
@@ -374,13 +387,28 @@ fn read_owner(
         let (key, mut committed) = if table == "research_runtime_attachments" {
             controls::read(row, limit, h, b)?
         } else {
-            read_pair(row, 2 * 1024 * 1024, h, b)?
+            let total = if matches!(table, "research_attachments" | "child_attachments") {
+                limit
+            } else {
+                2 * 1024 * 1024
+            };
+            read_pair(row, total, h, b)?
         };
         let origin = committed.as_object_mut()?.remove("lastCommit")?;
+        if table == "research_objects" {
+            exact(&key, "kind identity").ok()?;
+            key["kind"].as_str()?;
+        }
+        if table == "ordinary_child_lineage"
+            && committed
+                .get_mut("linkage")?
+                .as_object_mut()?
+                .remove("preparationCommit")?
+                != origin
+        {
+            return None;
+        }
         if table == "summary_state" {
-            if key["kind"] != "root" {
-                return Some(());
-            }
             let checkpoint = committed.get_mut("checkpoint")?;
             if !checkpoint.is_null() && checkpoint.as_object_mut()?.remove("applied")? != origin {
                 return None;

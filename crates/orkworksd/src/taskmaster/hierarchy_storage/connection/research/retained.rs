@@ -35,7 +35,7 @@ pub(super) struct Row {
 
 #[derive(Default)]
 pub(super) struct Balances {
-    source: Pool,
+    pub(super) source: Pool,
     pub(super) control: Pool,
     pub(super) preparation: Pool,
     pub(super) report: Pool,
@@ -82,26 +82,7 @@ impl Balances {
             table if preparation_table(table) => Some(&mut self.preparation),
             "report_heads" | "report_receipts" => Some(&mut self.report),
             "objects" if row.key["kind"] == "research-report" => Some(&mut self.report),
-            "research_objects" => match row.key["kind"].as_str()? {
-                "research-source-capture"
-                | "research-source-scope"
-                | "research-source-configuration"
-                | "research-source-plan"
-                | "research-source-evidence"
-                | "research-assignment-source"
-                | "research-review-input"
-                | "research-execution-plan"
-                | "research-execution-assignment-source" => Some(&mut self.source),
-                _ => None,
-            },
-            "ordinary_child_lineage"
-            | "research_plan_approvals"
-            | "research_reservations"
-            | "research_allocations"
-            | "research_attachments"
-            | "research_preparation_authorizations"
-            | "research_execution_plan_approvals"
-            | "research_execution_reservations" => Some(&mut self.source),
+            _ if row.source_table() => Some(&mut self.source),
             table if control_table(table) => Some(&mut self.control),
             _ => None,
         }
@@ -109,6 +90,34 @@ impl Balances {
 }
 
 impl Row {
+    pub(super) fn source_table(&self) -> bool {
+        match self.table {
+            "research_objects" => matches!(
+                self.key["kind"].as_str(),
+                Some(
+                    "research-source-capture"
+                        | "research-source-scope"
+                        | "research-source-configuration"
+                        | "research-source-plan"
+                        | "research-source-evidence"
+                        | "research-assignment-source"
+                        | "research-review-input"
+                        | "research-execution-plan"
+                        | "research-execution-assignment-source"
+                )
+            ),
+            "ordinary_child_lineage"
+            | "research_plan_approvals"
+            | "research_reservations"
+            | "research_allocations"
+            | "research_attachments"
+            | "research_preparation_authorizations"
+            | "research_execution_plan_approvals"
+            | "research_execution_reservations" => true,
+            _ => false,
+        }
+    }
+
     fn check_registry_owner(&self) -> Option<()> {
         let owner = match self.table {
             "objects" => &self.key["identity"],
@@ -263,6 +272,11 @@ impl Retained {
             if preparation_table(row.table) {
                 return sums
                     .preparation
+                    .record_occurrence(local, key.len(), &row.committed);
+            }
+            if row.source_table() {
+                return sums
+                    .source
                     .record_occurrence(local, key.len(), &row.committed);
             }
             if control_table(row.table) {

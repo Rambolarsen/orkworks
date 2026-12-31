@@ -5,6 +5,8 @@ use rusqlite::Connection;
 
 #[path = "report_admission_snapshot_tests.rs"]
 mod admissions;
+#[path = "report_attachment_snapshot_tests.rs"]
+mod attachment;
 #[path = "report_control_snapshot_tests.rs"]
 mod controls;
 #[path = "report_draft_snapshot_tests.rs"]
@@ -24,9 +26,11 @@ fn insert(db: &Connection, table: &str, key: &[u8], value: &[u8], fallback: &Val
     assert!(
         TABLES.contains(&table)
             || controls::TABLES.contains(&table)
+            || attached::TABLES.contains(&table)
             || matches!(
                 table,
                 "quota_usage"
+                    | "child_attachments"
                     | "summary_state"
                     | "dependencies"
                     | "run_states"
@@ -73,6 +77,7 @@ fn snapshot(e: &Example) -> Connection {
     ]
     .into_iter()
     .chain(controls::TABLES)
+    .chain(attached::TABLES)
     {
         db.execute_batch(&format!(
             "CREATE TABLE {table} (
@@ -83,6 +88,32 @@ fn snapshot(e: &Example) -> Connection {
         .unwrap();
     }
     controls::seed(&db, e);
+    for row in e
+        .retained
+        .rows
+        .iter()
+        .flat_map(|p| &p.entries)
+        .filter(|r| attached::TABLES.contains(&r.table))
+    {
+        let mut value = row.committed.clone();
+        let p = &e.local.p;
+        let link = if row.table == "research_objects" && row.key["kind"] == "research-source-plan" {
+            &p.approved.plan_commit
+        } else {
+            &p.commit
+        };
+        value["lastCommit"] = link.clone();
+        if row.table == "ordinary_child_lineage" {
+            value["linkage"]["preparationCommit"] = link.clone();
+        }
+        insert(
+            &db,
+            row.table,
+            &canonical(&row.key).unwrap(),
+            &canonical(&value).unwrap(),
+            h,
+        );
+    }
     for ((table, key), (at, body)) in &e.admissions.stored {
         let mut value = body.clone();
         let link = e.proof_link(*at);

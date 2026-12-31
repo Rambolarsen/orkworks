@@ -1,4 +1,4 @@
-//! Link the publisher's four balances, every fresh root ledger and the
+//! Link the publisher's balances, every fresh root and child ledger and the
 //! workspace summary counters at H to their own last direct writes.
 use super::super::super::{
     accounting::RetainedUsage,
@@ -6,7 +6,7 @@ use super::super::super::{
     prepared,
     proof::insertion,
 };
-use super::{admission_quota, AdmissionBefore, BTreeMap, BTreeSet, Budget, CustodyRow, Value};
+use super::{admission_quota, BTreeMap, BTreeSet, Budget, CustodyRow, Value};
 use crate::taskmaster::root_bootstrap::wire::canonical;
 use serde_json::json;
 
@@ -81,7 +81,7 @@ impl<'a> Balances<'a> {
     }
 
     // The physical scan has already paired the four publishing balances.
-    // Every additional row must be accounted for by a root admission too.
+    // Each additional row must be bound by a root admission or attachment.
     pub(super) fn extend(&mut self, rows: &'a [CustodyRow], budget: &mut Budget) -> Option<()> {
         for row in rows
             .iter()
@@ -92,7 +92,7 @@ impl<'a> Balances<'a> {
             budget.json(key)?;
             let used = body["used"].as_str()?.parse::<u64>().ok()?;
             let workspace = key["owner"]["kind"] == "workspace";
-            if workspace {
+            if workspace && key["resource"] != "child-source-retained-bytes" {
                 let cap = prepared::summary_cap(key["resource"].as_str()?)?;
                 if used > cap || *body != json!({"used":used.to_string(),"reserved":"0"}) {
                     return None;
@@ -129,18 +129,31 @@ impl<'a> Balances<'a> {
 
     pub(super) fn admit(
         &mut self,
-        prior: &AdmissionBefore,
+        workspace: &Value,
+        summary: &prepared::SummaryUsage,
         effects: &[Value],
         seq: u64,
         consecutive_from: u64,
         budget: &mut Budget,
     ) -> Option<()> {
         for change in effects {
-            if change["table"] == "quota_usage" && change["beforeDigest"].is_null() {
+            if change["table"] != "quota_usage" {
+                continue;
+            }
+            if change["beforeDigest"].is_null() {
                 let key = &change["key"];
                 budget.json(key)?;
                 let row = self.0.get_mut(&canonical(key).ok()?)?;
                 if row.workspace || row.previous.is_some() {
+                    return None;
+                }
+                row.bound = true;
+            } else if change["key"]["resource"] == "child-source-retained-bytes" {
+                budget.json(&change["key"])?;
+                let row = self.0.get_mut(&canonical(&change["key"]).ok()?)?;
+                // This prefix has no later source changes. Require the
+                // retained charge to be the one the attachment wrote.
+                if sequence(row.link)? != seq {
                     return None;
                 }
                 row.bound = true;
@@ -149,11 +162,12 @@ impl<'a> Balances<'a> {
         // A never-initialized marker has no counter writes. Its prestate
         // still has to agree with the known prefix and unchanged rows at H.
         for (resource, used) in [
-            (prepared::COUNT, prior.summary.count),
-            (prepared::ROWS, prior.summary.row_bytes),
-            (prepared::LINEAGE, prior.summary.lineage_bytes),
+            (prepared::COUNT, summary.count),
+            (prepared::ROWS, summary.row_bytes),
+            (prepared::LINEAGE, summary.lineage_bytes),
         ] {
-            let key = json!({"owner":{"kind":"workspace","workspaceId":prior.run["workspaceId"]},"resource":resource});
+            let key =
+                json!({"owner":{"kind":"workspace","workspaceId":workspace},"resource":resource});
             budget.json(&key)?;
             let row = self.0.get_mut(&canonical(&key).ok()?)?;
             let digest = insertion(
@@ -200,7 +214,11 @@ impl<'a> Balances<'a> {
         consecutive_from: u64,
     ) -> Option<()> {
         let Some(row) = self.0.get_mut(key) else {
-            return Some(());
+            // Every assignment has a closed set of ledgers. An insertion
+            // seen in a direct proof cannot be missing from the H scan or
+            // newly appear as a side effect of the report itself.
+            return (seq > publication || change["key"]["owner"]["kind"] != "assignment")
+                .then_some(());
         };
         let before = &change["beforeDigest"];
         let after = &change["afterDigest"];

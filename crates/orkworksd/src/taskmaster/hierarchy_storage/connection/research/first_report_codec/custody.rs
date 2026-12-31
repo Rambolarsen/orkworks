@@ -149,6 +149,10 @@ impl Custody {
                 | "preparation_artifacts"
                 | "summary_state"
                 | "quota_usage"
+                | "ordinary_child_lineage"
+                | "research_attachments"
+                | "research_preparation_authorizations"
+                | "research_objects"
                 | "parent_attachments"
                 | "research_runtime_attachments" => (), // Paired with owners or replayed charges.
                 "objects" if bodies.remove(&row.key)? == &row.committed => (),

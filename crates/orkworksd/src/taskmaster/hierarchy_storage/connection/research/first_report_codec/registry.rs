@@ -144,6 +144,8 @@ impl RegistryProof<'_> {
         // Publication leaves every preparation occurrence in place. Count
         // them at H even when the same wrong total is supplied twice.
         if sums.report != self.before.report
+            || sums.source != self.before.source
+            || sums.source != self.after.source
             || sums.preparation != self.before.preparation
             || sums.preparation != self.after.preparation
         {
