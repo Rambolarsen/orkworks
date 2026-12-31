@@ -34,23 +34,28 @@ fn rating_can_add_a_distinct_output_source() {
 fn evaluation_owner_and_body_must_match_even_with_reindexed_rows() {
     for owner in [true, false] {
         let mut e = cited(|_| {});
-        let row = &mut e.retained.rows[0].entries[2];
+        let (index, row) = e.retained.rows[0]
+            .entries
+            .iter_mut()
+            .enumerate()
+            .find(|(_, row)| row.key["kind"] == "assignment-evaluation")
+            .unwrap();
         if owner {
             row.run["runId"] = json!("other-run");
         } else {
             row.committed["body"]["rating"]["rationale"] = json!("Altered");
         }
-        e.retained.index[0].entries[2] = retained_tests::entry(row);
+        e.retained.index[0].entries[index] = retained_tests::entry(row);
         assert!(e.read(&mut Budget::new()).is_none());
     }
 }
 
-fn append<T>(pages: &mut [Page<T>], value: T) {
+pub(super) fn append<T>(pages: &mut [Page<T>], value: T) {
     pages[0].entries.push(value);
     pages[1].offset += 1;
 }
 
-fn cited(alter: impl FnOnce(&mut Value)) -> Example {
+pub(super) fn cited(alter: impl FnOnce(&mut Value)) -> Example {
     let mut e = historical(|_| {});
     let source = e.custody.forward[0].entries[0]["consumer"].clone();
     let vectors: Value = serde_json::from_str(include_str!(concat!(
@@ -67,7 +72,7 @@ fn cited(alter: impl FnOnce(&mut Value)) -> Example {
     for field in ["workspaceId", "runId"] {
         body["assignmentIdentity"][field] = run[field].clone();
     }
-    identity["assignmentIdentity"] = body["assignmentIdentity"].clone();
+    let root = body["assignmentIdentity"].clone();
     for outcome in body["criterionOutcomes"].as_array_mut().unwrap() {
         outcome["evidenceReferences"] = json!([source["digest"]]);
     }
@@ -75,6 +80,7 @@ fn cited(alter: impl FnOnce(&mut Value)) -> Example {
         finding["evidenceReference"] = source["digest"].clone();
     }
     alter(&mut body);
+    identity["assignmentIdentity"] = body["assignmentIdentity"].clone();
     for revision in 1..=2 {
         body["evaluationRevision"] = json!(revision);
         identity["evaluationRevision"] = json!(revision);
@@ -96,6 +102,13 @@ fn cited(alter: impl FnOnce(&mut Value)) -> Example {
         body["correctionReason"] = json!("Clarify rationale");
         body["rating"]["rationale"] = json!("No quality assessment yet.");
     }
+    let run = e.retained.rows[0].entries[0].run.clone();
+    owners::add_seed(
+        &mut e,
+        &run,
+        root["parentSessionId"].as_str().unwrap(),
+        &root["bootstrapConfigurationDigest"],
+    );
     e
 }
 

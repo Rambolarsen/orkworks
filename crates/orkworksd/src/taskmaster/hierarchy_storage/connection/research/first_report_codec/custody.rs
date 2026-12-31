@@ -10,6 +10,9 @@ use std::collections::{HashMap, HashSet};
 #[path = "citations.rs"]
 mod citations;
 
+#[path = "owners.rs"]
+mod owners;
+
 pub(in super::super::super) struct Custody {
     // One original (ReportIdentity, source profile) per protected version.
     pub(in super::super::super) profiles: Vec<Page<(Value, Value)>>,
@@ -36,12 +39,9 @@ impl Custody {
         })?;
         // Registry verification already paired and charged these rows with
         // their independent owner index. Include even uncited sources.
-        let objects = proof
-            .retained
-            .rows
-            .iter()
-            .flat_map(|p| &p.entries)
-            .filter(|row| row.table == "objects");
+        let rows = proof.retained.rows.iter().flat_map(|p| &p.entries);
+        let mut owners = owners::Seeds::new(rows.clone());
+        let objects = rows.filter(|row| row.table == "objects");
         let mut targets = HashMap::new();
         for row in objects
             .clone()
@@ -81,6 +81,7 @@ impl Custody {
             }
             let identity = &source["reportIdentity"];
             let target = targets.get(identity)?;
+            owners.resolve(&target.run)?;
             let profile = profiles.remove(identity)?;
             exact(&target.committed, "body digest").ok()?;
             let report = &target.committed["body"];
@@ -104,14 +105,19 @@ impl Custody {
             return None;
         }
         for row in objects.filter(|row| row.key["kind"] == "assignment-evaluation") {
+            let mut cites_report = false;
             for key in citations::source_keys(row)? {
                 let source = sources.get(key)?;
+                cites_report |= source.key["identity"]["sourceKind"] == "research-report";
                 let edge = json!({"consumer":{"key":row.key,"digest":row.committed["digest"]},
                     "target":{"key":source.key,"digest":key},"purpose":"evaluation-evidence"});
                 budget.json(&edge)?;
                 if !expected.insert(edge) {
                     return None;
                 }
+            }
+            if cites_report {
+                owners.check_assignment(row)?;
             }
         }
         for pages in [&self.forward, &self.reverse] {
@@ -136,6 +142,7 @@ pub(in super::super::super) fn changes_custody(table: &str, key: &Value) -> bool
             && k["identity"]["sourceKind"] == "research-report"
     };
     match table {
+        "run_states" => true,
         "objects" => evidence(key) || key["kind"] == "assignment-evaluation",
         "heads" => key["kind"] == "assignment-evaluation",
         "dependencies" if key["purpose"] == "evaluation-evidence" => true,
