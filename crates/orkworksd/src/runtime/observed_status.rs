@@ -640,7 +640,12 @@ fn evaluate_committed_input(
         && permission_owned;
     let committed_input =
         input.line_completed || single_key_qualifies || codex_mouse_click_qualifies;
-    let commit_working = !handle.runtime.terminal_status_active
+    // A newline can be an empty Return. Count it for ordering but wait for
+    // Claude to accept the turn unless this input answers a protected request.
+    let commit_working = (!handle.runtime.claude_native
+        || harness_permission_owned
+        || (is_elicitation && validated_harness_prompt))
+        && !handle.runtime.terminal_status_active
         && !already_working
         && committed_input
         && attention_source != Some("user")

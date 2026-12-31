@@ -163,7 +163,7 @@ Unlike a typed domain enum, `status`/`lifecycle`/`lifecycle_phase`/`attention`/`
 - `status`: `creating`, `running`, `killed`, `ended`, `error`
 - `lifecycle`: `creating`, `alive`, `stopping`, `dead` (ADR 0023 canonical form); `ending` also appears as an intermediate value in places
 - `lifecycle_phase`: `creating`, `active`, `ending`, `ended` (`default_lifecycle_phase_for_status` derives this from `status` when absent)
-- `attention` (raw observed values, before `canonical_attention` collapses them): `working`, `idle`, `blocked`, `failed`, `capped`, `waiting_for_input`, `stale`, `done`; canonicalized to `needs_you` / `idle` / passthrough for the UI-facing attention model
+- `attention` (raw observed values, before `canonical_attention` collapses them): `unknown` (explicit uncertainty in the [Claude development trial](harness-integration-contracts.md#try-native-claude-attention-in-development)), `working`, `idle`, `blocked`, `failed`, `capped`, `waiting_for_input`, `stale`, `done`; canonicalized to `needs_you` / `idle` / passthrough for the UI-facing attention model
 - `connectivity`: `online` (default) and other values set via `connectivity_for_status`
 - `terminal_outcome`: `ended`, `killed`, `error`
 

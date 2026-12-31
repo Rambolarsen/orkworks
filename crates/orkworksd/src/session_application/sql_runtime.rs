@@ -560,6 +560,7 @@ pub(super) fn may_commit_working(handle: &SessionHandle) -> bool {
     handle.info.lifecycle == "alive"
         && !handle.active_work_hook
         && !handle.runtime.terminal_status_active
+        && !handle.runtime.claude_native
         && handle.info.attention_source() != Some("user")
 }
 
@@ -601,7 +602,7 @@ pub(super) fn peon_policy(id: &str, handle: &SessionHandle) -> PeonPolicy {
         },
         _ => PeonPolicy::NonPrompt,
     };
-    if handle.runtime.terminal_status_active {
+    if handle.runtime.terminal_status_active || handle.runtime.claude_native {
         return PeonPolicy::PreserveAttention;
     }
     match info.harness_id.as_deref().or(info.harness.as_deref()) {

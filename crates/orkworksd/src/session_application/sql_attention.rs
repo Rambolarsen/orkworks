@@ -528,20 +528,16 @@ impl SessionApplication {
             let native = native_id(handle).map(str::to_owned);
             checked.admit(handle, native.as_deref(), receipt)
         };
-        let next_kind = match admit(view.handle) {
+        let (next_kind, status) = match admit(view.handle) {
             Ok(Some(next_kind)) => next_kind,
             Ok(None) => return Step::Done(Ok(())),
             Err(error) => return Step::Done(Err(error)),
         };
         Step::Write(Write {
-            intent: attention(AttentionMutation::Prompt(match report.action {
-                PromptEvent::Open => PromptStatus::Wait,
-                PromptEvent::Idle => PromptStatus::Idle,
-                _ => PromptStatus::Work,
-            })),
+            intent: attention(AttentionMutation::Prompt(status)),
             admitted: None,
             recheck: Box::new(move |view| match admit(view.handle) {
-                Ok(Some(kind)) if kind == next_kind => Ok(()),
+                Ok(Some(kind)) if kind == (next_kind, status) => Ok(()),
                 Ok(_) => Err(Err(SessionError::Conflict)),
                 Err(error) => Err(Err(error)),
             }),
@@ -550,7 +546,7 @@ impl SessionApplication {
                     report.publish(view.state, view.handle, stored, next_kind, receipt.sequence);
                 if published.is_err() && stored.is_some() {
                     if let Some(shown) = view.handle.runtime.attention_owner.snapshot() {
-                        self.clear_prompt_sql(writes, report.id.clone(), view.handle, shown);
+                        self.clear_prompt_sql(writes, report.id.clone(), view.handle, shown, false);
                     }
                 }
                 published
@@ -571,7 +567,7 @@ impl SessionApplication {
         let current = handle.runtime.attention_owner.snapshot();
         // Revoking also drops a reset that may still have had a prompt to clear.
         // Once that reset has begun, only what it noted belongs to the prompt.
-        let shown = if registry().is_active(id) {
+        let shown = if registry().is_active(id) || handle.runtime.claude_native {
             current
         } else if registry().reset_owes_prompt_clear(id) {
             registry().note_reset_attention(id, current)
@@ -580,7 +576,13 @@ impl SessionApplication {
         };
         registry().revoke(id, generation);
         if let Some(shown) = shown {
-            self.clear_prompt_sql(writes.clone(), id.to_owned(), handle, shown);
+            self.clear_prompt_sql(
+                writes.clone(),
+                id.to_owned(),
+                handle,
+                shown,
+                handle.runtime.claude_native,
+            );
         }
     }
 
@@ -592,6 +594,7 @@ impl SessionApplication {
         id: String,
         handle: &SessionHandle,
         shown: AttentionWriteToken,
+        revoke_native: bool,
     ) {
         let runtime = handle.runtime.identity();
         let session = id.clone();
@@ -599,6 +602,15 @@ impl SessionApplication {
             let (id, shown) = (session.clone(), shown.clone());
             writes.submit(&session, runtime.clone(), move |view| {
                 let unreplaced = move |view: &View<'_>| {
+                    // A native save may have held a grant at revocation. Its
+                    // mirror advances the token before this cleanup gets the lane.
+                    // A committed but unpublished notification instead needs
+                    // token-based cleanup even when the live tuple was empty.
+                    if revoke_native && registry().generation_for_launch(&id).is_none() {
+                        return Self::native_claude_tuple(view.handle)
+                            || (view.handle.runtime.attention_owner.owns(&shown)
+                                && view.handle.runtime.active_prompt_kind.is_some());
+                    }
                     view.handle.runtime.attention_owner.owns(&shown) && !registry().is_active(&id)
                 };
                 if !unreplaced(view) {
@@ -811,7 +823,7 @@ impl SessionApplication {
                 } else {
                     if stored.is_some() {
                         if let Some(shown) = view.handle.runtime.attention_owner.snapshot() {
-                            self.clear_prompt_sql(writes, id, view.handle, shown);
+                            self.clear_prompt_sql(writes, id, view.handle, shown, false);
                         }
                     }
                     false
@@ -863,3 +875,77 @@ fn publish_prompt_clear(view: &mut View<'_>, stored: Option<&metadata::SessionMe
 #[cfg(test)]
 #[path = "sql_attention_tests.rs"]
 pub(crate) mod tests;
+
+// Called on a blocking worker. Both stores use the same admission rule and
+// prompt mutation. Never wait for a SQL lane holding a transition lock.
+impl SessionApplication {
+    pub(crate) fn publish_claude(
+        &self,
+        id: &str,
+        runtime: RuntimeIdentity,
+        status: PromptStatus,
+        current: impl Fn(&SessionHandle) -> bool + Send + 'static,
+    ) {
+        let admit = move |h: &SessionHandle| {
+            h.runtime.claude_native
+                && handle_is_active_for_harness(h, "claude-code")
+                && h.runtime.active_prompt_kind.is_none()
+                && !matches!(h.info.attention_source(), Some("user" | "agent"))
+                && !matches!(
+                    h.info.attention.as_deref(),
+                    Some("needs_you" | "blocked" | "failed" | "capped")
+                )
+                && current(h)
+        };
+        let mirror = |h: &mut SessionHandle, meta: &metadata::SessionMetadata| {
+            h.pending_work_signal = None;
+            h.runtime.clear_auto_archive_warning();
+            crate::runtime::observed_status::mirror_committed_attention(
+                h,
+                meta,
+                crate::runtime::observed_status::AttentionMirrorOptions::prompt_commit(None),
+            );
+        };
+        if let Some(writes) = self.sql_writes() {
+            let result = writes
+                .submit(id, runtime, move |view| {
+                    if !admit(view.handle) {
+                        return Step::Done(false);
+                    }
+                    Step::Write(Write {
+                        intent: attention(AttentionMutation::Prompt(status)),
+                        admitted: None,
+                        recheck: Box::new(move |v| admit(v.handle).then_some(()).ok_or(false)),
+                        publish: Box::new(move |v, stored, _| {
+                            if let Some(meta) = stored {
+                                mirror(v.handle, meta);
+                                true
+                            } else {
+                                false
+                            }
+                        }),
+                        afterwards: None,
+                    })
+                })
+                .wait();
+            if matches!(result, Ok(true)) {
+                self.state.updates.status_changed();
+            }
+            return;
+        }
+        let _transition = self.state.prompt_transition_lock.lock().unwrap();
+        let workspace = self.state.workspace.lock().unwrap();
+        let Some(ws) = workspace.as_ref() else { return };
+        let mut sessions = self.state.sessions.lock().unwrap();
+        let Some(handle) = sessions
+            .get_mut(id)
+            .filter(|h| h.runtime.matches_identity(&runtime) && admit(h))
+        else {
+            return;
+        };
+        if let Ok(Some(record)) = ws.metadata.merge_prompt_authority_status_record(id, status) {
+            mirror(handle, &record.metadata);
+            self.state.updates.status_changed();
+        }
+    }
+}

@@ -126,6 +126,7 @@ export type AttentionTone =
   | "done"
   | "working"
   | "idle"
+  | "unknown"
   | "neutral";
 
 /**
@@ -155,6 +156,8 @@ export function attentionTone(status: string): AttentionTone {
     case "running":
     case "creating":
       return "working";
+    case "unknown":
+      return "unknown";
     case "stale":
     case "idle":
       return "idle";

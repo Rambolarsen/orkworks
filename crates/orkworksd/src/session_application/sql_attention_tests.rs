@@ -1272,3 +1272,162 @@ async fn claude_sql_submission_cannot_borrow_input_while_queued() {
     assert!(empty(second));
     withdraw_authority(f.id);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claude_native_policy_publishes_before_first_prompt_and_preserves_waits() {
+    let f = Fixture::new("native-claude-policy", "claude-code", Some("native-one")).await;
+    authorise(f.id, "native-one");
+    f.live(|h| {
+        h.runtime.claude_native = true;
+        h.runtime.committed_input_sequence = 1;
+        assert!(matches!(
+            crate::session_application::sql_runtime::peon_policy(f.id, h),
+            PeonPolicy::PreserveAttention
+        ));
+    });
+    f.prompt_with_digest(
+        "UserPromptSubmit",
+        "native-one",
+        crate::runtime::prompt_authority::ClaudePrompt::fixture(1),
+    )
+    .await
+    .unwrap();
+    assert_eq!(f.record().await.attention.as_deref(), Some("working"));
+    let send = |status| {
+        let runtime = f.live(|h| h.runtime.identity());
+        let id = f.id;
+        f.blocking(move |app| app.publish_claude(id, runtime, status, |_| true))
+    };
+    send(PromptStatus::Unknown).await;
+    assert_eq!(f.record().await.attention.as_deref(), Some("unknown"));
+    assert_eq!(
+        f.live(|h| h.info.attention.clone()).as_deref(),
+        Some("unknown")
+    );
+    send(PromptStatus::Idle).await;
+    assert_eq!(f.record().await.attention.as_deref(), Some("idle"));
+    f.prompt_with_digest(
+        "UserPromptSubmit",
+        "native-one",
+        crate::runtime::prompt_authority::ClaudePrompt::fixture(1),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        f.record().await.attention.as_deref(),
+        Some("idle"),
+        "duplicate submit"
+    );
+    f.prompt("Notification", "native-one").await.unwrap();
+    send(PromptStatus::Idle).await;
+    assert_eq!(f.record().await.attention.as_deref(), Some("needs_you"));
+    withdraw_authority(f.id);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claude_native_return_and_revocation_before_notification() {
+    let f = Fixture::new("claude-native-revoke", "claude-code", Some("native-one")).await;
+    let id = f.id;
+    authorise(id, "native-one");
+    let runtime = f.live(|h| {
+        h.runtime.claude_native = true;
+        h.runtime.identity()
+    });
+    f.blocking(move |app| app.publish_claude(id, runtime, PromptStatus::Idle, |_| true))
+        .await;
+    let before = f.live(|h| h.runtime.committed_input_sequence);
+    record_terminal_input(&f.state, id, "\r");
+    f.settled().await;
+    assert_eq!(f.live(|h| h.runtime.committed_input_sequence), before + 1);
+    let after_return = f.record().await.attention;
+    record_terminal_input(&f.state, id, "next\r");
+    f.settled().await;
+    f.prompt_with_digest(
+        "UserPromptSubmit",
+        "native-one",
+        crate::runtime::prompt_authority::ClaudePrompt::fixture(2),
+    )
+    .await
+    .unwrap();
+    assert_eq!(f.record().await.attention.as_deref(), Some("unknown"));
+    f.application
+        .revoke_prompt_authority_for_harness("claude-code")
+        .unwrap();
+    f.settled().await;
+    assert_eq!(
+        (after_return, f.record().await.attention),
+        (Some("idle".into()), None)
+    );
+    withdraw_authority(id);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn claude_native_revocation_during_idle_save_withdraws_native_status() {
+    let f = Fixture::new(
+        "native-revoke-during-idle",
+        "claude-code",
+        Some("native-one"),
+    )
+    .await;
+    let id = f.id;
+    authorise(id, "native-one");
+    let runtime = f.live(|h| {
+        h.runtime.claude_native = true;
+        h.runtime.identity()
+    });
+    let send = |status| {
+        let run = runtime.clone();
+        f.blocking(move |app| app.publish_claude(id, run, status, |_| true))
+    };
+    send(PromptStatus::Work).await;
+    let mut held = test_worker::hold_next_internal(&f.store, id);
+    let revoke = async {
+        held.entered().await;
+        f.application
+            .revoke_prompt_authority_for_harness("claude-code")
+            .unwrap();
+        drop(held);
+    };
+    tokio::join!(send(PromptStatus::Idle), revoke);
+    f.settled().await;
+    assert_eq!(f.record().await.attention, None);
+    assert_eq!(f.live(|h| h.info.attention.clone()), None);
+    withdraw_authority(id);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn claude_native_revoked_notification_cannot_survive_automatic_release() {
+    let f = Fixture::new(
+        "native-revoke-notification",
+        "claude-code",
+        Some("native-one"),
+    )
+    .await;
+    authorise(f.id, "native-one");
+    f.live(|h| h.runtime.claude_native = true);
+    f.override_with(
+        AttentionOverrideAction::Set,
+        Some(ManualAttention::Blocked),
+        None,
+    )
+    .await
+    .unwrap();
+    f.override_with(AttentionOverrideAction::Automatic, None, None)
+        .await
+        .unwrap();
+    assert_eq!(f.record().await.attention, None);
+    let mut held = test_worker::hold_next_internal(&f.store, f.id);
+    let revoke = async {
+        held.entered().await;
+        f.application
+            .revoke_prompt_authority_for_harness("claude-code")
+            .unwrap();
+        drop(held);
+    };
+    let (result, ()) = tokio::join!(f.prompt("Notification", "native-one"), revoke);
+    assert!(result.is_err());
+    f.settled().await;
+    assert_eq!(f.record().await.attention, None);
+    assert_eq!(f.live(|h| h.info.attention.clone()), None);
+    withdraw_authority(f.id);
+}

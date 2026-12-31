@@ -1141,13 +1141,21 @@ impl SessionProjection {
             .read()
             .expect("harness catalog lock poisoned")
             .clone();
+        // A reset or return to automatic can clear the stored tuple. Legacy
+        // clients treat absence as Idle, which these launches cannot infer.
+        let mut native_claude = HashSet::new();
         let live_sessions: Vec<SessionInfo> = self
             .state
             .sessions
             .lock()
             .unwrap()
             .values()
-            .map(|handle| handle.info.clone())
+            .map(|handle| {
+                if handle.runtime.claude_native {
+                    native_claude.insert(handle.info.id.clone());
+                }
+                handle.info.clone()
+            })
             .collect();
         let workspace = self.state.workspace.lock().unwrap().as_ref().map(|ws| {
             let metadata_root = ws.metadata.root_path();
@@ -1244,6 +1252,10 @@ impl SessionProjection {
                 resolved_harness,
                 &saved_codex_session_ids,
             );
+            if info.lifecycle == "alive" && info.attention.is_none() && native_claude.contains(&id)
+            {
+                info.attention = Some("unknown".into());
+            }
             info.has_openable_plan = resolve_has_openable_plan(
                 meta.and_then(|meta| meta.plan_path.as_ref()),
                 workspace.as_ref(),

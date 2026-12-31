@@ -21,6 +21,7 @@ mod branch_documents_application;
 #[path = "session_actions.rs"]
 pub(crate) mod session_actions;
 
+use crate::metadata::attention_mutations::PromptStatus;
 use crate::metadata::attention_mutations::{AttentionEffect, AttentionMutation};
 use crate::metadata::internal_mutations::PeonPolicy;
 use crate::metadata::lifecycle_mutations::{TerminalStatus, TransitionStatus};
@@ -658,6 +659,7 @@ fn may_time_out(handle: &SessionHandle) -> bool {
             .claude_background
             .active(std::time::Instant::now())
         && !handle.runtime.terminal_status_active
+        && !handle.runtime.claude_native
         && info.harness_id.as_deref().or(info.harness.as_deref()) != Some("antigravity")
         && matches!(info.observed_status.as_deref(), None | Some("working"))
 }
@@ -3193,6 +3195,15 @@ impl SessionApplication {
             || handle.info.harness.as_deref() == Some(harness_id)
     }
 
+    fn native_claude_tuple(handle: &SessionHandle) -> bool {
+        handle.runtime.claude_native
+            && handle.info.attention_source() == Some("process")
+            && matches!(
+                handle.info.attention.as_deref(),
+                Some("working" | "idle" | "unknown")
+            )
+    }
+
     fn revoke_session_prompt_authority_locked(
         workspace: &WorkspaceState,
         session_id: &str,
@@ -3200,7 +3211,7 @@ impl SessionApplication {
         handle: &mut SessionHandle,
     ) -> bool {
         let authority = crate::runtime::prompt_authority::registry();
-        let active = authority.is_active(session_id);
+        let active = authority.is_active(session_id) || Self::native_claude_tuple(handle);
         let user_owned = workspace.metadata.attention_is_user_owned(session_id);
         authority.revoke(session_id, generation);
         if !active || matches!(user_owned, Ok(true)) {
@@ -5069,13 +5080,13 @@ impl SessionApplication {
             .filter(|handle| handle_is_active_for_harness(handle, harness_id))
             .ok_or(SessionError::EmptyBadRequest)?;
         let receipt = report.receive(handle)?;
-        let Some(next_kind) = report.admit(handle, native_id, receipt)? else {
+        let Some((next_kind, status)) = report.admit(handle, native_id, receipt)? else {
             return Ok(());
         };
         // A failure from here can follow a durable write even if the live
         // authority or projection was not updated.
         *write_attempted = true;
-        let committed = merge_prompt_record(&workspace.metadata, id, action)?;
+        let committed = merge_prompt_record(&workspace.metadata, id, status)?;
         report.publish(
             &self.state,
             handle,
@@ -6097,12 +6108,13 @@ fn prompt_stale(
 fn merge_prompt_record(
     metadata: &metadata::MetadataStore,
     id: &str,
-    action: PromptEvent,
+    status: PromptStatus,
 ) -> Result<Option<metadata::session_transactions::RevisionedSession>, SessionError> {
-    let result = match action {
-        PromptEvent::Open => metadata.merge_prompt_authority_wait_record(id),
-        PromptEvent::Idle => metadata.merge_prompt_authority_idle_record(id),
-        _ => metadata.merge_prompt_authority_work_record(id),
+    let result = match status {
+        PromptStatus::Wait => metadata.merge_prompt_authority_wait_record(id),
+        PromptStatus::Idle => metadata.merge_prompt_authority_idle_record(id),
+        PromptStatus::Work => metadata.merge_prompt_authority_work_record(id),
+        PromptStatus::Unknown => metadata.merge_prompt_authority_status_record(id, status),
     };
     match result {
         Ok(record) => Ok(record),
@@ -6227,8 +6239,13 @@ impl PromptReport {
         handle: &mut SessionHandle,
         native_id: Option<&str>,
         receipt: PromptReportReceipt,
-    ) -> Result<Option<Option<crate::runtime::session_runtime::RuntimePromptKind>>, SessionError>
-    {
+    ) -> Result<
+        Option<(
+            Option<crate::runtime::session_runtime::RuntimePromptKind>,
+            PromptStatus,
+        )>,
+        SessionError,
+    > {
         let authority = crate::runtime::prompt_authority::registry();
         if authority.identity_reset_pending(&self.id)
             || native_id != Some(self.native_session_id.as_str())
@@ -6241,14 +6258,49 @@ impl PromptReport {
         {
             return Err(SessionError::EmptyBadRequest);
         }
+        let mut status = match self.action {
+            PromptEvent::Open => PromptStatus::Wait,
+            PromptEvent::Idle => PromptStatus::Idle,
+            _ => PromptStatus::Work,
+        };
         if self.harness_id == "claude-code" && self.action == PromptEvent::Submitted {
-            authority.claude_submission(
+            use crate::runtime::prompt_authority::Submission;
+            let bound = authority.claude_submission(
                 &self.id,
                 &self.generation,
                 &self.native_session_id,
                 (receipt.committed_input, receipt.sequence),
                 self.claude_prompt,
             );
+            if handle.runtime.claude_native {
+                match bound {
+                    Submission::Duplicate => return Ok(None),
+                    Submission::Unbound if handle.info.attention.as_deref() == Some("working") => {
+                        return Ok(None)
+                    }
+                    Submission::Unbound => status = PromptStatus::Unknown,
+                    Submission::Bound => {}
+                }
+            }
+        }
+        if handle.runtime.claude_native {
+            // A delayed idle_prompt lacks a turn identity. Only a matched stop
+            // and independent inventory can supply readiness for these runs.
+            if self.action == PromptEvent::Idle {
+                return Ok(None);
+            }
+            if self.action == PromptEvent::Submitted {
+                if handle.runtime.active_prompt_kind.is_some()
+                    || matches!(handle.info.attention_source(), Some("agent" | "user"))
+                    || matches!(
+                        handle.info.attention.as_deref(),
+                        Some("failed" | "blocked" | "capped")
+                    )
+                {
+                    return Ok(None);
+                }
+                return Ok(Some((None, status)));
+            }
         }
         // A turn event cannot establish prompt authority or suppress Peon's
         // fallback through an attention write before the first real prompt.
@@ -6266,7 +6318,7 @@ impl PromptReport {
                 handle.runtime.active_prompt_kind,
                 self.notification_type.as_deref(),
             ) {
-                PromptKindTransition::Apply(next_kind) => Some(next_kind),
+                PromptKindTransition::Apply(next_kind) => Some((next_kind, status)),
                 PromptKindTransition::Skip => None,
             },
         )
@@ -7973,6 +8025,13 @@ fn prepare_prompt_authority_generation(
         &generation,
         resume_native_session_id,
     );
+    if harness_id == "claude-code"
+        && crate::harness_integration_application::native_claude_launch_ready(
+            state, executable, target_dir,
+        )
+    {
+        crate::runtime::prompt_authority::registry().request_native(session_id, &generation);
+    }
     Ok(())
 }
 

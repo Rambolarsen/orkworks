@@ -1,4 +1,4 @@
-import { Check, Circle, CircleAlert, CircleX, LoaderCircle, TriangleAlert } from "lucide-react";
+import { Check, CircleQuestionMark, Circle, CircleAlert, CircleX, LoaderCircle, TriangleAlert } from "lucide-react";
 import type { ComponentType } from "react";
 import type { AttentionTone } from "../labels";
 
@@ -21,6 +21,7 @@ const TONE_ICON: Partial<Record<AttentionTone, ComponentType<{ size?: number; cl
   done: Check,
   failed: CircleX,
   idle: Circle,
+  unknown: CircleQuestionMark,
 };
 
 function StatusIndicator({ tone, label, variant = "status" }: StatusIndicatorProps) {

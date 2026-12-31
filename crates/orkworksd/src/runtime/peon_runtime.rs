@@ -1393,7 +1393,10 @@ fn spawn_prepared_peon_attempt(
                             .runtime
                             .claude_background
                             .active(std::time::Instant::now()),
-                        handle.active_work_hook || handle.runtime.terminal_status_active,
+                        handle.active_work_hook
+                            || handle.runtime.terminal_status_active
+                            || handle.runtime.claude_native,
+                        handle.runtime.claude_native,
                         handle
                             .info
                             .harness_id
@@ -1403,25 +1406,35 @@ fn spawn_prepared_peon_attempt(
                     ))
                 })
             };
-            let Some((background_work, active_work_hook, is_claude)) = session_flags else {
+            let Some((background_work, active_work_hook, native_claude, is_claude)) = session_flags
+            else {
                 return;
             };
             if !post_context.is_current() {
                 return;
             }
             let mut inference = provider_result.inference;
-            if let Some(inf) = inference.as_mut().filter(|_| is_claude && background_work) {
+            if let Some(inf) = inference.as_mut().filter(|_| native_claude) {
+                inf.observed_status = None;
+                inf.needs_user_input = None;
+                inf.detected_question = None;
+                inf.suggested_options = None;
+                inf.capacity_hints = None;
+                inf.harness_session_id = None;
+                inf.prompt_suggestion = None;
+            } else if let Some(inf) = inference.as_mut().filter(|_| is_claude && background_work) {
                 preserve_background_work(inf);
             }
             let now_iso = iso_now();
 
             // Check terminal status before moving inference below
-            let reached_terminal = matches!(
-                inference
-                    .as_ref()
-                    .and_then(|inf| inf.observed_status.as_deref()),
-                Some("done" | "idle" | "stale")
-            );
+            let reached_terminal = !native_claude
+                && matches!(
+                    inference
+                        .as_ref()
+                        .and_then(|inf| inf.observed_status.as_deref()),
+                    Some("done" | "idle" | "stale")
+                );
 
             let mut output_range_completed = false;
             let mut accepted_observation = false;
@@ -1915,6 +1928,7 @@ fn prepare_idle_candidates(
                     .claude_background
                     .active(std::time::Instant::now())
                 || handle.runtime.terminal_status_active
+                || handle.runtime.claude_native
                 || handle
                     .info
                     .harness_id

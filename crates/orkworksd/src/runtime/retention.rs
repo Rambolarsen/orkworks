@@ -364,6 +364,12 @@ fn may_idle(handle: &crate::SessionHandle, meta: &SessionMetadata) -> bool {
         && meta.lifecycle == "alive"
         && meta.lifecycle_phase == "active"
         && handle.runtime.evaluation_revocation.is_none()
+        // The development observer cannot authorize destructive actions.
+        && !handle.runtime.claude_native
+        && handle.info.attention.as_deref() != Some("unknown")
+        && meta.attention.as_deref() != Some("unknown")
+        && handle.info.observed_status.as_deref() != Some("unknown")
+        && meta.observed_status.as_deref() != Some("unknown")
         && handle.info.observed_status.as_deref() != Some("working")
         && meta.observed_status.as_deref() != Some("working")
 }
@@ -2922,6 +2928,40 @@ mod tests {
 
         assert!(result.is_err());
         assert!(ws.metadata.session_file_exists("session-a").unwrap());
+    }
+
+    #[test]
+    fn claude_native_unknown_prevents_active_archival() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_app_state_with_workspace(dir.path());
+        let id = "native-unknown";
+        let at = "2024-01-01T00:00:00Z";
+        let _rx = insert_live_handle(&state, dir.path(), id, at, Some("unknown"));
+        let mut meta = test_session_metadata(
+            id,
+            "Trial",
+            dir.path().display().to_string(),
+            "running",
+            at,
+            at,
+        );
+        let mut sessions = state.sessions.lock().unwrap();
+        let handle = sessions.get_mut(id).unwrap();
+        handle.info.lifecycle = "alive".into();
+        handle.info.lifecycle_phase = "active".into();
+        meta.lifecycle = "alive".into();
+        meta.lifecycle_phase = "active".into();
+        meta.observed_status = Some("idle".into());
+        meta.attention = Some("idle".into());
+        handle.info.observed_status = Some("idle".into());
+        handle.info.attention = Some("idle".into());
+        assert!(super::may_idle(handle, &meta));
+        handle.info.attention = Some("unknown".into());
+        assert!(!super::may_idle(handle, &meta));
+        handle.info.attention = Some("idle".into());
+        handle.info.observed_status = Some("idle".into());
+        meta.attention = Some("unknown".into());
+        assert!(!super::may_idle(handle, &meta));
     }
 
     #[tokio::test]

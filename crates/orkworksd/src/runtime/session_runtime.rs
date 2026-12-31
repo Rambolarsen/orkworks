@@ -974,6 +974,8 @@ pub(crate) struct SessionRuntime {
     #[cfg(test)]
     diagnostic_cleanup: Option<tokio::sync::watch::Receiver<bool>>,
     pub(crate) terminal_status_active: bool,
+    /// Fixed at launch. Only a verified development Claude runtime sets this.
+    pub(crate) claude_native: bool,
     /// Counts reported statuses, so a retried save never replaces a newer one.
     pub(crate) terminal_status_sequence: u64,
     pub(crate) terminal_color: Option<super::terminal_color::TerminalColorBinding>,
@@ -1229,6 +1231,7 @@ impl SessionRuntime {
                 managed_worktree_root: None,
                 attention_owner: super::observed_status::AttentionOwner::default(),
                 terminal_status_active: false,
+                claude_native: false,
                 terminal_status_sequence: 0,
                 terminal_color: None,
                 terminal_status_profile: None,
@@ -3087,11 +3090,14 @@ fn complete_initial_editor_prompt(
             && handle.info.lifecycle == "alive"
             && !handle.active_work_hook
             && !handle.runtime.terminal_status_active
+            && !handle.runtime.claude_native
     }) {
         if should_infer_working(
             &handle.info.lifecycle,
             initial.qualifying_work_output,
-            handle.active_work_hook || handle.runtime.terminal_status_active,
+            handle.active_work_hook
+                || handle.runtime.terminal_status_active
+                || handle.runtime.claude_native,
             startup_grace_ends_at,
         ) {
             handle.pending_work_signal = None;
@@ -3867,7 +3873,36 @@ async fn spawn_pty_child_and_io(
         child.process_id(),
         guard.state.providers.privacy_authority(),
     ) {
-        owner.prepare(pid, store);
+        let preparing = owner.prepare(pid, store);
+        let requested = || {
+            built
+                .prompt_generation
+                .as_ref()
+                .is_some_and(|(_, generation)| {
+                    super::prompt_authority::registry().native_requested(&guard.id, generation)
+                })
+        };
+        // Ordinary launches never wait. A timeout leaves this runtime on legacy policy.
+        if requested()
+            && matches!(
+                tokio::time::timeout(std::time::Duration::from_secs(4), preparing).await,
+                Ok(Ok(()))
+            )
+            && owner.verified()
+            && crate::privacy_authority::InventoryImage::supports(pid)
+        {
+            let _transition = guard.state.prompt_transition_lock.lock().unwrap();
+            if let Some(handle) = guard
+                .state
+                .sessions
+                .lock()
+                .unwrap()
+                .get_mut(&guard.id)
+                .filter(|h| h.runtime.run_generation() == guard.run_generation && requested())
+            {
+                handle.runtime.claude_native = true;
+            }
+        }
     }
     // Publish running only after fallible terminal setup, before any output
     // reader/driver task can classify the first bytes. Pending creation may now
@@ -3879,6 +3914,28 @@ async fn spawn_pty_child_and_io(
         return Err(StartupError::cancelled(
             "session runtime was replaced during startup",
         ));
+    }
+    // Start without inferred readiness. Never supersede an early hook or input.
+    let initial = guard
+        .state
+        .sessions
+        .lock()
+        .unwrap()
+        .get(&guard.id)
+        .filter(|h| h.runtime.claude_native && h.runtime.run_generation() == guard.run_generation)
+        .map(|h| h.runtime.identity());
+    if let Some(runtime) = initial {
+        let state = guard.state.clone();
+        let id = guard.id.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            crate::session_application::SessionApplication::new(state).publish_claude(
+                &id,
+                runtime,
+                crate::metadata::attention_mutations::PromptStatus::Unknown,
+                |h| h.runtime.hook_receipt_sequence == 0 && h.runtime.committed_input_sequence == 0,
+            );
+        })
+        .await;
     }
     Ok(SpawnedPtyChild {
         claude_owner,
@@ -4694,7 +4751,9 @@ impl SessionDriver {
         if should_infer_working(
             &handle.info.lifecycle,
             has_qualifying_work_signal,
-            handle.active_work_hook || handle.runtime.terminal_status_active,
+            handle.active_work_hook
+                || handle.runtime.terminal_status_active
+                || handle.runtime.claude_native,
             self.startup_grace_ends_at,
         ) {
             update.promoted_working = true;

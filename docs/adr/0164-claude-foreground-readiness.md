@@ -71,3 +71,27 @@ permission answer or a same-prompt conflict.
 Implement both reporters and the receipt-time comparison together. Verify
 mixed versions, stale callbacks, SQLite admission, reset and child overlap.
 Keep publication disabled pending installed-version evidence.
+
+## Amendment 2026-12-31 — opt-in development attention
+
+The owner approved a development trial of ADR 0153 on Apple silicon.
+The [launch contract](../agents/harness-integration-contracts.md#try-native-claude-attention-in-development)
+supersedes comparison-only handling for these runtimes. Packaged builds
+and unqualified launches keep the existing policy. Decide once at startup.
+Do not infer loss of authority from silence.
+
+1. Verify the installed bundle and direct Claude process, then prepare the
+   signed inventory image. Preserve the normal hook path if any gate fails.
+2. Publish through SessionApplication with the JSON transaction or SQLite
+   writer. Recheck runtime, prompt, job and attention ownership before a
+   deferred decision. Keep approval requests on the notification path.
+3. Keep Peon descriptive and remove timeout promotion. Surface explicit
+   `unknown` in the existing attention field. Never infer readiness from
+   missing evidence. Keep trial runtimes out of automatic active archival.
+
+Verify both stores, consumer handling, fresh and resumed delegated work,
+stale reads and protected prompts. A delivery gap or reordered unseen prompt
+can still produce the wrong answer. Keep the experiment off by default.
+Unset the flag and restart the development app for rollback. Preserve history
+and re-evaluate the policy for new runtimes. This approval does not qualify
+signed releases or enable any new session control.

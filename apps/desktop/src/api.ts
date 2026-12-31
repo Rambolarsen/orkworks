@@ -55,7 +55,7 @@ export type TerminalOutcome = "ended" | "killed" | "error";
 export type WorkPhase = "ideation" | "implementation" | "review" | "debugging" | "unknown";
 export type LifecyclePhase = "creating" | "active" | "ending" | "ended";
 export type SessionLifecycle = "creating" | "alive" | "stopping" | "dead";
-export type SessionAttention = "working" | "idle" | "needs_you" | "blocked" | "failed" | "capped";
+export type SessionAttention = "unknown" | "working" | "idle" | "needs_you" | "blocked" | "failed" | "capped";
 export type AttentionReason = "approval" | "question";
 export type PeonSchedulerState = "idle" | "candidate" | "in_flight" | "completed" | "failed" | "blocked";
 

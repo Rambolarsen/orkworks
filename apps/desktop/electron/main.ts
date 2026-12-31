@@ -476,7 +476,13 @@ async function startDesktopApp(): Promise<void> {
         cwd,
         // Readiness uses stdout. Raw sidecar stderr can include workspace content.
         stdio: ["ignore", "pipe", "ignore"],
-        env: { ...process.env, ORKWORKS_OPEN_PLAN_TOKEN: openPlanToken, ORKWORKS_RENDERER_TOKEN: rendererToken },
+        // Only the development renderer opts into native Claude attention.
+        env: {
+          ...process.env,
+          ORKWORKS_OPEN_PLAN_TOKEN: openPlanToken,
+          ORKWORKS_RENDERER_TOKEN: rendererToken,
+          ORKWORKS_CLAUDE_NATIVE_ATTENTION: compareClaude && process.env.ORKWORKS_CLAUDE_NATIVE_ATTENTION === "1" ? "1" : "0",
+        },
       });
       return child as SidecarProcess;
     },

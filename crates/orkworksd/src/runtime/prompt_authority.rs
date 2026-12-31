@@ -182,11 +182,18 @@ enum Continuation {
     Finished(u64),
 }
 
+pub(crate) enum Submission {
+    Bound,
+    Duplicate,
+    Unbound,
+}
+
 #[derive(Default)]
 struct ClaudePrompts {
     continuation: Continuation,
     seen: HashSet<ClaudePrompt>,
     current: Option<ClaudePrompt>,
+    bound_receipt: Option<u64>,
     input: u64,
     uncertain_at_input: Option<u64>,
 }
@@ -209,6 +216,7 @@ impl ClaudePrompts {
         let adjacent = self.input.checked_add(1) == Some(input);
         self.input = self.input.max(input);
         self.current = prompt.filter(|_| fresh && (adjacent || continuation));
+        self.bound_receipt = self.current.map(|_| receipt);
         if self.current.is_some()
             && (continuation || self.uncertain_at_input.is_some_and(|prior| input > prior))
         {
@@ -231,6 +239,7 @@ struct SessionAuthority {
     // Comparison only. Never included in authority or persistence decisions.
     claude_jobs: super::claude_membership::Membership,
     claude_prompts: ClaudePrompts,
+    native_requested: bool,
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     completion: Option<Arc<()>>,
     claude_root: Option<Root>,
@@ -298,6 +307,31 @@ impl PromptAuthorityRegistry {
                 ..SessionAuthority::default()
             },
         );
+    }
+
+    pub(crate) fn request_native(&self, id: &str, generation: &str) {
+        if let Some(e) =
+            self.sessions.lock().unwrap().get_mut(id).filter(|e| {
+                e.generation == generation && !e.revoked && e.harness_id == "claude-code"
+            })
+        {
+            e.native_requested = true;
+        }
+    }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(super) fn native_requested(&self, id: &str, generation: &str) -> bool {
+        self.sessions
+            .lock()
+            .unwrap()
+            .get(id)
+            .is_some_and(|e| e.generation == generation && !e.revoked && e.native_requested)
+    }
+    pub(crate) fn claude_work_pending(&self, id: &str, generation: &str, native: &str) -> bool {
+        self.sessions
+            .lock()
+            .unwrap()
+            .get(id)
+            .is_some_and(|e| e.matches_claude_launch(generation, native) && e.claude_jobs.active())
     }
 
     pub(crate) fn generation_matches(
@@ -427,7 +461,8 @@ impl PromptAuthorityRegistry {
         ))
     }
 
-    // It never clears child membership or supplies a readiness sample.
+    // Never clears child membership or supplies readiness. Distinguish a
+    // duplicate delivery from a submission we cannot correlate to input.
     pub(crate) fn claude_submission(
         &self,
         session: &str,
@@ -435,19 +470,28 @@ impl PromptAuthorityRegistry {
         native: &str,
         (input, receipt): (u64, u64),
         prompt: Option<ClaudePrompt>,
-    ) {
+    ) -> Submission {
         let mut sessions = self.sessions.lock().unwrap();
         let Some(entry) = sessions.get_mut(session) else {
-            return;
+            return Submission::Duplicate;
         };
         if !entry.matches_claude_launch(generation, native) {
-            return;
+            return Submission::Duplicate;
         }
         if entry.claude_prompts.submit(prompt, input, receipt) {
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             {
                 entry.completion = None;
             }
+        }
+        // SQL revalidates the same receipt. Another delivery of the same
+        // digest has a new receipt and must not resurrect completed work.
+        if !entry.claude_prompts.matches(prompt, input) {
+            Submission::Unbound
+        } else if entry.claude_prompts.bound_receipt == Some(receipt) {
+            Submission::Bound
+        } else {
+            Submission::Duplicate
         }
     }
 
@@ -1324,7 +1368,9 @@ mod tests {
                 "duplicate stop" => {
                     report(finish(), a);
                 }
-                "duplicate submit" => submit(a, 6),
+                "duplicate submit" => {
+                    submit(a, 6);
+                }
                 _ => {}
             }
             submit(

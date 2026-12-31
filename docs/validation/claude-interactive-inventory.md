@@ -261,6 +261,25 @@ test now requires Idle after the new matching empty Stop at unchanged input.
 This exercises the registry and comparison. Live scheduling, installed
 reporters, resumed sessions and the visible badge remain unverified.
 
+## Fresh and exact-resume replay on 2026-12-31
+
+One disposable Apple silicon Claude session ran a short reply and one
+background child, then repeated those turns on exact resume. The first
+PTY stalled at shutdown and required forced cleanup before resume.
+The resumed process exited normally. Both inventory rows disappeared.
+
+All eight reports per launch matched the expected session and generation.
+The busy parent Stop yielded Working. Automatic submission followed child
+completion by about 150 ms fresh and 100 ms resumed. It invalidated the
+pending child read. Only the final empty Stop and idle sample yielded Idle.
+Offline replay agreed with both live streams.
+
+The trial fed isolated loopback reports and PID-matched inventory readings
+to a test adapter around the Rust comparison at `66e76f70`. It used stand-in
+digest IDs, typed-turn input counts and a 750 ms sample delay. It did not
+exercise production scheduling, persistence or the development desktop.
+These results do not qualify a packaged release.
+
 ## Reproduce offline
 
 From the repository root with the [Rust test prerequisites](https://github.com/Rambolarsen/orkworks/blob/main/crates/orkworksd/AGENTS.md)
