@@ -147,6 +147,7 @@ impl Custody {
                 | "root_preparations"
                 | "root_drafts"
                 | "preparation_artifacts"
+                | "summary_state"
                 | "quota_usage"
                 | "parent_attachments"
                 | "research_runtime_attachments" => (), // Paired with owners or replayed charges.
@@ -173,7 +174,7 @@ pub(in super::super::super) fn changes_custody(table: &str, key: &Value) -> bool
         | "parent_attachments"
         | "preparation_artifacts" => true,
         "quota_usage" => preparation_quota(key),
-        "objects" => custody_key(table, key),
+        "objects" | "summary_state" => custody_key(table, key),
         "heads" => key["kind"] == "assignment-evaluation",
         "dependencies" if key["purpose"] == "evaluation-evidence" => true,
         "dependencies" => ["consumer", "target"].iter().any(|end| {

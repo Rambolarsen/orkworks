@@ -3,6 +3,8 @@
 use super::*;
 use rusqlite::Connection;
 
+#[path = "report_admission_snapshot_tests.rs"]
+mod admissions;
 #[path = "report_control_snapshot_tests.rs"]
 mod controls;
 #[path = "report_draft_snapshot_tests.rs"]
@@ -25,6 +27,7 @@ fn insert(db: &Connection, table: &str, key: &[u8], value: &[u8], fallback: &Val
             || matches!(
                 table,
                 "quota_usage"
+                    | "summary_state"
                     | "dependencies"
                     | "run_states"
                     | "root_drafts"
@@ -80,6 +83,21 @@ fn snapshot(e: &Example) -> Connection {
         .unwrap();
     }
     controls::seed(&db, e);
+    for ((table, key), (at, body)) in &e.admissions.stored {
+        let mut value = body.clone();
+        let link = e.proof_link(*at);
+        if *table == "summary_state" && !value["checkpoint"].is_null() {
+            value["checkpoint"]["applied"] = link.clone();
+        }
+        value["lastCommit"] = link;
+        insert(
+            &db,
+            table,
+            &canonical(key).unwrap(),
+            &canonical(&value).unwrap(),
+            h,
+        );
+    }
     for row in e.retained.rows.iter().flat_map(|p| &p.entries).filter(|r| {
         matches!(
             r.table,

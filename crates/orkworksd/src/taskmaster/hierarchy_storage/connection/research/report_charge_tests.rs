@@ -97,7 +97,10 @@ pub(super) fn with_rows(
         .filter(|row| {
             matches!(
                 row.table,
-                "research_collections" | "research_runtime_attachments"
+                "research_collections"
+                    | "research_runtime_attachments"
+                    | "research_run_controls"
+                    | "research_lifecycle_state"
             ) && row.run != *run
         })
         .map(retained_tests::size)
@@ -350,6 +353,7 @@ impl Publication {
             consumers: &p.consumers,
             selection: selected(&p.rows),
             evidence: Evidence {
+                admissions: &BTreeMap::new(),
                 selector: None,
                 history: &p.history,
                 prior: &p.prior,

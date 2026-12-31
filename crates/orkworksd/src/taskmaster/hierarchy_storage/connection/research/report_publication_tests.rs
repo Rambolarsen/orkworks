@@ -10,6 +10,8 @@ use super::super::super::super::super::super::{
 };
 use super::*;
 
+#[path = "report_admission_fixtures.rs"]
+mod admitted;
 #[path = "report_custody_tests.rs"]
 mod custody;
 #[path = "report_draft_fixtures.rs"]
@@ -52,6 +54,7 @@ struct Example {
     run_links: Vec<(Value, Value)>,
     runtime_links: Vec<(Value, Value)>,
     drafts: drafts::History,
+    admissions: admitted::History,
     roots: BTreeMap<u64, Vec<u8>>,
     selector: Value,
     origins: Vec<(Value, Value)>,
@@ -100,8 +103,7 @@ fn with_proofs(rows: Vec<Row>, mutate: impl Fn(u64, &mut Value)) -> Example {
     with_runs(rows, runs, mutate)
 }
 
-// These partial format-7 proofs exercise membership and ordering only.
-// They do not establish the authority or full effects of admission.
+// These synthetic proofs exercise the effects, not the authority to admit.
 fn with_runs(rows: Vec<Row>, runs: Vec<(u64, Row)>, mutate: impl Fn(u64, &mut Value)) -> Example {
     with_sources(rows, runs, |_, _| {}, mutate)
 }
@@ -156,6 +158,7 @@ fn with_sources(
         "value":{"schemaVersion":1,"body":{"schemaVersion":1,"run":key,
           "summaryVersion":0,"completedResearchPlan":null,"currentSummary":null,
           "pendingStageContinue":null,"finishDisposition":null}}});
+    let mut admissions = admitted::History::new(&runs, &roots, &selector, &mut rows);
     // Independently measured key and committed value bytes of the prefix
     // vector and its version-zero lifecycle selector.
     let charges::Publication {
@@ -178,6 +181,7 @@ fn with_sources(
                     .unwrap()
                     .extend([insert(initial), insert(&selector)]);
             }
+            admissions.apply(seq, m);
             drafts.apply(seq, m);
             for (_, effect) in peer_starts.iter().filter(|(at, _)| *at == seq) {
                 m["changes"].as_array_mut().unwrap().push(effect.clone());
@@ -185,6 +189,7 @@ fn with_sources(
             mutate(seq, m);
         },
     );
+    admissions.bind(&local.proofs);
     let mut separate = BTreeMap::new();
     local.proofs.retain(|&seq, proof| {
         if matches!(seq, START | PLAN | RESERVE | H | PUBLISH) {
@@ -208,6 +213,17 @@ fn with_sources(
     let through = sequence(&captured.view.predecessor).unwrap();
     add_retained(&mut captured.retained, lifecycle);
     selector["value"]["lastCommit"] = link(ADMIT);
+    for row in retained.rows[0].entries.iter().filter(|row| {
+        row.key != *key
+            && matches!(
+                row.table,
+                "research_run_controls" | "research_lifecycle_state"
+            )
+    }) {
+        if admissions.stored[&(row.table, row.key.clone())].0 <= through {
+            custody::owners::prepare(&mut local.p, row);
+        }
+    }
     let mut run_links = Vec::new();
     let mut runtime_links = Vec::new();
     for runtime in retained.rows[0]
@@ -305,6 +321,7 @@ fn with_sources(
         run_links,
         runtime_links,
         drafts,
+        admissions,
         roots: separate,
         selector,
         custody: Custody {
@@ -361,6 +378,7 @@ impl Example {
             consumers: &p.consumers,
             selection: selected(&p.rows),
             evidence: Evidence {
+                admissions: &self.admissions.before,
                 selector: Some(&self.selector),
                 history: &p.history,
                 prior: &p.prior,
@@ -570,7 +588,10 @@ fn one_budget_covers_selection_accounting_and_custody() {
     let controls = 6 * (7 + 2) + 7 + 7;
     // Seed, source and parent. Empty draft table and four artifact occurrences.
     let preparation = 3 * (7 + 2 + 1) + (7 + 1) + (7 + 2 + 4);
-    for _ in 0..4096 - (logical + registry + controls + preparation) {
+    // One predecessor, the summary schema and row, eleven additional
+    // root balances and three workspace summary counters.
+    let admission = 1 + (7 + 2 + 1) + 11 + 3;
+    for _ in 0..4096 - (logical + registry + controls + preparation + admission) {
         exact.observe().unwrap();
     }
     let mut short = exact;

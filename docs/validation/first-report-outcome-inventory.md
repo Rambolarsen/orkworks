@@ -177,7 +177,7 @@ whole omitted stream, a substituted link, competing heads, missing tables
 and a transaction that has already ended.
 
 The tests use the [mechanical fixture](../../crates/orkworksd/src/taskmaster/hierarchy_storage/mechanics/schema.rs)
-for the header, objects, dependencies, generic heads, quotas and proofs.
+for the header, objects, dependencies, generic heads, summaries, quotas and proofs.
 They add two report tables, [original run records](#original-run-records-at-h),
 [drafts and capability artifacts](#draft-creation-and-capability-artifacts-at-h)
 and six [control tables](#physical-control-rows-at-h) in memory with the
@@ -189,7 +189,9 @@ They change the link and sequence independently while preserving the value.
 The reader scans `main.quota_usage` in the same transaction. It requires
 the four original run and workspace balances for
 `report-retained-bytes` and `child-control-retained-bytes`, including
-zero balances. It also collects every [preparation counter](#draft-creation-and-capability-artifacts-at-h).
+zero balances. It also collects every [preparation counter](#draft-creation-and-capability-artifacts-at-h),
+the [root admission balances](#original-research-admissions) and the three
+workspace counters used to decide summary capacity.
 The canonical value, separate commit link and sequence
 must agree with the [recount and origin checks](#control-charges-at-publication).
 An unrelated ledger cannot stand in for a missing one.
@@ -303,10 +305,8 @@ Each run needs a direct insertion proof. Its commit must precede the
 reports it produced and the evaluations of its assignments. The publishing
 run must also predate its runtime attachments and inputs. Its goal, parent,
 definition and bootstrap configuration must match the selected root.
-The [admission check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_admission.rs)
-rebuilds the initial run control and lifecycle selector. That same commit
-must insert both controls and the run's two quota rows. Report usage starts
-at zero. Control usage includes both keys and committed values.
+The [admission check](#original-research-admissions) rebuilds the initial
+controls and charges for every retained research root.
 
 The publisher's selector at H needs its own last-write proof, even when
 admission is already proven. Its summary version cannot fall below the
@@ -319,6 +319,51 @@ indexes and proofs around conflicting histories.
 
 Only the historical initial state fits this profile. A terminal run record
 cannot substitute for that state.
+
+## Original research admissions
+
+The [reader](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_admission.rs)
+requires a separate capture for each research root. It binds the run,
+workspace control usage and three summary counters to that admission's
+immediate predecessor. A supplied store initializer must insert all
+fourteen workspace counters at zero.
+
+The [resource recipe](../superpowers/specs/2026-11-13-research-initialization-catalog-design.md)
+and [lifecycle selector](../superpowers/specs/2026-11-23-research-initializer-manifest-design.md)
+give the following exact change counts for `subject-preparation`.
+The header and proof stay outside their own manifest.
+
+| Changes | Initialized | Never initialized |
+| --- | ---: | ---: |
+| Consume draft, insert preparation, seed and parent reservation | 4 | 4 |
+| Insert run control, lifecycle selector and root summary state | 3 | 3 |
+| Create eight run and five root assignment ledgers | 13 | 13 |
+| Replace both preparation byte counts and workspace control bytes | 3 | 3 |
+| Replace summary row count, row bytes and lineage bytes | 3 | 0 |
+| **Total** | **26** | **23** |
+
+Both control keys and committed values count toward the run and workspace.
+Every other fresh ledger starts at zero. Each ledger needs a physical row
+at H and a proof of its last write. The [balance check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_balances.rs)
+compares consecutive writes and checks unchanged summary balances even
+when admission makes no counter changes.
+
+The [summary calculation](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/prepared.rs)
+uses the root's criteria and rubric. If any of the three increments would
+exceed capacity, the reader requires a stored `never-initialized` marker.
+Otherwise the unassessed row and checkpoint must match the original
+material. The outer link and the checkpoint's applied link must both
+identify the insertion. A missing table, missing root or later summary
+without an original history leaves the report unavailable.
+
+Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- publication::physical::admissions::`.
+The [tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_admission_snapshot_tests.rs)
+use the [published resource rows](research-initialization-components.json)
+and [root summary examples](root-preparation-effects.md). They change
+SQLite independently of the proofs and recompute proofs with altered effects.
+The caller still owes the original profile, authoritative predecessor
+captures, complete evidence of fresh ownership and the command disposition.
+Child summaries and later root summary transitions require their own checks.
 
 ## Root preparations and parent attachments at H
 

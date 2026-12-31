@@ -151,6 +151,7 @@ fn unrelated_ledgers_and_empty_temporary_tables_do_not_replace_main() {
     let mut db = snapshot(&e);
     let (key, value) = &e.origins[0];
     let mut unrelated = key.clone();
+    unrelated["owner"] = json!({"kind":"workspace","workspaceId":"workspace-1"});
     unrelated["resource"] = json!("child-source-retained-bytes");
     insert(
         &db,

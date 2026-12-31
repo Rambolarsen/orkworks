@@ -13,6 +13,7 @@ pub(super) struct Root {
     pub(super) draft: Value,
     pub(super) draft_at: u64,
     pub(super) pending: bool,
+    pub(super) summary_before: Option<[u64; 3]>,
     pub(super) artifacts: Vec<Row>,
     pub(super) reserved: Value,
     pub(super) parents: Vec<(u64, Value)>,
@@ -22,7 +23,7 @@ fn parse(s: &Value) -> Value {
     serde_json::from_str(s.as_str().unwrap()).unwrap()
 }
 
-fn example_row(state: &str, table: &str, run: &str) -> Value {
+pub(super) fn example_row(state: &str, table: &str, run: &str) -> Value {
     static EXAMPLES: OnceLock<Value> = OnceLock::new();
     let examples = EXAMPLES.get_or_init(|| {
         serde_json::from_str(include_str!(concat!(
@@ -134,6 +135,7 @@ impl Root {
                 _ => DRAFT,
             },
             pending: false,
+            summary_before: None,
             reserved,
             parents: runtime.into_iter().collect(),
         }

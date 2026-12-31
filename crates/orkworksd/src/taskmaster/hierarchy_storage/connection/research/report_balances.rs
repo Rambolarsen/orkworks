@@ -1,11 +1,12 @@
-//! Direct origins for the four quota rows read at H. The storage owner
-//! still proves physical coverage and the authority of each original command.
+//! Link the publisher's four balances, every fresh root ledger and the
+//! workspace summary counters at H to their own last direct writes.
 use super::super::super::{
     accounting::RetainedUsage,
     ledger::{add_link, sequence, RetainedBalance},
+    prepared,
     proof::insertion,
 };
-use super::{BTreeMap, BTreeSet, Budget, Value};
+use super::{admission_quota, AdmissionBefore, BTreeMap, BTreeSet, Budget, CustodyRow, Value};
 use crate::taskmaster::root_bootstrap::wire::canonical;
 use serde_json::json;
 
@@ -16,6 +17,8 @@ struct Original<'a> {
     link: &'a Value,
     digest: Value,
     workspace: bool,
+    publishing: bool,
+    bound: bool,
     found: bool,
     inserted: Option<u64>,
     previous: Option<(u64, Value)>,
@@ -65,6 +68,8 @@ impl<'a> Balances<'a> {
                         link,
                         digest,
                         workspace: owner == &workspace,
+                        publishing: true,
+                        bound: true,
                         found: false,
                         inserted: None,
                         previous: None,
@@ -73,6 +78,105 @@ impl<'a> Balances<'a> {
             }
         }
         Some(origins)
+    }
+
+    // The physical scan has already paired the four publishing balances.
+    // Every additional row must be accounted for by a root admission too.
+    pub(super) fn extend(&mut self, rows: &'a [CustodyRow], budget: &mut Budget) -> Option<()> {
+        for row in rows
+            .iter()
+            .filter(|r| r.table == "quota_usage" && admission_quota(&r.key))
+        {
+            let key = &row.key;
+            let body = &row.committed;
+            budget.json(key)?;
+            let used = body["used"].as_str()?.parse::<u64>().ok()?;
+            let workspace = key["owner"]["kind"] == "workspace";
+            if workspace {
+                let cap = prepared::summary_cap(key["resource"].as_str()?)?;
+                if used > cap || *body != json!({"used":used.to_string(),"reserved":"0"}) {
+                    return None;
+                }
+            } else {
+                let balance = RetainedBalance {
+                    used,
+                    reserved: body["reserved"].as_str()?.parse().ok()?,
+                    last_commit: row.origin.clone(),
+                };
+                let mut linked = body.clone();
+                linked["lastCommit"] = row.origin.clone();
+                if !balance.matches(key, &linked) {
+                    return None;
+                }
+            }
+            let digest = insertion("quota_usage", key, body.clone())?["afterDigest"].take();
+            let original = Original {
+                link: &row.origin,
+                digest,
+                workspace,
+                publishing: false,
+                bound: false,
+                found: false,
+                inserted: None,
+                previous: None,
+            };
+            if self.0.insert(canonical(key).ok()?, original).is_some() {
+                return None;
+            }
+        }
+        Some(())
+    }
+
+    pub(super) fn admit(
+        &mut self,
+        prior: &AdmissionBefore,
+        effects: &[Value],
+        seq: u64,
+        consecutive_from: u64,
+        budget: &mut Budget,
+    ) -> Option<()> {
+        for change in effects {
+            if change["table"] == "quota_usage" && change["beforeDigest"].is_null() {
+                let key = &change["key"];
+                budget.json(key)?;
+                let row = self.0.get_mut(&canonical(key).ok()?)?;
+                if row.workspace || row.previous.is_some() {
+                    return None;
+                }
+                row.bound = true;
+            }
+        }
+        // A never-initialized marker has no counter writes. Its prestate
+        // still has to agree with the known prefix and unchanged rows at H.
+        for (resource, used) in [
+            (prepared::COUNT, prior.summary.count),
+            (prepared::ROWS, prior.summary.row_bytes),
+            (prepared::LINEAGE, prior.summary.lineage_bytes),
+        ] {
+            let key = json!({"owner":{"kind":"workspace","workspaceId":prior.run["workspaceId"]},"resource":resource});
+            budget.json(&key)?;
+            let row = self.0.get_mut(&canonical(&key).ok()?)?;
+            let digest = insertion(
+                "quota_usage",
+                &key,
+                json!({"used":used.to_string(),"reserved":"0"}),
+            )?["afterDigest"]
+                .take();
+            if (sequence(row.link)? < seq && row.digest != digest)
+                || row
+                    .previous
+                    .as_ref()
+                    .is_some_and(|(at, d)| *at >= consecutive_from && *d != digest)
+            {
+                return None;
+            }
+            // The capture anchors this command even when it follows a gap.
+            // An initialized summary replaces this value in observe below.
+            // A marker leaves it known through the admission itself.
+            row.previous = Some((seq, digest));
+            row.bound = true;
+        }
+        Some(())
     }
 
     pub(super) fn require(
@@ -105,7 +209,7 @@ impl<'a> Balances<'a> {
         // at H, even if its total later returns to the same amount.
         if after.is_null()
             || (at < seq && seq < publication)
-            || (seq == publication && *before != row.digest)
+            || (seq == publication && (!row.publishing || *before != row.digest))
         {
             return None;
         }
@@ -152,11 +256,11 @@ impl<'a> Balances<'a> {
         // supplied run admission creates both run ledgers together.
         self.0
             .values()
-            .all(|r| r.found && (!r.workspace || !initialized || r.inserted == Some(1)))
+            .all(|r| r.bound && r.found && (!r.workspace || !initialized || r.inserted == Some(1)))
             && self
                 .0
                 .values()
-                .filter(|r| !r.workspace)
+                .filter(|r| r.publishing && !r.workspace)
                 .map(|r| r.inserted)
                 .collect::<BTreeSet<_>>()
                 .len()
