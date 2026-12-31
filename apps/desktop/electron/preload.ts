@@ -1,6 +1,7 @@
 import type { AppearanceSettings, ResolvedAppearance } from "./appearance";
 import type { RendererSettings } from "./settingsMemory";
 import type { GitChangesRequest, GitChangesResult } from "./gitChangesTypes";
+import type { SessionTrialCounts } from "./sessionTrialBridge";
 import type { SessionTitleRequest, SessionTitleResult } from "./sessionTitle";
 import type {
   SessionAttentionOverrideRequest,
@@ -39,6 +40,17 @@ const packagedUpdater = process.argv.includes("--orkworks-packaged=true");
 
 contextBridge.exposeInMainWorld("orkworks", {
   platform: process.platform,
+  ...(!packagedUpdater && {
+    startSessionTrial: (workspace: string, run: string): Promise<void> =>
+      ipcRenderer.invoke("session-trial:start", workspace, run),
+    stopSessionTrial: (run: string): Promise<void> => ipcRenderer.invoke("session-trial:stop", run),
+    onSessionTrial: (callback: (run: string, counts: SessionTrialCounts | null) => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, run: string, counts: SessionTrialCounts | null) =>
+        callback(run, counts);
+      ipcRenderer.on("session-trial:counts", handler);
+      return () => ipcRenderer.removeListener("session-trial:counts", handler);
+    },
+  }),
   getBackendUrl: (): Promise<string> => ipcRenderer.invoke("get-backend-url"),
   getBackendToken: (): string => ipcRenderer.sendSync("get-backend-token-sync"),
   createSessionWithImages: (baseUrl: string, options: unknown): Promise<unknown> => ipcRenderer.invoke("create-session-with-images", baseUrl, options),
