@@ -161,7 +161,10 @@ if (process.versions.electron) {
           await confirmStart();
           await waitFor('fixture.resolveTrial && ' + indicator + '?.innerText.includes("Starting")');
           await evaluate(start + '.click()');
+          await waitFor('fixture.finishStop && ' + indicator + '?.innerText.includes("Stopping")');
+          await evaluate('fixture.finishStop()');
           await waitFor('fixture.trialStops[0]===fixture.trialStarts[0].run && !' + indicator);
+          assert.equal(await evaluate(trial + '.querySelector("[role=alert]")'), null);
           await evaluate('fixture.delayTrial=false;fixture.failTrial=true;fixture.resolveTrial()');
           await confirmStart();
           await waitFor(trial + '.querySelector("[role=alert]")');
@@ -8338,10 +8341,14 @@ if (process.versions.electron) {
               startSessionTrial: async (workspace, run) => {
                 fixture.trialStarts.push({workspace, run});
                 if (fixture.failTrial) throw Error("unavailable");
-                if (fixture.delayTrial) await new Promise(resolve => { fixture.resolveTrial = resolve; });
+                if (fixture.delayTrial) await new Promise((resolve, reject) => { fixture.resolveTrial = resolve; fixture.cancelTrial = reject; });
               },
               stopSessionTrial: async run => {
                 fixture.trialStops.push(run);
+                if (fixture.delayTrial) {
+                  fixture.cancelTrial(Error("cancelled"));
+                  await new Promise(resolve => { fixture.finishStop = resolve; });
+                }
                 if (fixture.rejectStop) throw Error("unconfirmed");
               },
               workspaceInterest: async (path, change) => {

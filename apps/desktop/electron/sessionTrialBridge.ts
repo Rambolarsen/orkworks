@@ -71,12 +71,13 @@ export function installSessionTrialIpc(deps: Dependencies): () => void {
     const controller = new AbortController();
     // Resolve IPC on admission, but keep runReady's generation fence for the entire response.
     return new Promise<void>((resolve, reject) => {
+      let admitted = false;
       function end() {
         if (active?.end !== end) return;
         active = undefined;
         clearTimeout(timer);
         controller.abort();
-        reject(unavailable());
+        if (!admitted) return reject(unavailable());
         try {
           if (trusted(event)) frame.send("session-trial:counts", run, null);
         } catch { /* The document may have gone away. */ }
@@ -99,6 +100,7 @@ export function installSessionTrialIpc(deps: Dependencies): () => void {
             frame.send("session-trial:counts", run, counts);
             clearTimeout(timer);
             timer = setTimeout(end, heartbeatTimeout);
+            admitted = true;
             resolve();
           });
         } finally {

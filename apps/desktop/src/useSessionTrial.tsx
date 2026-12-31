@@ -29,6 +29,7 @@ type Run =
 
 function useEnabledTrial(workspace: string | undefined | null, generation: number | null) {
   const active = useRef<string | null>(null);
+  const cancelling = useRef<string | null>(null);
   const [run, setRun] = useState<Run | null>(null);
   const [failed, setFailed] = useState(false);
 
@@ -57,6 +58,7 @@ function useEnabledTrial(workspace: string | undefined | null, generation: numbe
   async function start() {
     if (active.current || !workspace) return;
     const id = crypto.randomUUID();
+    cancelling.current = null;
     active.current = id;
     setFailed(false);
     setRun({ id, state: "starting", counts: {
@@ -66,7 +68,7 @@ function useEnabledTrial(workspace: string | undefined | null, generation: numbe
       await window.orkworks.startSessionTrial(workspace, id);
       setRun(previous => previous?.id === id && previous.state === "starting" ? { ...previous, state: "running" } : previous);
     } catch {
-      if (active.current !== id) return;
+      if (active.current !== id || cancelling.current === id) return;
       active.current = null;
       setRun(null);
       setFailed(true);
@@ -76,6 +78,7 @@ function useEnabledTrial(workspace: string | undefined | null, generation: numbe
   async function stop() {
     if (!run || active.current !== run.id || run.state === "stopping") return;
     const { id } = run;
+    cancelling.current = id;
     setRun({ id, state: "stopping", counts: null });
     try {
       await window.orkworks.stopSessionTrial(id);

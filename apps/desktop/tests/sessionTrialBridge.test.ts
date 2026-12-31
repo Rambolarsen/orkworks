@@ -120,7 +120,7 @@ test("rejects non-empty first counts and refuses unbounded or unexpected fields"
     f.write(line + "\n");
     await assert.rejects(pending);
     assert.equal(f.requests[0].init.signal?.aborted, true);
-    assert.deepEqual(f.messages, [["session-trial:counts", run, null]]);
+    assert.deepEqual(f.messages, [], "a rejected start must not race a disconnect message");
   }
 });
 
