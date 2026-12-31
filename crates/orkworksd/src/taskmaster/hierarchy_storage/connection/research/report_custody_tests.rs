@@ -16,6 +16,10 @@ fn evidence(source: &Value) -> Row {
 // An older report from another run, with no evaluation citing it.
 // Reseal source and lookup keys after mutation to isolate the report join.
 fn historical(alter: impl FnOnce(&mut Value)) -> Example {
+    with_target(alter, |_| {})
+}
+
+fn with_target(alter: impl FnOnce(&mut Value), alter_report: impl FnOnce(&mut Value)) -> Example {
     let (prefix, registry) = vectors();
     let mut source = prefix["reportAssumption"]["source"].clone();
     let mut report = registry["registryComponents"]["request"]["report"].clone();
@@ -37,6 +41,7 @@ fn historical(alter: impl FnOnce(&mut Value)) -> Example {
     target.run["runId"] = json!("other-run");
     target.committed = json!({"body":report,"digest":report["contentDigest"]});
     alter(&mut source);
+    alter_report(&mut target.committed);
     let consumer = evidence(&source);
     let edge = json!({"consumer":{"key":consumer.key,"digest":consumer.committed["digest"]},
         "target":{"key":target.key,"digest":target.committed["digest"]},"purpose":"evaluation-evidence"});
@@ -117,17 +122,29 @@ fn two_empty_lookups_cannot_hide_uncited_evidence() {
 
 #[test]
 fn matching_index_cannot_substitute_report_or_source_bytes() {
-    for case in 0..4 {
+    for case in 0..2 {
         let mut e = historical(|_| {});
-        let i = case / 2;
-        let row = &mut e.retained.rows[0].entries[i];
-        match case {
-            0 | 2 => row.committed["digest"] = json!("a".repeat(64)),
-            1 => row.committed["body"]["contentDigest"] = json!("b".repeat(64)),
-            _ => row.committed["body"]["reportId"] = json!("other-report"),
+        let row = &mut e.retained.rows[0].entries[0];
+        if case == 0 {
+            row.committed["digest"] = json!("a".repeat(64));
+        } else {
+            row.committed["body"]["contentDigest"] = json!("b".repeat(64));
         }
-        e.retained.index[0].entries[1 - i] = retained_tests::entry(row);
-        assert!(e.read(&mut Budget::new()).is_none(), "case {case}");
+        e.retained.index[0].entries[1] = retained_tests::entry(row);
+        assert!(e.read(&mut Budget::new()).is_none(), "source {case}");
+
+        // Reseal the direct proof as well, so the report still reaches custody.
+        let e = with_target(
+            |_| {},
+            |report| {
+                if case == 0 {
+                    report["digest"] = json!("a".repeat(64));
+                } else {
+                    report["body"]["reportId"] = json!("other-report");
+                }
+            },
+        );
+        assert!(e.read(&mut Budget::new()).is_none(), "report {case}");
     }
 }
 

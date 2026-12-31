@@ -1,5 +1,5 @@
-//! Direct format-7 membership for the retained inputs, runtimes and local
-//! selection, including the empty stream at its original predecessor.
+//! Direct format-7 membership for retained inputs, runtimes, reports,
+//! balances and local selection at the original publication.
 //! Other effects and operation authorization belong to the command
 //! owner. These projections cannot establish a complete publication.
 use super::super::{
@@ -13,10 +13,21 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "report_balances.rs"]
 pub(in super::super) mod balances;
+#[path = "report_origins.rs"]
+pub(in super::super) mod origins;
 #[path = "report_proposals.rs"]
 mod proposals;
 #[path = "report_stream.rs"]
 pub(in super::super) mod stream;
+
+pub(in super::super) enum Accounting<'a> {
+    Publication {
+        balances: balances::Balances<'a>,
+        report_links: &'a origins::Links,
+    },
+    #[cfg(test)]
+    SelectionOnly,
+}
 
 pub(in super::super) struct Evidence<'a> {
     pub(in super::super) history: &'a History,
@@ -32,27 +43,9 @@ impl Evidence<'_> {
         consumers: &Consumers,
         report: &Binding,
         selection: &Selection<'_>,
+        accounting: Accounting<'_>,
         budget: &mut Budget,
-    ) -> Option<[Value; 4]> {
-        self.verify_with_balances(
-            preparation,
-            consumers,
-            report,
-            selection,
-            balances::Balances::default(),
-            budget,
-        )
-    }
-
-    pub(in super::super) fn verify_with_balances(
-        &self,
-        preparation: &ResearchPreparation,
-        consumers: &Consumers,
-        report: &Binding,
-        selection: &Selection<'_>,
-        mut balances: balances::Balances<'_>,
-        budget: &mut Budget,
-    ) -> Option<[Value; 4]> {
+    ) -> Option<([Value; 4], origins::Pending)> {
         let local = consumers.selection_changes(preparation, report, selection, budget)?;
         stream::check(self.prior, preparation, &local.view, budget)?;
         let before = &selection.before;
@@ -69,7 +62,8 @@ impl Evidence<'_> {
         // manifest for this projection. Do not require recursive history.
         let latest = &self.view.predecessor;
         let mut links = BTreeMap::new();
-        let predecessor = &preparation.inventory.as_ref()?.view.predecessor;
+        let inventory = preparation.inventory.as_ref()?;
+        let predecessor = &inventory.view.predecessor;
         for link in [latest, before.header, predecessor, &preparation.commit] {
             add_link(&mut links, latest, link)?;
         }
@@ -77,6 +71,26 @@ impl Evidence<'_> {
         preparation.link_source_origins(predecessor, &mut links)?;
         let publication = add_link(&mut links, latest, &selection.input["value"]["lastCommit"])?;
         let mut required = BTreeSet::from([publication]);
+        // Isolated selection tests omit accounting. Publication requires both
+        // balances and report rows in the same direct proof set.
+        let (mut balances, mut reports) = match accounting {
+            Accounting::Publication {
+                balances,
+                report_links,
+            } => (
+                balances,
+                Some(origins::Origins::read(
+                    report_links,
+                    &local.view,
+                    publication,
+                    &mut links,
+                    &mut required,
+                    budget,
+                )?),
+            ),
+            #[cfg(test)]
+            Accounting::SelectionOnly => (balances::Balances::default(), None),
+        };
         balances.require(before.header, &mut links, &mut required)?;
         let mut controls = BTreeMap::new();
         for (i, link) in [0, 2, 3].into_iter().zip(&local.prior) {
@@ -112,6 +126,8 @@ impl Evidence<'_> {
             return None;
         }
         let mut missing = immutable.len().checked_add(controls.len())?;
+        let prepared = super::sequence(predecessor)?;
+        let mut checkpoint = Some(inventory);
         let mut consecutive_from = 1;
         for (&seq, bytes) in self.manifests {
             budget.observe()?;
@@ -124,6 +140,19 @@ impl Evidence<'_> {
                 links.get(&seq)?,
                 &links,
             )?;
+            // Fold the checked preparation inventory into the ordered proofs
+            // before observing the first later commit. A missing proof at
+            // preparation ends the preceding chain of known changes.
+            if seq > prepared {
+                if let (Some(rows), Some(inventory)) = (&mut reports, checkpoint.take()) {
+                    let since = if self.manifests.contains_key(&prepared) {
+                        consecutive_from
+                    } else {
+                        prepared.checked_add(1)?
+                    };
+                    rows.prepared(inventory, since, budget)?;
+                }
+            }
             // A supplied manifest accounts for unchanged rows too. Only
             // an actual gap allows an intervening update to be unknown.
             if seq > 1 && !self.manifests.contains_key(&(seq - 1)) {
@@ -193,6 +222,9 @@ impl Evidence<'_> {
                     }
                     published += 1;
                 }
+                if let Some(rows) = &mut reports {
+                    rows.observe(key.0, &key.1, change, seq, consecutive_from, budget)?;
+                }
                 if key.0 == "quota_usage" {
                     balances.observe(&key.1, change, seq, publication, consecutive_from)?;
                 }
@@ -212,7 +244,12 @@ impl Evidence<'_> {
         (missing == 0
             && membership.is_empty()
             && balances.complete(self.manifests.contains_key(&1)))
-        .then_some(local.changes)
+        .then_some(())?;
+        let pending = match reports {
+            Some(rows) => rows.finish()?,
+            None => BTreeMap::new(),
+        };
+        Some((local.changes, pending))
     }
 }
 

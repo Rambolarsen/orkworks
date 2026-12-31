@@ -1,7 +1,7 @@
 use super::super::super::super::{
     domain, first_report_codec::input::history::History, proof::CHANGE_DOMAIN,
 };
-use super::super::super::proofs::{stream::PriorReports, Evidence};
+use super::super::super::proofs::{origins::Links, stream::PriorReports, Accounting, Evidence};
 use super::*;
 
 #[path = "report_charge_tests.rs"]
@@ -10,6 +10,18 @@ mod charges;
 mod replacement;
 #[path = "report_stream_tests.rs"]
 mod stream;
+
+fn capture<T>(view: &View, entries: Vec<T>) -> Vec<Page<T>> {
+    if entries.is_empty() {
+        vec![Page {
+            view: view.clone(),
+            offset: 0,
+            entries,
+        }]
+    } else {
+        pages(view, entries)
+    }
+}
 
 struct Packet {
     p: ResearchPreparation,
@@ -38,8 +50,10 @@ impl Packet {
             &self.consumers,
             &binding(&self.rows),
             &selected(&self.rows),
+            Accounting::SelectionOnly,
             budget,
         )
+        .map(|(changes, _)| changes)
     }
 }
 
@@ -272,6 +286,10 @@ fn resolves_local_changes_and_immutable_origins() {
 }
 
 fn reassess(p: &mut Packet) -> Vec<u8> {
+    reassess_with(p, |_| {})
+}
+
+fn reassess_with(p: &mut Packet, alter: impl FnOnce(&mut Vec<Value>)) -> Vec<u8> {
     let mut inputs = p.history.inputs[0].entries.clone();
     let mut fresh = inputs[1].clone();
     for field in ["inputRevision", "preparationRevision"] {
@@ -285,10 +303,11 @@ fn reassess(p: &mut Packet) -> Vec<u8> {
     body["inputDigest"] = json!(domain("orkworks.preparation-input.v1", body).unwrap());
     p.history.current = fresh["key"].clone();
     p.history.current["inputDigest"] = fresh["value"]["body"]["inputDigest"].clone();
-    let m = json!({"schemaVersion":7,"workspaceId":p.view.workspace,
+    let mut m = json!({"schemaVersion":7,"workspaceId":p.view.workspace,
         "storageEpoch":p.view.predecessor["storageEpoch"],"commitSequence":"13",
         "predecessor":p.view.predecessor,"commandKind":"test-only","claim":null,
         "changes":[insert(&fresh)]});
+    alter(m["changes"].as_array_mut().unwrap());
     p.view.predecessor = json!({"storageEpoch":m["storageEpoch"],"commitSequence":"13",
         "changeDigest":domain(CHANGE_DOMAIN,&m).unwrap()});
     fresh["value"]["lastCommit"] = p.view.predecessor.clone();

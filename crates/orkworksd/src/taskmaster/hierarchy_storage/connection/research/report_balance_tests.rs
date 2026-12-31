@@ -169,10 +169,11 @@ fn later_assessment_does_not_replace_the_original_ledger_proofs() {
 #[test]
 fn accounting_and_selection_share_the_discovery_budget() {
     // Selection 67, initializer 1, balances 4, descriptor/profile 2,
-    // registry rows and repeated publication proof 4, retained ranges 16.
+    // registry rows and repeated publication proof 4, retained ranges 16,
+    // report link probes 3.
     let p = publication(|_| {});
     let mut exact = Budget::new();
-    for _ in 0..4096 - 94 {
+    for _ in 0..4096 - 97 {
         exact.observe().unwrap();
     }
     let mut short = exact;

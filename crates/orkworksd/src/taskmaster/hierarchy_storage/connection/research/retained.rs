@@ -270,7 +270,8 @@ impl Retained {
             {
                 return None;
             }
-            pool.record_occurrence(local, key.len(), &row.committed)
+            pool.record_occurrence(local, key.len(), &row.committed)?;
+            inspect(row, key, digest)
         })?;
         Some((pool, controls))
     }
