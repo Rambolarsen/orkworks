@@ -2,10 +2,15 @@
 //! effects needs their owner-specific accounting before it can be accepted.
 use super::super::super::{
     ledger::sequence,
-    report_consumers::{proofs::covered_history, Selection},
+    report_consumers::{
+        proofs::{balances::Balances, covered_history},
+        Selection,
+    },
     retained::Row,
 };
-use super::{canonical, insertion, BTreeMap, Binding, Budget, Charge, ControlInputs, Value, View};
+use super::{
+    canonical, insertion, BTreeMap, Binding, Budget, Charge, ControlInputs, RegistryProof, Value,
+};
 
 pub(super) struct Controls {
     pub(super) changes: [Value; 4],
@@ -23,17 +28,34 @@ impl ControlInputs<'_> {
     pub(super) fn controls(
         &self,
         binding: &Binding,
-        view: &View,
+        registry: &RegistryProof<'_>,
         budget: &mut Budget,
     ) -> Option<Controls> {
         let s = &self.selection;
-        if s.before.header != &view.predecessor
-            || s.run["key"]["workspaceId"] != view.workspace
-            || s.run["key"]["runId"] != binding.source["reportIdentity"]["runId"]
+        if s.before.header != &registry.before.predecessor
+            || registry.manifest
+                != self
+                    .evidence
+                    .manifests
+                    .get(&sequence(&binding.origin)?)?
+                    .as_slice()
         {
             return None;
         }
-        let changes = &self.changes;
+        let balances = Balances::read(
+            self.balances,
+            registry.before,
+            &binding.source["reportIdentity"],
+            budget,
+        )?;
+        let changes = self.evidence.verify_with_balances(
+            self.preparation,
+            self.consumers,
+            binding,
+            s,
+            balances,
+            budget,
+        )?;
         let mut charge = Charge::default();
         let mut pending = BTreeMap::new();
         let mut require = |change: &Value, digest: &Value| {
@@ -69,7 +91,7 @@ impl ControlInputs<'_> {
         // The earlier immutable rows still occupy space. Later reassessments
         // cannot be counted against the original H.
         let h = sequence(s.before.header)?;
-        let history = self.history;
+        let history = self.evidence.history;
         for row in history
             .inputs
             .iter()
@@ -82,7 +104,7 @@ impl ControlInputs<'_> {
             }
         }
         Some(Controls {
-            changes: changes.clone(),
+            changes,
             charge,
             pending,
         })

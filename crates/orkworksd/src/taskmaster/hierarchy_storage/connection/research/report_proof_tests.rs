@@ -271,10 +271,7 @@ fn resolves_local_changes_and_immutable_origins() {
     assert_eq!(packet.verify().unwrap(), expected);
 }
 
-#[test]
-fn later_reassessment_requires_its_own_proof_and_preserves_original_changes() {
-    let mut p = packet(|_, _| {});
-    let expected = p.verify().unwrap();
+fn reassess(p: &mut Packet) -> Vec<u8> {
     let mut inputs = p.history.inputs[0].entries.clone();
     let mut fresh = inputs[1].clone();
     for field in ["inputRevision", "preparationRevision"] {
@@ -303,8 +300,16 @@ fn later_reassessment_requires_its_own_proof_and_preserves_original_changes() {
     for page in &mut p.history.runtimes {
         page.view = p.view.clone();
     }
+    canonical(&m).unwrap()
+}
+
+#[test]
+fn later_reassessment_requires_its_own_proof_and_preserves_original_changes() {
+    let mut p = packet(|_, _| {});
+    let expected = p.verify().unwrap();
+    let later = reassess(&mut p);
     assert!(p.verify().is_none());
-    p.proofs.insert(13, canonical(&m).unwrap());
+    p.proofs.insert(13, later);
     assert_eq!(p.verify().unwrap(), expected);
     assert_eq!(p.verify().unwrap(), expected);
 }

@@ -5,7 +5,12 @@ use super::super::super::super::super::{
 };
 use super::*;
 
+#[path = "report_balance_tests.rs"]
+mod balances;
+
 struct Publication {
+    origins: Vec<(Value, Value)>,
+    initializer: Vec<u8>,
     packet: Packet,
     retained: Retained,
     before: RetainedUsage,
@@ -30,12 +35,15 @@ fn with_prior(
     extra: Option<(&'static str, Value)>,
     alter: impl Fn(&mut Vec<Value>),
 ) -> Publication {
+    with_origins(extra, alter, |_, _| {})
+}
+
+fn with_origins(
+    extra: Option<(&'static str, Value)>,
+    alter: impl Fn(&mut Vec<Value>),
+    mutate: impl Fn(u64, &mut Value),
+) -> Publication {
     let base = packet(|_, _| {});
-    let h = base.rows["header"].clone();
-    let view = View {
-        workspace: "workspace-1".into(),
-        predecessor: h.clone(),
-    };
     let run = &base.rows["run"]["key"];
     let mut rows = vec![];
     let mut index = vec![];
@@ -89,14 +97,12 @@ fn with_prior(
     for row in base.rows["after"].as_object().unwrap().values() {
         next += size(&row["key"], &projected(row));
     }
-    let retained = Retained {
-        rows: pages(&view, rows),
-        index: pages(&view, index),
-    };
     let registry = &base.rows["registry"];
     let source = binding(&base.rows).source;
     let object_key = json!({"kind":"research-report","identity":source["reportIdentity"]});
     let object = json!({"table":"objects","key":object_key,"value":{"body":registry["request"]["report"],"digest":source["contentDigest"]}});
+    let mut origins = vec![];
+    let mut prior_changes: BTreeMap<u64, Vec<Value>> = BTreeMap::new();
     let mut extra = vec![];
     let mut report = 0;
     for (table, row) in [
@@ -124,18 +130,73 @@ fn with_prior(
                 )
             };
             let mut effect = change(after);
-            effect["beforeDigest"] = change(prior)["afterDigest"].clone();
+            let mut origin = change(prior);
+            effect["beforeDigest"] = origin["afterDigest"].clone();
+            // Workspace report usage starts at initialization. Run usage
+            // starts at admission. Both control balances last changed at H.
+            let seq = if resource == "child-control-retained-bytes" {
+                let admission = if owner["kind"] == "run" { 2 } else { 1 };
+                prior_changes
+                    .entry(admission)
+                    .or_default()
+                    .push(change(if admission == 1 { 0 } else { 128 }));
+                origin["beforeDigest"] = json!("d".repeat(64));
+                11
+            } else if owner["kind"] == "run" {
+                2
+            } else {
+                1
+            };
+            origins.push((
+                effect["key"].clone(),
+                json!({"used":prior.to_string(),"reserved":"0"}),
+            ));
+            prior_changes.entry(seq).or_default().push(origin);
             extra.push(effect);
         }
     }
+    let epoch = &base.rows["header"]["storageEpoch"];
+    let initial = prior_changes.remove(&1).unwrap();
+    let mut init = json!({"schemaVersion":7,"workspaceId":run["workspaceId"],
+        "storageEpoch":epoch,"commitSequence":"1","predecessor":null,
+        "commandKind":"initialize-store","claim":null,"changes":initial});
+    mutate(1, &mut init);
+    let first = json!({"storageEpoch":epoch,"commitSequence":"1",
+        "changeDigest":domain(CHANGE_DOMAIN,&init).unwrap()});
     let p = packet(|seq, m| {
+        if seq == 2 {
+            m["predecessor"] = first.clone();
+        }
+        let changes = m["changes"].as_array_mut().unwrap();
+        if let Some(prior) = prior_changes.get(&seq) {
+            changes.extend(prior.iter().cloned());
+        }
         if seq == 12 {
-            let changes = m["changes"].as_array_mut().unwrap();
             changes.extend(extra.clone());
             alter(changes);
-            changes.sort_by_cached_key(|v| (v["table"].to_string(), canonical(&v["key"]).unwrap()));
+        } else {
+            mutate(seq, m);
         }
+        m["changes"]
+            .as_array_mut()
+            .unwrap()
+            .sort_by_cached_key(|v| (v["table"].to_string(), canonical(&v["key"]).unwrap()));
     });
+    let h = p.rows["header"].clone();
+    for (key, value) in &mut origins {
+        value["lastCommit"] = if key["resource"] == "child-control-retained-bytes" {
+            h.clone()
+        } else if key["owner"]["kind"] == "workspace" {
+            first.clone()
+        } else {
+            p.history.runtimes[0].entries[0]["value"]["lastCommit"].clone()
+        };
+    }
+    let view = &p.prior["objects"].owners[0].view;
+    let retained = Retained {
+        rows: pages(view, rows),
+        index: pages(view, index),
+    };
     let pool = |n| Pool {
         run: n,
         workspace: n,
@@ -148,6 +209,8 @@ fn with_prior(
         preparation: Pool::default(),
     };
     Publication {
+        origins,
+        initializer: canonical(&init).unwrap(),
         before: usage(h, old, 0),
         after: usage(p.view.predecessor.clone(), next, report),
         packet: p,
@@ -158,6 +221,10 @@ fn with_prior(
 
 impl Publication {
     fn verify(&self) -> Option<Binding> {
+        self.verify_with(&mut Budget::new())
+    }
+
+    fn verify_with(&self, budget: &mut Budget) -> Option<Binding> {
         let p = &self.packet;
         let registry = &p.rows["registry"];
         let request = &registry["request"];
@@ -180,13 +247,23 @@ impl Publication {
             before: &self.before,
             after: &self.after,
         };
-        let mut budget = Budget::new();
+        let mut proofs = p.proofs.clone();
+        if !self.initializer.is_empty() {
+            proofs.insert(1, self.initializer.clone());
+        }
         let local = ControlInputs {
-            changes: p.verify_with(&mut budget)?,
-            history: &p.history,
+            preparation: &p.p,
+            consumers: &p.consumers,
             selection: selected(&p.rows),
+            evidence: Evidence {
+                history: &p.history,
+                prior: &p.prior,
+                view: &p.view,
+                manifests: &proofs,
+            },
+            balances: &self.origins,
         };
-        proof.verify_charges(&stored, &profile, 7, &local, &mut budget)
+        proof.verify_charges(&stored, &profile, 7, &local, budget)
     }
 }
 
