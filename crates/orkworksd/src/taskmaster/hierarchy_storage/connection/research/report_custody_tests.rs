@@ -3,6 +3,9 @@ use super::*;
 #[path = "report_citation_tests.rs"]
 mod citations;
 
+#[path = "report_owner_tests.rs"]
+mod owners;
+
 fn evidence(source: &Value) -> Row {
     let key = json!({"kind":"assignment-evidence-source","identity":source});
     let mut row = prior("objects", key);
@@ -38,6 +41,8 @@ fn historical(alter: impl FnOnce(&mut Value)) -> Example {
     let edge = json!({"consumer":{"key":consumer.key,"digest":consumer.committed["digest"]},
         "target":{"key":target.key,"digest":target.committed["digest"]},"purpose":"evaluation-evidence"});
     let mut e = example(vec![consumer, target], |_| {});
+    let run = e.retained.rows[0].entries[1].run.clone();
+    owners::add_seed(&mut e, &run, "report-parent", &json!("a".repeat(64)));
     let view = &e.retained.rows[0].view;
     e.custody = Custody {
         profiles: capture(view, vec![(identity, profile)]),
@@ -67,6 +72,7 @@ fn publication_cannot_create_or_remove_report_evidence() {
         ("dependencies", edge),
         ("objects", evaluation["key"].clone()),
         ("heads", head),
+        ("run_states", prior("objects", Value::Null).run),
         ("dependencies", output_edge),
     ] {
         for deletion in [false, true] {

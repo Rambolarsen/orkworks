@@ -536,6 +536,24 @@ their evidence links at C. The reader still owes complete owner ranges and
 validated records, including assignment output provenance. Subject, result,
 reviewer authority, disposition and eligibility checks remain open.
 
+### Retained report and assignment runs
+
+The [owner check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/owners.rs)
+resolves the producing run of each report referenced by retained evidence,
+even if no evaluation cites it. Every retained evaluation citing report
+evidence also resolves its subject run. The two runs may differ. Reuse
+the paired rows at H and check each required [historical seed](../superpowers/specs/2026-10-28-root-preparation-effects-design.md)
+once against its workspace, run, initial input and input digest. The
+assignment must name the same parent. Root assignments must also match
+the bootstrap configuration. First publication cannot change these seeds.
+
+This establishes ownership within supplied records. The source owner
+still owes complete ranges, root preparation and original commit links.
+The seed cannot establish live tracking or a visible change. The
+[membership contract](../superpowers/specs/2026-11-12-research-membership-publication-design.md#complete-discovery-and-the-positive-first-report-slice)
+requires separate proof of repository-wide custody, current tracked runs
+and snapshot invalidation before activation.
+
 ### Restart check on 2026-12-30
 
 **Durable first-report recovery remains unverified** at
