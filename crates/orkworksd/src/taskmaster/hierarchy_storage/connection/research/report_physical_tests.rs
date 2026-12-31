@@ -3,10 +3,13 @@
 use super::*;
 use rusqlite::Connection;
 
+#[path = "report_ledger_snapshot_tests.rs"]
+mod ledger;
+
 const TABLES: [&str; 4] = ["objects", "heads", "report_heads", "report_receipts"];
 
 fn insert(db: &Connection, table: &str, key: &[u8], value: &[u8], fallback: &Value) {
-    assert!(TABLES.contains(&table));
+    assert!(TABLES.contains(&table) || table == "quota_usage");
     // Some negative tests supply malformed logical bytes. Keep the SQL
     // fixture writable even when only the decoder can reject those bytes.
     let row = serde_json::from_slice::<Value>(value).unwrap_or_default();
@@ -27,6 +30,7 @@ fn snapshot(e: &Example) -> Connection {
     // Exercise the existing header, objects and heads tables directly.
     crate::taskmaster::hierarchy_storage::mechanics::schema::create_catalog(&db).unwrap();
     let h = &e.local.rows["header"];
+    ledger::seed(&db, e, h);
     db.execute(
         "INSERT INTO store_header VALUES (1, 7, 'workspace-1', ?1, ?2)",
         (h["storageEpoch"].as_str().unwrap(), canonical(h).unwrap()),
