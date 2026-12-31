@@ -242,6 +242,25 @@ installed version supplies the same prompt UUID through delegated work.
 A never-seen delayed submission can still be mistaken for a newer input.
 The UUID alone cannot order stops within the same prompt.
 
+## Automatic submission after delegated work
+
+On Apple silicon, Claude Code 2.1.352 ran one disposable interactive session
+with four typed prompts, one background child and an Escape. The reporters
+from `97a1b9f1` sent their events to an isolated loopback receiver. The
+parent Stop and matched SubagentStop both reported busy tasks. About 80 ms
+later Claude sent UserPromptSubmit with a new digest and no typed input.
+Its empty Stop used the new digest and the matching inventory row returned
+to idle. Escape on another turn returned to idle without a Stop. The driver
+needed forced cleanup during shutdown.
+
+An offline Rust replay used stand-in digests, input counts derived from
+typed turns, an idle foreground sample and no footer or pending prompt.
+The original comparison stayed Working after the automatic prompt ended.
+Adding a synthetic input increment changed the result to Idle. The regression
+test now requires Idle after the new matching empty Stop at unchanged input.
+This exercises the registry and comparison. Live scheduling, installed
+reporters, resumed sessions and the visible badge remain unverified.
+
 ## Reproduce offline
 
 From the repository root with the [Rust test prerequisites](https://github.com/Rambolarsen/orkworks/blob/main/crates/orkworksd/AGENTS.md)

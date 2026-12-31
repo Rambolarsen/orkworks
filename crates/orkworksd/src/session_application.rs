@@ -6233,7 +6233,7 @@ impl PromptReport {
                 &self.id,
                 &self.generation,
                 &self.native_session_id,
-                receipt.committed_input,
+                (receipt.committed_input, receipt.sequence),
                 self.claude_prompt,
             );
         }

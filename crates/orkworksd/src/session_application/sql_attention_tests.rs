@@ -1233,7 +1233,7 @@ async fn claude_sql_submission_cannot_borrow_input_while_queued() {
                     tasks: TaskPresence::Empty,
                 },
                 prompt,
-                input,
+                (input, 0),
             )
             .unwrap()
             .completion

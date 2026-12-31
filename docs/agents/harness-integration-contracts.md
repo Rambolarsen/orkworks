@@ -114,8 +114,8 @@ The digest is a comparison hint. It grants no authority and never reaches
 storage, logs or the desktop.
 
 Require a bound submission and the same digest and committed input count
-on an empty parent Stop. At submission receipt, require exactly one more
-committed input than at the last submission. A gap, missing ID or conflicting
+on an empty parent Stop. Normally require exactly one more committed
+input at submission receipt than at the last submission. A gap, missing ID or conflicting
 submission invalidates the match. Repeating the same submission cannot clear
 a dispute. Remember at most 256 distinct submission digests until tracker
 reset. Reject further bindings at capacity. Older reporters still contribute
@@ -126,12 +126,26 @@ can still signal possible work.
 
 Live hooks have no execution sequence within a prompt. After a parent Stop
 or matched child stop reports busy or unknown tasks, withhold Idle even on
-repeated empty reports. Recover only on a newly matched submission with
-newer committed input. Keep tracked children and ambiguous starts across
+repeated empty reports. Recover on a newly matched submission with
+newer committed input or the automatic continuation below. Keep tracked children and ambiguous starts across
 submissions. A pending prompt wins over work.
 An idle candidate requires an empty parent Stop, no outstanding jobs and
 independent idle evidence. Unknown covers missing readiness. No candidate
 changes attention, retention eligibility or identity.
+
+Claude can submit a new prompt without a keystroke. For comparison only,
+allow an unseen digest at unchanged input on the very next prompt receipt
+after this uninterrupted sequence on the bound prompt.
+
+1. A single child starts with no active work, ambiguity or dispute.
+2. The parent reports a busy Stop.
+3. The tracked child reports a busy SubagentStop.
+
+Require the same input and prompt receipt counter throughout those reports.
+An intervening job, Escape or submission consumes the opportunity. The
+submission cannot clear busy tasks. Its own matching empty Stop and fresh
+idle evidence are still required. A delayed unseen submission can mimic
+this pattern, so keep the result diagnostic.
 
 ### Inspect Claude comparisons in development
 

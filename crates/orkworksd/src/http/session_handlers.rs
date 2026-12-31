@@ -2898,7 +2898,7 @@ mod tests {
                     native,
                     ClaudeJobs::Stop { tasks },
                     prompt,
-                    input,
+                    (input, 0),
                 )
                 .unwrap()
                 .completion

@@ -171,8 +171,20 @@ impl ClaudePrompt {
     }
 }
 
+// Job reports sample the local prompt receipt counter without advancing it.
+// Any gap, other job, or submission consumes the possible continuation.
+#[derive(Default, PartialEq)]
+enum Continuation {
+    #[default]
+    None,
+    Started(u64),
+    Waiting(u64),
+    Finished(u64),
+}
+
 #[derive(Default)]
 struct ClaudePrompts {
+    continuation: Continuation,
     seen: HashSet<ClaudePrompt>,
     current: Option<ClaudePrompt>,
     input: u64,
@@ -186,15 +198,20 @@ impl ClaudePrompts {
 
     // Only a fresh, unambiguous submission can recover a disputed comparison.
     // Remember even rejected IDs so they cannot be replayed against later input.
-    fn submit(&mut self, prompt: Option<ClaudePrompt>, input: u64) -> bool {
+    fn submit(&mut self, prompt: Option<ClaudePrompt>, input: u64, receipt: u64) -> bool {
+        let continuation = matches!(std::mem::take(&mut self.continuation),
+            Continuation::Finished(previous) if previous.checked_add(1) == Some(receipt)
+                && self.input == input);
         if self.matches(prompt, input) {
             return false;
         }
         let fresh = prompt.is_some_and(|id| self.seen.len() < 256 && self.seen.insert(id));
         let adjacent = self.input.checked_add(1) == Some(input);
         self.input = self.input.max(input);
-        self.current = prompt.filter(|_| fresh && adjacent);
-        if self.current.is_some() && self.uncertain_at_input.is_some_and(|prior| input > prior) {
+        self.current = prompt.filter(|_| fresh && (adjacent || continuation));
+        if self.current.is_some()
+            && (continuation || self.uncertain_at_input.is_some_and(|prior| input > prior))
+        {
             self.uncertain_at_input = None;
         }
         true
@@ -397,6 +414,7 @@ impl PromptAuthorityRegistry {
             return None;
         }
         let native = entry.native_session_id.clone()?;
+        entry.claude_prompts.continuation = Continuation::None;
         let marker = entry.completion.get_or_insert_with(|| Arc::new(()));
         Some((
             entry.generation.clone(),
@@ -409,14 +427,13 @@ impl PromptAuthorityRegistry {
         ))
     }
 
-    // A submission is a recovery boundary only with fresh committed input.
     // It never clears child membership or supplies a readiness sample.
     pub(crate) fn claude_submission(
         &self,
         session: &str,
         generation: &str,
         native: &str,
-        input: u64,
+        (input, receipt): (u64, u64),
         prompt: Option<ClaudePrompt>,
     ) {
         let mut sessions = self.sessions.lock().unwrap();
@@ -426,7 +443,7 @@ impl PromptAuthorityRegistry {
         if !entry.matches_claude_launch(generation, native) {
             return;
         }
-        if entry.claude_prompts.submit(prompt, input) {
+        if entry.claude_prompts.submit(prompt, input, receipt) {
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             {
                 entry.completion = None;
@@ -443,7 +460,7 @@ impl PromptAuthorityRegistry {
         native: &str,
         event: ClaudeJobs,
         prompt: Option<ClaudePrompt>,
-        committed_input: u64,
+        (committed_input, receipt): (u64, u64),
     ) -> Option<JobObservation> {
         let mut sessions = self.sessions.lock().unwrap();
         let entry = sessions.get_mut(session)?;
@@ -453,6 +470,8 @@ impl PromptAuthorityRegistry {
         let jobs = &mut entry.claude_jobs;
         let prompts = &mut entry.claude_prompts;
         let current = prompts.matches(prompt, committed_input);
+        let previous = std::mem::take(&mut prompts.continuation);
+        let was_active = jobs.active();
         if let ClaudeJobs::SubagentStart { agent } | ClaudeJobs::SubagentStop { agent, .. } = &event
         {
             if agent.len() != 64
@@ -485,6 +504,26 @@ impl PromptAuthorityRegistry {
             ClaudeJobs::SubagentStop { agent, tasks } => jobs.stop(agent, tasks.busy()),
             ClaudeJobs::Stop { tasks } => jobs.parent_stop(tasks.busy()),
         };
+        // Only a single, uninterrupted delegation can explain a new prompt
+        // without input. Preserve busy tasks until that prompt reports a Stop.
+        if current && !jobs.ambiguous_start {
+            prompts.continuation = match evidence {
+                JobEvidence::Started if !was_active && prompts.uncertain_at_input.is_none() => {
+                    Continuation::Started(receipt)
+                }
+                JobEvidence::ParentStop
+                    if previous == Continuation::Started(receipt) && jobs.tasks == Some(true) =>
+                {
+                    Continuation::Waiting(receipt)
+                }
+                JobEvidence::MatchedStop
+                    if previous == Continuation::Waiting(receipt) && jobs.tasks == Some(true) =>
+                {
+                    Continuation::Finished(receipt)
+                }
+                _ => Continuation::None,
+            };
+        }
         // A known older prompt can settle its child, never the current
         // snapshot. A missing or unseen digest can still mean live work.
         let retired = prompts.current.is_some()
@@ -1207,34 +1246,114 @@ mod tests {
         assert!(ClaudePrompt::parse(&"A".repeat(64)).is_none());
         assert!(ClaudePrompt::parse(&"g".repeat(64)).is_none());
         assert!(ClaudePrompt::parse("abc").is_none());
-        prompts.submit(a, 2);
+        prompts.submit(a, 2, 0);
         assert!(!prompts.matches(a, 2));
-        prompts.submit(b, 3);
+        prompts.submit(b, 3, 0);
         assert!(prompts.matches(b, 3));
-        prompts.submit(None, 3);
+        prompts.submit(None, 3, 0);
         assert!(!prompts.matches(b, 3));
-        prompts.submit(a, 4);
+        prompts.submit(a, 4, 0);
         assert!(!prompts.matches(a, 4));
         let mut prompts = ClaudePrompts::default();
         for n in 0..=255u8 {
             let id = ClaudePrompt::fixture(n);
             let input = u64::from(n) + 1;
-            prompts.submit(id, input);
+            prompts.submit(id, input, 0);
             assert!(prompts.matches(id, input));
         }
         let other = ClaudePrompt::parse(&"ab01".repeat(16));
         assert!(other.is_some());
-        prompts.submit(other, 257);
+        prompts.submit(other, 257, 0);
         assert!(!prompts.matches(other, 257));
         assert_eq!(prompts.seen.len(), 256);
     }
 
     #[test]
+    fn claude_automatic_continuation_requires_uninterrupted_evidence() {
+        use super::{ClaudeJobs::*, ClaudePrompt, TaskPresence::*};
+        for case in [
+            "overlap",
+            "wrong child",
+            "missing digest",
+            "unknown snapshot",
+            "duplicate stop",
+            "receipt gap",
+            "queued submit",
+            "duplicate submit",
+            "second continuation",
+            "valid",
+        ] {
+            let registry = PromptAuthorityRegistry::default();
+            registry.issue_with_native_id("s", "claude-code", "gen", Some("native"));
+            let a = ClaudePrompt::fixture(1);
+            let b = ClaudePrompt::fixture(2);
+            let submit = |prompt, receipt| {
+                registry.claude_submission("s", "gen", "native", (1, receipt), prompt)
+            };
+            let report = |event, prompt| {
+                registry
+                    .observe_claude_jobs("s", "gen", "native", event, prompt, (1, 5))
+                    .unwrap()
+            };
+            submit(a, 5);
+            report(
+                SubagentStart {
+                    agent: "a".repeat(64),
+                },
+                a,
+            );
+            if case == "overlap" {
+                report(
+                    SubagentStart {
+                        agent: "b".repeat(64),
+                    },
+                    a,
+                );
+            }
+            report(Stop { tasks: Busy }, a);
+            let finish = || SubagentStop {
+                agent: if case == "wrong child" { "b" } else { "a" }.repeat(64),
+                tasks: if case == "unknown snapshot" {
+                    Unknown
+                } else {
+                    Busy
+                },
+            };
+            report(finish(), if case == "missing digest" { None } else { a });
+            match case {
+                "duplicate stop" => {
+                    report(finish(), a);
+                }
+                "duplicate submit" => submit(a, 6),
+                _ => {}
+            }
+            submit(
+                b,
+                match case {
+                    "receipt gap" => 7,
+                    "queued submit" => 5,
+                    _ => 6,
+                },
+            );
+            if case == "second continuation" {
+                submit(ClaudePrompt::fixture(3), 7);
+            }
+            let sessions = registry.sessions.lock().unwrap();
+            let prompts = &sessions["s"].claude_prompts;
+            assert_eq!(prompts.current.is_some(), case == "valid", "{case}");
+            assert_eq!(
+                prompts.uncertain_at_input.is_none(),
+                matches!(case, "valid" | "second continuation"),
+                "{case}"
+            );
+        }
+    }
+    #[test]
     fn claude_jobs_distinguish_replays_from_a_matched_stop() {
         use super::{ClaudeJobs::*, JobEvidence::*, TaskPresence::*};
         let registry = PromptAuthorityRegistry::default();
         registry.issue_with_native_id("s", "claude-code", "gen", Some("old"));
-        let report = |event| registry.observe_claude_jobs("s", "gen", "old", event, None, 0);
+        let report = |event| registry.observe_claude_jobs("s", "gen", "old", event, None, (0, 0));
         let start = |id: &str| SubagentStart {
             agent: id.repeat(64),
         };

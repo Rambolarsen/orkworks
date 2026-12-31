@@ -252,10 +252,10 @@ mod tests {
         let (generation, native, first) = escape().unwrap();
         assert_eq!((generation.as_str(), native.as_str()), ("gen", OLD));
         assert!(first.current() && !first.active && !first.empty_parent);
-        registry.claude_submission("s", "gen", OLD, 1, ClaudePrompt::fixture(1));
+        registry.claude_submission("s", "gen", OLD, (1, 0), ClaudePrompt::fixture(1));
         let report = |event| {
             registry
-                .observe_claude_jobs("s", "gen", OLD, event, ClaudePrompt::fixture(1), 1)
+                .observe_claude_jobs("s", "gen", OLD, event, ClaudePrompt::fixture(1), (1, 0))
                 .unwrap()
         };
         report(SubagentStart {
@@ -282,10 +282,10 @@ mod tests {
         let path = dir.path().join("fixture");
         let registry = PromptAuthorityRegistry::default();
         let (_probe, mut child, _owner) = setup(&registry, dir.path(), &path);
-        registry.claude_submission("s", "gen", OLD, 1, ClaudePrompt::fixture(1));
+        registry.claude_submission("s", "gen", OLD, (1, 0), ClaudePrompt::fixture(1));
         let report = |event| {
             registry
-                .observe_claude_jobs("s", "gen", OLD, event, ClaudePrompt::fixture(1), 1)
+                .observe_claude_jobs("s", "gen", OLD, event, ClaudePrompt::fixture(1), (1, 0))
                 .unwrap()
         };
         let parent = || report(Stop { tasks: Empty }).completion.unwrap();
