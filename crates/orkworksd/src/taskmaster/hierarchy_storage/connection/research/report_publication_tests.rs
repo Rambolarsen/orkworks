@@ -330,7 +330,9 @@ fn one_budget_covers_selection_accounting_and_custody() {
     // (3 observations), then exhausts four empty cursors (4 probes).
     // Quotas and proofs add 13 schema observations, four balance seeks,
     // five distinct proof seeks and the empty range above H.
-    for _ in 0..4096 - (97 + 3 + 43 + 13 + 4 + 5 + 1) {
+    // Five control schemas (7 each), five pages and EOF probes,
+    // six original rows and another pass over the five proofs through H.
+    for _ in 0..4096 - (97 + 3 + 43 + 13 + 4 + 5 + 1 + 35 + 10 + 6 + 5) {
         exact.observe().unwrap();
     }
     let mut short = exact;

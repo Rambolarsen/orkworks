@@ -176,8 +176,9 @@ whole omitted stream, a substituted link, competing heads, missing tables
 and a transaction that has already ended.
 
 The tests use the [mechanical fixture](../../crates/orkworksd/src/taskmaster/hierarchy_storage/mechanics/schema.rs)
-for the header, objects, generic heads, quotas and proofs. They add the
-two report tables in memory with the same four columns and no rowid.
+for the header, objects, generic heads, quotas and proofs. They add two
+report tables and five [control tables](#physical-control-rows-at-h)
+in memory with the same four columns and no rowid.
 They change the link and sequence independently while preserving the value.
 
 ## Quota rows and direct proofs at H
@@ -208,6 +209,43 @@ owner still needs a qualified full catalog, evidence of the original
 commands and their outcomes, coverage of other source and index ranges,
 and bounded SQL work. The [production opener](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection.rs)
 still refuses the profile before accessing a path.
+
+## Physical control rows at H
+
+The [control reader](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/physical_controls.rs)
+scans five tables in the same transaction as the report and balances.
+It compares every key and committed value with the paired workspace
+inventory in both directions, including other runs. It also checks the
+producer's original run, collection, expectations, inputs and runtime
+attachments against the selection and history pages, including each
+outer `lastCommit`. A later history page can describe the new input at C
+or a parent reassessment. Neither belongs in the database at H.
+
+Each key and value must be a canonical BLOB. Together they must fit the
+[wrapper limit for that family](../superpowers/specs/2026-11-12-research-input-control-prefix-design.md#proposed-logical-families-accounting-and-recovery-boundary).
+The separate link and sequence must agree with the value and the link
+must resolve to the same epoch at or before H. Only the outer link is
+excluded from the commitment used to recount bytes.
+
+A supplied proof through H can expose a row missing from both the
+database and the inventory. Each visible write must have a retained row.
+Its original commit must agree with known links and any supplied proof
+for that commit must record the same key and final digest. A later
+visible write invalidates the origin. Across consecutive proofs, a
+replacement must start from the last known value. A gap can hide an
+intervening replacement. It cannot justify a second insertion. Inputs
+and runtime attachments allow only insertion.
+
+The schema checks, scans, terminal probes and
+another pass over the supplied proofs use the same discovery budget.
+The reader still needs independent source validation and original
+proofs for other owners before it can establish the full outcome.
+
+Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- publication::physical::controls`.
+The [snapshot tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_control_snapshot_tests.rs)
+change the stored rows independently of the supplied evidence. They
+also cover a collection charged only to workspace usage and an attempted
+replacement of an immutable runtime attachment.
 
 ## Control charges at publication
 
@@ -255,11 +293,11 @@ ranges between two different predecessors. They also verify the original
 receipt twice after a later assessment and reject its use as a balance
 origin at H.
 
-The [physical checks](#quota-rows-and-direct-proofs-at-h) cover the
-four ledger rows and required earlier proofs. The storage owner still
-owes complete coverage and authority for the original commands. This check
-cannot establish shared custody, dependent consumers or authorization
-to recover.
+The [ledger checks](#quota-rows-and-direct-proofs-at-h) and
+[physical control rows](#physical-control-rows-at-h) must agree at H.
+The storage owner still owes complete coverage and authority for the
+original commands. This check cannot establish shared custody, dependent
+consumers or authorization to recover.
 
 ## Local collection membership
 

@@ -1,6 +1,6 @@
 //! Compare the report projections with the owner's original transaction at H.
-//! Read keys in full, even for other runs. Only fetch values that the report
-//! codec already checked and charged. Never open, advance or repair a store.
+//! Read keys in full, even for other runs. Compare control values with their
+//! retained projections. Never open, advance or repair a store.
 use super::super::super::{ledger::sequence, proof::CHANGE_DOMAIN};
 use super::{Budget, ControlInputs, RegistryProof};
 use crate::taskmaster::root_bootstrap::wire::canonical;
@@ -8,7 +8,16 @@ use rusqlite::{Row, Rows, Statement, Transaction};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 
+#[path = "physical_controls.rs"]
+mod controls;
+
 const TABLES: [&str; 4] = ["objects", "heads", "report_heads", "report_receipts"];
+const LINKED_COLUMNS: &[(&str, &str)] = &[
+    ("key", "BLOB"),
+    ("value", "BLOB"),
+    ("last_commit", "BLOB"),
+    ("sequence", "INTEGER"),
+];
 
 pub(super) fn check(
     at: &Transaction<'_>,
@@ -63,7 +72,8 @@ pub(super) fn check(
         sequence(&proof.before.predecessor)?,
         local.evidence.manifests,
         budget,
-    )
+    )?;
+    controls::check(at, proof, local, budget)
 }
 
 // One streaming page when nonempty, each occurrence, and a separate EOF
@@ -183,17 +193,7 @@ fn linked_lookup<'a>(
     table: &str,
     budget: &mut Budget,
 ) -> Option<Statement<'a>> {
-    table_shape(
-        at,
-        table,
-        &[
-            ("key", "BLOB"),
-            ("value", "BLOB"),
-            ("last_commit", "BLOB"),
-            ("sequence", "INTEGER"),
-        ],
-        budget,
-    )?;
+    table_shape(at, table, LINKED_COLUMNS, budget)?;
     at.prepare(&format!(
         "SELECT CASE WHEN typeof(value)='blob' AND length(value)=?2 THEN value END,
                 CASE WHEN typeof(last_commit)='blob' AND length(last_commit)=?3 THEN last_commit END,

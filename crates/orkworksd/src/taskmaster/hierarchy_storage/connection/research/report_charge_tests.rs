@@ -88,6 +88,18 @@ pub(super) fn with_rows(
             }
         }
     }
+    // An unchanged control in a peer run occupies only workspace
+    // bytes, both before and after this publication.
+    let peers: u64 = rows
+        .iter()
+        .filter(|row| {
+            matches!(
+                row.table,
+                "research_collections" | "research_runtime_attachments"
+            ) && row.run != *run
+        })
+        .map(retained_tests::size)
+        .sum();
     let mut old = 0;
     let mut next = 0;
     for (table, row) in [
@@ -155,18 +167,24 @@ pub(super) fn with_rows(
         stored["table"] = json!(table);
         extra.push(insert(&stored));
     }
-    for (owner, used) in [
+    for (owner, used, unchanged) in [
         (
             json!({"kind":"run","workspaceId":run["workspaceId"],"runId":run["runId"]}),
             totals.run,
+            0,
         ),
         (
             json!({"kind":"workspace","workspaceId":run["workspaceId"]}),
             totals.workspace,
+            peers,
         ),
     ] {
         for (resource, prior, after) in [
-            ("child-control-retained-bytes", old, next),
+            (
+                "child-control-retained-bytes",
+                old + unchanged,
+                next + unchanged,
+            ),
             ("report-retained-bytes", used, used + report),
         ] {
             let change = |n: u64| {
@@ -246,7 +264,7 @@ pub(super) fn with_rows(
     };
     let pool = |n| Pool {
         run: n,
-        workspace: n,
+        workspace: n + peers,
     };
     let usage = |predecessor, control, report| RetainedUsage {
         predecessor,
