@@ -5,7 +5,7 @@ import Button from "./Button";
 export default function LocalTrial() {
   const [run, setRun] = useState<Trial | null>(null);
   return (
-    <div className="settings-section">
+    <div className="settings-section" data-sample-trial>
       <h3>Local trial · Development only</h3>
       <p className="settings-section-copy">
         Try sample Taskmaster results for this workspace. No real activity is read or shared.

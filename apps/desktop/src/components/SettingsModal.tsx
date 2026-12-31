@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode, type SetStateAction } from "react";
 import type { ActionsSourceStatus } from "../actionsOverview";
 import ModalBackdrop from "./ModalBackdrop";
 import { ChevronRight } from "lucide-react";
@@ -87,6 +87,7 @@ interface SettingsModalProps {
   initialSettings: AppSettings;
   currentWorkspacePath: string | null;
   workspaceGeneration: number | null;
+  sessionTrial?: ReactNode;
   taskmasterHistory?: TaskmasterHistory;
   updateStatus: UpdateStatus | null;
   updateCurrentVersion: string | null;
@@ -163,7 +164,7 @@ function editableHarnessDefinition(harness: HarnessConfigEntry): unknown {
   return stripDerivedHarnessFields(harness);
 }
 
-export default function SettingsModal({ sessions, sessionsSourceStatus, initialSection = "tools", focusUsage, returnFocusTo, initialSettings, currentWorkspacePath, workspaceGeneration, taskmasterHistory, updateStatus, updateCurrentVersion, updateChannel, onCheckForUpdates, onDownloadUpdate, harnesses, documentRevision, onRefreshHarnesses, activeHarnessIds, providerRuntime, onSectionChange, onClose, onSaved, onSaveActiveHarnesses, onSaveDesktopSessionNotifications }: Readonly<SettingsModalProps>) {
+export default function SettingsModal({ sessions, sessionsSourceStatus, initialSection = "tools", focusUsage, returnFocusTo, initialSettings, currentWorkspacePath, workspaceGeneration, sessionTrial, taskmasterHistory, updateStatus, updateCurrentVersion, updateChannel, onCheckForUpdates, onDownloadUpdate, harnesses, documentRevision, onRefreshHarnesses, activeHarnessIds, providerRuntime, onSectionChange, onClose, onSaved, onSaveActiveHarnesses, onSaveDesktopSessionNotifications }: Readonly<SettingsModalProps>) {
   const savedSettingsRef = useRef<AppSettings>(clone(initialSettings));
   const [recoveryBusy, setRecoveryBusy] = useState(false);
   const [recoveryError, setRecoveryError] = useState<string | null>(null);
@@ -1068,6 +1069,7 @@ export default function SettingsModal({ sessions, sessionsSourceStatus, initialS
               <WorkspaceInterest key={JSON.stringify([currentWorkspacePath, workspaceGeneration])}
                 workspace={workspaceGeneration === null ? null : currentWorkspacePath} />
             )}
+            {activeSection === "privacy" && sessionTrial}
             {LocalTrial && activeSection === "privacy" && currentWorkspacePath && workspaceGeneration !== null && (
               <Suspense fallback={null}>
                 <LocalTrial key={JSON.stringify([currentWorkspacePath, workspaceGeneration])} />

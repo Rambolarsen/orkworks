@@ -64,6 +64,35 @@ run. Never backfill or restore counts. A stale action from a previous run
 cannot advance its successor. Leave existing preferences and ordinary
 Taskmaster data untouched. Exclude the feature from production builds.
 
+## Disabled session trial
+
+[ADR 0173](../docs/adr/0173-orklore-session-trial.md) extends the exercise
+to an app session under disabled development gates. Only invented inputs
+are approved for tests. Keep the sample trial and saved interest independent.
+
+Require explicit confirmation in Privacy for the current personal,
+single-contributor workspace. Start empty. Show a visible running indicator
+and **Stop and clear** outside Settings as well as controls in Privacy.
+Closing Settings keeps this run active. Stop, workspace or generation change,
+disconnect, window loss or restart clears it. Do not restore, export, enroll,
+retry or share. Ordinary Taskmaster records are unaffected.
+
+Count direct workflow recommendations admitted during the run at delivery
+reservation and acknowledged by the target tool. Count once only after a
+successful completion history write in the same run. Ignore indirect
+completion, retries, cancelled delivery and earlier acceptances. Use only
+packet revisions reported during this run. Omit recommendations relying on
+an older packet. Count packetless completions as missing. Display completed,
+passed, failed, not run, missing, independently reviewed and with findings.
+Use the final applicable report for checks. An earlier independent finding
+in the same observed history still counts once. New work means newly
+accepted work, even when the original suggestion is older.
+
+Keep only aggregate counters and bounded ephemeral matches needed for
+attribution. No prompts, commands, output, paths, reviewer names or
+summaries in trial results. Invalidate stale and queued work on stop.
+Live activation remains subject to the pilot and processing reviews below.
+
 ## Local desktop preference
 
 [Issue #4279](https://github.com/Rambolarsen/orkworks/issues/4279) covers

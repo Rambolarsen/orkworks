@@ -8,6 +8,7 @@ import type { SkillInventory } from "./skillTypes";
 import { SkillInstaller, findApm, inspectApm, apmExecutablePath } from "./skillInstall";
 import { realpath, stat } from "node:fs/promises";
 import { readGitChanges, validateGitChangesRequest } from "./gitChanges";
+import { installSessionTrialIpc } from "./sessionTrialBridge";
 import { requestSessionTitle, validateSessionTitleRequest } from "./sessionTitle";
 import {
   requestSessionAttentionOverride,
@@ -103,6 +104,7 @@ if (!app.isPackaged && (process.env.ORKWORKS_DEV_PORT ?? "").trim() !== "") {
 let mainWindow: BrowserWindow | null = null;
 let workspaceRuntime: WorkspaceRuntime | null = null;
 let invalidateCodexDiagnostics = () => {};
+let invalidateSessionTrial = () => {};
 let invalidatePeonCapture = () => {};
 let captureDocumentUrl = "";
 let updateService: UpdateService | null = null;
@@ -256,6 +258,7 @@ function createWindow(clearSessionNotifications: () => void, sessionApps: string
     if (!isMainFrame) return;
     invalidatePeonCapture();
     invalidateCodexDiagnostics();
+    invalidateSessionTrial();
     if (!_isInPlace) clearSessionNotifications();
     recoveryDocumentGuard.beginOriginalDocumentNavigation(url);
   });
@@ -282,6 +285,7 @@ function createWindow(clearSessionNotifications: () => void, sessionApps: string
   mainWindow.webContents.on("render-process-gone", (_event, details) => {
     invalidatePeonCapture();
     invalidateCodexDiagnostics();
+    invalidateSessionTrial();
     clearSessionNotifications();
     console.error("[main] renderer diagnostic", {
       type: "render-process-gone",
@@ -307,6 +311,7 @@ function createWindow(clearSessionNotifications: () => void, sessionApps: string
   mainWindow.on("closed", () => {
     invalidatePeonCapture();
     invalidateCodexDiagnostics();
+    invalidateSessionTrial();
     clearSessionNotifications();
     mainWindow = null;
   });
@@ -519,6 +524,7 @@ async function startDesktopApp(): Promise<void> {
     onLifecycleChange: (event) => {
       invalidatePeonCapture();
       invalidateCodexDiagnostics();
+      invalidateSessionTrial();
       notifyPagedSessionReadLifecycle(event);
       clearSessionNotifications();
       mainWindow?.webContents.send("orkworks:backend-lifecycle", event);
@@ -528,6 +534,12 @@ async function startDesktopApp(): Promise<void> {
     },
   });
   workspaceRuntime = runtime;
+  invalidateSessionTrial = installSessionTrialIpc({
+    ipc: ipcMain, runtime, getWindow: () => mainWindow, documentUrl: () => captureDocumentUrl,
+    packaged: app.isPackaged,
+    // ADR 0173 permits synthetic tests only. Live use requires separate approval.
+    qualified: false,
+  });
   invalidateCodexDiagnostics = installCodexDiagnostics({
     notifyCleared: frame => {
       if (frame && mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()
@@ -1742,6 +1754,7 @@ function killSidecar(): void {
 const requestQuit = registerWorkspaceQuit(app, async () => {
   invalidatePeonCapture();
   invalidateCodexDiagnostics();
+  invalidateSessionTrial();
   return workspaceRuntime?.quit() ?? { ok: true };
 }, killSidecar);
 

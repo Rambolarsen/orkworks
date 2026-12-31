@@ -163,6 +163,8 @@ impl RecommendationStore {
     ) -> Result<BoundCleanup, StoreError> {
         let root = fs::canonicalize(root).map_err(StoreError::Io)?;
         let store = Self {
+            #[cfg(any(test, all(debug_assertions, feature = "orklore-session-trial")))]
+            trial: Default::default(),
             owner: operation::for_root(&root)?,
             dir: root.join("recommendations"),
             sql: None,

@@ -41,6 +41,14 @@ impl SessionApplication {
                             let current = current
                                 .as_ref()
                                 .ok_or(RecommendationAcceptError::Conflict)?;
+                            #[cfg(any(
+                                test,
+                                all(debug_assertions, feature = "orklore-session-trial")
+                            ))]
+                            workspace
+                                .recommendation_store
+                                .trial
+                                .accept(target.trial.as_ref(), current);
                             let summary = if current.assessment.is_some() {
                                 "Taskmaster sent an approved assessment fix prompt.".to_string()
                             } else {

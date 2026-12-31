@@ -143,6 +143,16 @@ export type ActiveHarnessSaveResult = {
 };
 
 declare global {
+  type SessionTrialCounts = {
+    completed: number;
+    passed: number;
+    failed: number;
+    notRun: number;
+    missing: number;
+    reviewed: number;
+    findings: number;
+  };
+
   interface Window {
     orkworks: {
       platform: string;
@@ -182,6 +192,9 @@ declare global {
       saveShellLayout: (preferences: ShellPreferences) => Promise<ShellMemoryResult>;
       resetShellLayout: () => Promise<ShellMemoryResult>;
       rebuildShellLayout: () => Promise<ShellMemoryRebuildResult>;
+      startSessionTrial: (workspace: string, run: string) => Promise<void>;
+      stopSessionTrial: (run: string) => Promise<void>;
+      onSessionTrial: (callback: (run: string, counts: SessionTrialCounts | null) => void) => () => void;
       workspaceInterest: (workspace: string, change?: { binding: string; interested: boolean }) => Promise<{ binding: string; interested: boolean }>;
       getWorkspaceNavigation: () => Promise<WorkspaceNavigationView>;
       completeWorkspaceNavigation: (surface: LastCentralSurface) => Promise<ShellMemoryResult>;

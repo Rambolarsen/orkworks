@@ -147,8 +147,54 @@ if (process.versions.electron) {
         await section("Privacy");
         await waitFor(preference + '?.getAttribute("aria-checked")==="false" && !' + preference + '.disabled');
         assert.equal(await evaluate('fixture.interestWrites'), 0);
-        const trialAction = label => evaluate('Array.from(document.querySelectorAll(".settings-content button")).find(button=>button.textContent==='+JSON.stringify(label)+').click()');
-        const trialText = 'document.querySelector(".settings-content").innerText';
+        if (!process.env.ORKWORKS_REPLAY_ARTIFACT_DIR) {
+          const trial = 'document.querySelector("[data-session-trial]")';
+          const start = trial + '.querySelector("button")';
+          const indicator = 'document.querySelector(".titlebar [role=status]")';
+          const confirmStart = async () => {
+            await evaluate(trial + '.querySelector("input").click()');
+            await waitFor('!' + start + '.disabled');
+            await evaluate(start + '.click()');
+          };
+          assert.equal(await evaluate(start + '.disabled'), true);
+          await evaluate('fixture.delayTrial=true');
+          await confirmStart();
+          await waitFor('fixture.resolveTrial && ' + indicator + '?.innerText.includes("Starting")');
+          await evaluate(start + '.click()');
+          await waitFor('fixture.finishStop && ' + indicator + '?.innerText.includes("Stopping")');
+          await evaluate('fixture.finishStop()');
+          await waitFor('fixture.trialStops[0]===fixture.trialStarts[0].run && !' + indicator);
+          assert.equal(await evaluate(trial + '.querySelector("[role=alert]")'), null);
+          await evaluate('fixture.delayTrial=false;fixture.failTrial=true;fixture.resolveTrial()');
+          await confirmStart();
+          await waitFor(trial + '.querySelector("[role=alert]")');
+          await evaluate('fixture.failTrial=false');
+          await confirmStart();
+          await waitFor(indicator + '?.innerText.includes("running")');
+          assert.equal(await evaluate('fixture.trialStarts[2].workspace'), '/tmp/test');
+          assert.equal(await evaluate('new Set(fixture.trialStarts.map(item=>item.run)).size'), 3);
+          await evaluate('fixture.updateTrial(fixture.trialStarts[0].run,null);fixture.updateTrial(fixture.trialStarts[2].run,{completed:4,passed:1,failed:1,notRun:1,missing:1,reviewed:2,findings:1})');
+          await waitFor(trial + '.innerText.includes("4 completed")');
+          assert.match(await evaluate(trial + '.innerText'), /1 passed.*1 failed.*1 not run.*1 missing.*2 independently reviewed.*1 with findings/s);
+          await evaluate('document.querySelector(".settings-modal-header button").click()');
+          await waitFor('!document.querySelector(".settings-modal-header") && '+indicator+'?.checkVisibility()');
+          await evaluate('fixture.rejectStop=true;document.querySelector(".titlebar button").click()');
+          await waitFor('document.querySelector(".titlebar [role=alert]")?.innerText.includes("confirm")');
+          await evaluate('fixture.rejectStop=false;document.querySelector(".titlebar button").click()');
+          await waitFor('fixture.trialStops.filter(run=>run===fixture.trialStarts[2].run).length===2 && !' + indicator);
+          await evaluate('document.querySelector("[data-shell-settings]").click()');
+          await waitFor(inSettings);
+          await section("Privacy");
+          await confirmStart();
+          await waitFor(trial + '.innerText.includes("0 completed")');
+          await evaluate('fixture.updateTrial(fixture.trialStarts.at(-1).run,null)');
+          await waitFor('!' + indicator);
+          await confirmStart();
+          await waitFor(indicator + '?.innerText.includes("running")');
+          assert.equal(await evaluate('fixture.interestWrites'), 0);
+        }
+        const trialAction = label => evaluate('Array.from(document.querySelectorAll("[data-sample-trial] button")).find(button=>button.textContent==='+JSON.stringify(label)+').click()');
+        const trialText = 'document.querySelector("[data-sample-trial]")?.innerText';
         await waitFor(trialText + '.includes("Start sample trial")');
         await trialAction("Start sample trial");
         await waitFor(trialText + '.includes("0 completed")');
@@ -170,6 +216,10 @@ if (process.versions.electron) {
         await waitFor('!document.body.innerText.includes("Stop and clear")');
         await evaluate('fixture.lifecycle({state:"ready",workspace:{path:"/tmp/test",workspaceIdentity:"/tmp/test",lastActiveSessionId:null,activeHarnessIds:["codex","copilot","generic-shell"]},historyDiagnostic:null})');
         await waitFor(trialText + '.includes("Start sample trial") && !' + preference + '.disabled');
+        if (!process.env.ORKWORKS_REPLAY_ARTIFACT_DIR) {
+          assert.equal(await evaluate('fixture.trialStops.includes(fixture.trialStarts.at(-1).run)'), true);
+          assert.equal(await evaluate('!!document.querySelector(".titlebar [role=status]")'), false);
+        }
         await captureReplay('settings-workspace-interest');
         assert.equal(await evaluate('!!document.querySelector("iframe")'), false);
         assert.match(await evaluate('document.querySelector(".settings-content").textContent'), /No usage data is collected or sent/);
@@ -8282,6 +8332,25 @@ if (process.versions.electron) {
             Object.assign(window.orkworks,{
               onBackendLifecycle:callback=>{fixture.lifecycle=callback;queueMicrotask(()=>callback(${['app-workspace-picker-connecting','app-getting-started'].includes(scenario)}?{state:'picker'}:{state:'ready',workspace:${javascriptLiteral(scenario)}==='app-skills-picker'?null:{path:'/tmp/test',workspaceIdentity:'/tmp/test',lastActiveSessionId:${javascriptLiteral(scenario)}.startsWith('app-review') || ${alertScenario}?'created':null,activeHarnessIds:${javascriptLiteral(activeHarnessIds)}},historyDiagnostic:null}));return ()=>{}},
               onUpdateStatus:()=>()=>{},onMenuCommand:callback=>{fixture.menu=callback;return ()=>{}},
+              onSessionTrial: callback => {
+                fixture.updateTrial = callback;
+                fixture.trialStarts ??= [];
+                fixture.trialStops ??= [];
+                return () => { fixture.updateTrial = null; };
+              },
+              startSessionTrial: async (workspace, run) => {
+                fixture.trialStarts.push({workspace, run});
+                if (fixture.failTrial) throw Error("unavailable");
+                if (fixture.delayTrial) await new Promise((resolve, reject) => { fixture.resolveTrial = resolve; fixture.cancelTrial = reject; });
+              },
+              stopSessionTrial: async run => {
+                fixture.trialStops.push(run);
+                if (fixture.delayTrial) {
+                  fixture.cancelTrial(Error("cancelled"));
+                  await new Promise(resolve => { fixture.finishStop = resolve; });
+                }
+                if (fixture.rejectStop) throw Error("unconfirmed");
+              },
               workspaceInterest: async (path, change) => {
                 if (path !== "/tmp/test") throw Error("wrong workspace");
                 fixture.interestWrites ??= 0;
@@ -8911,6 +8980,7 @@ if (process.versions.electron) {
         bundle: true, write: false, outdir: directory, format: 'iife', platform: 'browser',
         define: {
           'process.env.NODE_ENV': '"development"',
+          __ORKLORE_SESSION_TRIAL__: String(settingsUsage && !process.env.ORKWORKS_REPLAY_ARTIFACT_DIR),
           __ORKLORE_PREVIEW_URL__: settingsUsage
             ? JSON.stringify('./orklorePreview.html')
             : 'false',

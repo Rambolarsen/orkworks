@@ -23,6 +23,8 @@ pub(crate) mod inference_trust;
 #[allow(dead_code)]
 pub(crate) mod knowledge;
 mod orchestration;
+#[cfg(any(test, all(debug_assertions, feature = "orklore-session-trial")))]
+pub(crate) mod orklore_trial;
 pub(crate) mod proposed_change;
 pub(crate) mod provider_catalog;
 mod publication_authority;

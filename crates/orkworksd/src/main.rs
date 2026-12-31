@@ -555,6 +555,8 @@ pub(crate) fn build_router_with_access(
 
     let hook_diagnostics = Arc::new(http::codex_diagnostics::Hub::default());
     let router = Router::new();
+    #[cfg(any(test, all(debug_assertions, feature = "orklore-session-trial")))]
+    let router = router.route("/orklore/session-trial", post(http::orklore_trial::start));
     #[cfg(all(
         windows,
         target_arch = "x86_64",

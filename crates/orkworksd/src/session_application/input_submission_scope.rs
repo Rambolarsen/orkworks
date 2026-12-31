@@ -60,6 +60,7 @@ mod tests {
         let sessions = state.sessions.lock().unwrap();
         let runtime = &sessions.get("scope-session").unwrap().runtime;
         RecommendationDeliveryTarget {
+            trial: None,
             session_id: "scope-session".into(),
             runtime_identity: runtime.identity(),
             control_tx: runtime.control_tx.clone(),

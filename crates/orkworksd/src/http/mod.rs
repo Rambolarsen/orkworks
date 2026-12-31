@@ -6,6 +6,8 @@ pub(crate) mod codex_diagnostics;
 pub(crate) mod harness_handlers;
 pub(crate) mod inference_trust_handlers;
 pub(crate) mod integration_handlers;
+#[cfg(any(test, all(debug_assertions, feature = "orklore-session-trial")))]
+pub(crate) mod orklore_trial;
 pub(crate) mod peon_capture_handlers;
 pub(crate) mod privacy_authority_handlers;
 pub(crate) mod provider_handlers;

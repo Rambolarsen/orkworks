@@ -126,6 +126,8 @@ impl RecommendationDeliveryWorkspace {
 }
 
 struct RecommendationDeliveryTarget {
+    #[cfg(any(test, all(debug_assertions, feature = "orklore-session-trial")))]
+    trial: Option<crate::taskmaster::orklore_trial::Ticket>,
     session_id: String,
     runtime_identity: crate::runtime::session_runtime::RuntimeIdentity,
     control_tx: tokio::sync::mpsc::Sender<crate::runtime::session_runtime::RuntimeCommand>,
@@ -1094,7 +1096,7 @@ impl SessionApplication {
         }
 
         if let Some(current_packet) = existing.completion_packet.as_ref() {
-            return workspace
+            let replaced = workspace
                 .recommendation_store
                 .replace_completion_packet(
                     id,
@@ -1102,7 +1104,12 @@ impl SessionApplication {
                     packet,
                     chrono::Utc::now().to_rfc3339(),
                 )
-                .map_err(RecommendationPacketError::Store);
+                .map_err(RecommendationPacketError::Store)?;
+            #[cfg(any(test, all(debug_assertions, feature = "orklore-session-trial")))]
+            if let Some(item) = &replaced {
+                workspace.recommendation_store.trial.report(item);
+            }
+            return Ok(replaced);
         }
         if existing.status != RecommendationStatus::Proposed
             || packet.revision != 1
@@ -1118,6 +1125,8 @@ impl SessionApplication {
             .recommendation_store
             .put(&updated)
             .map_err(RecommendationPacketError::Store)?;
+        #[cfg(any(test, all(debug_assertions, feature = "orklore-session-trial")))]
+        workspace.recommendation_store.trial.report(&updated);
         Ok(Some(updated))
     }
 
@@ -1176,6 +1185,8 @@ impl SessionApplication {
                     (handle.runtime.identity(), handle.runtime.control_tx.clone())
                 };
                 let target = RecommendationDeliveryTarget {
+                    #[cfg(any(test, all(debug_assertions, feature = "orklore-session-trial")))]
+                    trial: workspace.recommendation_store.trial.ticket(),
                     session_id: session_id.to_string(),
                     runtime_identity,
                     control_tx,
@@ -1447,6 +1458,8 @@ impl SessionApplication {
             (None, _) => return Err(RecommendationCompleteError::Conflict),
         };
         Self::record_recommendation_completion(workspace, &existing, session_id, summary)?;
+        #[cfg(any(test, all(debug_assertions, feature = "orklore-session-trial")))]
+        workspace.recommendation_store.trial.complete(&existing);
         Ok(Some(completed))
     }
 
@@ -21211,6 +21224,16 @@ os.read(0,1)",
     async fn accept_recommendation_submits_prompt_and_transitions_status() {
         let root = tempfile::tempdir().unwrap();
         let state = crate::test_support::test_app_state_with_workspace(root.path());
+        let trial = state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .recommendation_store
+            .trial
+            .start()
+            .unwrap();
         let recommendation_id = proposed_recommendation_id(&state, "accept-happy");
         let session_id = "accept-target-session";
         write_alive_session(&state, root.path(), session_id);
@@ -21323,6 +21346,40 @@ os.read(0,1)",
                 .count(),
             1
         );
+        assert_eq!(trial.counts().completed, 0);
+        let application = SessionApplication::new(state.clone());
+        let history = state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .events_dir()
+            .join(format!("{session_id}.ndjson"));
+        let backup = history.with_extension("bak");
+        std::fs::rename(&history, &backup).unwrap();
+        std::fs::create_dir(&history).unwrap();
+        assert!(matches!(
+            application.complete_recommendation_with_packet(
+                &recommendation_id,
+                session_id,
+                None,
+                None
+            ),
+            Err(RecommendationCompleteError::Store(_))
+        ));
+        assert_eq!(trial.counts().completed, 0);
+        std::fs::remove_dir(&history).unwrap();
+        std::fs::rename(backup, history).unwrap();
+        for _ in 0..2 {
+            application
+                .complete_recommendation_with_packet(&recommendation_id, session_id, None, None)
+                .unwrap()
+                .unwrap();
+        }
+        assert_eq!(trial.counts().completed, 1);
+        assert_eq!(trial.counts().missing, 1);
     }
 
     #[test]
