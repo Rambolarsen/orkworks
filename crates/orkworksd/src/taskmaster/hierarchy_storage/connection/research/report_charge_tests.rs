@@ -11,6 +11,7 @@ mod balances;
 
 pub(super) struct Publication {
     pub(super) origins: Vec<(Value, Value)>,
+    pub(super) report_links: Links,
     pub(super) initializer: Vec<u8>,
     pub(super) packet: Packet,
     pub(super) retained: Retained,
@@ -64,10 +65,20 @@ pub(super) fn with_rows(
     let run = &base.rows["run"]["key"];
     let mut index: Vec<_> = rows.iter().rev().map(retained_tests::entry).collect();
     let mut totals = Pool::default();
+    let mut prior_changes: BTreeMap<u64, Vec<Value>> = BTreeMap::new();
+    let mut reports = BTreeMap::from([
+        ("objects", vec![]),
+        ("report_heads", vec![]),
+        ("report_receipts", vec![]),
+    ]);
     for row in &rows {
         if matches!(row.table, "report_heads" | "report_receipts")
             || (row.table == "objects" && row.key["kind"] == "research-report")
         {
+            reports.get_mut(row.table).unwrap().push(row.key.clone());
+            prior_changes.entry(11).or_default().push(insert(
+                &json!({"table":row.table,"key":row.key,"value":row.committed}),
+            ));
             totals.workspace += retained_tests::size(row);
             if row.run["runId"] == run["runId"] {
                 totals.run += retained_tests::size(row);
@@ -129,7 +140,6 @@ pub(super) fn with_rows(
     let object_key = json!({"kind":"research-report","identity":source["reportIdentity"]});
     let object = json!({"table":"objects","key":object_key,"value":{"body":registry["request"]["report"],"digest":source["contentDigest"]}});
     let mut origins = vec![];
-    let mut prior_changes: BTreeMap<u64, Vec<Value>> = BTreeMap::new();
     let mut extra = vec![];
     let mut report = 0;
     for (table, row) in [
@@ -245,8 +255,16 @@ pub(super) fn with_rows(
         source: Pool::default(),
         preparation: Pool::default(),
     };
+    let report_links = reports
+        .into_iter()
+        .map(|(table, keys)| {
+            let entries = keys.into_iter().map(|key| (key, h.clone())).collect();
+            (table, capture(view, entries))
+        })
+        .collect();
     Publication {
         origins,
+        report_links,
         // Only a zero workspace report balance still points to commit 1.
         initializer: if totals.workspace == 0 {
             canonical(&init).unwrap()
@@ -304,6 +322,7 @@ impl Publication {
                 manifests: &proofs,
             },
             balances: &self.origins,
+            report_links: &self.report_links,
         };
         proof.verify_charges(&stored, &profile, 7, &local, budget)
     }

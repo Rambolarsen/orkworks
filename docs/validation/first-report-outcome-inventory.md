@@ -108,11 +108,37 @@ with an empty page at H, even for zero usage. Other runs contribute only
 to workspace usage. An existing key cannot be inserted again at C.
 
 Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- registry_tests`.
-The synthetic proof covers these five changes only. Matching supplied
-ranges cannot expose an omission common to both. The reader still has to
-establish physical coverage, validate the prior report sources and ledger
-origins, verify the other charges and join all effects at the same C.
-This check cannot authorize recovery or publication.
+The isolated registry test covers these five changes only. Its paired
+ranges alone cannot expose an omission common to both. The publication
+check also requires [original report proofs](#original-report-proofs-at-h)
+and [control charges](#control-charges-at-publication).
+
+## Original report proofs at H
+
+The [origin check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_origins.rs)
+takes separate workspace ranges of keys and outer `lastCommit` links at H
+for report objects, compact heads and receipts. Each range needs its own
+empty end probe. Each key must match one retained row and index entry,
+including reports from other runs. The proof named by the link must
+commit that exact row digest in the same workspace and epoch by H.
+These checks share the selection and accounting budget.
+
+A key in the preparation snapshot or a supplied earlier proof must still
+be present at H. Objects and receipts require insertions. A compact head
+can advance by replacement. Across consecutive proofs each replacement
+must start with the last known digest. A gap leaves intermediate head
+changes unknown. A later assessment cannot supply a missing origin or
+change the original receipt.
+
+Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- report_proofs::stream::publication::origins`.
+The tests remove a report from both retained ranges, substitute a body
+of equal size, and check a direct proof outside the selection history.
+They also distinguish a later head replacement from a second insertion.
+
+A report omitted from every supplied source can still go undetected.
+The reader must prove physical coverage and the latest links at H. The
+owning commands must verify complete report histories and original
+dispositions. These checks grant no publication or recovery authority.
 
 ## Control charges at publication
 

@@ -11,6 +11,8 @@ use super::*;
 
 #[path = "report_custody_tests.rs"]
 mod custody;
+#[path = "report_origin_tests.rs"]
+mod origins;
 
 // Independently measured from the two checked-in component vectors. These
 // are canonical keys plus committed bodies, excluding only outer lastCommit.
@@ -19,6 +21,7 @@ const REPORT_BYTES: u64 = 1554 + 483 + 745;
 struct Example {
     custody: Custody,
     origins: Vec<(Value, Value)>,
+    report_links: Links,
     initializer: Vec<u8>,
     local: Packet,
     object: Value,
@@ -27,19 +30,15 @@ struct Example {
     after: RetainedUsage,
 }
 
-fn capture<T>(view: &View, entries: Vec<T>) -> Vec<Page<T>> {
-    if entries.is_empty() {
-        vec![Page {
-            view: view.clone(),
-            offset: 0,
-            entries,
-        }]
-    } else {
-        pages(view, entries)
-    }
+fn example(rows: Vec<Row>, alter: impl Fn(&mut Value)) -> Example {
+    with_proofs(rows, |seq, m| {
+        if seq == 12 {
+            alter(m);
+        }
+    })
 }
 
-fn example(rows: Vec<Row>, alter: impl Fn(&mut Value)) -> Example {
+fn with_proofs(rows: Vec<Row>, mutate: impl Fn(u64, &mut Value)) -> Example {
     let (prefix, registry) = vectors();
     let registry = &registry["registryComponents"];
     let source = &prefix["reportAssumption"]["source"];
@@ -48,17 +47,14 @@ fn example(rows: Vec<Row>, alter: impl Fn(&mut Value)) -> Example {
         "value":{"body":registry["request"]["report"],"digest":source["contentDigest"]}});
     let charges::Publication {
         origins,
+        report_links,
         initializer,
         packet: local,
         retained,
         before,
         after,
         ..
-    } = charges::with_rows(rows, None, |seq, m| {
-        if seq == 12 {
-            alter(m);
-        }
-    });
+    } = charges::with_rows(rows, None, mutate);
     assert_eq!(after.report.run - before.report.run, REPORT_BYTES);
     assert_eq!(
         after.report.workspace - before.report.workspace,
@@ -73,6 +69,7 @@ fn example(rows: Vec<Row>, alter: impl Fn(&mut Value)) -> Example {
             reverse: capture(h, vec![]),
         },
         origins,
+        report_links,
         initializer,
         retained,
         before,
@@ -121,6 +118,7 @@ impl Example {
                 manifests: &manifests,
             },
             balances: &self.origins,
+            report_links: &self.report_links,
         };
         Publication {
             custody: &self.custody,
@@ -299,10 +297,10 @@ fn one_resealed_manifest_must_cover_registry_controls_and_balances() {
 fn one_budget_covers_selection_accounting_and_custody() {
     let e = example(vec![], |_| {});
     let mut exact = Budget::new();
-    // The 94 observations in the accounting proof include selection,
-    // the retained rows and the original quota links. Custody adds three
+    // The 97 observations in the accounting proof include selection,
+    // the retained rows and the original quota and report links. Custody adds three
     // terminal probes. Neither layer gets a fresh budget.
-    for _ in 0..4096 - (94 + 3) {
+    for _ in 0..4096 - (97 + 3) {
         exact.observe().unwrap();
     }
     let mut short = exact;

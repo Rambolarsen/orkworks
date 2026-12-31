@@ -7,7 +7,10 @@ use super::super::{
     ledger::{add_link, check_manifest},
     prepared::replace,
     proof::{change_key, insertion},
-    report_consumers::{proofs::Evidence, Consumers, Selection},
+    report_consumers::{
+        proofs::{origins::Links, Evidence},
+        Consumers, Selection,
+    },
     retained::{control_table, Retained},
     ResearchPreparation,
 };
@@ -19,13 +22,14 @@ const REPORT: &str = "report-retained-bytes";
 const CONTROL: &str = "child-control-retained-bytes";
 
 // Derive the selection effects with the registry binding. The reader
-// supplies the original four quota keys and values at H, including links.
+// supplies the original four quota rows and workspace report links at H.
 pub(in super::super) struct ControlInputs<'a> {
     pub(in super::super) preparation: &'a ResearchPreparation,
     pub(in super::super) consumers: &'a Consumers,
     pub(in super::super) selection: Selection<'a>,
     pub(in super::super) evidence: Evidence<'a>,
     pub(in super::super) balances: &'a [(Value, Value)],
+    pub(in super::super) report_links: &'a Links,
 }
 
 pub(in super::super) struct RegistryProof<'a> {

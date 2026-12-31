@@ -3,19 +3,17 @@
 use super::super::super::{
     ledger::sequence,
     report_consumers::{
-        proofs::{balances::Balances, covered_history},
+        proofs::{balances::Balances, covered_history, origins::Pending, Accounting},
         Selection,
     },
     retained::Row,
 };
-use super::{
-    canonical, insertion, BTreeMap, Binding, Budget, Charge, ControlInputs, RegistryProof, Value,
-};
+use super::{canonical, insertion, Binding, Budget, Charge, ControlInputs, RegistryProof, Value};
 
 pub(super) struct Controls {
     pub(super) changes: [Value; 4],
     pub(super) charge: Charge,
-    pub(super) pending: BTreeMap<(String, Vec<u8>), Value>,
+    pub(super) pending: Pending,
 }
 
 fn body(row: &Value) -> Option<Value> {
@@ -48,16 +46,18 @@ impl ControlInputs<'_> {
             &binding.source["reportIdentity"],
             budget,
         )?;
-        let changes = self.evidence.verify_with_balances(
+        let (changes, mut pending) = self.evidence.verify(
             self.preparation,
             self.consumers,
             binding,
             s,
-            balances,
+            Accounting::Publication {
+                balances,
+                report_links: self.report_links,
+            },
             budget,
         )?;
         let mut charge = Charge::default();
-        let mut pending = BTreeMap::new();
         let mut require = |change: &Value, digest: &Value| {
             budget.json(&change["key"])?;
             let key = (
@@ -134,8 +134,11 @@ impl Controls {
             if expected != digest {
                 return None;
             }
-        } else if covered_history(row.table, &row.key, selection) {
-            // A later revision or attachment cannot already occupy space at H.
+        } else if matches!(row.table, "objects" | "report_heads" | "report_receipts")
+            || covered_history(row.table, &row.key, selection)
+        {
+            // Each retained report and each covered input or attachment at H
+            // needs its own original commitment.
             return None;
         }
         Some(())
