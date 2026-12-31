@@ -554,6 +554,31 @@ The seed cannot establish live tracking or a visible change. The
 requires separate proof of repository-wide custody, current tracked runs
 and snapshot invalidation before activation.
 
+### Snapshot invalidation at first publication
+
+The private [snapshot check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/snapshots.rs)
+compares two supplied observations bracketing one invalidation step after
+commit C, or one exact retry in the same sidecar lifetime. Both sets of
+pages identify C as the committed position. Each pairs owner-validated
+visible inputs with independent tracking observations by run in the
+report workspace. A missing lookup cannot stand for an untracked run.
+The four ranges, their end probes and both generation observations share
+the discovery budget.
+
+First publication must change the producer’s visible inputs. A change
+in detail, navigation or availability advances a tracked run once, even
+if its summary is unchanged. Historical retention alone leaves the
+version intact. A change at the maximum version requires the terminal
+exhaustion fence. Publication cannot allocate or discard slots. An exact
+retry preserves all observed inputs and slots.
+
+Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- first_report_codec::tests::snapshots`.
+This checks the supplied transition only. The [projection owner](../superpowers/specs/2026-10-20-hierarchy-read-recovery-design.md#coherent-publication-and-reads)
+still owes authoritative dependency coverage, exact visible input bytes,
+live tracking and ordering before current reads resume. A dependent run
+omitted from all supplied ranges cannot be discovered by this comparison.
+No runtime caller, notification, storage or transport change is included.
+
 ### Restart check on 2026-12-30
 
 **Durable first-report recovery remains unverified** at
