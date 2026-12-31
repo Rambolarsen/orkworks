@@ -384,7 +384,12 @@ requested effort. Verify that the returned review covers the current PR code
 diff. If a later change alters that diff, obtain a fresh review before merging.
 
 Record the method, reviewed code SHA, effort, and findings disposition in the
-PR's Code review section, or link the artifact. Escalate to the owner only
+PR's Code review section, or link the artifact. The maintainer preflight reads the
+disposition by phrase. A negated state such as "no findings remain open" passes,
+but any other "remains open", "still open", "pending" or "unresolved" blocks the
+merge, in any letter case. It does not understand an exception after a negation:
+list each exception as its own open or fixed finding instead of writing "no
+findings remain open except X". Escalate to the owner only
 when no route can complete the review (for example the fallback is also blocked
 by quota or permissions); then record why it is pending and the owner's decision
 to wait, authorize a bounded retry, or use another permitted path. Apply the

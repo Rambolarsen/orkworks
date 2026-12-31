@@ -401,6 +401,8 @@ class MaintainerOverridePreflightTests(unittest.TestCase):
             (pair + "Method: native review\nFindings: Fixed one. Another remains open.", ["findingsDisposition"]),
             (pair + "Method: native review\nFindings: Fixed the race. One review finding is still open.", ["findingsDisposition"]),
             (pair + "Method: native review\nFindings: Fixed the race; no findings remain open.\n- Another remains\n  open.", ["findingsDisposition"]),
+            (pair + "Method: native review\nFindings: 0 issues still open; 2 remain open.", ["findingsDisposition"]),
+            (pair + "Method: native review\nFindings: No Findings Remain Open, but 2 Findings Remain Open.", ["findingsDisposition"]),
             ("Method: native review\nNo findings.", ["reviewedSha", "effort"]),
         ]:
             with self.subTest(record=record):
