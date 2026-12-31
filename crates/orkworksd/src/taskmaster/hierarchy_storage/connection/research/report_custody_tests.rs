@@ -45,7 +45,10 @@ fn with_target(alter: impl FnOnce(&mut Value), alter_report: impl FnOnce(&mut Va
     let consumer = evidence(&source);
     let edge = json!({"consumer":{"key":consumer.key,"digest":consumer.committed["digest"]},
         "target":{"key":target.key,"digest":target.committed["digest"]},"purpose":"evaluation-evidence"});
-    let mut e = example(vec![consumer, target], |_| {});
+    let mut rows = origins::other_run();
+    rows[0] = target;
+    rows.insert(0, consumer);
+    let mut e = example(rows, |_| {});
     let run = e.retained.rows[0].entries[1].run.clone();
     owners::add_seed(&mut e, &run, "report-parent", &json!("a".repeat(64)));
     let view = &e.retained.rows[0].view;
@@ -124,16 +127,26 @@ fn two_empty_lookups_cannot_hide_uncited_evidence() {
 fn matching_index_cannot_substitute_report_or_source_bytes() {
     for case in 0..2 {
         let mut e = historical(|_| {});
-        let row = &mut e.retained.rows[0].entries[0];
+        let row = e.retained.rows[0]
+            .entries
+            .iter_mut()
+            .find(|row| row.key["kind"] == "assignment-evidence-source")
+            .unwrap();
         if case == 0 {
             row.committed["digest"] = json!("a".repeat(64));
         } else {
             row.committed["body"]["contentDigest"] = json!("b".repeat(64));
         }
-        e.retained.index[0].entries[1] = retained_tests::entry(row);
+        let updated = retained_tests::entry(row);
+        let entry = e.retained.index[0]
+            .entries
+            .iter_mut()
+            .find(|old| old.table == updated.table && old.key == updated.key)
+            .unwrap();
+        *entry = updated;
         assert!(e.read(&mut Budget::new()).is_none(), "source {case}");
 
-        // Reseal the direct proof as well, so the report still reaches custody.
+        // Reseal the direct proof as well to exercise the registry join.
         let e = with_target(
             |_| {},
             |report| {

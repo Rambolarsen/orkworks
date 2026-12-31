@@ -55,15 +55,25 @@ impl Publication<'_> {
                 keys.insert((table, key));
             }
         }
-        for row in self
+        let rows = self
             .registry
             .retained
             .rows
             .iter()
-            .flat_map(|page| &page.entries)
-        {
+            .flat_map(|page| &page.entries);
+        let compact: HashSet<_> = rows
+            .clone()
+            .filter(|r| r.table == "report_heads")
+            .map(|r| &r.key)
+            .collect();
+        for row in rows {
             match row.table {
-                "objects" | "heads" if row.key["kind"] == "research-report" => (),
+                "heads" if row.key["kind"] == "research-report" => {
+                    if compact.contains(&row.key["identity"]) {
+                        return None;
+                    }
+                }
+                "objects" if row.key["kind"] == "research-report" => (),
                 "report_heads" | "report_receipts" => (),
                 _ => continue,
             }

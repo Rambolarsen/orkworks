@@ -14,7 +14,7 @@ mod citations;
 mod owners;
 
 pub(in super::super::super) struct Custody {
-    // One original (ReportIdentity, source profile) per protected version.
+    // One original (ReportIdentity, source profile) per retained version.
     pub(in super::super::super) profiles: Vec<Page<(Value, Value)>>,
     // Full evaluation-to-source and report-source-to-report keys.
     pub(in super::super::super) forward: Vec<Page<Value>>,
@@ -48,9 +48,19 @@ impl Custody {
             .filter(|row| row.key["kind"] == "research-report")
         {
             exact(&row.key, "kind identity").ok()?;
-            if targets.insert(&row.key["identity"], row).is_some() {
+            exact(&row.committed, "body digest").ok()?;
+            let identity = &row.key["identity"];
+            let profile = profiles.remove(identity)?;
+            let report = &row.committed["body"];
+            reports::validate_descriptor(report, profile).ok()?;
+            if profile["stream"]["workspaceId"] != workspace
+                || targets.insert(identity, row).is_some()
+            {
                 return None;
             }
+        }
+        if !profiles.is_empty() {
+            return None;
         }
         let mut expected = HashSet::new();
         let mut sources = HashMap::new();
@@ -82,13 +92,8 @@ impl Custody {
             let identity = &source["reportIdentity"];
             let target = targets.get(identity)?;
             owners.resolve(&target.run)?;
-            let profile = profiles.remove(identity)?;
-            exact(&target.committed, "body digest").ok()?;
             let report = &target.committed["body"];
-            reports::validate_descriptor(report, profile).ok()?;
-            if profile["stream"]["workspaceId"] != workspace
-                || &reports::evidence_source(report, &profile["stream"]["workspaceId"]).ok()?
-                    != source
+            if &reports::evidence_source(report, &identity["workspaceId"]).ok()? != source
                 || target.committed["digest"] != source["contentDigest"]
             {
                 return None;
@@ -100,9 +105,6 @@ impl Custody {
             if !expected.insert(edge) {
                 return None;
             }
-        }
-        if !profiles.is_empty() {
-            return None;
         }
         for row in objects.filter(|row| row.key["kind"] == "assignment-evaluation") {
             let mut cites_report = false;

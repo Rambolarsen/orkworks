@@ -115,30 +115,41 @@ and [control charges](#control-charges-at-publication).
 
 ## Original report proofs at H
 
-The [origin check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_origins.rs)
-takes separate workspace ranges of keys and outer `lastCommit` links at H
-for report objects, compact heads and receipts. Each range needs its own
-empty end probe. Each key must match one retained row and index entry,
-including reports from other runs. The proof named by the link must
-commit that exact row digest in the same workspace and epoch by H.
-These checks share the selection and accounting budget.
+The [history check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_history.rs)
+reads supplied canonical key and value bytes at H for report objects,
+compact heads and receipts across the workspace. Each range needs its
+own empty end probe. Each key and committed value must match a retained
+row and its index entry. The check shares the selection and accounting
+budget.
 
-A key in the preparation snapshot or a supplied earlier proof must still
-be present at H. Objects and receipts require insertions. A compact head
-can advance by replacement. Across consecutive proofs each replacement
-must start with the last known digest. A gap leaves intermediate head
-changes unknown. A later assessment cannot supply a missing origin or
-change the original receipt.
+The compact head determines the exact prefix from version 1 through 8
+at most. Each version needs one immutable object, one receipt and its
+original source profile, even if no evaluation cites it. The check
+reconstructs the normalized request and accepted head under the
+[v1 report registry](../superpowers/specs/2026-10-29-report-publication-profile-design.md#report-head-and-receipt-registry).
+A child submission carries the original task version. A user correction
+carries the original run version and copies the previous report's
+generations. The report ID and question IDs stay fixed. A competing
+generic head for the same stream makes the result unavailable.
+
+The [origin check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_origins.rs)
+requires each version's original proof in the same workspace and epoch.
+That proof must insert the object and receipt and advance the compact
+head from its exact predecessor. A gap between proofs cannot excuse a
+different prior head digest. The paired preparation snapshot must match
+the versions accepted by then. Later proofs can contradict the history
+at H but cannot supply a missing version.
 
 Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- report_proofs::stream::publication::origins`.
-The tests remove a report from both retained ranges, substitute a body
-of equal size, and check a direct proof outside the selection history.
-They also distinguish a later head replacement from a second insertion.
+The tests rebuild balances, indexes and proofs around an incomplete
+version or altered receipt. They check child and user corrections across
+preparation and read the original acceptance twice after a later assessment.
 
-A report omitted from every supplied source can still go undetected.
-The reader must prove physical coverage and the latest links at H. The
-owning commands must verify complete report histories and original
-dispositions. These checks grant no publication or recovery authority.
+An entire stream omitted from all supplied sources can still go undetected.
+The reader must establish physical coverage and the latest links at H.
+The command owners still have to prove authorization, original counters,
+complete effects and disposition. These checks grant no publication,
+correction or recovery authority.
 
 ## Control charges at publication
 
