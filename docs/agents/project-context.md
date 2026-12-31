@@ -505,6 +505,7 @@ Hosted CI validates the Docker path continuously, while the Podman path is quali
 | Date | Commit | Host / VM | Podman & provider | Resolved container toolchain | Outcome |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-18 | `f50c46cd` | macOS 27.2.1 (`arm64`), `applehv` Linux `arm64` VM | `podman 6.2.1` (server `5.8.2`), `podman-compose 1.6.0` | `node v22.24.0`, `pnpm 12.18.0`, `rustc 1.100.1`, `cargo 1.100.1` | Passed from empty volumes (`build --pull=always dev`, `--check-node`, `pnpm install --frozen-lockfile`, `tsc --noEmit`, `api.test.ts` 37/37, locked `live_paste_transport` 1 passed / 1 ignored, `down --volumes`, `git diff --exit-code` clean). Uncovered the `podman-compose 1.6.0` `--pull=always` build flag requirement documented above. |
+| 2026-12-31 | `f0e657a0` | macOS 27.2.1 (`arm64`), rootless Podman in an `applehv` Linux `arm64` VM | `podman 6.2.1` (server `5.8.2`), `podman-compose 1.6.0` | `node v26.15.1`, `pnpm 12.18.0`, `rustc 1.101.0`, `cargo 1.101.0` | Passed from empty volumes. The image build, Node pin check, frozen desktop install and `tsc --noEmit` passed. All 38 `api.test.ts` tests passed. The locked `live_paste_transport` run passed one test and ignored the native qualification test. After `down --volumes`, no project containers, volumes or network remained and `git status --short` was clean. |
 
 Run the full desktop suite in the native development environment. The rendered
 Electron replay fixture uses a dedicated image with Xvfb.
