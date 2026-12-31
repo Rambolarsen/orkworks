@@ -57,6 +57,10 @@ fn no_physical_summary_is_not_a_never_initialized_marker() {
 }
 
 fn peer_at_capacity(usage: [u64; 3]) -> Example {
+    peer_with_history(usage, |_, _| {})
+}
+
+fn peer_with_history(usage: [u64; 3], mutate: impl Fn(u64, &mut Value)) -> Example {
     let mut runs = initial_runs(&[]);
     runs.push((PRIOR, custody::owners::peer()));
     with_sources(
@@ -67,7 +71,7 @@ fn peer_at_capacity(usage: [u64; 3]) -> Example {
                 root.summary_before = Some(usage);
             }
         },
-        |_, _| {},
+        mutate,
     )
 }
 
@@ -126,6 +130,38 @@ fn a_capacity_marker_still_needs_the_actual_predecessor_balances() {
     before.summary.row_bytes += 1;
     // The count alone still forces the same marker and no summary writes.
     assert!(e.read(&mut Budget::new()).is_none());
+}
+
+#[test]
+fn a_marker_after_a_gap_binds_the_next_summary_write() {
+    let key = json!({"owner":{"kind":"workspace","workspaceId":"workspace-1"},
+        "resource":"summary-row-bytes"});
+    let value = |used: u64| json!({"used":used.to_string(),"reserved":"0"});
+    let effect = |used| insertion_of(&json!({"table":"quota_usage","key":key,"value":value(used)}));
+    for prior in [8_000_000, 8_000_001] {
+        // A peer at PRIOR sees the full workspace count after a proof gap.
+        // Its marker leaves all counters unchanged. H immediately follows.
+        let mut e = peer_with_history([4096, 8_000_000, 4_000_000], |seq, m| {
+            if seq == H {
+                let mut change = effect(8_000_002);
+                change["beforeDigest"] = effect(prior)["afterDigest"].take();
+                m["changes"].as_array_mut().unwrap().push(change);
+            }
+        });
+        let entry = e
+            .admissions
+            .stored
+            .get_mut(&("quota_usage", key.clone()))
+            .unwrap();
+        assert_eq!(*entry, (PLAN, value(8_000_000)));
+        *entry = (H, value(8_000_002));
+        assert!(e.local.verify().is_some());
+        assert_eq!(
+            e.read(&mut Budget::new()).is_some(),
+            prior == 8_000_000,
+            "before {prior}"
+        );
+    }
 }
 
 #[test]

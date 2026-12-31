@@ -170,7 +170,10 @@ impl<'a> Balances<'a> {
             {
                 return None;
             }
-            row.previous = Some((seq - 1, digest));
+            // The capture anchors this command even when it follows a gap.
+            // An initialized summary replaces this value in observe below.
+            // A marker leaves it known through the admission itself.
+            row.previous = Some((seq, digest));
             row.bound = true;
         }
         Some(())
