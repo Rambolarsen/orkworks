@@ -6,7 +6,7 @@ use super::super::super::{
     report_consumers::proofs::{custody_key, CustodyRow},
 };
 use super::super::{domain, json, reports};
-use super::{RegistryProof, Value};
+use super::{ControlInputs, RegistryProof, Value};
 use crate::taskmaster::root_bootstrap::wire::exact;
 use std::collections::{HashMap, HashSet};
 
@@ -28,10 +28,11 @@ impl Custody {
     pub(super) fn check(
         &self,
         proof: &RegistryProof<'_>,
-        workspace: &str,
+        local: &ControlInputs<'_>,
         stored: &[CustodyRow],
         budget: &mut Budget,
     ) -> Option<()> {
+        let workspace = local.preparation.workspace_id.as_str();
         let view = View {
             workspace: workspace.into(),
             predecessor: proof.before.predecessor.clone(),
@@ -44,7 +45,7 @@ impl Custody {
         // Registry verification already paired and charged these rows with
         // their independent owner index. Include even uncited sources.
         let rows = proof.retained.rows.iter().flat_map(|p| &p.entries);
-        let mut owners = owners::Seeds::new(rows.clone());
+        let owners = owners::Seeds::check(rows.clone(), stored, local)?;
         let objects = rows.filter(|row| row.table == "objects");
         let mut targets = HashMap::new();
         for row in objects
@@ -95,7 +96,6 @@ impl Custody {
             }
             let identity = &source["reportIdentity"];
             let target = targets.get(identity)?;
-            owners.resolve(&target.run)?;
             let report = &target.committed["body"];
             if &reports::evidence_source(report, &identity["workspaceId"]).ok()? != source
                 || target.committed["digest"] != source["contentDigest"]
@@ -114,19 +114,16 @@ impl Custody {
             .clone()
             .filter(|row| row.key["kind"] == "assignment-evaluation")
         {
-            let mut cites_report = false;
-            for key in citations::source_keys(row)? {
+            let keys = citations::source_keys(row)?;
+            owners.check_assignment(row)?;
+            for key in keys {
                 let source = sources.get(key)?;
-                cites_report |= source.key["identity"]["sourceKind"] == "research-report";
                 let edge = json!({"consumer":{"key":row.key,"digest":row.committed["digest"]},
                     "target":{"key":source.key,"digest":key},"purpose":"evaluation-evidence"});
                 budget.json(&edge)?;
                 if !expected.insert(edge) {
                     return None;
                 }
-            }
-            if cites_report {
-                owners.check_assignment(row)?;
             }
         }
         for pages in [&self.forward, &self.reverse] {
@@ -146,6 +143,7 @@ impl Custody {
             .collect();
         for row in stored {
             match row.table {
+                "run_states" => (), // Compared with both checkpoints above.
                 "objects" if bodies.remove(&row.key)? == &row.committed => (),
                 "dependencies" if expected.remove(&row.key) => (),
                 _ => return None,
@@ -163,8 +161,7 @@ pub(in super::super::super) fn changes_custody(table: &str, key: &Value) -> bool
             && k["identity"]["sourceKind"] == "research-report"
     };
     match table {
-        "run_states" => true,
-        "objects" => custody_key(table, key),
+        "run_states" | "objects" => custody_key(table, key),
         "heads" => key["kind"] == "assignment-evaluation",
         "dependencies" if key["purpose"] == "evaluation-evidence" => true,
         "dependencies" => ["consumer", "target"].iter().any(|end| {

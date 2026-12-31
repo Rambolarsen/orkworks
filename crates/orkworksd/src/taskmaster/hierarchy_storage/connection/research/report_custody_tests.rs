@@ -4,7 +4,7 @@ use super::*;
 pub(super) mod citations;
 
 #[path = "report_owner_tests.rs"]
-mod owners;
+pub(super) mod owners;
 
 fn evidence(source: &Value) -> Row {
     let key = json!({"kind":"assignment-evidence-source","identity":source});
@@ -20,22 +20,22 @@ pub(super) fn historical(alter: impl FnOnce(&mut Value)) -> Example {
 }
 
 fn with_target(alter: impl FnOnce(&mut Value), alter_report: impl FnOnce(&mut Value)) -> Example {
-    with_sources(alter, alter_report, |_, _| {}).0
+    with_sources(alter, alter_report, |_, _| None)
 }
 
 // The synthetic proof at H includes the exact immutable effects. It does
 // not qualify the producer command or its disposition.
-fn with_sources<T>(
+fn with_sources(
     alter: impl FnOnce(&mut Value),
     alter_report: impl FnOnce(&mut Value),
-    extend: impl FnOnce(&mut Vec<Row>, &mut Vec<Value>) -> T,
-) -> (Example, T) {
+    extend: impl FnOnce(&mut Vec<Row>, &mut Vec<Value>) -> Option<(u64, Row)>,
+) -> Example {
     let (prefix, registry) = vectors();
     let mut source = prefix["reportAssumption"]["source"].clone();
     let mut report = registry["registryComponents"]["request"]["report"].clone();
     let mut stream = registry["registryComponents"]["request"]["stream"].clone();
     for v in [&mut source["reportIdentity"], &mut report, &mut stream] {
-        v["runId"] = json!("other-run");
+        v["runId"] = json!(owners::PEER);
     }
     report.as_object_mut().unwrap().remove("contentDigest");
     report["contentDigest"] = json!(domain("orkworks.research-report.v1", &report).unwrap());
@@ -48,7 +48,7 @@ fn with_sources<T>(
         "objects",
         json!({"kind":"research-report","identity":identity}),
     );
-    target.run["runId"] = json!("other-run");
+    target.run["runId"] = json!(owners::PEER);
     target.committed = json!({"body":report,"digest":report["contentDigest"]});
     alter(&mut source);
     alter_report(&mut target.committed);
@@ -59,7 +59,10 @@ fn with_sources<T>(
     rows[0] = target;
     rows.insert(0, consumer);
     let mut edges = vec![edge];
-    let extended = extend(&mut rows, &mut edges);
+    let mut runs = initial_runs(&rows);
+    if let Some(subject) = extend(&mut rows, &mut edges) {
+        runs.push(subject);
+    }
     let objects = rows
         .iter()
         .filter(|r| r.table == "objects" && r.key["kind"] != "research-report");
@@ -71,7 +74,7 @@ fn with_sources<T>(
                 .map(|key| insert(&json!({"table":"dependencies","key":key,"value":{}}))),
         )
         .collect();
-    let mut e = with_proofs(rows, |seq, m| {
+    let mut e = with_runs(rows, runs, |seq, m| {
         if seq == 11 {
             m["changes"]
                 .as_array_mut()
@@ -79,15 +82,13 @@ fn with_sources<T>(
                 .extend_from_slice(&effects);
         }
     });
-    let run = e.retained.rows[0].entries[1].run.clone();
-    owners::add_seed(&mut e, &run, "report-parent", &json!("a".repeat(64)));
     let view = &e.retained.rows[0].view;
     e.custody = Custody {
         profiles: capture(view, vec![(identity, profile)]),
         forward: capture(view, edges.clone()),
         reverse: capture(view, edges),
     };
-    (e, extended)
+    e
 }
 
 #[test]

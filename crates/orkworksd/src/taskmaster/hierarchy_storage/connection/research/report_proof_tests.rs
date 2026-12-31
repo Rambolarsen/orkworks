@@ -42,6 +42,7 @@ impl Packet {
 
     fn verify_with(&self, budget: &mut Budget) -> Option<[Value; 4]> {
         Evidence {
+            selector: None,
             history: &self.history,
             prior: &self.prior,
             view: &self.view,
@@ -95,6 +96,11 @@ fn packet(alter: impl Fn(u64, &mut Value)) -> Packet {
 }
 
 fn with_history(replaced: bool, alter: impl Fn(u64, &mut Value)) -> Packet {
+    timeline(replaced, 2, alter)
+}
+
+// The combined publication fixture separates admission from parent startup.
+fn timeline(replaced: bool, parent_at: u64, alter: impl Fn(u64, &mut Value)) -> Packet {
     let (mut prefix, _) = vectors();
     let (mut p, mut consumers, mut rows) = selection_at(11);
     let earlier =
@@ -122,11 +128,12 @@ fn with_history(replaced: bool, alter: impl Fn(u64, &mut Value)) -> Packet {
     );
     let reserved = vec![prior(0), prior(2), reservation];
     let mut steps = BTreeMap::from([
-        (2u64, vec![insert(&runtimes[0])]),
+        (parent_at, vec![insert(&runtimes[0])]),
         (6, reserved),
         (11, vec![run, insert(&runtimes[1])]),
         (12, changes.to_vec()),
     ]);
+    steps.entry(2).or_default();
     if let Some(old) = &earlier {
         steps.insert(3, old.proposed.clone());
         proposed[0]["beforeDigest"] = old.proposed[0]["afterDigest"].clone();
@@ -161,7 +168,7 @@ fn with_history(replaced: bool, alter: impl Fn(u64, &mut Value)) -> Packet {
     p.reservation_commit = commits[&6].clone();
     assert!(p.check_approval().is_some());
     rows["assessment"]["value"]["lastCommit"] = commits[&4].clone();
-    runtimes[0]["value"]["lastCommit"] = commits[&2].clone();
+    runtimes[0]["value"]["lastCommit"] = commits[&parent_at].clone();
     runtimes[1]["value"]["lastCommit"] = h.clone();
     rows["header"] = h.clone();
     rows["run"]["value"]["lastCommit"] = h.clone();

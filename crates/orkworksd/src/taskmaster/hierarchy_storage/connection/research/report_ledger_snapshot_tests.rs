@@ -33,6 +33,7 @@ pub(super) fn seed(db: &Connection, e: &Example, h: &Value) {
     if !e.initializer.is_empty() {
         proof(db, 1, &e.initializer);
     }
+    proof(db, 2, &e.admission);
     for (&seq, bytes) in e.local.proofs.range(..=through) {
         proof(db, seq, bytes);
     }
@@ -84,7 +85,7 @@ fn the_same_total_cannot_stand_in_for_the_original_commit_link() {
 #[test]
 fn every_required_direct_proof_through_h_must_be_in_storage() {
     let e = example(vec![], |_| {});
-    for seq in [1, 2, 4, 6, 11] {
+    for seq in [1, 2, 3, 4, 6, 11] {
         let mut db = snapshot(&e);
         assert!(accepted(&e, &mut db));
         assert_eq!(

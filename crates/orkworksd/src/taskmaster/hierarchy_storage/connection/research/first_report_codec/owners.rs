@@ -1,42 +1,77 @@
 //! Resolve retained ownership at H. A historical seed says nothing about
 //! current run version, tracking slots or visible snapshot changes.
-use super::super::super::super::retained::Row;
-use super::{domain, exact, json, HashMap, Value};
+use super::super::super::super::{ledger::sequence, retained::Row};
+use super::{domain, exact, json, ControlInputs, CustodyRow, HashMap, HashSet, Value};
 use crate::taskmaster::root_bootstrap::wire::{digest, id};
 
-pub(super) struct Seeds<'a> {
-    rows: HashMap<&'a Value, &'a Row>,
-    checked: HashMap<&'a Value, &'a Value>,
-}
+pub(super) struct Seeds<'a>(HashMap<&'a Value, &'a Value>);
 
 impl<'a> Seeds<'a> {
-    // The paired retained ranges already proved unique table/key membership
-    // and charged both projections. Reuse them across historical revisions.
-    pub(super) fn new(rows: impl Iterator<Item = &'a Row>) -> Self {
-        Self {
-            rows: rows
-                .filter(|r| r.table == "run_states")
-                .map(|r| (&r.key, r))
-                .collect(),
-            checked: HashMap::new(),
+    // Both retained ranges have already been paired with their indexes
+    // and charged to this read. Compare each immutable body at H and, if
+    // already created then, at the checkpoint before child preparation.
+    pub(super) fn check(
+        rows: impl Iterator<Item = &'a Row>,
+        stored: &[CustodyRow],
+        local: &ControlInputs<'_>,
+    ) -> Option<Self> {
+        let checkpoint = local.preparation.inventory.as_ref()?;
+        let through = sequence(&checkpoint.view.predecessor)?;
+        let mut earlier: HashMap<_, _> = checkpoint
+            .retained
+            .rows
+            .iter()
+            .flat_map(|p| &p.entries)
+            .filter(|r| r.table == "run_states")
+            .map(|r| (&r.key, &r.committed))
+            .collect();
+        let mut physical: HashMap<_, _> = stored
+            .iter()
+            .filter(|r| r.table == "run_states")
+            .map(|r| (&r.key, r))
+            .collect();
+        let root = local.selection.before.root;
+        let mut parents = HashSet::new();
+        let mut states = HashMap::new();
+        for row in rows.filter(|r| r.table == "run_states") {
+            let original = physical.remove(&row.key)?;
+            let at_checkpoint = sequence(&original.origin)? <= through;
+            if row.run != row.key
+                || row.committed != original.committed
+                || earlier.remove(&row.key) != at_checkpoint.then_some(&row.committed)
+            {
+                return None;
+            }
+            let state = initial_state(row)?;
+            if !parents.insert(&state["parentSessionId"]) {
+                return None;
+            }
+            if state["runId"] == root["runId"]
+                && (row.committed["initialInput"]["goalDigest"] != root["goalDigest"]
+                    || [
+                        "workspaceId",
+                        "parentSessionId",
+                        "runDefinitionDigest",
+                        "bootstrapConfigurationDigest",
+                    ]
+                    .iter()
+                    .any(|&field| state[field] != root[field]))
+            {
+                return None;
+            }
+            states.insert(&row.key, state);
         }
-    }
-
-    pub(super) fn resolve(&mut self, run: &Value) -> Option<&'a Value> {
-        if let Some(state) = self.checked.get(run) {
-            return Some(*state);
-        }
-        let row = self.rows.get(run)?;
-        if &row.run != run {
+        if !earlier.is_empty()
+            || !physical.is_empty()
+            || !states.contains_key(&local.selection.before.run["key"])
+        {
             return None;
         }
-        let state = initial_state(row)?;
-        self.checked.insert(&row.key, state);
-        Some(state)
+        Some(Self(states))
     }
 
-    pub(super) fn check_assignment(&mut self, evaluation: &Row) -> Option<()> {
-        let state = self.resolve(&evaluation.run)?;
+    pub(super) fn check_assignment(&self, evaluation: &Row) -> Option<()> {
+        let state = self.0.get(&evaluation.run)?;
         let assignment = &evaluation.committed["body"]["assignmentIdentity"];
         if assignment["parentSessionId"] != state["parentSessionId"]
             || (assignment["kind"] == "root"

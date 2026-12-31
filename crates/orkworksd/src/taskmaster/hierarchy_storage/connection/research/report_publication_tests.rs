@@ -5,6 +5,7 @@ use super::super::super::super::super::super::{
         registry::{ControlInputs, RegistryProof},
         Binding,
     },
+    ledger::sequence,
     retained::Retained,
 };
 use super::*;
@@ -22,6 +23,9 @@ const REPORT_BYTES: u64 = 1554 + 483 + 745;
 
 struct Example {
     custody: Custody,
+    run_links: Vec<(Value, Value)>,
+    admission: Vec<u8>,
+    selector: Value,
     origins: Vec<(Value, Value)>,
     report_rows: ReportRows,
     initializer: Vec<u8>,
@@ -40,23 +44,109 @@ fn example(rows: Vec<Row>, alter: impl Fn(&mut Value)) -> Example {
     })
 }
 
+fn append<T>(pages: &mut [Page<T>], value: T) {
+    pages[0].entries.push(value);
+    pages[1].offset += 1;
+}
+
+fn add_retained(retained: &mut Retained, row: Row) {
+    append(&mut retained.index, retained_tests::entry(&row));
+    append(&mut retained.rows, row);
+}
+
+fn initial_runs(rows: &[Row]) -> Vec<(u64, Row)> {
+    let (prefix, _) = vectors();
+    let mut runs = vec![(
+        2,
+        custody::owners::seed(&prefix["chain"]["startup"]["context"]["run"]),
+    )];
+    if rows.iter().any(|r| r.run["runId"] == custody::owners::PEER) {
+        runs.push((4, custody::owners::peer()));
+    }
+    runs
+}
+
 fn with_proofs(rows: Vec<Row>, mutate: impl Fn(u64, &mut Value)) -> Example {
+    let runs = initial_runs(&rows);
+    with_runs(rows, runs, mutate)
+}
+
+// These partial format-7 proofs exercise membership and ordering only.
+// They do not establish the authority or full effects of admission.
+fn with_runs(rows: Vec<Row>, runs: Vec<(u64, Row)>, mutate: impl Fn(u64, &mut Value)) -> Example {
     let (prefix, registry) = vectors();
     let registry = &registry["registryComponents"];
     let source = &prefix["reportAssumption"]["source"];
     let mut object = json!({"table":"objects",
         "key":{"kind":"research-report","identity":source["reportIdentity"]},
         "value":{"body":registry["request"]["report"],"digest":source["contentDigest"]}});
+    let initial = &prefix["views"][0]["rows"][0];
+    let key = &initial["key"];
+    let mut selector = json!({"table":"research_lifecycle_state","key":key,
+        "value":{"schemaVersion":1,"body":{"schemaVersion":1,"run":key,
+          "summaryVersion":0,"completedResearchPlan":null,"currentSummary":null,
+          "pendingStageContinue":null,"finishDisposition":null}}});
+    // Independently measured key and committed value bytes of the prefix
+    // vector and its version-zero lifecycle selector.
     let charges::Publication {
         origins,
         report_rows,
         initializer,
-        packet: local,
-        retained,
+        packet: mut local,
+        mut retained,
         before,
         after,
         ..
-    } = charges::with_rows(rows, None, mutate);
+    } = charges::with_rows(
+        rows,
+        Some(("research_lifecycle_state", selector.clone())),
+        Some(1190 + 388),
+        |seq, m| {
+            if seq == 2 {
+                m["changes"]
+                    .as_array_mut()
+                    .unwrap()
+                    .extend([insert(initial), insert(&selector)]);
+            }
+            for (_, row) in runs.iter().filter(|(at, _)| *at == seq) {
+                m["changes"].as_array_mut().unwrap().push(insert(&json!({
+                    "table":"run_states", "key":row.key, "value":row.committed
+                })));
+            }
+            mutate(seq, m);
+        },
+    );
+    let admission = local.proofs.remove(&2).unwrap();
+    let lifecycle = Row {
+        table: "research_lifecycle_state",
+        key: key.clone(),
+        run: key.clone(),
+        committed: selector["value"].clone(),
+    };
+    let n = retained_tests::size(&lifecycle);
+    let pool = &mut local.p.retained_usage.as_mut().unwrap().control;
+    pool.workspace += n;
+    pool.run += n;
+    let captured = local.p.inventory.as_mut().unwrap();
+    let through = sequence(&captured.view.predecessor).unwrap();
+    add_retained(&mut captured.retained, lifecycle);
+    let startup: Value = serde_json::from_slice(&local.proofs[&3]).unwrap();
+    selector["value"]["lastCommit"] = startup["predecessor"].clone();
+    let mut run_links = Vec::new();
+    for (seq, row) in runs {
+        let link = match seq {
+            2 => &startup["predecessor"],
+            4 => &local.p.approved.plan_commit,
+            6 => &local.p.reservation_commit,
+            11 => &local.rows["header"],
+            _ => panic!("no link for {seq}"),
+        };
+        run_links.push((row.key.clone(), link.clone()));
+        if seq <= through {
+            custody::owners::prepare(&mut local.p, &row);
+        }
+        add_retained(&mut retained, row);
+    }
     assert_eq!(after.report.run - before.report.run, REPORT_BYTES);
     assert_eq!(
         after.report.workspace - before.report.workspace,
@@ -78,6 +168,9 @@ fn with_proofs(rows: Vec<Row>, mutate: impl Fn(u64, &mut Value)) -> Example {
                 "questionIds":request["report"]["questionIds"],"captures":[]}))
         }).collect();
     Example {
+        run_links,
+        admission,
+        selector,
         custody: Custody {
             profiles: capture(h, profiles),
             forward: capture(h, vec![]),
@@ -123,6 +216,7 @@ impl Example {
                 "launchGeneration":p.rows["child"]["launchGeneration"]},
             "questionIds":r["report"]["questionIds"],"captures":[]});
         let mut manifests = p.proofs.clone();
+        manifests.insert(2, self.admission.clone());
         if !self.initializer.is_empty() {
             manifests.insert(1, self.initializer.clone());
         }
@@ -131,6 +225,7 @@ impl Example {
             consumers: &p.consumers,
             selection: selected(&p.rows),
             evidence: Evidence {
+                selector: Some(&self.selector),
                 history: &p.history,
                 prior: &p.prior,
                 view: &p.view,
@@ -323,17 +418,18 @@ fn one_resealed_manifest_must_cover_registry_controls_and_balances() {
 fn one_budget_covers_selection_accounting_and_custody() {
     let e = example(vec![], |_| {});
     let mut exact = Budget::new();
-    // The 97 observations in the accounting proof include selection,
-    // the retained rows and the original quota and report bytes. Custody adds three
-    // terminal probes. The physical layer checks five table definitions
-    // (5 lookups + 21 columns + 10 page/end probes), scans one header
-    // (3 observations), then exhausts four empty cursors (4 probes).
-    // Quotas and proofs add 13 schema observations, four balance seeks,
-    // five distinct proof seeks and the empty range above H.
-    // Five control schemas (7 each), five pages and EOF probes,
-    // six original rows and another pass over the five proofs through H.
-    // The dependency table adds seven schema observations and an EOF.
-    for _ in 0..4096 - (97 + 3 + 43 + 13 + 4 + 5 + 1 + 35 + 10 + 6 + 5 + 8) {
+    // The isolated accounting check costs 97 observations. The combined
+    // example adds three paired rows (the seed at H and the lifecycle
+    // selector at both checkpoints), an admission proof, the current
+    // selector observation and three terminal probes for custody.
+    let logical = 97 + 6 + 1 + 1 + 3;
+    // Header, report and dependency tables. Then quota and proof schemas,
+    // four balance seeks, six distinct proof seeks and one future probe.
+    let registry = 43 + 8 + 13 + 4 + 6 + 1;
+    // Six control schemas (7 each), pages and EOF probes, seven rows
+    // and a second pass over the six proofs. One seed schema and one row.
+    let controls = 6 * (7 + 2) + 7 + 6 + (7 + 2 + 1);
+    for _ in 0..4096 - (logical + registry + controls) {
         exact.observe().unwrap();
     }
     let mut short = exact;

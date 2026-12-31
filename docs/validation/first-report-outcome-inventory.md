@@ -178,8 +178,9 @@ and a transaction that has already ended.
 
 The tests use the [mechanical fixture](../../crates/orkworksd/src/taskmaster/hierarchy_storage/mechanics/schema.rs)
 for the header, objects, dependencies, generic heads, quotas and proofs.
-They add two report tables and five [control tables](#physical-control-rows-at-h)
-in memory with the same four columns and no rowid.
+They add two report tables, [original run records](#original-run-records-at-h)
+and six [control tables](#physical-control-rows-at-h) in memory with the
+same four columns and no rowid.
 They change the link and sequence independently while preserving the value.
 
 ## Quota rows and direct proofs at H
@@ -214,16 +215,18 @@ still refuses the profile before accessing a path.
 ## Physical control rows at H
 
 The [control reader](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/physical_controls.rs)
-scans five tables in the same transaction as the report and balances.
+scans six tables in the same transaction as the report and balances.
 It compares every key and committed value with the paired workspace
 inventory in both directions, including other runs. It also checks the
-producer's original run, collection, expectations, inputs and runtime
-attachments against the selection and history pages, including each
+producer's run control, lifecycle selector, collection, expectations,
+inputs and runtime attachments against their supplied records, including each
 outer `lastCommit`. A later history page can describe the new input at C
 or a parent reassessment. Neither belongs in the database at H.
 
 Each key and value must be a canonical BLOB. Together they must fit the
 [wrapper limit for that family](../superpowers/specs/2026-11-12-research-input-control-prefix-design.md#proposed-logical-families-accounting-and-recovery-boundary).
+The [lifecycle selector](../superpowers/specs/2026-11-15-research-completion-design.md#shared-types-and-the-new-lifecycle-selector)
+has a 16 KiB limit.
 The separate link and sequence must agree with the value and the link
 must resolve to the same epoch at or before H. Only the outer link is
 excluded from the commitment used to recount bytes.
@@ -280,6 +283,41 @@ The [in-memory tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/co
 also exercise a source whose proof no other lookup requires. Synthetic
 insertion proofs cannot establish a producer's authority or disposition.
 Other dependency owners still owe complete membership and source checks.
+
+## Original run records at H
+
+The [reader](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/physical.rs)
+scans every row in `main.run_states` in the same transaction. Each initial
+value must fit 4,096 bytes including its outer commit link. The key has a
+separate limit. The [owner check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/owners.rs)
+compares those records with the retained rows and index at H. The earlier
+preparation inventory must contain exactly the runs already admitted at
+that checkpoint, with the same immutable bodies. Two runs cannot claim
+the same parent.
+
+Each run needs a direct insertion proof. Its commit must precede the
+reports it produced and the evaluations of its assignments. The publishing
+run must also predate its runtime attachments and inputs. Its goal, parent,
+definition and bootstrap configuration must match the selected root.
+The [admission check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_admission.rs)
+rebuilds the initial run control and lifecycle selector. That same commit
+must insert both controls and the run's two quota rows. Report usage starts
+at zero. Control usage includes both keys and committed values.
+
+The publisher's selector at H needs its own last-write proof, even when
+admission is already proven. Its summary version cannot fall below the
+version observed at preparation, even across a gap in the proofs.
+The scans, selector and proof reads share
+the original discovery budget. Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- publication::physical::runs:: run_value_limit_excludes`.
+The [tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_run_snapshot_tests.rs)
+alter SQLite separately from the supplied records and also recompute
+indexes and proofs around conflicting histories.
+
+These examples exercise parts of the admission manifests. They cannot
+establish root preparation, parent attachment, a command's authority or
+outcome, or the history behind lifecycle pointers. Only the historical
+initial state fits this profile. A terminal run record cannot substitute
+for that state.
 
 ## Control charges at publication
 

@@ -23,6 +23,53 @@ fn rating_can_add_a_distinct_output_source() {
     assert!(e.read(&mut Budget::new()).is_some());
 }
 
+fn without_report_citations(output_only: bool, change: impl FnOnce(&mut Value)) -> Example {
+    with_sources(
+        |_| {},
+        |_| {},
+        |rows, edges| {
+            let subject = add_revisions(rows, edges, |body| {
+                change(&mut body["assignmentIdentity"]);
+                for outcome in body["criterionOutcomes"].as_array_mut().unwrap() {
+                    outcome["outcome"] = json!("unassessed");
+                    outcome["evidenceReferences"] = json!([]);
+                    outcome["rationale"] = json!("No assessment.");
+                }
+                body["findings"] = json!([]);
+                output_only.then(|| {
+                    let row = output(body);
+                    body["rating"]["evidenceReferences"] = json!([row.committed["digest"]]);
+                    row
+                })
+            });
+            // Keep the uncited report source and any output edges. Drop
+            // both revision-to-report links before building either index.
+            edges.drain(1..=2);
+            Some((6, subject))
+        },
+    )
+}
+
+#[test]
+fn an_output_only_evaluation_must_name_the_admitted_parent() {
+    let valid = without_report_citations(true, |_| {});
+    assert!(valid.read(&mut Budget::new()).is_some());
+    let changed = without_report_citations(true, |id| {
+        id["parentSessionId"] = json!("wrong-parent");
+    });
+    assert!(changed.read(&mut Budget::new()).is_none());
+}
+
+#[test]
+fn an_unassessed_root_still_needs_its_original_bootstrap() {
+    let valid = without_report_citations(false, |_| {});
+    assert!(valid.read(&mut Budget::new()).is_some());
+    let changed = without_report_citations(false, |id| {
+        id["bootstrapConfigurationDigest"] = json!("0".repeat(64));
+    });
+    assert!(changed.read(&mut Budget::new()).is_none());
+}
+
 #[test]
 fn evaluation_owner_and_body_must_match_even_with_reindexed_rows() {
     for owner in [true, false] {
@@ -48,11 +95,6 @@ fn evaluation_owner_and_body_must_match_even_with_reindexed_rows() {
     }
 }
 
-pub(super) fn append<T>(pages: &mut [Page<T>], value: T) {
-    pages[0].entries.push(value);
-    pages[1].offset += 1;
-}
-
 pub(in super::super) fn cited(alter: impl FnOnce(&mut Value)) -> Example {
     with_output(|body| {
         alter(body);
@@ -61,26 +103,31 @@ pub(in super::super) fn cited(alter: impl FnOnce(&mut Value)) -> Example {
 }
 
 fn with_output(alter: impl FnOnce(&mut Value) -> Option<Row>) -> Example {
-    let (mut e, root) = with_sources(
+    with_sources(
         |_| {},
         |_| {},
-        |rows, edges| add_revisions(rows, edges, alter),
-    );
-    let run = e.retained.rows[0].entries[0].run.clone();
-    owners::add_seed(
-        &mut e,
-        &run,
-        root["parentSessionId"].as_str().unwrap(),
-        &root["bootstrapConfigurationDigest"],
-    );
-    e
+        |rows, edges| Some((6, add_revisions(rows, edges, alter))),
+    )
+}
+
+#[test]
+fn an_assignment_evaluation_cannot_admit_its_own_subject() {
+    for at in [6, 11] {
+        let e = with_sources(
+            |_| {},
+            |_| {},
+            |rows, edges| Some((at, add_revisions(rows, edges, |_| None))),
+        );
+        assert!(e.local.verify().is_some());
+        assert_eq!(e.read(&mut Budget::new()).is_some(), at == 6);
+    }
 }
 
 fn add_revisions(
     rows: &mut Vec<Row>,
     edges: &mut Vec<Value>,
     alter: impl FnOnce(&mut Value) -> Option<Row>,
-) -> Value {
+) -> Row {
     let source = edges[0]["consumer"].clone();
     let vectors: Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -92,11 +139,11 @@ fn add_revisions(
     };
     let mut body = parse("evaluation");
     let mut identity = parse("evaluationHead");
-    let run = &rows[0].run;
-    for field in ["workspaceId", "runId"] {
-        body["assignmentIdentity"][field] = run[field].clone();
-    }
-    let root = body["assignmentIdentity"].clone();
+    // Use the original subject run, separate from both report producers.
+    body["assignmentIdentity"]["workspaceId"] = rows[0].run["workspaceId"].clone();
+    let mut root = body["assignmentIdentity"].clone();
+    root["goalDigest"] = json!("b".repeat(64));
+    root["runDefinitionDigest"] = json!("c".repeat(64));
     for outcome in body["criterionOutcomes"].as_array_mut().unwrap() {
         outcome["evidenceReferences"] = json!([source["digest"]]);
     }
@@ -114,6 +161,7 @@ fn add_revisions(
             "objects",
             json!({"kind":"assignment-evaluation","identity":identity}),
         );
+        row.run["runId"] = root["runId"].clone();
         row.committed = json!({"body":body,"digest":digest});
         let edge = json!({"consumer":{"key":row.key,"digest":digest},"target":source,"purpose":"evaluation-evidence"});
         rows.push(row);
@@ -131,7 +179,7 @@ fn add_revisions(
         }
         rows.push(row);
     }
-    root
+    owners::seed(&root)
 }
 
 #[test]
