@@ -191,9 +191,14 @@ fn a_run_id_requires_a_canonical_epoch_and_positive_sequence() {
 #[test]
 fn a_run_admitted_after_preparation_needs_its_own_direct_proof() {
     let row = custody::owners::peer();
-    let change = insertion_of(&json!({"table":row.table,"key":row.key,"value":row.committed}));
-    let (mut e, link) = evidence::at_ten(vec![], &[change], &[]);
+    let root = super::super::roots::Root::new(&row, None);
+    let mut changes = root.admission(&row);
+    changes.sort_by_cached_key(|change| change["table"].to_string());
+    let (mut e, link) = evidence::at_ten(vec![], &changes, &[]);
     e.run_links.push((row.key.clone(), link));
+    for related in root.rows() {
+        add_retained(&mut e.retained, related);
+    }
     add_retained(&mut e.retained, row);
     let mut db = snapshot(&e);
     assert!(accepted(&e, &mut db));
@@ -278,10 +283,19 @@ fn the_admitted_selector_must_exist_at_preparation_too() {
     assert!(e.read(&mut Budget::new()).is_some());
     let p = &mut e.local.p;
     let retained = &mut p.inventory.as_mut().unwrap().retained;
-    let row = retained.rows[0].entries.pop().unwrap();
-    assert_eq!(row.table, "research_lifecycle_state");
+    let pos = retained.rows[0]
+        .entries
+        .iter()
+        .position(|r| r.table == "research_lifecycle_state")
+        .unwrap();
+    let row = retained.rows[0].entries.remove(pos);
     retained.rows[1].offset -= 1;
-    retained.index[0].entries.pop().unwrap();
+    let pos = retained.index[0]
+        .entries
+        .iter()
+        .position(|r| r.table == "research_lifecycle_state")
+        .unwrap();
+    retained.index[0].entries.remove(pos);
     retained.index[1].offset -= 1;
     let pool = &mut p.retained_usage.as_mut().unwrap().control;
     pool.run -= retained_tests::size(&row);

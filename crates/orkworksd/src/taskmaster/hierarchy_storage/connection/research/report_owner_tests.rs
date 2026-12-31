@@ -26,35 +26,41 @@ pub(in super::super) fn seed(root: &Value) -> Row {
 }
 
 pub(in super::super) fn peer() -> Row {
-    seed(
-        &json!({"runId":PEER,"workspaceId":"workspace-1","parentSessionId":"report-parent",
-        "goalDigest":"b".repeat(64),"runDefinitionDigest":"c".repeat(64),
-        "bootstrapConfigurationDigest":"a".repeat(64)}),
-    )
+    seed(&roots::source(PEER)["runDefinition"])
 }
 
 // Preparation has its own earlier retained index and byte count. Replace
 // the accounting-only placeholder with a full initial run at that checkpoint.
 pub(in super::super) fn prepare(p: &mut ResearchPreparation, seed: &Row) {
     let retained = &mut p.inventory.as_mut().unwrap().retained;
-    let pool = &mut p.retained_usage.as_mut().unwrap().preparation;
+    let usage = p.retained_usage.as_mut().unwrap();
+    let runtime = seed.table == "research_runtime_attachments";
+    let pool = if runtime {
+        &mut usage.control
+    } else {
+        &mut usage.preparation
+    };
     let entry = retained_tests::entry(seed);
     let size = retained_tests::size(seed);
     pool.workspace += size;
-    if seed.run["runId"] == p.frozen["runId"] {
+    let local = seed.run["runId"] == p.frozen["runId"];
+    if local {
+        pool.run += size;
+    }
+    if local && !runtime && seed.table != "preparation_artifacts" {
         let old = retained.rows[0]
             .entries
             .iter_mut()
-            .find(|r| r.table == "run_states")
+            .find(|r| r.table == seed.table)
             .unwrap();
         let prior = retained_tests::size(old);
         pool.workspace -= prior;
-        pool.run = pool.run - prior + size;
+        pool.run -= prior;
         old.committed = seed.committed.clone();
         *retained.index[0]
             .entries
             .iter_mut()
-            .find(|r| r.table == "run_states")
+            .find(|r| r.table == seed.table)
             .unwrap() = entry;
     } else {
         append(

@@ -19,11 +19,13 @@ pub(in super::super) mod balances;
 pub(in super::super) mod origins;
 #[path = "report_proposals.rs"]
 mod proposals;
+#[path = "report_roots.rs"]
+mod roots;
 #[path = "report_stream.rs"]
 pub(in super::super) mod stream;
 
-// Immutable rows captured at H. The publication check also compares each
-// committed body with its source and derives the exact dependency set.
+// Physical rows captured at H. Immutable bodies require direct insertions.
+// A parent attachment instead follows the run's ordered runtime history.
 pub(in super::super) struct CustodyRow {
     pub(in super::super) table: &'static str,
     pub(in super::super) key: Value,
@@ -33,7 +35,7 @@ pub(in super::super) struct CustodyRow {
 
 pub(in super::super) fn custody_key(table: &str, key: &Value) -> bool {
     match table {
-        "run_states" => true,
+        "run_states" | "root_preparations" | "research_runtime_attachments" => true,
         "objects" => matches!(
             key["kind"].as_str(),
             Some("assignment-evidence-source" | "assignment-evaluation")
@@ -153,13 +155,24 @@ impl Evidence<'_> {
             if seq == 1 {
                 return None;
             }
-            if row.table == "run_states" {
-                admissions.record(row, seq)?;
-            }
+            admissions.record(row, seq)?;
             required.insert(seq);
+            if row.table == "parent_attachments" {
+                // The mutable parent row carries only its last write at H.
+                // Require the original reservation and every replacement below.
+                continue;
+            }
             budget.json(&row.key)?;
             let change = insertion(row.table, &row.key, row.committed.clone())?;
             let key = (row.table, change_key(&change)?.1);
+            if covered_history(row.table, &row.key, selection) {
+                // Local history includes the same runtime plus any later
+                // inputs. Never count a matching physical insertion twice.
+                if immutable.get(&key)? != &(seq, change) {
+                    return None;
+                }
+                continue;
+            }
             if immutable.insert(key, (seq, change)).is_some() {
                 return None;
             }
@@ -168,6 +181,7 @@ impl Evidence<'_> {
             let link = admission::selector_link(selector, preparation, &before.run["key"], budget)?;
             required.insert(add_link(&mut links, before.header, link)?);
             admissions.require_producer(selection, self.history, &mut membership, budget)?;
+            roots::require(custody, preparation, selection, &mut membership, budget)?;
         }
         if !required.iter().eq(self.manifests.keys()) {
             return None;
@@ -226,7 +240,11 @@ impl Evidence<'_> {
                 }
                 if let Some(index) = expected.iter().position(|v| v == change) {
                     expected.swap_remove(index);
-                } else if proposals::contradicts(preparation, change, seq, publication)? {
+                } else if (self.selector.is_some()
+                    && seq < publication
+                    && key.0 == "parent_attachments")
+                    || proposals::contradicts(preparation, change, seq, publication)?
+                {
                     return None;
                 }
                 if let Some((origin, expected)) = immutable.get(&key) {

@@ -7,10 +7,24 @@ use crate::taskmaster::root_bootstrap::wire::{exact, id, number};
 use serde_json::json;
 
 #[derive(Default)]
-pub(super) struct Admissions<'a>(BTreeMap<&'a str, u64>);
+pub(super) struct Admissions<'a> {
+    seeds: BTreeMap<&'a str, u64>,
+    parents: BTreeMap<&'a str, u64>,
+}
 
 impl<'a> Admissions<'a> {
     pub(super) fn record(&mut self, row: &'a CustodyRow, seq: u64) -> Option<()> {
+        // SQLite key order is independent of startup order. The parent
+        // replay checks each row against its original root and proof.
+        if row.table == "research_runtime_attachments" && row.key["kind"] == "parent" {
+            self.parents
+                .entry(id(&row.key["runId"]).ok()?)
+                .and_modify(|at| *at = (*at).min(seq))
+                .or_insert(seq);
+        }
+        if row.table != "run_states" {
+            return Some(());
+        }
         let run = id(&row.key["runId"]).ok()?;
         let (epoch, number) = run.split_once('-')?;
         if epoch.len() != 64
@@ -20,7 +34,7 @@ impl<'a> Admissions<'a> {
             || number.starts_with('0')
             || !number.bytes().all(|b| b.is_ascii_digit())
             || number.parse::<i64>().ok()? <= 0
-            || self.0.insert(run, seq).is_some()
+            || self.seeds.insert(run, seq).is_some()
         {
             return None;
         }
@@ -35,7 +49,7 @@ impl<'a> Admissions<'a> {
         budget: &mut Budget,
     ) -> Option<()> {
         let root = selection.before.root;
-        let at = *self.0.get(root["runId"].as_str()?)?;
+        let at = *self.seeds.get(root["runId"].as_str()?)?;
         for row in history
             .runtimes
             .iter()
@@ -54,11 +68,16 @@ impl<'a> Admissions<'a> {
     pub(super) fn precedes(&self, object: &Value, at: u64) -> Option<()> {
         let identity = &object["identity"];
         let owner = match object["kind"].as_str()? {
-            "research-report" => identity,
+            "research-report" => {
+                if *self.parents.get(identity["runId"].as_str()?)? >= at {
+                    return None;
+                }
+                identity
+            }
             "assignment-evaluation" => &identity["assignmentIdentity"],
             _ => return Some(()),
         };
-        (*self.0.get(owner["runId"].as_str()?)? < at).then_some(())
+        (*self.seeds.get(owner["runId"].as_str()?)? < at).then_some(())
     }
 }
 

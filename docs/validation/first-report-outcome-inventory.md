@@ -214,10 +214,12 @@ still refuses the profile before accessing a path.
 
 ## Physical control rows at H
 
-The [control reader](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/physical_controls.rs)
-scans six tables in the same transaction as the report and balances.
-It compares every key and committed value with the paired workspace
-inventory in both directions, including other runs. It also checks the
+The [reader](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/physical.rs)
+captures runtime attachments before selecting the direct proofs. The
+[control reader](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/physical_controls.rs)
+scans the other five tables in the same transaction as the report and balances.
+Together they compare every key and committed value with the paired workspace
+inventory in both directions, including other runs. They also check the
 producer's run control, lifecycle selector, collection, expectations,
 inputs and runtime attachments against their supplied records, including each
 outer `lastCommit`. A later history page can describe the new input at C
@@ -313,11 +315,42 @@ The [tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/r
 alter SQLite separately from the supplied records and also recompute
 indexes and proofs around conflicting histories.
 
-These examples exercise parts of the admission manifests. They cannot
-establish root preparation, parent attachment, a command's authority or
-outcome, or the history behind lifecycle pointers. Only the historical
-initial state fits this profile. A terminal run record cannot substitute
-for that state.
+Only the historical initial state fits this profile. A terminal run record
+cannot substitute for that state.
+
+## Root preparations and parent attachments at H
+
+Each run needs a matching row in `main.root_preparations` and a unique
+parent in `main.parent_attachments`. The [root check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_roots.rs)
+rebuilds the reviewed draft, approval request and receipt from the stored
+fields. The source and receipt must point to the same commit. Its proof
+must consume that exact draft, insert the source and run, and reserve the
+parent. The source value can occupy up to 1,081,344 bytes. The nested
+receipt and parent value each have a 4,096-byte limit including their links.
+
+The [bootstrap check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/root_artifacts.rs)
+resolves every capability reference in the paired retained inventory.
+It checks each occurrence's Base64, byte count and digest before passing
+one copy per digest to the private v2 validator. That validator accepts
+only its unverified profile, with up to 64 KiB per artifact. A root
+assignment in an evaluation must match the full identity in the receipt.
+
+Every runtime at H needs a direct insertion proof. Starting with the
+reservation, the reader orders parent runtimes by commit and checks
+each replacement against its predecessor. The earlier inventory must
+contain exactly the parent generations already present at preparation
+and the attachment then in effect. The publisher's preparation authority
+must name that generation. At H the stored parent and its last write must
+match the final generation, or the original reservation for a run that
+never started. A report requires an earlier parent start in its own run.
+
+Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- publication::physical::roots:: run_value_limit_excludes`.
+The [tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_root_snapshot_tests.rs)
+combine retained examples with partial synthetic manifests in memory.
+They exercise missing tables, reindexed substitutions, an omitted runtime
+and a resume across preparation. They leave the original draft creation,
+physical artifact custody, preparation charges, UI authority, native
+startup and complete command outcomes unproven.
 
 ## Control charges at publication
 

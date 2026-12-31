@@ -554,18 +554,20 @@ checks each [historical seed](../superpowers/specs/2026-10-28-root-preparation-e
 against its workspace, run, initial input and input digest. Every retained
 report and assignment evaluation needs a run admitted before its insertion.
 The report producer and evaluation subject can belong to different runs.
-The assignment must name its run's parent. A root assignment must also
-match that run's bootstrap configuration. These checks apply even when
+The assignment must name its run's parent. A root assignment must match
+the full identity in that run's preparation receipt. These checks apply even when
 the evaluation cites only assignment output or has no citations.
 First publication cannot change these seeds.
 
 The [physical check](first-report-outcome-inventory.md#original-run-records-at-h)
 joins the complete `run_states` range at H to the earlier inventory and
 direct insertion proofs. For the producer it also checks the initial
-controls, their run charges and the selector's last write. The source
-owner still owes the original `root_preparations` and `parent_attachments`
-records and complete admission outcomes. The seed cannot establish live
-tracking or a visible change. The
+controls, their run charges and the selector's last write. The
+[root and parent check](first-report-outcome-inventory.md#root-preparations-and-parent-attachments-at-h)
+joins each original preparation to the draft deletion, approval fields,
+parent reservation and subsequent runtime proofs. Original draft creation,
+physical artifact custody and complete admission outcomes remain open.
+The seed cannot establish live tracking or a visible change. The
 [membership contract](../superpowers/specs/2026-11-12-research-membership-publication-design.md#complete-discovery-and-the-positive-first-report-slice)
 requires separate proof of repository-wide custody, current tracked runs
 and snapshot invalidation before activation.

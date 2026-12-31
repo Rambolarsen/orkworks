@@ -204,26 +204,22 @@ fn a_proven_peer_write_cannot_disappear_from_both_storage_and_the_inventory() {
 
 #[test]
 fn a_proven_peer_runtime_must_be_an_insertion() {
-    let mut peer = vectors().0["runtimeHistory"][0].clone();
-    peer["key"]["runId"] = json!("peer");
-    peer["value"]["body"]["parent"]["runId"] = json!("peer");
-    peer["value"]["digest"] = json!(domain(
-        "orkworks.research-source-runtime-attachment.v1",
-        &peer["value"]["body"]
-    )
-    .unwrap());
     for replace in [false, true] {
-        let mut change = insertion_of(&peer);
-        if replace {
-            change["beforeDigest"] = json!("a".repeat(64));
-        }
-        let e = with_peer_change(
-            vec![peer_row("research_runtime_attachments", &peer)],
-            change,
-        );
+        let e = with_proofs(origins::other_run(), |seq, manifest| {
+            if seq == 4 {
+                let change = manifest["changes"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|c| c["table"] == "research_runtime_attachments")
+                    .unwrap();
+                assert_eq!(change["key"]["runId"], custody::owners::PEER);
+                if replace {
+                    change["beforeDigest"] = json!("a".repeat(64));
+                }
+            }
+        });
         let mut db = snapshot(&e);
-        peer["value"]["lastCommit"] = e.before.predecessor.clone();
-        put(&db, &peer);
         assert_eq!(accepted(&e, &mut db), !replace);
     }
 }

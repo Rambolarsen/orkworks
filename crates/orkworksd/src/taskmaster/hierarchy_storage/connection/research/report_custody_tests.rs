@@ -113,6 +113,14 @@ fn publication_cannot_create_or_remove_report_evidence() {
         ("objects", evaluation["key"].clone()),
         ("heads", head),
         ("run_states", prior("objects", Value::Null).run),
+        ("root_preparations", prior("objects", Value::Null).run),
+        ("parent_attachments", json!("parent-1")),
+        ("root_drafts", json!("workspace-1")),
+        (
+            "preparation_artifacts",
+            json!({"workspaceId":"workspace-1",
+            "runId":source["reportIdentity"]["runId"],"referenceId":"artifact-0"}),
+        ),
         ("dependencies", output_edge),
     ] {
         for deletion in [false, true] {

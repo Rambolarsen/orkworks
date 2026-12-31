@@ -9,6 +9,8 @@ mod controls;
 mod evidence;
 #[path = "report_ledger_snapshot_tests.rs"]
 mod ledger;
+#[path = "report_root_snapshot_tests.rs"]
+mod roots;
 #[path = "report_run_snapshot_tests.rs"]
 mod runs;
 
@@ -18,7 +20,14 @@ fn insert(db: &Connection, table: &str, key: &[u8], value: &[u8], fallback: &Val
     assert!(
         TABLES.contains(&table)
             || controls::TABLES.contains(&table)
-            || matches!(table, "quota_usage" | "dependencies" | "run_states")
+            || matches!(
+                table,
+                "quota_usage"
+                    | "dependencies"
+                    | "run_states"
+                    | "root_preparations"
+                    | "parent_attachments"
+            )
     );
     // Some negative tests supply malformed logical bytes. Keep the SQL
     // fixture writable even when only the decoder can reject those bytes.
@@ -46,9 +55,15 @@ fn snapshot(e: &Example) -> Connection {
         (h["storageEpoch"].as_str().unwrap(), canonical(h).unwrap()),
     )
     .unwrap();
-    for table in ["report_heads", "report_receipts", "run_states"]
-        .into_iter()
-        .chain(controls::TABLES)
+    for table in [
+        "report_heads",
+        "report_receipts",
+        "run_states",
+        "root_preparations",
+        "parent_attachments",
+    ]
+    .into_iter()
+    .chain(controls::TABLES)
     {
         db.execute_batch(&format!(
             "CREATE TABLE {table} (
@@ -59,21 +74,33 @@ fn snapshot(e: &Example) -> Connection {
         .unwrap();
     }
     controls::seed(&db, e);
-    for row in e
-        .retained
-        .rows
-        .iter()
-        .flat_map(|p| &p.entries)
-        .filter(|r| r.table == "run_states")
-    {
+    for row in e.retained.rows.iter().flat_map(|p| &p.entries).filter(|r| {
+        matches!(
+            r.table,
+            "run_states" | "root_preparations" | "parent_attachments"
+        ) || (r.table == "research_runtime_attachments" && r.run["runId"] == custody::owners::PEER)
+    }) {
         let mut value = row.committed.clone();
-        value["lastCommit"] = e
-            .run_links
-            .iter()
-            .find(|(k, _)| *k == row.key)
-            .unwrap()
-            .1
-            .clone();
+        let link = if row.table == "research_runtime_attachments" {
+            &e.runtime_links
+                .iter()
+                .find(|(key, _)| *key == row.key)
+                .unwrap()
+                .1
+        } else if row.table == "parent_attachments" && value["attachment"]["kind"] == "attached" {
+            &e.runtime_links
+                .iter()
+                .filter(|(k, _)| k["sessionId"] == row.key)
+                .max_by_key(|(_, link)| sequence(link).unwrap())
+                .unwrap()
+                .1
+        } else {
+            &e.run_links.iter().find(|(k, _)| *k == row.run).unwrap().1
+        };
+        value["lastCommit"] = link.clone();
+        if row.table == "root_preparations" {
+            value["receipt"]["commit"] = link.clone();
+        }
         insert(
             &db,
             row.table,

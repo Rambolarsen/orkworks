@@ -45,7 +45,7 @@ impl Custody {
         // Registry verification already paired and charged these rows with
         // their independent owner index. Include even uncited sources.
         let rows = proof.retained.rows.iter().flat_map(|p| &p.entries);
-        let owners = owners::Seeds::check(rows.clone(), stored, local)?;
+        let owners = owners::Seeds::check(rows.clone(), stored, local, budget)?;
         let objects = rows.filter(|row| row.table == "objects");
         let mut targets = HashMap::new();
         for row in objects
@@ -143,7 +143,10 @@ impl Custody {
             .collect();
         for row in stored {
             match row.table {
-                "run_states" => (), // Compared with both checkpoints above.
+                "run_states"
+                | "root_preparations"
+                | "parent_attachments"
+                | "research_runtime_attachments" => (), // Paired in the owner check.
                 "objects" if bodies.remove(&row.key)? == &row.committed => (),
                 "dependencies" if expected.remove(&row.key) => (),
                 _ => return None,
@@ -161,7 +164,12 @@ pub(in super::super::super) fn changes_custody(table: &str, key: &Value) -> bool
             && k["identity"]["sourceKind"] == "research-report"
     };
     match table {
-        "run_states" | "objects" => custody_key(table, key),
+        "root_drafts"
+        | "root_preparations"
+        | "run_states"
+        | "parent_attachments"
+        | "preparation_artifacts" => true,
+        "objects" => custody_key(table, key),
         "heads" => key["kind"] == "assignment-evaluation",
         "dependencies" if key["purpose"] == "evaluation-evidence" => true,
         "dependencies" => ["consumer", "target"].iter().any(|end| {
