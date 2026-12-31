@@ -6,6 +6,9 @@ mod input_tests;
 #[path = "first_report_codec/registry_tests.rs"]
 mod registry_tests;
 
+#[path = "first_report_codec/snapshot_tests.rs"]
+mod snapshots;
+
 fn sample() -> Value {
     let packet: Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),

@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 pub(super) mod input;
 pub(super) mod publication;
 pub(super) mod registry;
+pub(super) mod snapshots;
 
 pub(super) struct StoredReport<'a> {
     pub(super) descriptor: &'a [u8],
