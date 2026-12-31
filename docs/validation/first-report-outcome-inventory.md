@@ -144,9 +144,22 @@ manifest must replace both control balances by this net amount, within
 its own accounting and makes this narrow check unavailable.
 
 Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- report_proofs::charges`.
-The synthetic publication covers eleven changes across the registry,
-local controls and four balances. Tests also check a later reassessment,
-missing and contradictory origins, and the last available observation.
+These tests isolate the eleven changes across the registry, local
+controls and four balances. Only registry unit tests can omit the
+control evidence from the registry check.
+
+The [publication check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/publication.rs)
+uses that same accounting result to check the approved scope, match the
+producer's retained keys and verify [report evidence](first-report-producer-contract.md#retained-report-evidence).
+One discovery budget covers all of these reads. An extra byte in both
+control balances still fails even when the report and its evidence match.
+
+Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- report_proofs::stream::publication`.
+The tests change each commitment, omit a quota origin and swap the custody
+ranges between two different predecessors. They also verify the original
+receipt twice after a later assessment and reject its use as a balance
+origin at H.
+
 The storage owner still has to prove complete physical coverage, the
 latest links at H and authority for the original commands. This check
 cannot establish shared custody, dependent consumers or authorization

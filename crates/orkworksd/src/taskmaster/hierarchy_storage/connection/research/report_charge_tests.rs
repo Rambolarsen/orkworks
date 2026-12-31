@@ -2,19 +2,20 @@ use super::super::super::super::super::{
     accounting::{Pool, RetainedUsage},
     first_report_codec::registry::{ControlInputs, RegistryProof},
     retained::{Entry, Retained, Row},
+    retained_tests,
 };
 use super::*;
 
 #[path = "report_balance_tests.rs"]
 mod balances;
 
-struct Publication {
-    origins: Vec<(Value, Value)>,
-    initializer: Vec<u8>,
-    packet: Packet,
-    retained: Retained,
-    before: RetainedUsage,
-    after: RetainedUsage,
+pub(super) struct Publication {
+    pub(super) origins: Vec<(Value, Value)>,
+    pub(super) initializer: Vec<u8>,
+    pub(super) packet: Packet,
+    pub(super) retained: Retained,
+    pub(super) before: RetainedUsage,
+    pub(super) after: RetainedUsage,
     object_key: Value,
 }
 
@@ -43,10 +44,36 @@ fn with_origins(
     alter: impl Fn(&mut Vec<Value>),
     mutate: impl Fn(u64, &mut Value),
 ) -> Publication {
+    with_rows(vec![], extra, |seq, m| {
+        if seq == 12 {
+            alter(m["changes"].as_array_mut().unwrap());
+        } else {
+            mutate(seq, m);
+        }
+    })
+}
+
+// Keep the retained reports and evidence in front of the control rows so
+// custody tests can change an older source independently of its index.
+pub(super) fn with_rows(
+    mut rows: Vec<Row>,
+    extra: Option<(&'static str, Value)>,
+    mutate: impl Fn(u64, &mut Value),
+) -> Publication {
     let base = packet(|_, _| {});
     let run = &base.rows["run"]["key"];
-    let mut rows = vec![];
-    let mut index = vec![];
+    let mut index: Vec<_> = rows.iter().rev().map(retained_tests::entry).collect();
+    let mut totals = Pool::default();
+    for row in &rows {
+        if matches!(row.table, "report_heads" | "report_receipts")
+            || (row.table == "objects" && row.key["kind"] == "research-report")
+        {
+            totals.workspace += retained_tests::size(row);
+            if row.run["runId"] == run["runId"] {
+                totals.run += retained_tests::size(row);
+            }
+        }
+    }
     let mut old = 0;
     let mut next = 0;
     for (table, row) in [
@@ -115,13 +142,19 @@ fn with_origins(
         stored["table"] = json!(table);
         extra.push(insert(&stored));
     }
-    for owner in [
-        json!({"kind":"run","workspaceId":run["workspaceId"],"runId":run["runId"]}),
-        json!({"kind":"workspace","workspaceId":run["workspaceId"]}),
+    for (owner, used) in [
+        (
+            json!({"kind":"run","workspaceId":run["workspaceId"],"runId":run["runId"]}),
+            totals.run,
+        ),
+        (
+            json!({"kind":"workspace","workspaceId":run["workspaceId"]}),
+            totals.workspace,
+        ),
     ] {
         for (resource, prior, after) in [
             ("child-control-retained-bytes", old, next),
-            ("report-retained-bytes", 0, report),
+            ("report-retained-bytes", used, used + report),
         ] {
             let change = |n: u64| {
                 insert(
@@ -133,13 +166,16 @@ fn with_origins(
             let mut origin = change(prior);
             effect["beforeDigest"] = origin["afterDigest"].clone();
             // Workspace report usage starts at initialization. Run usage
-            // starts at admission. Both control balances last changed at H.
-            let seq = if resource == "child-control-retained-bytes" {
+            // starts at admission. Nonzero totals last changed at H.
+            let seq = if prior != 0 {
                 let admission = if owner["kind"] == "run" { 2 } else { 1 };
-                prior_changes
-                    .entry(admission)
-                    .or_default()
-                    .push(change(if admission == 1 { 0 } else { 128 }));
+                prior_changes.entry(admission).or_default().push(change(
+                    if admission == 2 && resource == "child-control-retained-bytes" {
+                        128
+                    } else {
+                        0
+                    },
+                ));
                 origin["beforeDigest"] = json!("d".repeat(64));
                 11
             } else if owner["kind"] == "run" {
@@ -173,10 +209,8 @@ fn with_origins(
         }
         if seq == 12 {
             changes.extend(extra.clone());
-            alter(changes);
-        } else {
-            mutate(seq, m);
         }
+        mutate(seq, m);
         m["changes"]
             .as_array_mut()
             .unwrap()
@@ -184,7 +218,7 @@ fn with_origins(
     });
     let h = p.rows["header"].clone();
     for (key, value) in &mut origins {
-        value["lastCommit"] = if key["resource"] == "child-control-retained-bytes" {
+        value["lastCommit"] = if value["used"] != "0" {
             h.clone()
         } else if key["owner"]["kind"] == "workspace" {
             first.clone()
@@ -204,13 +238,21 @@ fn with_origins(
     let usage = |predecessor, control, report| RetainedUsage {
         predecessor,
         control: pool(control),
-        report: pool(report),
+        report: Pool {
+            run: totals.run + report,
+            workspace: totals.workspace + report,
+        },
         source: Pool::default(),
         preparation: Pool::default(),
     };
     Publication {
         origins,
-        initializer: canonical(&init).unwrap(),
+        // Only a zero workspace report balance still points to commit 1.
+        initializer: if totals.workspace == 0 {
+            canonical(&init).unwrap()
+        } else {
+            vec![]
+        },
         before: usage(h, old, 0),
         after: usage(p.view.predecessor.clone(), next, report),
         packet: p,
