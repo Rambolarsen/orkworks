@@ -321,7 +321,7 @@ class EnvironmentSourceRegressionTest(unittest.TestCase):
                 location = f"Environment filter removals (1): `{path}:{index + 1}`"
                 # Do not include source or the report in CI assertion failures.
                 self.assertTrue(location in report, f"Expected {location}")
-                identifiers = re.findall(r"\b[A-Z][A-Z0-9_]+\b", guard)
+                identifiers = re.findall(r"\b[A-Z][A-Z0-9_]+\b", lines[index])
                 self.assertTrue(identifiers, "Expected an environment name or prefix")
                 self.assertFalse(any(name in report for name in identifiers),
                                  "Environment name leaked into summary")
