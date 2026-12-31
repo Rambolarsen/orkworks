@@ -220,8 +220,10 @@ $lines = @(
 "#,
     )
     .unwrap();
+    // Exercise multiple quoted segments (`"powershell.exe" ... "script.ps1"`)
+    // so cmd.exe /d /s /c quote preservation is pinned directly.
     let upstream_cmd = format!(
-        "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{}\"",
+        "\"powershell.exe\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{}\"",
         upstream_script.display()
     );
     std::fs::write(

@@ -955,7 +955,7 @@ mod tests {
     }
 
     #[test]
-    fn installs_owned_status_line_alongside_project_or_user_settings_status_line() {
+    fn installs_owned_status_line_alongside_project_settings_status_line() {
         let workspace = tempfile::tempdir().unwrap();
         let project_claude = workspace.path().join(".claude");
         std::fs::create_dir_all(&project_claude).unwrap();

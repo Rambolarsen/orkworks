@@ -153,7 +153,7 @@ if ($ReportRateLimits) {
             try {
                 $psi = [System.Diagnostics.ProcessStartInfo]::new()
                 $psi.FileName = if ($env:ComSpec) { $env:ComSpec } else { "cmd.exe" }
-                $psi.Arguments = "/d /c $upstreamCommand"
+                $psi.Arguments = "/d /s /c `"$upstreamCommand`""
                 $psi.UseShellExecute = $false
                 $psi.RedirectStandardInput = $true
                 $psi.RedirectStandardOutput = $true
@@ -165,9 +165,13 @@ if ($ReportRateLimits) {
                 $outStream = [Console]::OpenStandardOutput()
                 $stdoutTask = $proc.StandardOutput.BaseStream.CopyToAsync($outStream)
                 $payloadBytes = [System.Text.UTF8Encoding]::new($false).GetBytes($payload)
-                $proc.StandardInput.BaseStream.Write($payloadBytes, 0, $payloadBytes.Length)
-                $proc.StandardInput.BaseStream.Flush()
-                $proc.StandardInput.Close()
+                try {
+                    $proc.StandardInput.BaseStream.Write($payloadBytes, 0, $payloadBytes.Length)
+                    $proc.StandardInput.BaseStream.Flush()
+                } catch [System.IO.IOException] {}
+                try {
+                    $proc.StandardInput.Close()
+                } catch [System.IO.IOException] {}
                 $stdoutTask.Wait()
                 $outStream.Flush()
                 $proc.WaitForExit()
