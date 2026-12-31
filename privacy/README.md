@@ -415,3 +415,16 @@ From the repository root run `python3 -B scripts/privacy_review.py` for
 register validation and `python3 -B scripts/privacy_review_test.py` for
 regression tests. CI also reads the PR event file and compares the merge
 commit with its first parent. No external services are queried by the validator.
+
+Run `python3 -B scripts/privacy_review_test.py EnvironmentSourceRegressionTest`
+to check 20 individual deletions against the current checkout. The tests
+remove one line at a time in memory from the terminal forwarding filter,
+Codex launcher, provider environment setup and offline guest blocklist.
+They check the original line number and look for exposed environment names
+in the report. They do not launch a tool or modify the files.
+
+If an exclusion moves or changes form, trace what the child receives and
+update the corresponding test in the same PR. A missing or ambiguous match
+fails the test. Keep the expected exclusions independent of the scanner so
+a missed rule cannot silently drop out of coverage. These tests check review
+signals. Runtime tests still need to verify the actual child environment.

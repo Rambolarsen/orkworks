@@ -1,8 +1,10 @@
 import copy
 from datetime import date
+from difflib import unified_diff
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -287,6 +289,78 @@ class ReadinessDashboardTest(unittest.TestCase):
             with self.assertRaises(ValueError) as error:
                 self.render()
             self.assertNotIn("private", str(error.exception))
+
+
+class EnvironmentSourceRegressionTest(unittest.TestCase):
+    """Delete one real guard at a time in memory, without executing the source."""
+
+    def check_removals(self, path, guards, function=None):
+        lines = (Path(__file__).resolve().parents[1] / path).read_text(encoding="utf-8").splitlines()
+        start, end = 0, len(lines)
+        if function:
+            header = re.compile(rf"^(?:pub(?:\(\w+\))? )?(?:async )?fn {function}\b")
+            definitions = [i for i, line in enumerate(lines) if header.match(line)]
+            self.assertEqual(len(definitions), 1, f"Review guard scope in {path}")
+            start = definitions[0]
+            end = lines.index("}", start)
+
+        # Use fixed expectations so deleting a guard cannot shrink the test inventory.
+        seen = set()
+        for case, guard in enumerate(guards, 1):
+            with self.subTest(path=path, case=case):
+                comment = "//" if function else "#"
+                matches = [i for i in range(start, end)
+                           if guard in lines[i].partition(comment)[0]]
+                self.assertEqual(len(matches), 1, "Review missing or ambiguous guard")
+                index = matches[0]
+                self.assertNotIn(index, seen, "Guards must be exercised independently")
+                seen.add(index)
+                patch_lines = unified_diff(lines, lines[:index] + lines[index + 1:],
+                                           "a/" + path, "b/" + path, n=80, lineterm="")
+                report = source_report(patch_lines)
+                location = f"Environment filter removals (1): `{path}:{index + 1}`"
+                # Do not include source or the report in CI assertion failures.
+                self.assertTrue(location in report, f"Expected {location}")
+                identifiers = re.findall(r"\b[A-Z][A-Z0-9_]+\b", guard)
+                self.assertTrue(identifiers, "Expected an environment name or prefix")
+                self.assertFalse(any(name in report for name in identifiers),
+                                 "Environment name leaked into summary")
+
+    def test_terminal_exclusions(self):
+        self.check_removals("crates/orkworksd/src/runtime/terminal_runtime.rs", [
+            '!key.eq_ignore_ascii_case("ORKWORKS_WORKTREE_INSTRUCTION_PROTOCOL")',
+            '!key.eq_ignore_ascii_case("ORKWORKS_WORKTREE_INSTRUCTION_ROOT_ID")',
+            '!key.eq_ignore_ascii_case("ORKWORKS_WORKTREE_INSTRUCTION_HELPER")',
+            'key != "NODE_OPTIONS"',
+            'key != "VSCODE_INSPECTOR_OPTIONS"',
+            '!key.starts_with("VSCODE_")',
+            '!key.starts_with("ELECTRON_")',
+            'key != "ORKWORKS_OPEN_PLAN_TOKEN"',
+            'key != crate::http::api_auth::RENDERER_TOKEN_ENV',
+            'key != "ORKWORKS_CODEX_SESSION_REPORT_DIR"',
+            '!key.eq_ignore_ascii_case("ORKWORKS_CODEX_DIAGNOSTIC_PROTOCOL")',
+            '!key.eq_ignore_ascii_case("ORKWORKS_CODEX_NATIVE_APPROVAL")',
+            '!key.eq_ignore_ascii_case("ORKWORKS_SESSION_METADATA_API_VERSION")',
+            '!key.eq_ignore_ascii_case("ORKWORKS_SESSION_STORAGE_PROTOCOL")',
+            '!key.eq_ignore_ascii_case("ORKWORKS_MANAGED_WORKTREE")',
+            '!key.eq_ignore_ascii_case("ORKWORKS_MANAGED_WORKTREE_ROOT")',
+            'key != "ORKWORKS_PROMPT_HOOK_GENERATION"',
+        ], function="should_forward_terminal_env")
+
+    def test_codex_exclusion(self):
+        self.check_removals("crates/orkworksd/src/runtime/codex_native/launch.rs", [
+            '!key.eq_ignore_ascii_case(TOKEN_ENV)',
+        ], function="start_with_port_hook")
+
+    def test_provider_exclusion(self):
+        self.check_removals("crates/orkworksd/src/providers.rs", [
+            '!matches!(normalized.as_str(), "BASH_ENV" | "ENV")',
+        ], function="set_inference_environment")
+
+    def test_offline_guest_blocklist(self):
+        self.check_removals("scripts/freehand-offline/guest.py", [
+            'BLOCKED_ENV = {"OPENAI_API_KEY"',
+        ])
 
 
 class PrivacyReviewTest(unittest.TestCase):
