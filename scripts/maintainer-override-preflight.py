@@ -60,25 +60,20 @@ def fetch_required_contexts(repo, base_ref):
     payload, error = _gh_api_json(endpoint)
     if error is not None or not isinstance(payload, dict):
         return {"state": "unavailable", "error": error or "malformed branch protection payload", "contexts": []}
-    contexts = []
-    seen = set()
-    raw_checks = payload.get("checks")
-    raw_contexts = payload.get("contexts")
-    if raw_checks is not None and not isinstance(raw_checks, list):
-        return {"state": "unavailable", "error": "malformed checks field", "contexts": []}
-    if raw_contexts is not None and not isinstance(raw_contexts, list):
-        return {"state": "unavailable", "error": "malformed contexts field", "contexts": []}
-    if raw_checks is None and raw_contexts is None:
+    if "checks" not in payload and "contexts" not in payload:
         return {"state": "unavailable", "error": "missing contexts in branch protection payload", "contexts": []}
-    for item in raw_checks or []:
-        if isinstance(item, dict) and isinstance(item.get("context"), str) and item["context"] not in seen:
-            seen.add(item["context"])
-            contexts.append(item["context"])
-    for item in raw_contexts or []:
-        if isinstance(item, str) and item not in seen:
-            seen.add(item)
-            contexts.append(item)
-    return {"state": "ok", "contexts": contexts}
+    contexts = []
+    for field in ("checks", "contexts"):
+        entries = payload.get(field, [])
+        if not isinstance(entries, list):
+            return {"state": "unavailable", "error": f"malformed {field} field", "contexts": []}
+        for index, entry in enumerate(entries):
+            if field == "checks":
+                entry = entry.get("context") if isinstance(entry, dict) else None
+            if not isinstance(entry, str) or not entry.strip():
+                return {"state": "unavailable", "error": f"malformed {field}[{index}]", "contexts": []}
+            contexts.append(entry)
+    return {"state": "ok", "contexts": list(dict.fromkeys(contexts))}
 
 
 def _gh_api_raw(endpoint, *, accept=None):
@@ -267,11 +262,12 @@ def fetch_review_artifact(repo, pr, head_sha, target):
 
 
 def _evaluate_required_contexts(protection, all_checks_inventory, unresolved):
-    if protection["state"] != "ok":
-        unresolved.append("branch-protection-unavailable")
+    unavailable = protection["state"] != "ok"
+    if unavailable or not protection["contexts"]:
+        unresolved.append("branch-protection-unavailable" if unavailable else "no-required-contexts")
         return {
             "source": "branch-protection",
-            "state": "unavailable",
+            "state": "unavailable" if unavailable else "no-required-contexts",
             "error": protection.get("error"),
             "configured": [],
             "missing": [],

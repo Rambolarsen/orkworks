@@ -192,6 +192,48 @@ class MaintainerOverridePreflightTests(unittest.TestCase):
         self.assertEqual(report["codeReview"]["state"], "current-code-diff")
         self.assertTrue(report["codeReview"]["satisfied"])
 
+    def preflight_with_protection(self, payload):
+        snapshot = make_snapshot(all_state="pending")
+        snapshot["all"]["checks"].append({"name": "Optional", "bucket": "pending", "state": "PENDING"})
+        with patch.object(self.module.pr_check_evidence, "collect", return_value=snapshot), \
+                patch.object(self.module.pr_check_evidence, "pr_metadata", side_effect=[PR_BASE, PR_BASE]), \
+                patch.object(self.module, "_gh_api_json", return_value=(payload, None)), \
+                patch.object(self.module, "fetch_pr_files", return_value={"state": "ok", "files": ["apps/desktop/src/App.tsx"]}):
+            return self.module.run_preflight("owner/repo", 42)
+
+    def test_empty_required_set_cannot_satisfy_preflight(self):
+        for payload in ({"checks": []}, {"contexts": []}, {"checks": [], "contexts": []}):
+            with self.subTest(payload=payload):
+                report = self.preflight_with_protection(payload)
+                self.assertFalse(report["preflightSatisfied"])
+                self.assertEqual(report["unresolved"], ["no-required-contexts"])
+                self.assertEqual(report["requiredContexts"]["state"], "no-required-contexts")
+
+    def test_malformed_protection_rejects_even_a_passing_subset(self):
+        for payload in (
+            {"checks": [None], "contexts": ["Desktop"]},
+            {"checks": [{"context": "Desktop"}, {}]},
+            {"checks": [{"context": 42}], "contexts": ["Desktop"]},
+            {"checks": [{"context": "  "}], "contexts": ["Desktop"]},
+            {"contexts": ["Desktop", None]},
+            {"contexts": ["Desktop", ""]},
+            {"contexts": ["Desktop", "  "]},
+            {"checks": None, "contexts": ["Desktop"]},
+            {"checks": [{"context": "Desktop"}], "contexts": None},
+        ):
+            with self.subTest(payload=payload):
+                report = self.preflight_with_protection(payload)
+                self.assertFalse(report["preflightSatisfied"])
+                self.assertEqual(report["unresolved"], ["branch-protection-unavailable"])
+                self.assertEqual(report["requiredContexts"]["configured"], [])
+
+    def test_valid_protection_ignores_pending_optional_job(self):
+        for payload in ({"checks": [{"context": "Rust"}]}, {"contexts": ["Rust"]}):
+            with self.subTest(payload=payload):
+                report = self.preflight_with_protection(payload)
+                self.assertTrue(report["preflightSatisfied"])
+                self.assertEqual(report["requiredContexts"]["passing"], ["Rust"])
+
     def test_unavailable_protection_query_fails_preflight(self):
         with patch.object(self.module.pr_check_evidence, "collect", return_value=make_snapshot()), \
                 patch.object(self.module.pr_check_evidence, "pr_metadata", side_effect=[PR_BASE, PR_BASE]), \
