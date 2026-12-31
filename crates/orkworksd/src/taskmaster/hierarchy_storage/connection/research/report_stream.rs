@@ -95,7 +95,10 @@ pub(super) fn disjoint(table: &str, key: &Value, owner: &Value) -> Option<()> {
 
 // ReportIdentity is flat. Its runtime generations, report ID and version
 // are mandatory, but none can distinguish a new stream.
-pub(super) fn report_identity<'a>(table: &str, key: &'a Value) -> Option<&'a Value> {
+pub(in super::super::super) fn report_identity<'a>(
+    table: &str,
+    key: &'a Value,
+) -> Option<&'a Value> {
     let stream = match table {
         "objects" | "heads" => {
             exact(key, "kind identity").ok()?;

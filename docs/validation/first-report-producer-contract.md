@@ -491,16 +491,18 @@ but the owner range is empty. Each projection can pass separately. The
 check compares every report key for the producer run in both directions.
 Other runs still count toward workspace usage. The same read budget
 covers the [original balances and their proofs](first-report-outcome-inventory.md#control-charges-at-publication),
-both reads of the manifest and the custody checks below.
+both reads of the manifest, the [SQLite report ranges at H](first-report-outcome-inventory.md#report-ranges-at-h)
+and the custody checks below.
 
 The [offline tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_publication_tests.rs)
 alter each of eleven effects and recompute the manifest digest. These
 effects cover three registry inserts, four local controls and four
 balance changes. After a later parent assessment the tests read the same
-request, receipt and source twice. This exercises supplied records in
-memory. The reader still owes complete physical ranges, the original live
-task version, shared custody and the remaining transaction effects.
-Durable acceptance and crash recovery remain open.
+request, receipt and source twice. The in-memory SQLite fixture checks
+the original report rows independently of the logical ranges. The reader
+still owes the provenance of that snapshot, coverage of the remaining
+families, the original live task version and shared custody. Durable
+acceptance and crash recovery remain open.
 
 ### Retained report evidence
 
