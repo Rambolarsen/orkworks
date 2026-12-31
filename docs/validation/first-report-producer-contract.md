@@ -494,15 +494,15 @@ covers the [original balances and their proofs](first-report-outcome-inventory.m
 both reads of the publication manifest, the [SQLite report ranges](first-report-outcome-inventory.md#report-ranges-at-h),
 the [quota and proof lookups at H](first-report-outcome-inventory.md#quota-rows-and-direct-proofs-at-h),
 the [five control tables](first-report-outcome-inventory.md#physical-control-rows-at-h)
-and the custody checks below.
+and the [physical evidence and dependencies](first-report-outcome-inventory.md#physical-evidence-and-dependencies-at-h).
 
 The [offline tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_publication_tests.rs)
 alter each of eleven effects and recompute the manifest digest. These
 effects cover three registry inserts, four local controls and four
 balance changes. After a later parent assessment the tests read the same
 request, receipt and source twice. The in-memory SQLite fixture checks
-the original report and control rows, all four balances and each required
-direct proof through H independently of the supplied evidence. The reader
+the original report, control and evidence rows, all four balances and
+each required direct proof through H against the supplied records. The reader
 still owes the provenance of that snapshot, coverage of the remaining
 families, the original live task version and shared custody. Durable
 acceptance and crash recovery remain open.
@@ -522,10 +522,11 @@ A reference to the first report before publication cannot resolve at H.
 Publication cannot create or delete report evidence to repair that gap.
 Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- report_proofs::stream::publication`.
 
-This verifies the [source-to-report mapping](../superpowers/specs/2026-10-29-report-publication-profile-design.md#complete-consumer-discovery-and-retained-edges)
-within supplied workspace projections. It cannot establish physical
-coverage, repository-wide shared custody or which dependent runs require
-invalidation.
+The [source-to-report mapping](../superpowers/specs/2026-10-29-report-publication-profile-design.md#complete-consumer-discovery-and-retained-edges)
+must agree with the original SQLite rows. The link must be present when
+the source is inserted and the report must exist by then. This check
+cannot establish repository-wide shared custody or which dependent runs
+require invalidation.
 
 ### Retained evaluation citations
 
@@ -538,10 +539,12 @@ only a source already cited by that revision. Repeating a citation across
 locations creates one dependency per revision and source.
 
 Both dependency lookups must contain the full set of evaluation-to-source
-and source-to-report keys. First publication cannot change evaluations or
-their evidence links at C. The reader still owes complete owner ranges and
-validated records, including assignment output provenance. Subject, result,
-reviewer authority, disposition and eligibility checks remain open.
+and source-to-report keys. The same keys must exist in storage, with a
+direct insertion proof for every link and each immutable endpoint.
+First publication cannot change evaluations, sources or their links at C.
+The reader still owes complete owner ranges and validated records,
+including assignment output provenance. Subject, result, reviewer
+authority, disposition and eligibility checks remain open.
 
 ### Retained report and assignment runs
 

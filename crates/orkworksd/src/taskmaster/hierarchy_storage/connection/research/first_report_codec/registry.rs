@@ -8,7 +8,7 @@ use super::super::{
     prepared::replace,
     proof::{change_key, insertion},
     report_consumers::{
-        proofs::{origins::ReportRows, Evidence},
+        proofs::{origins::ReportRows, CustodyRow, Evidence},
         Consumers, Selection,
     },
     retained::{control_table, Retained},
@@ -48,13 +48,14 @@ impl RegistryProof<'_> {
         profile: &Value,
         task_version: u32,
         local: &ControlInputs<'_>,
+        custody: &[CustodyRow],
         budget: &mut Budget,
     ) -> Option<Binding> {
         budget.observe()?;
         budget.charge(stored.descriptor.len())?;
         budget.observe()?;
         budget.json(profile)?;
-        self.verify_with(stored, profile, task_version, Some(local), budget)
+        self.verify_with(stored, profile, task_version, Some(local), custody, budget)
     }
 
     // Only the isolated registry tests omit the original control evidence.
@@ -66,7 +67,7 @@ impl RegistryProof<'_> {
         task_version: u32,
         budget: &mut Budget,
     ) -> Option<Binding> {
-        self.verify_with(stored, profile, task_version, None, budget)
+        self.verify_with(stored, profile, task_version, None, &[], budget)
     }
 
     fn verify_with(
@@ -75,6 +76,7 @@ impl RegistryProof<'_> {
         profile: &Value,
         task_version: u32,
         local: Option<&ControlInputs<'_>>,
+        custody: &[CustodyRow],
         budget: &mut Budget,
     ) -> Option<Binding> {
         let origin = &self.after.predecessor;
@@ -124,7 +126,7 @@ impl RegistryProof<'_> {
             predecessor: self.before.predecessor.clone(),
         };
         let mut controls = match local {
-            Some(proof) => Some(proof.controls(&binding, self, budget)?),
+            Some(proof) => Some(proof.controls(&binding, self, custody, budget)?),
             None => None,
         };
         let (reports, prior) = self.retained.publication_pools(

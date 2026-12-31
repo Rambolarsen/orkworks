@@ -1,13 +1,15 @@
 //! Compare the five control ranges at H with the already paired retained
 //! rows. The local selection and history also supply the exact outer links.
 //! Other owners still owe their own source codecs and original proofs.
-use super::{scan, sequence, table_shape, Budget, ControlInputs, RegistryProof, LINKED_COLUMNS};
+use super::{
+    read_pair, scan, sequence, table_shape, Budget, ControlInputs, RegistryProof, LINKED_COLUMNS,
+};
 use crate::taskmaster::hierarchy_storage::connection::research::{
     ledger::{add_link, check_manifest},
     report_consumers::proofs::covered_history,
     retained::Row as RetainedRow,
 };
-use crate::taskmaster::root_bootstrap::wire::{canonical, decode};
+use crate::taskmaster::root_bootstrap::wire::decode;
 use rusqlite::{Row, Transaction};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
@@ -230,34 +232,13 @@ fn originals<'a>(
 }
 
 fn read(row: &Row<'_>, limit: usize, h: &Value, budget: &mut Budget) -> Option<(Value, Value)> {
-    let key = row.get_ref(0).ok()?.as_blob().ok()?;
-    let value = row.get_ref(1).ok()?.as_blob().ok()?;
-    let link = row.get_ref(2).ok()?.as_blob().ok()?;
-    let stored = row.get::<_, i64>(3).ok()?;
-    budget.charge(key.len())?;
-    budget.charge(value.len())?;
-    budget.charge(link.len())?;
-    budget.json(&stored)?;
-    // Both blobs are individually limited by the statement.
-    if key.len() + value.len() + br#"{"key":,"value":}"#.len() > limit {
-        return None;
-    }
-    let key = decode(key, limit).ok()?;
-    let value = decode(value, limit).ok()?;
-    let origin = &value["lastCommit"];
-    let seq = sequence(origin)?;
-    if seq != u64::try_from(stored).ok()?
-        || origin["storageEpoch"] != h["storageEpoch"]
-        || (origin != h && seq >= sequence(h)?)
-        || canonical(origin).ok()? != link
-    {
-        return None;
-    }
-    Some((key, value))
+    let pair = limit.checked_sub(br#"{"key":,"value":}"#.len())?;
+    read_pair(row, pair, h, budget)
 }
 
 #[test]
 fn the_complete_control_wrapper_and_all_four_columns_must_fit() {
+    use crate::taskmaster::root_bootstrap::wire::canonical;
     use serde_json::json;
     let db = rusqlite::Connection::open_in_memory().unwrap();
     let h =

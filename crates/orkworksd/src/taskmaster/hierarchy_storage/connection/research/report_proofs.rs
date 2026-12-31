@@ -1,5 +1,5 @@
 //! Direct format-7 membership for retained inputs, runtimes, reports,
-//! balances and local selection at the original publication.
+//! balances, evidence and local selection at the original publication.
 //! Other effects and operation authorization belong to the command
 //! owner. These projections cannot establish a complete publication.
 use super::super::{
@@ -20,10 +20,31 @@ mod proposals;
 #[path = "report_stream.rs"]
 pub(in super::super) mod stream;
 
+// Immutable rows captured at H. The publication check also compares each
+// committed body with its source and derives the exact dependency set.
+pub(in super::super) struct CustodyRow {
+    pub(in super::super) table: &'static str,
+    pub(in super::super) key: Value,
+    pub(in super::super) committed: Value,
+    pub(in super::super) origin: Value,
+}
+
+pub(in super::super) fn custody_key(table: &str, key: &Value) -> bool {
+    match table {
+        "objects" => matches!(
+            key["kind"].as_str(),
+            Some("assignment-evidence-source" | "assignment-evaluation")
+        ),
+        "dependencies" => key["purpose"] == "evaluation-evidence",
+        _ => false,
+    }
+}
+
 pub(in super::super) enum Accounting<'a> {
     Publication {
         balances: balances::Balances<'a>,
         report_rows: &'a origins::ReportRows,
+        custody: &'a [CustodyRow],
     },
     #[cfg(test)]
     SelectionOnly,
@@ -73,17 +94,19 @@ impl Evidence<'_> {
         let mut required = BTreeSet::from([publication]);
         // Isolated selection tests omit accounting. Publication requires both
         // balances and report rows in the same direct proof set.
-        let (mut balances, mut reports, report_links) = match accounting {
+        let (mut balances, mut reports, report_links, custody) = match accounting {
             Accounting::Publication {
                 balances,
                 report_rows,
+                custody,
             } => {
                 let (rows, originals) =
                     origins::Origins::read(report_rows, &local.view, publication, budget)?;
-                (balances, Some(rows), originals)
+                rows.custody(custody, budget)?;
+                (balances, Some(rows), originals, custody)
             }
             #[cfg(test)]
-            Accounting::SelectionOnly => (balances::Balances::default(), None, Vec::new()),
+            Accounting::SelectionOnly => (balances::Balances::default(), None, Vec::new(), &[][..]),
         };
         for link in &report_links {
             required.insert(add_link(&mut links, before.header, link)?);
@@ -115,6 +138,19 @@ impl Evidence<'_> {
             let change = insertion(row["table"].as_str()?, &row["key"], body)?;
             budget.json(&row["key"])?;
             let key = (row["table"].as_str()?, change_key(&change)?.1);
+            if immutable.insert(key, (seq, change)).is_some() {
+                return None;
+            }
+        }
+        for row in custody {
+            let seq = add_link(&mut links, before.header, &row.origin)?;
+            if seq == 1 {
+                return None;
+            }
+            required.insert(seq);
+            budget.json(&row.key)?;
+            let change = insertion(row.table, &row.key, row.committed.clone())?;
+            let key = (row.table, change_key(&change)?.1);
             if immutable.insert(key, (seq, change)).is_some() {
                 return None;
             }
@@ -184,7 +220,11 @@ impl Evidence<'_> {
                         return None;
                     }
                     missing = missing.checked_sub(1)?;
-                } else if covered_history(key.0, &change["key"], selection) {
+                } else if covered_history(key.0, &change["key"], selection)
+                    || (reports.is_some()
+                        && seq < publication
+                        && custody_key(key.0, &change["key"]))
+                {
                     // A direct proof contradicts the supplied complete pages.
                     return None;
                 }

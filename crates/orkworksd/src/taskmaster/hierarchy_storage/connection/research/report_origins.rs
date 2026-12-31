@@ -45,6 +45,33 @@ impl Origins {
         Some((origins, links))
     }
 
+    // Every evaluation-evidence edge is installed with its immutable
+    // consumer. Its target must already exist or be inserted atomically.
+    pub(super) fn custody(&self, rows: &[super::CustodyRow], budget: &mut Budget) -> Option<()> {
+        let objects: std::collections::HashMap<_, _> = rows
+            .iter()
+            .filter(|r| r.table == "objects")
+            .map(|r| (&r.key, &r.origin))
+            .collect();
+        for edge in rows.iter().filter(|r| r.table == "dependencies") {
+            if *objects.get(&edge.key["consumer"]["key"])? != &edge.origin {
+                return None;
+            }
+            let target = &edge.key["target"]["key"];
+            let inserted = if target["kind"] == "research-report" {
+                budget.json(target)?;
+                let row = self.rows.get("objects")?.get(&canonical(target).ok()?)?;
+                row.versions.first()?.0
+            } else {
+                sequence(objects.get(target)?)?
+            };
+            if inserted > sequence(&edge.origin)? {
+                return None;
+            }
+        }
+        Some(())
+    }
+
     fn record(
         &mut self,
         table: &'static str,

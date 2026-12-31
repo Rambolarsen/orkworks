@@ -34,6 +34,7 @@ impl Publication<'_> {
         local: &ControlInputs<'_>,
         budget: &mut Budget,
     ) -> Option<Binding> {
+        let captured = physical::capture(snapshot, &self.registry, local, budget)?;
         // The charge check derives the selection from this report binding
         // and checks its predecessor, publication manifest and quota origins.
         let binding = self.registry.verify_charges(
@@ -41,6 +42,7 @@ impl Publication<'_> {
             self.profile,
             self.task_version,
             local,
+            &captured.custody,
             budget,
         )?;
         check_scope(
@@ -48,9 +50,13 @@ impl Publication<'_> {
             local.selection.before.scope,
         )?;
         self.check_keys(&local.preparation.frozen["runId"], &local.evidence)?;
-        physical::check(snapshot, &self.registry, local, budget)?;
-        self.custody
-            .check(&self.registry, &local.preparation.workspace_id, budget)?;
+        self.custody.check(
+            &self.registry,
+            &local.preparation.workspace_id,
+            &captured.custody,
+            budget,
+        )?;
+        physical::check(snapshot, &self.registry, local, captured, budget)?;
         Some(binding)
     }
 

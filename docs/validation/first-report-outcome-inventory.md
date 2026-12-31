@@ -164,7 +164,8 @@ ranges together.
 For each report object, compact head and receipt the check reads the
 value by primary key and compares the exact bytes, including `lastCommit`.
 The separate `last_commit` BLOB and integer `sequence` must agree with that
-link. It reads only keys for other objects and generic heads. Schema
+link. The reader also checks [assignment evidence](#physical-evidence-and-dependencies-at-h).
+For remaining object kinds and generic heads it reads only keys. Schema
 checks, pages, keys, repeated lookups, values, links, sequences and end
 probes share the discovery budget. A later header cannot substitute for
 the original snapshot.
@@ -176,8 +177,8 @@ whole omitted stream, a substituted link, competing heads, missing tables
 and a transaction that has already ended.
 
 The tests use the [mechanical fixture](../../crates/orkworksd/src/taskmaster/hierarchy_storage/mechanics/schema.rs)
-for the header, objects, generic heads, quotas and proofs. They add two
-report tables and five [control tables](#physical-control-rows-at-h)
+for the header, objects, dependencies, generic heads, quotas and proofs.
+They add two report tables and five [control tables](#physical-control-rows-at-h)
 in memory with the same four columns and no rowid.
 They change the link and sequence independently while preserving the value.
 
@@ -246,6 +247,39 @@ The [snapshot tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/con
 change the stored rows independently of the supplied evidence. They
 also cover a collection charged only to workspace usage and an attempted
 replacement of an immutable runtime attachment.
+
+## Physical evidence and dependencies at H
+
+The [SQLite reader](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/physical_evidence.rs)
+scans every key in `main.objects` and `main.dependencies` in the original
+transaction. A single dependency row represents both lookup directions.
+The reader checks the key envelope and purpose before selecting a link.
+A different purpose cannot authorize a direct report consumer.
+
+Every retained assignment evaluation and evidence source must match its
+stored committed body, including older revisions and uncited sources.
+Each `evaluation-evidence` link must have exactly one value field,
+`lastCommit`. Its key must match the [source or citation](first-report-producer-contract.md#retained-report-evidence)
+that requires it. A missing link fails even if both supplied lookups agree.
+An extra link also fails. The complete key and value must fit 2 MiB.
+The redundant link and sequence must match the original value.
+
+The reader requires a [direct proof](#quota-rows-and-direct-proofs-at-h)
+for the original insertion of every selected object and link. One proof
+can cover several rows. It must bind each exact key and committed body.
+Another visible write or a known insertion missing from
+both the database and the supplied inventory invalidates the history.
+A link must originate with its consumer. Its target must exist by that
+commit. For example, a source inserted at commit 10 cannot cite a report
+first stored at 11.
+
+The shared budget includes the physical keys, the saved object keys,
+each repeated lookup, the proof reads and the end of each scan.
+Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- publication::physical::evidence`.
+The [in-memory tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_evidence_snapshot_tests.rs)
+also exercise a source whose proof no other lookup requires. Synthetic
+insertion proofs cannot establish a producer's authority or disposition.
+Other dependency owners still owe complete membership and source checks.
 
 ## Control charges at publication
 
