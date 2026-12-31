@@ -1,10 +1,12 @@
 //! Compare the report projections with the owner's original transaction at H.
 //! Read keys in full, even for other runs. Only fetch values that the report
 //! codec already checked and charged. Never open, advance or repair a store.
+use super::super::super::{ledger::sequence, proof::CHANGE_DOMAIN};
 use super::{Budget, ControlInputs, RegistryProof};
 use crate::taskmaster::root_bootstrap::wire::canonical;
-use rusqlite::{Row, Rows, Transaction};
-use std::collections::HashMap;
+use rusqlite::{Row, Rows, Statement, Transaction};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap};
 
 const TABLES: [&str; 4] = ["objects", "heads", "report_heads", "report_receipts"];
 
@@ -44,7 +46,24 @@ pub(super) fn check(
         }
         family(at, table, expected, budget)?;
     }
-    Some(())
+
+    // Balances::read required the four distinct keys and checked each
+    // amount against the retained usage. Other owners have their own rows.
+    let mut quota = linked_lookup(at, "quota_usage", budget)?;
+    for (key, value) in local.balances {
+        linked_row(
+            &mut quota,
+            &canonical(key).ok()?,
+            &canonical(value).ok()?,
+            budget,
+        )?;
+    }
+    direct_proofs(
+        at,
+        sequence(&proof.before.predecessor)?,
+        local.evidence.manifests,
+        budget,
+    )
 }
 
 // One streaming page when nonempty, each occurrence, and a separate EOF
@@ -85,7 +104,8 @@ fn table_shape(
                 && row.get_ref(1)?.as_str().ok() == Some(table)
                 && row.get_ref(2)?.as_str().ok() == Some("table")
                 && row.get::<_, i64>(3)? == width
-                && (table == "store_header" || row.get::<_, i64>(4)? == 1))
+                && (table == "store_header"
+                    || row.get::<_, i64>(4)? == i64::from(table != "commit_proof")))
         })
         .ok()?;
     if !valid {
@@ -158,25 +178,11 @@ fn header(
     seen.then_some(())
 }
 
-// The history check has already validated the complete canonical value.
-// Extract only its outer link to check both redundant storage columns.
-fn report_link(bytes: &[u8]) -> Option<(Vec<u8>, i64)> {
-    #[derive(serde::Deserialize)]
-    struct Link {
-        #[serde(rename = "lastCommit")]
-        commit: serde_json::Value,
-    }
-    let Link { commit } = serde_json::from_slice(bytes).ok()?;
-    let seq = super::super::super::ledger::sequence(&commit)?;
-    Some((canonical(&commit).ok()?, i64::try_from(seq).ok()?))
-}
-
-fn family(
-    at: &Transaction<'_>,
+fn linked_lookup<'a>(
+    at: &'a Transaction<'_>,
     table: &str,
-    mut expected: HashMap<&[u8], Option<&[u8]>>,
     budget: &mut Budget,
-) -> Option<()> {
+) -> Option<Statement<'a>> {
     table_shape(
         at,
         table,
@@ -188,6 +194,52 @@ fn family(
         ],
         budget,
     )?;
+    at.prepare(&format!(
+        "SELECT CASE WHEN typeof(value)='blob' AND length(value)=?2 THEN value END,
+                CASE WHEN typeof(last_commit)='blob' AND length(last_commit)=?3 THEN last_commit END,
+                CASE WHEN typeof(sequence)='integer' THEN sequence END
+         FROM main.{table} NOT INDEXED WHERE key=?1"
+    )).ok()
+}
+
+// The logical checks validated the complete canonical value. Match the
+// stored bytes and both redundant columns to that same outer link.
+fn linked_row(
+    lookup: &mut Statement<'_>,
+    key: &[u8],
+    bytes: &[u8],
+    budget: &mut Budget,
+) -> Option<()> {
+    #[derive(serde::Deserialize)]
+    struct Link {
+        #[serde(rename = "lastCommit")]
+        commit: serde_json::Value,
+    }
+    budget.observe()?;
+    budget.charge(key.len())?;
+    budget.charge(bytes.len())?;
+    let Link { commit } = serde_json::from_slice(bytes).ok()?;
+    let seq = i64::try_from(sequence(&commit)?).ok()?;
+    let link = canonical(&commit).ok()?;
+    budget.charge(link.len())?;
+    budget.json(&seq)?;
+    let size = i64::try_from(bytes.len()).ok()?;
+    let link_size = i64::try_from(link.len()).ok()?;
+    let mut found = lookup.query((key, size, link_size)).ok()?;
+    let row = found.next().ok()??;
+    (row.get_ref(0).ok()?.as_blob().ok()? == bytes
+        && row.get_ref(1).ok()?.as_blob().ok()? == link
+        && row.get::<_, i64>(2).ok()? == seq)
+        .then_some(())
+}
+
+fn family(
+    at: &Transaction<'_>,
+    table: &str,
+    mut expected: HashMap<&[u8], Option<&[u8]>>,
+    budget: &mut Budget,
+) -> Option<()> {
+    let mut lookup = linked_lookup(at, table, budget)?;
     // No predicate, OFFSET or secondary index can select a subset. The
     // WITHOUT ROWID primary key is also the exact, unique lookup below.
     let mut keys = at
@@ -196,38 +248,77 @@ fn family(
          FROM main.{table} NOT INDEXED"
         ))
         .ok()?;
-    let mut lookup = at
-        .prepare(&format!(
-            "SELECT CASE WHEN typeof(value)='blob' AND length(value)=?2 THEN value END,
-                    CASE WHEN typeof(last_commit)='blob' AND length(last_commit)=?3 THEN last_commit END,
-                    CASE WHEN typeof(sequence)='integer' THEN sequence END
-             FROM main.{table} NOT INDEXED WHERE key=?1"
-        ))
-        .ok()?;
     scan(keys.query([]).ok()?, budget, |row, b| {
         let key = row.get_ref(0).ok()?.as_blob().ok()?;
         b.charge(key.len())?;
         if let Some(bytes) = expected.remove(key)? {
-            b.observe()?;
-            b.charge(key.len())?;
-            b.charge(bytes.len())?;
-            let (link, sequence) = report_link(bytes)?;
-            b.charge(link.len())?;
-            b.json(&sequence)?;
-            let size = i64::try_from(bytes.len()).ok()?;
-            let link_size = i64::try_from(link.len()).ok()?;
-            let mut found = lookup.query((key, size, link_size)).ok()?;
-            let report = found.next().ok()??;
-            if report.get_ref(0).ok()?.as_blob().ok()? != bytes
-                || report.get_ref(1).ok()?.as_blob().ok()? != link
-                || report.get::<_, i64>(2).ok()? != sequence
-            {
-                return None;
-            }
+            linked_row(&mut lookup, key, bytes, b)?;
         }
         Some(())
     })?;
     expected.is_empty().then_some(())
+}
+
+// Evidence::verify has already bound these canonical manifest bytes to
+// their links under the format-7 domain. Resolve each direct read once,
+// including shared origins. C and later assessments are outside H.
+fn direct_proofs(
+    at: &Transaction<'_>,
+    through: u64,
+    manifests: &BTreeMap<u64, Vec<u8>>,
+    budget: &mut Budget,
+) -> Option<()> {
+    table_shape(
+        at,
+        "commit_proof",
+        &[
+            ("sequence", "INTEGER"),
+            ("body", "BLOB"),
+            ("change_digest", "TEXT"),
+        ],
+        budget,
+    )?;
+    // Probe only the range above the trusted header. A future entry
+    // contradicts this snapshot even if intervening proofs are absent.
+    budget.observe()?;
+    budget.json(&through)?;
+    let future: bool = at
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM main.commit_proof NOT INDEXED WHERE sequence > ?1)",
+            [i64::try_from(through).ok()?],
+            |row| row.get(0),
+        )
+        .ok()?;
+    if future {
+        return None;
+    }
+    let mut lookup = at
+        .prepare(
+            "SELECT 1 FROM main.commit_proof NOT INDEXED
+             WHERE sequence = ?1
+               AND CASE WHEN typeof(body) = 'blob' AND length(body) = length(?2)
+                        THEN body = ?2 ELSE 0 END
+               AND typeof(change_digest) = 'text' AND change_digest = ?3 COLLATE BINARY",
+        )
+        .ok()?;
+    for (&seq, body) in manifests.range(..=through) {
+        budget.observe()?;
+        budget.json(&seq)?;
+        budget.charge(body.len())?;
+        budget.charge(64)?;
+        let digest = Sha256::new()
+            .chain_update(CHANGE_DOMAIN)
+            .chain_update(b"\n")
+            .chain_update(body)
+            .finalize();
+        lookup
+            .query_row(
+                (i64::try_from(seq).ok()?, body, hex::encode(digest)),
+                |_| Ok(()),
+            )
+            .ok()?;
+    }
+    Some(())
 }
 
 #[test]
@@ -254,18 +345,49 @@ fn the_last_probe_and_the_second_copy_of_a_report_key_must_fit() {
         + bytes.len()
         + commit.len()
         + "12".len();
-    let mut exact = Budget::new();
-    for _ in 0..4096 - observations {
-        exact.observe().unwrap();
-    }
-    exact.charge(16 * 1024 * 1024 - cost).unwrap();
-    let read = |budget: &mut Budget| {
+    assert_cost(observations, cost, |budget| {
         let rows = HashMap::from([
             (b"a".as_slice(), Some(bytes.as_slice())),
             (b"b".as_slice(), None),
         ]);
         family(&tx, "objects", rows, budget)
-    };
+    });
+}
+
+#[test]
+fn proof_bytes_and_the_future_probe_share_the_last_available_budget() {
+    let mut db = rusqlite::Connection::open_in_memory().unwrap();
+    crate::taskmaster::hierarchy_storage::mechanics::schema::create_catalog(&db).unwrap();
+    // This test isolates the storage comparison. The fixture digest is
+    // SHA-256 of the format-7 change domain, LF and the literal bytes.
+    let bytes = br#"{"commitSequence":"11"}"#;
+    let digest = "e372a4a82e0773279df625bf00148c726cf9669d90edb7253377c36e7bac1652";
+    db.execute(
+        "INSERT INTO commit_proof VALUES (11, ?1, ?2)",
+        (bytes.as_slice(), digest),
+    )
+    .unwrap();
+    let tx = db.transaction().unwrap();
+    let proofs = BTreeMap::from([(11, bytes.to_vec()), (12, vec![])]);
+    // One table, its three columns plus page and EOF, one empty range
+    // after H, then one lookup. Both reads bind the same sequence key.
+    let cost = 2 * "commit_proof".len()
+        + "sequenceINTEGERbodyBLOBchange_digestTEXT".len()
+        + 2 * "11".len()
+        + bytes.len()
+        + digest.len();
+    assert_cost(1 + 5 + 1 + 1, cost, |budget| {
+        direct_proofs(&tx, 11, &proofs, budget)
+    });
+}
+
+#[cfg(test)]
+fn assert_cost(observations: usize, cost: usize, read: impl Fn(&mut Budget) -> Option<()>) {
+    let mut exact = Budget::new();
+    for _ in 0..4096 - observations {
+        exact.observe().unwrap();
+    }
+    exact.charge(16 * 1024 * 1024 - cost).unwrap();
     let mut short = exact;
     short.observe().unwrap();
     assert!(read(&mut short).is_none());

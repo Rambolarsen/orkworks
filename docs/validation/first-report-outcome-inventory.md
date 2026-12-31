@@ -176,13 +176,37 @@ whole omitted stream, a substituted link, competing heads, missing tables
 and a transaction that has already ended.
 
 The tests use the [mechanical fixture](../../crates/orkworksd/src/taskmaster/hierarchy_storage/mechanics/schema.rs)
-for the header, objects and generic heads. They add the two report tables
-in memory with the same four columns and no rowid. They change the link
-and sequence independently while preserving the value. These checks
-cannot establish the provenance or durability of H. The owner
-still needs a qualified full catalog, original proofs, source and index
-coverage outside these ranges, and bounded SQL work. The [production
-opener](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection.rs)
+for the header, objects, generic heads, quotas and proofs. They add the
+two report tables in memory with the same four columns and no rowid.
+They change the link and sequence independently while preserving the value.
+
+## Quota rows and direct proofs at H
+
+The same transaction must contain all four original `main.quota_usage`
+rows. The reader looks up the exact run and workspace keys for both
+`report-retained-bytes` and `child-control-retained-bytes`, including
+zero balances. The canonical value, separate commit link and sequence
+must agree with the [recount and origin checks](#control-charges-at-publication).
+An unrelated ledger cannot stand in for a missing one.
+
+For each distinct [required proof](#direct-proofs-for-local-changes)
+through H, the reader compares the exact manifest bytes and format 7
+change digest in `main.commit_proof`. An empty range probe above H rules
+out a publication or later commit already present in that snapshot.
+The reader leaves gaps between unrelated proofs alone. It checks the
+supplied publication and later assessments separately. All lookups,
+proof bytes, digests and the end probe share the discovery budget.
+
+Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- ::publication::physical::`.
+The [ledger tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_ledger_snapshot_tests.rs)
+hold the logical evidence fixed while changing the database. They remove
+balances and proofs, replace a proof and its digest together, and put a
+future proof behind an unchanged header.
+
+The comparison cannot establish the provenance or durability of H. The
+owner still needs a qualified full catalog, evidence of the original
+commands and their outcomes, coverage of other source and index ranges,
+and bounded SQL work. The [production opener](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection.rs)
 still refuses the profile before accessing a path.
 
 ## Control charges at publication
@@ -231,8 +255,9 @@ ranges between two different predecessors. They also verify the original
 receipt twice after a later assessment and reject its use as a balance
 origin at H.
 
-The storage owner still has to prove complete physical coverage, the
-latest links at H and authority for the original commands. This check
+The [physical checks](#quota-rows-and-direct-proofs-at-h) cover the
+four ledger rows and required earlier proofs. The storage owner still
+owes complete coverage and authority for the original commands. This check
 cannot establish shared custody, dependent consumers or authorization
 to recover.
 

@@ -328,7 +328,9 @@ fn one_budget_covers_selection_accounting_and_custody() {
     // terminal probes. The physical layer checks five table definitions
     // (5 lookups + 21 columns + 10 page/end probes), scans one header
     // (3 observations), then exhausts four empty cursors (4 probes).
-    for _ in 0..4096 - (97 + 3 + 43) {
+    // Quotas and proofs add 13 schema observations, four balance seeks,
+    // five distinct proof seeks and the empty range above H.
+    for _ in 0..4096 - (97 + 3 + 43 + 13 + 4 + 5 + 1) {
         exact.observe().unwrap();
     }
     let mut short = exact;
