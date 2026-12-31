@@ -492,7 +492,8 @@ check compares every report key for the producer run in both directions.
 Other runs still count toward workspace usage. The same read budget
 covers the [original balances and their proofs](first-report-outcome-inventory.md#control-charges-at-publication),
 both reads of the publication manifest, the [SQLite report ranges](first-report-outcome-inventory.md#report-ranges-at-h),
-the [quota and proof lookups at H](first-report-outcome-inventory.md#quota-rows-and-direct-proofs-at-h)
+the [quota and proof lookups at H](first-report-outcome-inventory.md#quota-rows-and-direct-proofs-at-h),
+the [five control tables](first-report-outcome-inventory.md#physical-control-rows-at-h)
 and the custody checks below.
 
 The [offline tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_publication_tests.rs)
@@ -500,8 +501,8 @@ alter each of eleven effects and recompute the manifest digest. These
 effects cover three registry inserts, four local controls and four
 balance changes. After a later parent assessment the tests read the same
 request, receipt and source twice. The in-memory SQLite fixture checks
-the original report rows, all four balances and each required direct
-proof through H independently of the supplied evidence. The reader
+the original report and control rows, all four balances and each required
+direct proof through H independently of the supplied evidence. The reader
 still owes the provenance of that snapshot, coverage of the remaining
 families, the original live task version and shared custody. Durable
 acceptance and crash recovery remain open.

@@ -161,30 +161,41 @@ fn insertion_of(row: &Row) -> Value {
     insert(&json!({"table":row.table,"key":row.key,"value":row.committed}))
 }
 
-#[test]
-fn linked_reports_require_their_own_proof_but_not_every_predecessor() {
-    // Only the report keys name commit 10. H links to 10, whose predecessor
-    // is the original preparation at 9. Proof 9 is outside this projection.
+// The other run's report keys require proof 10. H links to 10, whose
+// predecessor is preparation at 9, outside this projection.
+pub(super) fn report_at_ten(
+    mut rows: Vec<Row>,
+    mut effects: Vec<Value>,
+    at_h: &[Value],
+) -> (Example, Value) {
     let prev = packet(|_, _| {}).p.commit;
-    let effects = other_run().iter().map(insertion_of).collect::<Vec<_>>();
+    let reports = other_run();
+    effects.extend(reports.iter().map(insertion_of));
+    effects.sort_by_cached_key(|v| (v["table"].to_string(), canonical(&v["key"]).unwrap()));
+    rows.extend(reports);
     let manifest = json!({"schemaVersion":7,"workspaceId":"workspace-1",
         "storageEpoch":prev["storageEpoch"],"commitSequence":"10","predecessor":prev,
         "commandKind":"test-only","claim":null,"changes":effects});
     let link = json!({"storageEpoch":prev["storageEpoch"],"commitSequence":"10",
         "changeDigest":domain(CHANGE_DOMAIN, &manifest).unwrap()});
-    let mut e = with_proofs(other_run(), |seq, m| {
+    let mut e = with_proofs(rows, |seq, m| {
         if seq == 11 {
             m["predecessor"] = link.clone();
-            m["changes"]
-                .as_array_mut()
-                .unwrap()
-                .retain(|c| !effects.contains(c));
+            let changes = m["changes"].as_array_mut().unwrap();
+            changes.retain(|c| !effects.contains(c));
+            changes.extend_from_slice(at_h);
         }
     });
     assert!(e.local.verify().is_some());
     for pages in e.report_rows.values_mut() {
         pages[0].entries[0].1 = relink(&pages[0].entries[0].1, &link);
     }
+    (e, manifest)
+}
+
+#[test]
+fn linked_reports_require_their_own_proof_but_not_every_predecessor() {
+    let (mut e, manifest) = report_at_ten(vec![], vec![], &[]);
     assert!(e.read(&mut Budget::new()).is_none());
     e.local.proofs.insert(10, canonical(&manifest).unwrap());
     assert!(e.read(&mut Budget::new()).is_some());

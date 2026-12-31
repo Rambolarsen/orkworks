@@ -1,15 +1,17 @@
-//! A disposable projection of the four physical key spaces at H.
+//! A disposable projection of the report, balance and control rows at H.
 //! No hierarchy opener, on-disk store or publication writer participates.
 use super::*;
 use rusqlite::Connection;
 
+#[path = "report_control_snapshot_tests.rs"]
+mod controls;
 #[path = "report_ledger_snapshot_tests.rs"]
 mod ledger;
 
 const TABLES: [&str; 4] = ["objects", "heads", "report_heads", "report_receipts"];
 
 fn insert(db: &Connection, table: &str, key: &[u8], value: &[u8], fallback: &Value) {
-    assert!(TABLES.contains(&table) || table == "quota_usage");
+    assert!(TABLES.contains(&table) || controls::TABLES.contains(&table) || table == "quota_usage");
     // Some negative tests supply malformed logical bytes. Keep the SQL
     // fixture writable even when only the decoder can reject those bytes.
     let row = serde_json::from_slice::<Value>(value).unwrap_or_default();
@@ -36,7 +38,10 @@ fn snapshot(e: &Example) -> Connection {
         (h["storageEpoch"].as_str().unwrap(), canonical(h).unwrap()),
     )
     .unwrap();
-    for table in ["report_heads", "report_receipts"] {
+    for table in ["report_heads", "report_receipts"]
+        .into_iter()
+        .chain(controls::TABLES)
+    {
         db.execute_batch(&format!(
             "CREATE TABLE {table} (
                  key BLOB PRIMARY KEY, value BLOB NOT NULL,
@@ -45,6 +50,7 @@ fn snapshot(e: &Example) -> Connection {
         ))
         .unwrap();
     }
+    controls::seed(&db, e);
     for row in e.retained.rows.iter().flat_map(|p| &p.entries) {
         if !TABLES.contains(&row.table) {
             continue;
