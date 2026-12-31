@@ -576,7 +576,7 @@ run_claude_rate_limits() {
   local stderr_file="$temp_dir/claude-rl-$name.err"
   : > "$bodies_file"
   : > "$configs_file"
-  printf '%s' "$input_json" | env -u ORKWORKS_CODEX_SESSION_REPORT_DIR \
+  printf '%s' "$input_json" | env -u ORKWORKS_CODEX_SESSION_REPORT_DIR -u CLAUDE_PROJECT_DIR -u CLAUDE_CONFIG_DIR \
     PATH="$temp_dir/bin:$PATH" HOME="$temp_dir/home" \
     ORKWORKS_SESSION_ID='orkworks-session-secret' \
     ORKWORKS_PORT='4567' \
@@ -617,3 +617,332 @@ test ! -s "$temp_dir/claude-rl-missing.bodies"
 
 run_claude_rate_limits invalid 'not-json'
 test ! -s "$temp_dir/claude-rl-invalid.bodies"
+
+# Claude statusLine chaining: when project `.claude/settings.json` or user
+# `~/.claude/settings.json` (`CLAUDE_CONFIG_DIR`) defines a custom `statusLine`,
+# `--report-rate-limits` still forwards `rate_limits` AND delegates the exact
+# stdin payload to the upstream command while stripping OrkWorks auth tokens.
+sl_root="$temp_dir/statusline-chain"
+mkdir -p "$sl_root/home/.claude" "$sl_root/config" "$sl_root/project/.claude" "$sl_root/other-project/.claude"
+
+cat > "$sl_root/echo-statusline.py" <<'PY'
+import os, sys
+raw = sys.stdin.read()
+label = sys.argv[1]
+capture = os.environ.get("TEST_SL_CAPTURE")
+if capture:
+    with open(capture, "w") as fh:
+        fh.write(
+            f"label={label}\n"
+            f"chaining={os.environ.get('ORKWORKS_STATUSLINE_CHAINING', '')}\n"
+            f"token={os.environ.get('ORKWORKS_REPORT_TOKEN', '')}\n"
+            f"gen={os.environ.get('ORKWORKS_PROMPT_HOOK_GENERATION', '')}\n"
+            f"stdin_repr={raw!r}\n"
+        )
+sys.stdout.write(f"[{label}] ok")
+PY
+
+cat > "$sl_root/home/.claude/settings.json" <<JSON
+{"statusLine":{"type":"command","command":"$real_python3 $sl_root/echo-statusline.py user"}}
+JSON
+cat > "$sl_root/config/settings.json" <<JSON
+{"statusLine":{"type":"command","command":"$real_python3 $sl_root/echo-statusline.py config-dir"}}
+JSON
+cat > "$sl_root/project/.claude/settings.json" <<JSON
+{"statusLine":{"type":"command","command":"$real_python3 $sl_root/echo-statusline.py project"}}
+JSON
+
+# 1. User-level ~/.claude/settings.json chains while still POSTing rate_limits
+#    and preserving trailing newline in stdin + stripping auth env vars.
+sl_user_bodies="$sl_root/user.bodies"
+sl_user_capture="$sl_root/user.capture"
+sl_user_out="$sl_root/user.out"
+sl_user_err="$sl_root/user.err"
+: > "$sl_user_bodies"
+printf '%s\n' '{"model":{"display_name":"Opus"},"rate_limits":{"five_hour":{"used_percentage":33.0,"resets_at":1800000000}}}' |
+  env -u ORKWORKS_CODEX_SESSION_REPORT_DIR -u CLAUDE_PROJECT_DIR -u CLAUDE_CONFIG_DIR \
+    PATH="$temp_dir/bin:$PATH" HOME="$sl_root/home" \
+    ORKWORKS_SESSION_ID='orkworks-session-secret' \
+    ORKWORKS_PORT='4567' \
+    ORKWORKS_REPORT_TOKEN='report-token-secret' \
+    ORKWORKS_PROMPT_HOOK_GENERATION='generation-secret' \
+    REAL_PYTHON3="$real_python3" \
+    TEST_HTTP_STATUS='204' \
+    TEST_CURL_BODIES_FILE="$sl_user_bodies" \
+    TEST_SL_CAPTURE="$sl_user_capture" \
+    bash "$reporter" --marker "orkworks:harness-integration:v2:claude-code" \
+      --event StatusLine --report-rate-limits >"$sl_user_out" 2>"$sl_user_err"
+test ! -s "$sl_user_err"
+test "$(cat "$sl_user_out")" = "[user] ok"
+python3 - "$sl_user_bodies" "$sl_user_capture" <<'PY'
+import json, pathlib, sys
+bodies = [json.loads(line) for line in pathlib.Path(sys.argv[1]).read_text().splitlines() if line.strip()]
+assert bodies == [{"fiveHour": {"usedPercentage": 33.0, "resetsAt": 1800000000}}], bodies
+cap = pathlib.Path(sys.argv[2]).read_text()
+assert "label=user\n" in cap, cap
+assert "chaining=1\n" in cap, cap
+assert "token=\n" in cap, cap
+assert "gen=\n" in cap, cap
+assert '"display_name":"Opus"' in cap and cap.endswith("\\n'\n"), cap
+PY
+
+# 2. CLAUDE_CONFIG_DIR overrides ~/.claude/settings.json.
+sl_cfg_out="$(printf '%s' '{"model":"Sonnet"}' |
+  env -u ORKWORKS_CODEX_SESSION_REPORT_DIR -u CLAUDE_PROJECT_DIR \
+    PATH="$temp_dir/bin:$PATH" HOME="$sl_root/home" CLAUDE_CONFIG_DIR="$sl_root/config" \
+    ORKWORKS_SESSION_ID='orkworks-session-secret' ORKWORKS_PORT='4567' \
+    ORKWORKS_REPORT_TOKEN='report-token-secret' REAL_PYTHON3="$real_python3" \
+    bash "$reporter" --marker "orkworks:harness-integration:v2:claude-code" \
+      --event StatusLine --report-rate-limits)"
+test "$sl_cfg_out" = "[config-dir] ok"
+
+# 3. Project .claude/settings.json takes precedence over user settings via
+#    CLAUDE_PROJECT_DIR and via JSON workspace.project_dir fallback.
+sl_proj_out="$(printf '%s' '{"model":"Sonnet"}' |
+  env -u ORKWORKS_CODEX_SESSION_REPORT_DIR -u CLAUDE_CONFIG_DIR \
+    PATH="$temp_dir/bin:$PATH" HOME="$sl_root/home" CLAUDE_PROJECT_DIR="$sl_root/project" \
+    ORKWORKS_SESSION_ID='orkworks-session-secret' ORKWORKS_PORT='4567' \
+    ORKWORKS_REPORT_TOKEN='report-token-secret' REAL_PYTHON3="$real_python3" \
+    bash "$reporter" --marker "orkworks:harness-integration:v2:claude-code" \
+      --event StatusLine --report-rate-limits)"
+test "$sl_proj_out" = "[project] ok"
+
+sl_ws_out="$(printf '{"workspace":{"project_dir":"%s"}}' "$sl_root/project" |
+  env -u ORKWORKS_CODEX_SESSION_REPORT_DIR -u CLAUDE_PROJECT_DIR -u CLAUDE_CONFIG_DIR \
+    PATH="$temp_dir/bin:$PATH" HOME="$sl_root/home" \
+    ORKWORKS_SESSION_ID='orkworks-session-secret' ORKWORKS_PORT='4567' \
+    ORKWORKS_REPORT_TOKEN='report-token-secret' REAL_PYTHON3="$real_python3" \
+    bash "$reporter" --marker "orkworks:harness-integration:v2:claude-code" \
+      --event StatusLine --report-rate-limits)"
+test "$sl_ws_out" = "[project] ok"
+
+# 4. Explicit `"statusLine": null` in project settings suppresses user fallback.
+printf '%s' '{"statusLine":null}' > "$sl_root/other-project/.claude/settings.json"
+sl_null_out="$(printf '%s' '{"model":"Sonnet"}' |
+  env -u ORKWORKS_CODEX_SESSION_REPORT_DIR -u CLAUDE_CONFIG_DIR \
+    PATH="$temp_dir/bin:$PATH" HOME="$sl_root/home" CLAUDE_PROJECT_DIR="$sl_root/other-project" \
+    ORKWORKS_SESSION_ID='orkworks-session-secret' ORKWORKS_PORT='4567' \
+    ORKWORKS_REPORT_TOKEN='report-token-secret' REAL_PYTHON3="$real_python3" \
+    bash "$reporter" --marker "orkworks:harness-integration:v2:claude-code" \
+      --event StatusLine --report-rate-limits)"
+test -z "$sl_null_out"
+
+# 5. Outside OrkWorks (no ORKWORKS_SESSION_ID/PORT): skips POST, still delegates.
+sl_outside_bodies="$sl_root/outside.bodies"
+: > "$sl_outside_bodies"
+sl_outside_out="$(printf '%s' '{"rate_limits":{"five_hour":{"used_percentage":10}}}' |
+  env -u ORKWORKS_SESSION_ID -u ORKWORKS_PORT -u ORKWORKS_REPORT_TOKEN -u CLAUDE_PROJECT_DIR -u CLAUDE_CONFIG_DIR \
+    PATH="$temp_dir/bin:$PATH" HOME="$sl_root/home" REAL_PYTHON3="$real_python3" \
+    TEST_CURL_BODIES_FILE="$sl_outside_bodies" \
+    bash "$reporter" --marker "orkworks:harness-integration:v2:claude-code" \
+      --event StatusLine --report-rate-limits)"
+test "$sl_outside_out" = "[user] ok"
+test ! -s "$sl_outside_bodies"
+
+# 6. Sidecar down (curl failure): stays silent on stderr and still delegates.
+sl_down_err="$sl_root/down.err"
+sl_down_out="$(printf '%s' '{"rate_limits":{"five_hour":{"used_percentage":10}}}' |
+  env -u ORKWORKS_CODEX_SESSION_REPORT_DIR -u CLAUDE_PROJECT_DIR -u CLAUDE_CONFIG_DIR \
+    PATH="$temp_dir/bin:$PATH" HOME="$sl_root/home" \
+    ORKWORKS_SESSION_ID='orkworks-session-secret' ORKWORKS_PORT='4567' \
+    ORKWORKS_REPORT_TOKEN='report-token-secret' REAL_PYTHON3="$real_python3" \
+    TEST_HTTP_STATUS='000' TEST_CURL_EXIT='7' \
+    bash "$reporter" --marker "orkworks:harness-integration:v2:claude-code" \
+      --event StatusLine --report-rate-limits 2>"$sl_down_err")"
+test "$sl_down_out" = "[user] ok"
+test ! -s "$sl_down_err"
+
+# 7. Recursion guards: ORKWORKS_STATUSLINE_CHAINING=1 and owned markers never loop.
+sl_guard_out="$(printf '%s' '{"rate_limits":{"five_hour":{"used_percentage":10}}}' |
+  env -u ORKWORKS_CODEX_SESSION_REPORT_DIR -u CLAUDE_PROJECT_DIR -u CLAUDE_CONFIG_DIR \
+    PATH="$temp_dir/bin:$PATH" HOME="$sl_root/home" \
+    ORKWORKS_STATUSLINE_CHAINING='1' \
+    ORKWORKS_SESSION_ID='orkworks-session-secret' ORKWORKS_PORT='4567' \
+    ORKWORKS_REPORT_TOKEN='report-token-secret' REAL_PYTHON3="$real_python3" \
+    bash "$reporter" --marker "orkworks:harness-integration:v2:claude-code" \
+      --event StatusLine --report-rate-limits)"
+test -z "$sl_guard_out"
+
+mkdir -p "$sl_root/loop-project/.claude"
+printf '%s' '{"statusLine":{"type":"command","command":"/tmp/report-harness-event.sh --marker orkworks:harness-integration:v2:claude-code --event StatusLine --report-rate-limits"}}' \
+  > "$sl_root/loop-project/.claude/settings.json"
+sl_loop_out="$(printf '%s' '{"model":"Sonnet"}' |
+  env -u ORKWORKS_CODEX_SESSION_REPORT_DIR -u CLAUDE_CONFIG_DIR \
+    PATH="$temp_dir/bin:$PATH" HOME="$sl_root/home" CLAUDE_PROJECT_DIR="$sl_root/loop-project" \
+    ORKWORKS_SESSION_ID='orkworks-session-secret' ORKWORKS_PORT='4567' \
+    ORKWORKS_REPORT_TOKEN='report-token-secret' REAL_PYTHON3="$real_python3" \
+    bash "$reporter" --marker "orkworks:harness-integration:v2:claude-code" \
+      --event StatusLine --report-rate-limits)"
+test "$sl_loop_out" = "[user] ok"
+
+# 8. Malformed or oversized (>256 KiB) settings fail safe silently.
+mkdir -p "$sl_root/bad-home/.claude"
+printf '{broken-json' > "$sl_root/bad-home/.claude/settings.json"
+sl_bad_err="$sl_root/bad.err"
+sl_bad_out="$(printf '%s' '{"model":"Sonnet"}' |
+  env -u ORKWORKS_CODEX_SESSION_REPORT_DIR -u CLAUDE_PROJECT_DIR -u CLAUDE_CONFIG_DIR \
+    PATH="$temp_dir/bin:$PATH" HOME="$sl_root/bad-home" \
+    ORKWORKS_SESSION_ID='orkworks-session-secret' ORKWORKS_PORT='4567' \
+    ORKWORKS_REPORT_TOKEN='report-token-secret' REAL_PYTHON3="$real_python3" \
+    bash "$reporter" --marker "orkworks:harness-integration:v2:claude-code" \
+      --event StatusLine --report-rate-limits 2>"$sl_bad_err")"
+test -z "$sl_bad_out"
+test ! -s "$sl_bad_err"
+
+python3 - "$sl_root/bad-home/.claude/settings.json" "$real_python3" "$sl_root/echo-statusline.py" <<'PY'
+import json, pathlib, sys
+pathlib.Path(sys.argv[1]).write_text(json.dumps({
+    "padding": "x" * (260 * 1024),
+    "statusLine": {"type": "command", "command": f"{sys.argv[2]} {sys.argv[3]} huge"},
+}))
+PY
+sl_huge_out="$(printf '%s' '{"model":"Sonnet"}' |
+  env -u ORKWORKS_CODEX_SESSION_REPORT_DIR -u CLAUDE_PROJECT_DIR -u CLAUDE_CONFIG_DIR \
+    PATH="$temp_dir/bin:$PATH" HOME="$sl_root/bad-home" \
+    ORKWORKS_SESSION_ID='orkworks-session-secret' ORKWORKS_PORT='4567' \
+    ORKWORKS_REPORT_TOKEN='report-token-secret' REAL_PYTHON3="$real_python3" \
+    bash "$reporter" --marker "orkworks:harness-integration:v2:claude-code" \
+      --event StatusLine --report-rate-limits)"
+test -z "$sl_huge_out"
+
+# 9. Parser fallbacks when python3 is absent from PATH:
+#    - With `node` available, both rate-limits POST and statusLine chaining work.
+#    - With a shell-only PATH (no python3/node/jq/perl), POSIX awk still
+#      discovers and chains custom statusLine commands while enforcing
+#      token stripping, recursion guards, explicit null stop, and 256 KiB cap.
+shell_only_bin="$sl_root/shell-only-bin"
+mkdir -p "$shell_only_bin"
+for tool in sh bash env awk wc printf cat; do
+  tool_path="$(command -v "$tool" || true)"
+  if [ -n "$tool_path" ]; then
+    ln -sf "$tool_path" "$shell_only_bin/$tool"
+  fi
+done
+mkdir -p "$sl_root/no-py-home/.claude" "$sl_root/no-py-proj/.claude"
+printf '%s' '{"other":{"statusLine":{"type":"command","command":"printf wrong"}},"statusLine":{"type":"command","command":"printf '\''%s|%s|%s|%s'\'' \"${ORKWORKS_STATUSLINE_CHAINING:-}\" \"${ORKWORKS_REPORT_TOKEN:-}\" \"${ORKWORKS_PROMPT_HOOK_GENERATION:-}\" \"$(cat)\""}}' \
+  > "$sl_root/no-py-home/.claude/settings.json"
+
+sl_nopy_err="$sl_root/nopy.err"
+sl_nopy_out="$(printf '%s' '{"model":"Opus"}' |
+  env -u ORKWORKS_SESSION_ID -u ORKWORKS_PORT -u CLAUDE_PROJECT_DIR -u CLAUDE_CONFIG_DIR \
+    PATH="$shell_only_bin" HOME="$sl_root/no-py-home" \
+    ORKWORKS_REPORT_TOKEN='report-token-secret' \
+    ORKWORKS_PROMPT_HOOK_GENERATION='generation-secret' \
+    bash "$reporter" --marker "orkworks:harness-integration:v2:claude-code" \
+      --event StatusLine --report-rate-limits 2>"$sl_nopy_err")"
+test ! -s "$sl_nopy_err"
+test "$sl_nopy_out" = '1|||{"model":"Opus"}'
+
+# Explicit `"statusLine": null` in project settings suppresses user fallback in shell-only PATH.
+printf '%s' '{"statusLine":null}' > "$sl_root/no-py-proj/.claude/settings.json"
+sl_nopy_null="$(printf '%s' '{"model":"Opus"}' |
+  env -u ORKWORKS_SESSION_ID -u ORKWORKS_PORT -u CLAUDE_CONFIG_DIR \
+    PATH="$shell_only_bin" HOME="$sl_root/no-py-home" CLAUDE_PROJECT_DIR="$sl_root/no-py-proj" \
+    bash "$reporter" --marker "orkworks:harness-integration:v2:claude-code" \
+      --event StatusLine --report-rate-limits)"
+test -z "$sl_nopy_null"
+
+# Owned marker in project settings falls through to user settings in shell-only PATH.
+printf '%s' '{"statusLine":{"type":"command","command":"report-harness-event.sh --marker orkworks:harness-integration:v2:claude-code --report-rate-limits"}}' \
+  > "$sl_root/no-py-proj/.claude/settings.json"
+sl_nopy_loop="$(printf '%s' '{"model":"Opus"}' |
+  env -u ORKWORKS_SESSION_ID -u ORKWORKS_PORT -u CLAUDE_CONFIG_DIR \
+    PATH="$shell_only_bin" HOME="$sl_root/no-py-home" CLAUDE_PROJECT_DIR="$sl_root/no-py-proj" \
+    bash "$reporter" --marker "orkworks:harness-integration:v2:claude-code" \
+      --event StatusLine --report-rate-limits)"
+test "$sl_nopy_loop" = '1|||{"model":"Opus"}'
+
+# Escaped quotes and backslashes in JSON command decode cleanly in shell-only PATH.
+printf '%s' '{"statusLine":{"type":"command","command":"printf '\''custom \"quoted\" ok'\''"}}' \
+  > "$sl_root/no-py-proj/.claude/settings.json"
+sl_nopy_esc="$(printf '%s' '{"model":"Opus"}' |
+  env -u ORKWORKS_SESSION_ID -u ORKWORKS_PORT -u CLAUDE_CONFIG_DIR \
+    PATH="$shell_only_bin" HOME="$sl_root/no-py-home" CLAUDE_PROJECT_DIR="$sl_root/no-py-proj" \
+    bash "$reporter" --marker "orkworks:harness-integration:v2:claude-code" \
+      --event StatusLine --report-rate-limits)"
+test "$sl_nopy_esc" = 'custom "quoted" ok'
+
+# Unicode escapes (\u00e9, surrogate pairs) in unrelated fields AND in command decode cleanly in shell-only PATH.
+printf '%s' '{"language":"\u00e9","statusLine":{"type":"command","command":"printf '\''caf\u00e9 \uD83D\uDE80'\''"}}' \
+  > "$sl_root/no-py-proj/.claude/settings.json"
+sl_nopy_uni="$(printf '%s' '{"model":"Opus"}' |
+  env -u ORKWORKS_SESSION_ID -u ORKWORKS_PORT -u CLAUDE_CONFIG_DIR \
+    PATH="$shell_only_bin" HOME="$sl_root/no-py-home" CLAUDE_PROJECT_DIR="$sl_root/no-py-proj" \
+    bash "$reporter" --marker "orkworks:harness-integration:v2:claude-code" \
+      --event StatusLine --report-rate-limits)"
+test "$sl_nopy_uni" = 'café 🚀'
+
+# Oversized (>256 KiB) settings file is skipped in shell-only PATH.
+python3 - "$sl_root/no-py-proj/.claude/settings.json" <<'PY'
+import json, pathlib, sys
+pathlib.Path(sys.argv[1]).write_text(json.dumps({
+    "padding": "x" * (260 * 1024),
+    "statusLine": {"type": "command", "command": "printf huge"},
+}))
+PY
+sl_nopy_huge="$(printf '%s' '{"model":"Opus"}' |
+  env -u ORKWORKS_SESSION_ID -u ORKWORKS_PORT -u CLAUDE_CONFIG_DIR \
+    PATH="$shell_only_bin" HOME="$sl_root/bad-home" CLAUDE_PROJECT_DIR="$sl_root/no-py-proj" \
+    bash "$reporter" --marker "orkworks:harness-integration:v2:claude-code" \
+      --event StatusLine --report-rate-limits)"
+test -z "$sl_nopy_huge"
+
+# Malformed JSON in shell-only PATH fails safe silently.
+printf '{broken-json' > "$sl_root/no-py-proj/.claude/settings.json"
+sl_nopy_bad_err="$sl_root/nopy-bad.err"
+sl_nopy_bad_out="$(printf '%s' '{"model":"Opus"}' |
+  env -u ORKWORKS_SESSION_ID -u ORKWORKS_PORT -u CLAUDE_CONFIG_DIR \
+    PATH="$shell_only_bin" HOME="$sl_root/bad-home" CLAUDE_PROJECT_DIR="$sl_root/no-py-proj" \
+    bash "$reporter" --marker "orkworks:harness-integration:v2:claude-code" \
+      --event StatusLine --report-rate-limits 2>"$sl_nopy_bad_err")"
+test -z "$sl_nopy_bad_out"
+test ! -s "$sl_nopy_bad_err"
+
+# When node is available (without python3), both rate_limits POST and chaining work.
+if command -v node >/dev/null 2>&1; then
+  node_only_bin="$sl_root/node-only-bin"
+  mkdir -p "$node_only_bin"
+  for tool in sh bash env printf cat; do
+    tool_path="$(command -v "$tool" || true)"
+    if [ -n "$tool_path" ]; then
+      ln -sf "$tool_path" "$node_only_bin/$tool"
+    fi
+  done
+  ln -sf "$(command -v node)" "$node_only_bin/node"
+  ln -sf "$temp_dir/bin/curl" "$node_only_bin/curl"
+  sl_node_bodies="$sl_root/node.bodies"
+  : > "$sl_node_bodies"
+  sl_node_out="$(printf '%s' '{"rate_limits":{"five_hour":{"used_percentage":42.5,"resets_at":1800000000}}}' |
+    env -u ORKWORKS_CODEX_SESSION_REPORT_DIR -u CLAUDE_PROJECT_DIR -u CLAUDE_CONFIG_DIR \
+      PATH="$node_only_bin" HOME="$sl_root/no-py-home" \
+      ORKWORKS_SESSION_ID='orkworks-session-secret' ORKWORKS_PORT='4567' \
+      ORKWORKS_REPORT_TOKEN='report-token-secret' \
+      TEST_HTTP_STATUS='204' TEST_CURL_BODIES_FILE="$sl_node_bodies" \
+      bash "$reporter" --marker "orkworks:harness-integration:v2:claude-code" \
+        --event StatusLine --report-rate-limits)"
+  test "$sl_node_out" = '1|||{"rate_limits":{"five_hour":{"used_percentage":42.5,"resets_at":1800000000}}}'
+  python3 - "$sl_node_bodies" <<'PY'
+import json, pathlib, sys
+bodies = [json.loads(line) for line in pathlib.Path(sys.argv[1]).read_text().splitlines() if line.strip()]
+assert bodies == [{"fiveHour": {"usedPercentage": 42.5, "resetsAt": 1800000000}}], bodies
+PY
+fi
+
+# 10. PowerShell reporter static contract check for statusLine chaining & guards.
+python3 - "$script_dir/report-harness-event.ps1" <<'PY'
+from pathlib import Path
+import sys
+source = Path(sys.argv[1]).read_text()
+for required in (
+    "ORKWORKS_STATUSLINE_CHAINING",
+    "CLAUDE_PROJECT_DIR",
+    "CLAUDE_CONFIG_DIR",
+    "CLAUDE_CODE_GIT_BASH_PATH",
+    "Format-Win32Arg",
+    "-EncodedCommand",
+    'Environment.Remove("ORKWORKS_REPORT_TOKEN")',
+    'Environment.Remove("ORKWORKS_PROMPT_HOOK_GENERATION")',
+):
+    if required not in source:
+        raise SystemExit(f"PowerShell reporter missing statusLine chaining guard: {required}")
+PY

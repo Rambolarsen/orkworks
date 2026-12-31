@@ -197,3 +197,203 @@ for ($i=0; $i -lt $cases.Count; $i++) {
         }
     }
 }
+
+#[test]
+fn claude_reporter_powershell_chains_user_status_line_and_strips_auth_tokens() {
+    let dir = tempfile::tempdir().unwrap();
+    let user_claude = dir.path().join(".claude");
+    std::fs::create_dir_all(&user_claude).unwrap();
+    let reporter =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/report-harness-event.ps1");
+    let payload =
+        r#"{"model":{"display_name":"Opus"},"rate_limits":{"five_hour":{"used_percentage":25.0}}}"#;
+
+    // 1. PowerShell fallback (when Git Bash is absent): runs the configured
+    //    command via PowerShell -EncodedCommand without losing stdin or tokens.
+    let upstream_script = dir.path().join("upstream-sl.ps1");
+    let capture_env = dir.path().join("upstream-env.txt");
+    std::fs::write(
+        &upstream_script,
+        r#"
+$raw = [Console]::In.ReadToEnd()
+$lines = @(
+    "chaining=$($env:ORKWORKS_STATUSLINE_CHAINING)"
+    "token=$($env:ORKWORKS_REPORT_TOKEN)"
+    "gen=$($env:ORKWORKS_PROMPT_HOOK_GENERATION)"
+    "stdin=$raw"
+)
+[IO.File]::WriteAllLines($env:TEST_SL_CAPTURE, $lines)
+[Console]::Out.Write("[win-ps] ok")
+"#,
+    )
+    .unwrap();
+    let upstream_cmd = format!(
+        "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{}\"",
+        upstream_script.display()
+    );
+    std::fs::write(
+        user_claude.join("settings.json"),
+        serde_json::to_vec(&json!({
+            "statusLine": {
+                "type": "command",
+                "command": upstream_cmd
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let empty_dir = dir.path().join("no-git");
+    std::fs::create_dir_all(&empty_dir).unwrap();
+    let ps_bin_dir = std::env::var_os("SystemRoot")
+        .map(|root| std::path::PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0"))
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows\System32\WindowsPowerShell\v1.0"));
+    let mut child = Command::new(ps_bin_dir.join("powershell.exe"))
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+        ])
+        .arg(&reporter)
+        .args([
+            "-Marker",
+            "orkworks:harness-integration:v2:claude-code",
+            "-Event",
+            "StatusLine",
+            "-ReportRateLimits",
+        ])
+        .env_remove("PSModulePath")
+        .env_remove("CLAUDE_PROJECT_DIR")
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env_remove("CLAUDE_CODE_GIT_BASH_PATH")
+        .env_remove("ORKWORKS_SESSION_ID")
+        .env_remove("ORKWORKS_PORT")
+        .env("PATH", &ps_bin_dir)
+        .env("ProgramFiles", &empty_dir)
+        .env("ProgramFiles(x86)", &empty_dir)
+        .env("LOCALAPPDATA", &empty_dir)
+        .env("USERPROFILE", dir.path())
+        .env("ORKWORKS_REPORT_TOKEN", "secret-token")
+        .env("ORKWORKS_PROMPT_HOOK_GENERATION", "secret-gen")
+        .env("TEST_SL_CAPTURE", &capture_env)
+        .current_dir(dir.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(&mut child.stdin.take().unwrap(), payload.as_bytes()).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "[win-ps] ok");
+    let captured = std::fs::read_to_string(&capture_env).unwrap();
+    assert!(captured.contains("chaining=1"), "{captured}");
+    assert!(
+        captured.contains("token=\r\n") || captured.contains("token=\n"),
+        "{captured}"
+    );
+    assert!(
+        captured.contains("gen=\r\n") || captured.contains("gen=\n"),
+        "{captured}"
+    );
+    assert!(captured.contains(payload), "{captured}");
+
+    // 2. Git Bash path (Claude's primary Windows statusLine shell when Git Bash
+    //    is installed): supports tilde expansion (`bash ~/.claude/upstream-sl.sh`)
+    //    and Bash script execution while stripping auth tokens.
+    let git_bash = [
+        std::env::var_os("CLAUDE_CODE_GIT_BASH_PATH").map(std::path::PathBuf::from),
+        Some(std::path::PathBuf::from(
+            r"C:\Program Files\Git\bin\bash.exe",
+        )),
+        Some(std::path::PathBuf::from(
+            r"C:\Program Files\Git\usr\bin\bash.exe",
+        )),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|path| path.is_file());
+    if let Some(git_bash) = git_bash {
+        let bash_script = user_claude.join("upstream-sl.sh");
+        let bash_capture = dir.path().join("upstream-bash-env.txt");
+        std::fs::write(
+            &bash_script,
+            "#!/usr/bin/env bash\nraw=$(cat)\n{\n  printf 'chaining=%s\\n' \"${ORKWORKS_STATUSLINE_CHAINING:-}\"\n  printf 'token=%s\\n' \"${ORKWORKS_REPORT_TOKEN:-}\"\n  printf 'gen=%s\\n' \"${ORKWORKS_PROMPT_HOOK_GENERATION:-}\"\n  printf 'stdin=%s\\n' \"$raw\"\n} > \"$TEST_SL_CAPTURE\"\nprintf '[win-gitbash] ok'\n",
+        )
+        .unwrap();
+        std::fs::write(
+            user_claude.join("settings.json"),
+            serde_json::to_vec(&json!({
+                "statusLine": {
+                    "type": "command",
+                    "command": "bash ~/.claude/upstream-sl.sh"
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let mut bash_child = Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
+            .arg(&reporter)
+            .args([
+                "-Marker",
+                "orkworks:harness-integration:v2:claude-code",
+                "-Event",
+                "StatusLine",
+                "-ReportRateLimits",
+            ])
+            .env_remove("PSModulePath")
+            .env_remove("CLAUDE_PROJECT_DIR")
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("ORKWORKS_SESSION_ID")
+            .env_remove("ORKWORKS_PORT")
+            .env("CLAUDE_CODE_GIT_BASH_PATH", &git_bash)
+            .env("USERPROFILE", dir.path())
+            .env("HOME", dir.path())
+            .env("ORKWORKS_REPORT_TOKEN", "secret-token")
+            .env("ORKWORKS_PROMPT_HOOK_GENERATION", "secret-gen")
+            .env("TEST_SL_CAPTURE", &bash_capture)
+            .current_dir(dir.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut bash_child.stdin.take().unwrap(), payload.as_bytes())
+            .unwrap();
+        let bash_output = bash_child.wait_with_output().unwrap();
+        assert!(
+            bash_output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&bash_output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&bash_output.stdout),
+            "[win-gitbash] ok"
+        );
+        let bash_captured = std::fs::read_to_string(&bash_capture).unwrap();
+        assert!(bash_captured.contains("chaining=1"), "{bash_captured}");
+        assert!(
+            bash_captured.contains("token=\r\n") || bash_captured.contains("token=\n"),
+            "{bash_captured}"
+        );
+        assert!(
+            bash_captured.contains("gen=\r\n") || bash_captured.contains("gen=\n"),
+            "{bash_captured}"
+        );
+        assert!(bash_captured.contains(payload), "{bash_captured}");
+    }
+}

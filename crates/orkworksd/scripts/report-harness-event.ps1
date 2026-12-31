@@ -67,9 +67,12 @@ if ($ReportPlanPath) {
 }
 
 if ($ReportRateLimits) {
+    $data = $null
+    try {
+        $data = $payload | ConvertFrom-Json
+    } catch {}
     if ($sessionId -and $port) {
         try {
-            $data = $payload | ConvertFrom-Json
             if ($data -is [System.Management.Automation.PSCustomObject] -and $data.rate_limits -is [System.Management.Automation.PSCustomObject]) {
                 $out = @{}
                 foreach ($pair in @(@("five_hour", "fiveHour"), @("seven_day", "sevenDay"))) {
@@ -90,6 +93,150 @@ if ($ReportRateLimits) {
                 }
             }
         } catch {}
+    }
+
+    if ($env:ORKWORKS_STATUSLINE_CHAINING -cne "1") {
+        $upstreamCommand = ""
+        try {
+            $projectDir = $env:CLAUDE_PROJECT_DIR
+            if (-not $projectDir -and $data -is [System.Management.Automation.PSCustomObject]) {
+                if ($data.workspace -is [System.Management.Automation.PSCustomObject] -and $data.workspace.project_dir -is [string] -and $data.workspace.project_dir) {
+                    $projectDir = $data.workspace.project_dir
+                } elseif ($data.cwd -is [string] -and $data.cwd) {
+                    $projectDir = $data.cwd
+                }
+            }
+            if (-not $projectDir) {
+                $projectDir = (Get-Location).Path
+            }
+
+            $candidates = New-Object System.Collections.Generic.List[string]
+            if ($projectDir) {
+                $candidates.Add((Join-Path $projectDir ".claude\settings.json"))
+            }
+            if ($env:CLAUDE_CONFIG_DIR) {
+                $candidates.Add((Join-Path $env:CLAUDE_CONFIG_DIR "settings.json"))
+            } elseif ($env:USERPROFILE) {
+                $candidates.Add((Join-Path $env:USERPROFILE ".claude\settings.json"))
+            } elseif ($env:HOME) {
+                $candidates.Add((Join-Path $env:HOME ".claude\settings.json"))
+            }
+
+            foreach ($candidate in $candidates) {
+                if (-not [System.IO.File]::Exists($candidate)) { continue }
+                try {
+                    $info = [System.IO.FileInfo]::new($candidate)
+                    if ($info.Length -gt 262144) { continue }
+                    $doc = [System.IO.File]::ReadAllText($candidate, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+                } catch { continue }
+                if ($doc -isnot [System.Management.Automation.PSCustomObject]) { continue }
+                $slProp = $null
+                foreach ($prop in $doc.PSObject.Properties) {
+                    if ($prop.Name -ceq "statusLine") { $slProp = $prop; break }
+                }
+                if ($null -eq $slProp) { continue }
+                $sl = $slProp.Value
+                if ($null -eq $sl) { break }
+                if ($sl -isnot [System.Management.Automation.PSCustomObject]) { continue }
+                $cmd = if ($sl.command -is [string]) { $sl.command } else { "" }
+                if ($cmd -and ($cmd.Contains("orkworks:harness-integration:") -or $cmd.Contains("--report-rate-limits") -or $cmd.Contains("-ReportRateLimits"))) {
+                    continue
+                }
+                if ($sl.type -ceq "command" -and $cmd.Trim()) {
+                    $upstreamCommand = $cmd
+                    break
+                }
+            }
+        } catch {}
+
+        if ($upstreamCommand) {
+            try {
+                function Format-Win32Arg {
+                    param([string]$Arg)
+                    $escaped = [regex]::Replace($Arg, '(\\*)"', '$1$1\"')
+                    $escaped = [regex]::Replace($escaped, '(\\+)$', '$1$1')
+                    return '"' + $escaped + '"'
+                }
+                function Resolve-ClaudeWindowsBash {
+                    if ($env:CLAUDE_CODE_GIT_BASH_PATH -and [System.IO.File]::Exists($env:CLAUDE_CODE_GIT_BASH_PATH)) {
+                        return $env:CLAUDE_CODE_GIT_BASH_PATH
+                    }
+                    $git = Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+                    if ($git -and $git.Source) {
+                        $gitRoot = Split-Path -Parent (Split-Path -Parent $git.Source)
+                        if ($gitRoot) {
+                            foreach ($rel in @("bin\bash.exe", "usr\bin\bash.exe")) {
+                                $candidate = Join-Path $gitRoot $rel
+                                if ([System.IO.File]::Exists($candidate)) { return $candidate }
+                            }
+                        }
+                    }
+                    $roots = @($env:ProgramFiles, ${env:ProgramFiles(x86)})
+                    if ($env:LOCALAPPDATA) { $roots += (Join-Path $env:LOCALAPPDATA "Programs") }
+                    foreach ($root in $roots) {
+                        if (-not $root) { continue }
+                        foreach ($rel in @("Git\bin\bash.exe", "Git\usr\bin\bash.exe")) {
+                            $candidate = Join-Path $root $rel
+                            if ([System.IO.File]::Exists($candidate)) { return $candidate }
+                        }
+                    }
+                    $sysRoot = if ($env:SystemRoot) { $env:SystemRoot.TrimEnd('\') } else { "" }
+                    $bash = Get-Command bash.exe -CommandType Application -All -ErrorAction SilentlyContinue |
+                        Where-Object {
+                            $src = $_.Source
+                            if (-not $src -or -not [System.IO.File]::Exists($src)) { return $false }
+                            $item = Get-Item -LiteralPath $src -ErrorAction SilentlyContinue
+                            if (-not $item -or $item.Length -le 0) { return $false }
+                            if ($sysRoot -and (
+                                $src.StartsWith("$sysRoot\System32\", [StringComparison]::OrdinalIgnoreCase) -or
+                                $src.StartsWith("$sysRoot\SysWOW64\", [StringComparison]::OrdinalIgnoreCase)
+                            )) {
+                                return $false
+                            }
+                            return $true
+                        } |
+                        Select-Object -First 1
+                    if ($bash -and $bash.Source) { return $bash.Source }
+                    return $null
+                }
+
+                $psi = [System.Diagnostics.ProcessStartInfo]::new()
+                $gitBash = Resolve-ClaudeWindowsBash
+                if ($gitBash) {
+                    $psi.FileName = $gitBash
+                    $psi.Arguments = "-c " + (Format-Win32Arg $upstreamCommand)
+                } else {
+                    $psPath = if ($env:SystemRoot) {
+                        Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+                    } else { "" }
+                    $psi.FileName = if ($psPath -and [System.IO.File]::Exists($psPath)) { $psPath } else { "powershell.exe" }
+                    $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($upstreamCommand))
+                    $psi.Arguments = "-NoProfile -NonInteractive -EncodedCommand $encoded"
+                }
+                $psi.UseShellExecute = $false
+                $psi.RedirectStandardInput = $true
+                $psi.RedirectStandardOutput = $true
+                $psi.RedirectStandardError = $false
+                [void]$psi.Environment.Remove("ORKWORKS_REPORT_TOKEN")
+                [void]$psi.Environment.Remove("ORKWORKS_PROMPT_HOOK_GENERATION")
+                $psi.Environment["ORKWORKS_STATUSLINE_CHAINING"] = "1"
+                $proc = [System.Diagnostics.Process]::Start($psi)
+                $outStream = [Console]::OpenStandardOutput()
+                $stdoutTask = $proc.StandardOutput.BaseStream.CopyToAsync($outStream)
+                $payloadBytes = [System.Text.UTF8Encoding]::new($false).GetBytes($payload)
+                try {
+                    $proc.StandardInput.BaseStream.Write($payloadBytes, 0, $payloadBytes.Length)
+                    $proc.StandardInput.BaseStream.Flush()
+                } catch [System.IO.IOException] {}
+                try {
+                    $proc.StandardInput.Close()
+                } catch [System.IO.IOException] {}
+                $stdoutTask.Wait()
+                $outStream.Flush()
+                $proc.WaitForExit()
+                exit $proc.ExitCode
+            } catch {}
+        }
     }
     exit
 }

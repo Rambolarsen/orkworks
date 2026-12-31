@@ -1982,12 +1982,14 @@ logging disabled and ambient token env vars cleared, binding a unique native
 GitHub account via `account.list` when supported before and after
 `account.getQuota`. On Windows both exchanges use overlapped stdio pipes and
 a suspended child assigned to an invocation-owned Job before resume. For Claude
-Code, the owned `statusLine` command in
-`.claude/settings.local.json` (installed only when no custom user `statusLine`
-is present) passively forwards validated `rate_limits` (`five_hour` /
+Code, the owned `statusLine` command in `.claude/settings.local.json`
+(installed whenever `.claude/settings.local.json` itself has no foreign
+`statusLine`) passively forwards validated `rate_limits` (`five_hour` /
 `seven_day`) to `POST /sessions/:id/rate-limits`, held in memory for the
-active workspace identity and returned by `/harnesses/usage/refresh`. Enabled
-probes run concurrently. The response exposes only validated quota windows and
+active workspace identity and returned by `/harnesses/usage/refresh`, and
+chains the original stdin payload to any custom `statusLine` in project
+`.claude/settings.json` or user `${CLAUDE_CONFIG_DIR:-~/.claude}/settings.json`
+with OrkWorks auth tokens stripped. Enabled probes run concurrently. The response exposes only validated quota windows and
 the time of observation. The Settings component drops results after a failed
 refresh and discards them when the workspace or configuration changes. The
 route does not update session-level capacity or Taskmaster selection.

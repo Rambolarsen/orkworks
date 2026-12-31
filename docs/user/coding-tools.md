@@ -233,8 +233,10 @@ the usage belongs to the signed-in ChatGPT billing workspace, Antigravity reads 
 account quota through `agy usage --json`, Copilot reads its account quota
 through headless `copilot` JSON-RPC, and Claude Code passively captures rate
 limits from active turns when its OrkWorks `statusLine` integration is active
-(existing custom `statusLine` commands are preserved untouched). Signed-in
-accounts stay managed by each tool. A reset time describes the reported window.
+(custom `statusLine` commands in project `.claude/settings.json` or user
+`~/.claude/settings.json` are chained so their output still renders; a custom
+`statusLine` in `.claude/settings.local.json` itself is preserved untouched).
+Signed-in accounts stay managed by each tool. A reset time describes the reported window.
 Select **Refresh** again to check the allowance after reset.
 
 ## Coding tools and model providers

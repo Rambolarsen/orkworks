@@ -238,36 +238,6 @@ fn status_line_matches(value: &Value, expected_command: &str) -> bool {
         && value.get("command").and_then(Value::as_str) == Some(expected_command)
 }
 
-fn file_has_external_status_line(path: &Path) -> bool {
-    match std::fs::read(path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-        Err(_) => true,
-        Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
-            Ok(Value::Object(map)) => map
-                .get("statusLine")
-                .is_some_and(|value| !is_owned_status_line(value)),
-            _ => true,
-        },
-    }
-}
-
-fn workspace_allows_status_line(workspace_root: &Path) -> bool {
-    // On Windows the native home ignores HOME. Only an isolated test child
-    // can supply a user settings directory; other tests have project scope only.
-    #[cfg(test)]
-    let home = crate::test_support::isolated_git_fixture::installation_home();
-    #[cfg(not(test))]
-    let home = dirs::home_dir();
-    !has_external_status_line(workspace_root, home.as_deref())
-}
-
-fn has_external_status_line(workspace_root: &Path, user_home: Option<&Path>) -> bool {
-    if file_has_external_status_line(&workspace_root.join(".claude/settings.json")) {
-        return true;
-    }
-    user_home.is_some_and(|home| file_has_external_status_line(&home.join(".claude/settings.json")))
-}
-
 const TOOL_LABEL: &str = "Claude";
 
 fn extract_marker(hook: &Value) -> Option<&str> {
@@ -343,36 +313,20 @@ fn probe(
     document: &Map<String, Value>,
     reporter: &Path,
 ) -> Result<FragmentState, IntegrationError> {
-    probe_with_status_line(document, reporter, true)
+    probe_bundle(document, reporter, CURRENT_ASSETS)
 }
 
-pub(super) fn probe_for_workspace(
+pub(super) fn probe_for_contract(
     document: &Map<String, Value>,
     reporter: &Path,
-    workspace_root: &Path,
     contract: &ToolHookContract,
 ) -> Result<FragmentState, IntegrationError> {
-    let allow_status_line = workspace_allows_status_line(workspace_root);
-    probe_bundle(
-        document,
-        reporter,
-        allow_status_line,
-        contract.additional_reporter_assets,
-    )
-}
-
-fn probe_with_status_line(
-    document: &Map<String, Value>,
-    reporter: &Path,
-    allow_status_line: bool,
-) -> Result<FragmentState, IntegrationError> {
-    probe_bundle(document, reporter, allow_status_line, CURRENT_ASSETS)
+    probe_bundle(document, reporter, contract.additional_reporter_assets)
 }
 
 fn probe_bundle(
     document: &Map<String, Value>,
     reporter: &Path,
-    allow_status_line: bool,
     assets: &[&str],
 ) -> Result<FragmentState, IntegrationError> {
     let platform = ReporterPlatform::current();
@@ -394,18 +348,15 @@ fn probe_bundle(
         |_profile, group| marker_state(group, None, None, AsyncSpec::Any),
     )?;
     match hooks_state {
-        FragmentState::Installed => match (allow_status_line, document.get("statusLine")) {
-            (true, None) => return Ok(FragmentState::Drifted),
-            (true, Some(status_line))
+        FragmentState::Installed => match document.get("statusLine") {
+            None => return Ok(FragmentState::Drifted),
+            Some(status_line)
                 if is_owned_status_line(status_line)
                     && !status_line_matches(
                         status_line,
                         &status_line_command_for_platform(platform, reporter),
                     ) =>
             {
-                return Ok(FragmentState::Drifted);
-            }
-            (false, Some(status_line)) if is_owned_status_line(status_line) => {
                 return Ok(FragmentState::Drifted);
             }
             _ => {}
@@ -432,36 +383,20 @@ pub(super) fn prompt_attention_probe(
 }
 
 fn merge(document: &mut Map<String, Value>, reporter: &Path) -> Result<(), IntegrationError> {
-    merge_with_status_line(document, reporter, true)
+    merge_bundle(document, reporter, CURRENT_ASSETS)
 }
 
-pub(super) fn merge_for_workspace(
+pub(super) fn merge_for_contract(
     document: &mut Map<String, Value>,
     reporter: &Path,
-    workspace_root: &Path,
     contract: &ToolHookContract,
 ) -> Result<(), IntegrationError> {
-    let allow_status_line = workspace_allows_status_line(workspace_root);
-    merge_bundle(
-        document,
-        reporter,
-        allow_status_line,
-        contract.additional_reporter_assets,
-    )
-}
-
-fn merge_with_status_line(
-    document: &mut Map<String, Value>,
-    reporter: &Path,
-    allow_status_line: bool,
-) -> Result<(), IntegrationError> {
-    merge_bundle(document, reporter, allow_status_line, CURRENT_ASSETS)
+    merge_bundle(document, reporter, contract.additional_reporter_assets)
 }
 
 fn merge_bundle(
     document: &mut Map<String, Value>,
     reporter: &Path,
-    allow_status_line: bool,
     assets: &[&str],
 ) -> Result<(), IntegrationError> {
     if remove(document)? == FragmentState::Ambiguous {
@@ -484,9 +419,7 @@ fn merge_bundle(
             )
         }),
     )?;
-    let should_write_status_line =
-        allow_status_line && document.get("statusLine").is_none_or(is_owned_status_line);
-    if should_write_status_line {
+    if document.get("statusLine").is_none_or(is_owned_status_line) {
         document.insert(
             "statusLine".into(),
             json!({
@@ -850,7 +783,8 @@ mod tests {
         );
         assert!(clear.is_file());
 
-        // A custom user command must make the owned local override drift.
+        // A custom user-level statusLine stays untouched while the owned local
+        // statusLine remains Installed and chains to it at runtime.
         assert!(is_owned_status_line(&persisted["statusLine"]));
         assert_eq!(
             claude.status(&ctx).unwrap().registration,
@@ -862,7 +796,7 @@ mod tests {
         std::fs::write(&user_settings, custom).unwrap();
         assert_eq!(
             claude.status(&ctx).unwrap().registration,
-            IntegrationRegistration::Drifted
+            IntegrationRegistration::Installed
         );
 
         let removed = handler(&IntegrationBinding::Claude)
@@ -881,6 +815,7 @@ mod tests {
                 .map_or(true, |v| v.as_array().map_or(true, Vec::is_empty)),
             "PostToolUse must be gone (or absent) after uninstall; got: {persisted}"
         );
+        assert!(persisted.get("statusLine").is_none());
 
         let reinstalled = handler(&IntegrationBinding::Claude).install(&ctx).unwrap();
         assert_eq!(
@@ -889,7 +824,7 @@ mod tests {
             "re-install"
         );
         let local: Value = serde_json::from_slice(&std::fs::read(&target).unwrap()).unwrap();
-        assert!(local.get("statusLine").is_none());
+        assert!(local.get("statusLine").is_some_and(is_owned_status_line));
         assert_eq!(std::fs::read_to_string(user_settings).unwrap(), custom);
     }
 
@@ -1020,65 +955,34 @@ mod tests {
     }
 
     #[test]
-    fn preserves_custom_status_line_from_project_or_user_settings_scope() {
+    fn installs_owned_status_line_alongside_project_settings_status_line() {
         let workspace = tempfile::tempdir().unwrap();
-        let home = tempfile::tempdir().unwrap();
-        assert!(!has_external_status_line(
-            workspace.path(),
-            Some(home.path())
-        ));
-
-        // Project-level .claude/settings.json statusLine suppresses local install.
         let project_claude = workspace.path().join(".claude");
         std::fs::create_dir_all(&project_claude).unwrap();
-        std::fs::write(
-            project_claude.join("settings.json"),
-            r#"{"statusLine":{"type":"command","command":"/usr/local/bin/project-sl"}}"#,
-        )
-        .unwrap();
-        assert!(has_external_status_line(
-            workspace.path(),
-            Some(home.path())
-        ));
+        let project_settings_path = project_claude.join("settings.json");
+        let project_custom =
+            r#"{"statusLine":{"type":"command","command":"/usr/local/bin/project-sl"}}"#;
+        std::fs::write(&project_settings_path, project_custom).unwrap();
 
-        // User-level ~/.claude/settings.json statusLine also suppresses local install.
-        std::fs::remove_file(project_claude.join("settings.json")).unwrap();
-        let home_claude = home.path().join(".claude");
-        std::fs::create_dir_all(&home_claude).unwrap();
-        std::fs::write(
-            home_claude.join("settings.json"),
-            r#"{"statusLine":{"type":"command","command":"/usr/local/bin/user-sl"}}"#,
-        )
-        .unwrap();
-        assert!(has_external_status_line(
-            workspace.path(),
-            Some(home.path())
-        ));
-
-        // When external statusLine is present, merge omits local statusLine and probe accepts it.
         let reporter = Path::new("/tmp/report-harness-event.sh");
         let mut doc = Map::new();
-        merge_with_status_line(&mut doc, reporter, false).unwrap();
-        assert!(!doc.contains_key("statusLine"));
+        merge_for_contract(&mut doc, reporter, &HANDLER.contract).unwrap();
+        assert!(doc.get("statusLine").is_some_and(is_owned_status_line));
         assert_eq!(
-            probe_with_status_line(&doc, reporter, false).unwrap(),
+            probe_for_contract(&doc, reporter, &HANDLER.contract).unwrap(),
             FragmentState::Installed
+        );
+        assert_eq!(
+            std::fs::read_to_string(&project_settings_path).unwrap(),
+            project_custom
         );
 
-        // If an owned local statusLine was installed earlier, probe marks it Drifted and
-        // reconcile removes it so it stops shadowing the external statusLine.
-        let mut shadowing = Map::new();
-        merge_with_status_line(&mut shadowing, reporter, true).unwrap();
-        assert!(shadowing.contains_key("statusLine"));
+        // Pre-existing workspace hooks without statusLine must read Drifted even when
+        // project settings define a custom statusLine so reconcile installs the wrapper.
+        doc.remove("statusLine");
         assert_eq!(
-            probe_with_status_line(&shadowing, reporter, false).unwrap(),
+            probe_for_contract(&doc, reporter, &HANDLER.contract).unwrap(),
             FragmentState::Drifted
-        );
-        merge_with_status_line(&mut shadowing, reporter, false).unwrap();
-        assert!(!shadowing.contains_key("statusLine"));
-        assert_eq!(
-            probe_with_status_line(&shadowing, reporter, false).unwrap(),
-            FragmentState::Installed
         );
     }
 }

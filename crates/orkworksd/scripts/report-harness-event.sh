@@ -12,8 +12,10 @@ event=""
 # session POSTs entirely — the sidecar canonicalizes/rejects the path.
 report_plan_path="no"
 # Rate-limits mode: set by Claude's installed statusLine command passing
-# `--report-rate-limits`. Forwards only validated `rate_limits` windows
-# (five_hour / seven_day) to `/sessions/:id/rate-limits` and exits silently.
+# `--report-rate-limits`. Forwards validated `rate_limits` windows
+# (five_hour / seven_day) to `/sessions/:id/rate-limits`, then delegates the
+# exact stdin payload to any lower-precedence project/user `statusLine` command
+# (`.claude/settings.json` or `${CLAUDE_CONFIG_DIR:-~/.claude}/settings.json`).
 report_rate_limits="no"
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -63,6 +65,439 @@ while [ $# -gt 0 ]; do
       ;;
   esac
 done
+
+# Rate-limits mode: read stdin verbatim (preserving trailing newlines), extract
+# validated `rate_limits.five_hour` / `seven_day` and resolve any shadowed
+# project/user `statusLine` command (preferring python3, falling back to node
+# or a strict POSIX awk JSON parser for chaining-only when python3 and node are
+# absent from PATH), POST rate limits if inside an OrkWorks session, and
+# delegate to the upstream `statusLine` command with OrkWorks auth tokens
+# stripped.
+if [ "$report_rate_limits" = "yes" ]; then
+  payload=""
+  IFS= read -r -d '' payload || true
+  rl_and_cmd=""
+  if command -v python3 >/dev/null 2>&1; then
+    IFS= read -r -d '' rl_and_cmd < <(printf '%s' "$payload" | \
+      python3 -c 'import json, os, sys
+
+MAX_SETTINGS_BYTES = 256 * 1024
+OWNED_TOKENS = (
+    "orkworks:harness-integration:",
+    "--report-rate-limits",
+    "-ReportRateLimits",
+)
+
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    data = None
+
+rl_json = ""
+if isinstance(data, dict):
+    rl = data.get("rate_limits")
+    if isinstance(rl, dict):
+        out = {}
+        for src, dst in (("five_hour", "fiveHour"), ("seven_day", "sevenDay")):
+            entry = rl.get(src)
+            if not isinstance(entry, dict):
+                continue
+            used = entry.get("used_percentage")
+            if isinstance(used, bool) or not isinstance(used, (int, float)):
+                continue
+            item = {"usedPercentage": used}
+            resets = entry.get("resets_at")
+            if not isinstance(resets, bool) and isinstance(resets, (int, float, str)):
+                item["resetsAt"] = resets
+            out[dst] = item
+        if out:
+            rl_json = json.dumps(out, separators=(",", ":"))
+
+upstream_cmd = ""
+if os.environ.get("ORKWORKS_STATUSLINE_CHAINING") != "1":
+    project_dir = os.environ.get("CLAUDE_PROJECT_DIR") or ""
+    if not project_dir and isinstance(data, dict):
+        ws = data.get("workspace")
+        if isinstance(ws, dict) and isinstance(ws.get("project_dir"), str) and ws["project_dir"]:
+            project_dir = ws["project_dir"]
+        elif isinstance(data.get("cwd"), str) and data["cwd"]:
+            project_dir = data["cwd"]
+    if not project_dir:
+        try:
+            project_dir = os.getcwd()
+        except OSError:
+            project_dir = ""
+
+    candidates = []
+    if project_dir:
+        candidates.append(os.path.join(project_dir, ".claude", "settings.json"))
+    cfg_dir = os.environ.get("CLAUDE_CONFIG_DIR") or ""
+    if cfg_dir:
+        candidates.append(os.path.join(cfg_dir, "settings.json"))
+    else:
+        home = os.environ.get("HOME") or ""
+        if home:
+            candidates.append(os.path.join(home, ".claude", "settings.json"))
+
+    for path in candidates:
+        try:
+            with open(path, "rb") as fh:
+                raw = fh.read(MAX_SETTINGS_BYTES + 1)
+            if len(raw) > MAX_SETTINGS_BYTES:
+                continue
+            doc = json.loads(raw.decode("utf-8"))
+        except Exception:
+            continue
+        if not isinstance(doc, dict) or "statusLine" not in doc:
+            continue
+        sl = doc["statusLine"]
+        if sl is None:
+            break
+        if not isinstance(sl, dict):
+            continue
+        cmd = sl.get("command")
+        if isinstance(cmd, str) and any(tok in cmd for tok in OWNED_TOKENS):
+            continue
+        if sl.get("type") == "command" and isinstance(cmd, str) and cmd.strip():
+            upstream_cmd = cmd
+            break
+
+sys.stdout.write(rl_json + "\n" + upstream_cmd)' 2>/dev/null) || true
+  elif command -v node >/dev/null 2>&1; then
+    IFS= read -r -d '' rl_and_cmd < <(printf '%s' "$payload" | \
+      node -e '
+const fs = require("fs");
+const path = require("path");
+const MAX_BYTES = 256 * 1024;
+const OWNED = ["orkworks:harness-integration:", "--report-rate-limits", "-ReportRateLimits"];
+let data = null;
+try { data = JSON.parse(fs.readFileSync(0, "utf8")); } catch {}
+let rlJson = "";
+if (data && typeof data === "object" && !Array.isArray(data) && data.rate_limits && typeof data.rate_limits === "object" && !Array.isArray(data.rate_limits)) {
+  const out = {};
+  for (const [src, dst] of [["five_hour", "fiveHour"], ["seven_day", "sevenDay"]]) {
+    const entry = data.rate_limits[src];
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const used = entry.used_percentage;
+    if (typeof used !== "number" || !Number.isFinite(used)) continue;
+    const item = { usedPercentage: used };
+    const resets = entry.resets_at;
+    if ((typeof resets === "number" && Number.isFinite(resets)) || typeof resets === "string") item.resetsAt = resets;
+    out[dst] = item;
+  }
+  if (Object.keys(out).length > 0) rlJson = JSON.stringify(out);
+}
+let upstreamCmd = "";
+if (process.env.ORKWORKS_STATUSLINE_CHAINING !== "1") {
+  let projectDir = process.env.CLAUDE_PROJECT_DIR || "";
+  if (!projectDir && data && typeof data === "object" && !Array.isArray(data)) {
+    if (data.workspace && typeof data.workspace === "object" && typeof data.workspace.project_dir === "string" && data.workspace.project_dir) {
+      projectDir = data.workspace.project_dir;
+    } else if (typeof data.cwd === "string" && data.cwd) {
+      projectDir = data.cwd;
+    }
+  }
+  if (!projectDir) { try { projectDir = process.cwd(); } catch {} }
+  const candidates = [];
+  if (projectDir) candidates.push(path.join(projectDir, ".claude", "settings.json"));
+  if (process.env.CLAUDE_CONFIG_DIR) candidates.push(path.join(process.env.CLAUDE_CONFIG_DIR, "settings.json"));
+  else if (process.env.HOME) candidates.push(path.join(process.env.HOME, ".claude", "settings.json"));
+  for (const filePath of candidates) {
+    let doc = null;
+    try {
+      const fd = fs.openSync(filePath, "r");
+      try {
+        const buf = Buffer.alloc(MAX_BYTES + 1);
+        const bytesRead = fs.readSync(fd, buf, 0, MAX_BYTES + 1, 0);
+        if (bytesRead > MAX_BYTES) continue;
+        doc = JSON.parse(buf.subarray(0, bytesRead).toString("utf8"));
+      } finally { fs.closeSync(fd); }
+    } catch { continue; }
+    if (!doc || typeof doc !== "object" || Array.isArray(doc) || !Object.prototype.hasOwnProperty.call(doc, "statusLine")) continue;
+    const sl = doc.statusLine;
+    if (sl === null) break;
+    if (!sl || typeof sl !== "object" || Array.isArray(sl)) continue;
+    const cmd = typeof sl.command === "string" ? sl.command : "";
+    if (cmd && OWNED.some((tok) => cmd.includes(tok))) continue;
+    if (sl.type === "command" && cmd.trim()) { upstreamCmd = cmd; break; }
+  }
+}
+process.stdout.write(rlJson + "\n" + upstreamCmd);
+' 2>/dev/null) || true
+  elif [ "${ORKWORKS_STATUSLINE_CHAINING:-}" != "1" ] && command -v awk >/dev/null 2>&1; then
+    awk_candidates=()
+    awk_project_dir="${CLAUDE_PROJECT_DIR:-${PWD:-}}"
+    if [ -n "$awk_project_dir" ]; then
+      awk_candidates+=("$awk_project_dir/.claude/settings.json")
+    fi
+    if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then
+      awk_candidates+=("$CLAUDE_CONFIG_DIR/settings.json")
+    elif [ -n "${HOME:-}" ]; then
+      awk_candidates+=("$HOME/.claude/settings.json")
+    fi
+    for awk_cand in "${awk_candidates[@]}"; do
+      if [ ! -f "$awk_cand" ] || [ ! -r "$awk_cand" ]; then
+        continue
+      fi
+      awk_out=""
+      IFS= read -r -d '' awk_out < <(LC_ALL=C awk '
+function skip_ws() {
+  while (pos <= slen) {
+    c = substr(src, pos, 1)
+    if (c == " " || c == "\t" || c == "\r" || c == "\n") pos++
+    else break
+  }
+}
+function hex_val(ch, idx) {
+  idx = index("0123456789abcdefABCDEF", ch)
+  if (idx == 0) return -1
+  if (idx > 16) return idx - 7
+  return idx - 1
+}
+function read_hex4(   h1, h2, h3, h4) {
+  if (pos + 3 > slen) return -1
+  h1 = hex_val(substr(src, pos, 1))
+  h2 = hex_val(substr(src, pos + 1, 1))
+  h3 = hex_val(substr(src, pos + 2, 1))
+  h4 = hex_val(substr(src, pos + 3, 1))
+  if (h1 < 0 || h2 < 0 || h3 < 0 || h4 < 0) return -1
+  pos += 4
+  return ((h1 * 16 + h2) * 16 + h3) * 16 + h4
+}
+function utf8_encode(cp) {
+  if (cp <= 127) return sprintf("%c", cp)
+  if (cp <= 2047) return sprintf("%c%c", 192 + int(cp / 64), 128 + (cp % 64))
+  if (cp <= 65535) return sprintf("%c%c%c", 224 + int(cp / 4096), 128 + (int(cp / 64) % 64), 128 + (cp % 64))
+  return sprintf("%c%c%c%c", 240 + int(cp / 262144), 128 + (int(cp / 4096) % 64), 128 + (int(cp / 64) % 64), 128 + (cp % 64))
+}
+function parse_string(   out, c, e, code, low, cp) {
+  if (substr(src, pos, 1) != "\"") return 0
+  pos++
+  out = ""
+  while (pos <= slen) {
+    c = substr(src, pos, 1)
+    pos++
+    if (c == "\"") { str_val = out; return 1 }
+    if (c == "\\") {
+      if (pos > slen) return 0
+      e = substr(src, pos, 1)
+      pos++
+      if (e == "\"" || e == "\\" || e == "/") out = out e
+      else if (e == "b") out = out "\b"
+      else if (e == "f") out = out "\f"
+      else if (e == "n") out = out "\n"
+      else if (e == "r") out = out "\r"
+      else if (e == "t") out = out "\t"
+      else if (e == "u") {
+        code = read_hex4()
+        if (code < 0) return 0
+        if (code >= 55296 && code <= 56319) {
+          if (substr(src, pos, 2) != "\\u") return 0
+          pos += 2
+          low = read_hex4()
+          if (low < 56320 || low > 57343) return 0
+          cp = 65536 + (code - 55296) * 1024 + (low - 56320)
+          out = out utf8_encode(cp)
+        } else if (code >= 56320 && code <= 57343) {
+          return 0
+        } else if (code > 0) {
+          out = out utf8_encode(code)
+        }
+      } else return 0
+    } else {
+      out = out c
+    }
+  }
+  return 0
+}
+function skip_number(   c, digits) {
+  if (substr(src, pos, 1) == "-") pos++
+  if (pos > slen) return 0
+  c = substr(src, pos, 1)
+  if (c == "0") { pos++ }
+  else if (c >= "1" && c <= "9") {
+    while (pos <= slen) {
+      c = substr(src, pos, 1)
+      if (c >= "0" && c <= "9") pos++
+      else break
+    }
+  } else return 0
+  if (substr(src, pos, 1) == ".") {
+    pos++; digits = 0
+    while (pos <= slen) {
+      c = substr(src, pos, 1)
+      if (c >= "0" && c <= "9") { pos++; digits++ }
+      else break
+    }
+    if (digits == 0) return 0
+  }
+  c = substr(src, pos, 1)
+  if (c == "e" || c == "E") {
+    pos++
+    c = substr(src, pos, 1)
+    if (c == "+" || c == "-") pos++
+    digits = 0
+    while (pos <= slen) {
+      c = substr(src, pos, 1)
+      if (c >= "0" && c <= "9") { pos++; digits++ }
+      else break
+    }
+    if (digits == 0) return 0
+  }
+  return 1
+}
+function skip_value(depth,   c) {
+  if (depth > 64) return 0
+  skip_ws()
+  if (pos > slen) return 0
+  c = substr(src, pos, 1)
+  if (c == "\"") return parse_string()
+  if (c == "{") {
+    pos++; skip_ws()
+    if (substr(src, pos, 1) == "}") { pos++; return 1 }
+    while (1) {
+      skip_ws()
+      if (!parse_string()) return 0
+      skip_ws()
+      if (substr(src, pos, 1) != ":") return 0
+      pos++
+      if (!skip_value(depth + 1)) return 0
+      skip_ws()
+      c = substr(src, pos, 1)
+      if (c == ",") { pos++; continue }
+      if (c == "}") { pos++; return 1 }
+      return 0
+    }
+  }
+  if (c == "[") {
+    pos++; skip_ws()
+    if (substr(src, pos, 1) == "]") { pos++; return 1 }
+    while (1) {
+      if (!skip_value(depth + 1)) return 0
+      skip_ws()
+      c = substr(src, pos, 1)
+      if (c == ",") { pos++; continue }
+      if (c == "]") { pos++; return 1 }
+      return 0
+    }
+  }
+  if (substr(src, pos, 4) == "true") { pos += 4; return 1 }
+  if (substr(src, pos, 5) == "false") { pos += 5; return 1 }
+  if (substr(src, pos, 4) == "null") { pos += 4; return 1 }
+  if (c == "-" || (c >= "0" && c <= "9")) return skip_number()
+  return 0
+}
+function parse_status_line_obj(   key, c) {
+  pos++; skip_ws()
+  if (substr(src, pos, 1) == "}") { pos++; return 1 }
+  while (1) {
+    skip_ws()
+    if (!parse_string()) return 0
+    key = str_val
+    skip_ws()
+    if (substr(src, pos, 1) != ":") return 0
+    pos++; skip_ws()
+    if (key == "type" && substr(src, pos, 1) == "\"") {
+      if (!parse_string()) return 0
+      sl_type = str_val
+    } else if (key == "command" && substr(src, pos, 1) == "\"") {
+      if (!parse_string()) return 0
+      sl_cmd = str_val
+    } else {
+      if (!skip_value(2)) return 0
+    }
+    skip_ws()
+    c = substr(src, pos, 1)
+    if (c == ",") { pos++; continue }
+    if (c == "}") { pos++; return 1 }
+    return 0
+  }
+}
+{
+  src = (NR == 1 ? $0 : src "\n" $0)
+  if (length(src) > 262144) { too_big = 1; exit 0 }
+}
+END {
+  if (too_big) exit 0
+  slen = length(src)
+  if (slen == 0) exit 0
+  pos = 1
+  skip_ws()
+  if (substr(src, pos, 1) != "{") exit 0
+  pos++; skip_ws()
+  if (substr(src, pos, 1) != "}") {
+    while (1) {
+      skip_ws()
+      if (!parse_string()) exit 0
+      key = str_val
+      skip_ws()
+      if (substr(src, pos, 1) != ":") exit 0
+      pos++; skip_ws()
+      if (key == "statusLine") {
+        sl_null = 0; sl_type = ""; sl_cmd = ""
+        if (substr(src, pos, 4) == "null") {
+          pos += 4; sl_null = 1
+        } else if (substr(src, pos, 1) == "{") {
+          if (!parse_status_line_obj()) exit 0
+        } else {
+          if (!skip_value(1)) exit 0
+        }
+      } else {
+        if (!skip_value(1)) exit 0
+      }
+      skip_ws()
+      c = substr(src, pos, 1)
+      if (c == ",") { pos++; continue }
+      if (c == "}") { pos++; break }
+      exit 0
+    }
+  } else {
+    pos++
+  }
+  skip_ws()
+  if (pos <= slen) exit 0
+  if (sl_null) { printf "NULL\n"; exit 0 }
+  if (sl_type == "command") {
+    trimmed = sl_cmd
+    gsub(/^[ \t\r\n]+|[ \t\r\n]+$/, "", trimmed)
+    if (trimmed == "") exit 0
+    if (index(sl_cmd, "orkworks:harness-integration:") || index(sl_cmd, "--report-rate-limits") || index(sl_cmd, "-ReportRateLimits")) exit 0
+    printf "CMD\n%s", sl_cmd
+  }
+}' "$awk_cand" 2>/dev/null) || true
+      awk_kind="${awk_out%%$'\n'*}"
+      if [ "$awk_kind" = "NULL" ]; then
+        break
+      elif [ "$awk_kind" = "CMD" ] && [ "$awk_out" != "$awk_kind" ]; then
+        rl_and_cmd=$'\n'"${awk_out#*$'\n'}"
+        break
+      fi
+    done
+  fi
+
+  rate_limits_payload="${rl_and_cmd%%$'\n'*}"
+  if [ "$rl_and_cmd" = "$rate_limits_payload" ]; then
+    upstream_status_line=""
+  else
+    upstream_status_line="${rl_and_cmd#*$'\n'}"
+  fi
+
+  if [ -n "${ORKWORKS_SESSION_ID:-}" ] && [ -n "${ORKWORKS_PORT:-}" ] && [ -n "$rate_limits_payload" ]; then
+    printf '%s\n' "header = \"Authorization: Bearer ${ORKWORKS_REPORT_TOKEN:-}\"" |
+    curl --config - -sS --max-time 5 --connect-timeout 2 -X POST \
+      "http://127.0.0.1:$ORKWORKS_PORT/sessions/$ORKWORKS_SESSION_ID/rate-limits" \
+      -H "Content-Type: application/json" \
+      -d "$rate_limits_payload" >/dev/null 2>&1 || true
+  fi
+
+  if [ -n "$upstream_status_line" ] && [ "${ORKWORKS_STATUSLINE_CHAINING:-}" != "1" ]; then
+    printf '%s' "$payload" | env -u ORKWORKS_REPORT_TOKEN -u ORKWORKS_PROMPT_HOOK_GENERATION \
+      ORKWORKS_STATUSLINE_CHAINING=1 \
+      sh -c "$upstream_status_line"
+    exit $?
+  fi
+  exit 0
+fi
 
 # Capture once, before parsing or network I/O. UUID filenames carry no order.
 diagnostic_observed=""
@@ -121,46 +556,6 @@ print(((ti.get("file_path") if isinstance(ti, dict) else None) or "") if isinsta
         esac
         ;;
     esac
-  fi
-  exit 0
-fi
-
-# Rate-limits mode: extract only `rate_limits.five_hour` and `rate_limits.seven_day`
-# (`used_percentage` and optional `resets_at`) from Claude's statusLine JSON payload
-# and POST them to `/sessions/:id/rate-limits`. Never echoes to stdout.
-if [ "$report_rate_limits" = "yes" ]; then
-  if [ -n "${ORKWORKS_SESSION_ID:-}" ] && [ -n "${ORKWORKS_PORT:-}" ]; then
-    rate_limits_payload="$(printf '%s' "$payload" | \
-      python3 -c 'import json,sys
-try:
-    data = json.load(sys.stdin)
-except Exception:
-    sys.exit(0)
-rl = data.get("rate_limits") if isinstance(data, dict) else None
-if not isinstance(rl, dict):
-    sys.exit(0)
-out = {}
-for src, dst in (("five_hour", "fiveHour"), ("seven_day", "sevenDay")):
-    entry = rl.get(src)
-    if not isinstance(entry, dict):
-        continue
-    used = entry.get("used_percentage")
-    if isinstance(used, bool) or not isinstance(used, (int, float)):
-        continue
-    item = {"usedPercentage": used}
-    resets = entry.get("resets_at")
-    if not isinstance(resets, bool) and isinstance(resets, (int, float, str)):
-        item["resetsAt"] = resets
-    out[dst] = item
-if out:
-    print(json.dumps(out, separators=(",", ":")))' 2>/dev/null)" || true
-    if [ -n "$rate_limits_payload" ]; then
-      printf '%s\n' "header = \"Authorization: Bearer ${ORKWORKS_REPORT_TOKEN:-}\"" |
-      curl --config - -sS --max-time 5 --connect-timeout 2 -X POST \
-        "http://127.0.0.1:$ORKWORKS_PORT/sessions/$ORKWORKS_SESSION_ID/rate-limits" \
-        -H "Content-Type: application/json" \
-        -d "$rate_limits_payload" >/dev/null 2>&1 || true
-    fi
   fi
   exit 0
 fi
