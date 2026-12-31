@@ -113,6 +113,12 @@ jobs:
       - name: Record resolved toolchain versions
         run: bash scripts/toolchain-versions.sh
 
+      - name: Test OpenCode session reporter
+        run: node --test crates/orkworksd/scripts/opencode-session-reporter.test.mjs
+
+      - name: Test POSIX harness reporter diagnostics
+        run: bash crates/orkworksd/scripts/report-harness-event.test.sh
+
       - name: Install Electron knowledge test dependencies for host Node
         working-directory: apps/desktop
         run: pnpm install --frozen-lockfile
@@ -126,9 +132,3 @@ jobs:
 
       - name: Run Rust tests
         run: bash scripts/test-rust.sh
-
-      - name: Test OpenCode session reporter
-        run: node --test crates/orkworksd/scripts/opencode-session-reporter.test.mjs
-
-      - name: Test POSIX harness reporter diagnostics
-        run: bash crates/orkworksd/scripts/report-harness-event.test.sh
