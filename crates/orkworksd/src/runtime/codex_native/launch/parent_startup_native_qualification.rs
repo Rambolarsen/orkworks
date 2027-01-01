@@ -817,7 +817,10 @@ async fn native_parent_initialize_unavailable_records_fixed_discriminant_receipt
     let pid = owner.child.as_ref().unwrap().id().to_string();
     let transport = OwnedParentStartupTransport::take(&mut owner).unwrap();
     fs::remove_file(&gate).unwrap();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    // The peer is a fresh `python3` that must start before it sees the gate is
+    // gone; a loaded runner can take longer than 2 s (issue #1240). The loop
+    // returns at the first exit, so the larger bound costs nothing when healthy.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     let mut exited = false;
     while tokio::time::Instant::now() < deadline {
         let out = Command::new("ps")

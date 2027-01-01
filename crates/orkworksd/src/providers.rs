@@ -752,6 +752,22 @@ pub(crate) struct InvocationResult {
 const MAX_PROVIDER_OUTPUT_BYTES: usize = 64 * 1024;
 const PROMPT_WRITE_EXIT_GRACE: Duration = Duration::from_millis(250);
 
+#[cfg(test)]
+thread_local! {
+    // Lets a test widen the grace for the runner it drives on its own thread,
+    // so a slow computer cannot expire the window before the child exits.
+    static PROMPT_WRITE_EXIT_GRACE_OVERRIDE: std::cell::Cell<Option<Duration>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn prompt_write_exit_grace() -> Duration {
+    #[cfg(test)]
+    if let Some(grace) = PROMPT_WRITE_EXIT_GRACE_OVERRIDE.with(std::cell::Cell::get) {
+        return grace;
+    }
+    PROMPT_WRITE_EXIT_GRACE
+}
+
 fn read_limited(reader: &mut impl Read) -> std::io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     let mut buffer = [0u8; 8192];
@@ -2004,7 +2020,7 @@ fn exit_code_after_write_failure(
         return None;
     }
     let exit_status_deadline =
-        std::time::Instant::now() + PROMPT_WRITE_EXIT_GRACE.min(remaining_until(deadline));
+        std::time::Instant::now() + prompt_write_exit_grace().min(remaining_until(deadline));
     loop {
         match observe_exit(child) {
             Ok(Some(exit)) => return exit.code.filter(|code| *code != 0),
@@ -5902,14 +5918,19 @@ exit 17
             if !closed_stdin_for_monitor.exists() {
                 return false;
             }
-            // Well inside PROMPT_WRITE_EXIT_GRACE, also on a slow computer.
             std::thread::sleep(Duration::from_millis(20));
             std::fs::write(release_child_for_monitor, b"release").is_ok()
         });
 
         let args = vec![dir.path().to_string_lossy().into_owned()];
         let prompt = "x".repeat(1024 * 1024);
+        // The child exits only after the monitor thread and the script's own
+        // poll both get scheduled. The production grace is 250 ms, which a
+        // loaded 3-core runner can exceed (issue #1240), so this test widens
+        // the window; the runner still returns as soon as the child exits.
+        PROMPT_WRITE_EXIT_GRACE_OVERRIDE.with(|grace| grace.set(Some(Duration::from_secs(8))));
         let result = ProcessRunner.run("test", script.to_str().unwrap(), &args, &prompt, 10, None);
+        PROMPT_WRITE_EXIT_GRACE_OVERRIDE.with(|grace| grace.set(None));
 
         assert!(release_thread.join().unwrap(), "child did not close stdin");
         assert!(!result.success);
