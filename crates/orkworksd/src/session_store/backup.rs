@@ -2504,6 +2504,8 @@ where
         let dst = dest_dir.join(&entry.relative_path);
         let private_root = if entry.relative_path.starts_with("session-images/") {
             Some(private_images_root.as_path())
+        } else if entry.relative_path == CLAUDE_QUOTA_FILENAME {
+            Some(dst.as_path())
         } else {
             None
         };
@@ -3518,6 +3520,16 @@ mod tests {
             std::fs::read(restored.join(CLAUDE_QUOTA_FILENAME)).unwrap(),
             payload
         );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(restored.join(CLAUDE_QUOTA_FILENAME))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
         assert!(!restored.join(orphan_tmp).exists());
     }
 

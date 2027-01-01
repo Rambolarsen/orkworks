@@ -627,7 +627,7 @@ where
         let metadata_root = scope.metadata_root.clone();
         let lease = scope.lease.clone();
         let now_secs = now.timestamp();
-        match tokio::task::spawn_blocking(move || {
+        let reading = match tokio::task::spawn_blocking(move || {
             resolve_claude_reading(
                 &claude_slot,
                 &workspace,
@@ -644,7 +644,11 @@ where
                 tracing::warn!("Claude quota refresh task failed: {error}");
                 None
             }
+        };
+        if !Scope::current(state).is_some_and(|current| scope.matches(&current)) {
+            return Err(StatusCode::CONFLICT);
         }
+        reading
     } else {
         None
     };
@@ -1544,5 +1548,48 @@ mod route_tests {
             assert_eq!(status, StatusCode::OK);
             assert_eq!(body["claude-code"], Value::Null);
         }
+    }
+
+    #[tokio::test]
+    async fn refresh_route_returns_409_when_scope_changes_during_blocking_claude_read() {
+        let (dir, state) = adopted_state(&["claude-code"]);
+        write_claude_session(&state, dir.path(), "claude-session");
+
+        let future_reset = chrono::Utc::now().timestamp() + 3600;
+        let write_slot = Arc::new(Mutex::new(None));
+        assert_eq!(
+            report_claude_rate_limits_with(
+                &state,
+                write_slot,
+                "claude-session",
+                &json!({
+                    "fiveHour": { "usedPercentage": 20.0, "resetsAt": future_reset }
+                }),
+                None,
+            )
+            .await,
+            StatusCode::NO_CONTENT
+        );
+
+        // Hold an empty `cold_slot` so `refresh_with` passes the pre-blocking
+        // scope check and parks inside `spawn_blocking` waiting on the mutex.
+        let cold_slot = Arc::new(Mutex::new(None));
+        let held = cold_slot.lock().unwrap();
+        let refresh_task = tokio::spawn(post_refresh(refresh_router(
+            state.clone(),
+            cold_slot.clone(),
+        )));
+        tokio::task::yield_now().await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+        let new_override = dir.path().join("other-claude");
+        set_claude_command_override(&state, &new_override.to_string_lossy());
+        drop(held);
+
+        let (status, _) = refresh_task.await.unwrap();
+        assert_eq!(status, StatusCode::CONFLICT);
+        // Proves the blocking worker actually ran and loaded the persisted file
+        // before the post-blocking scope check rejected the superseded scope.
+        assert!(cold_slot.lock().unwrap().is_some());
     }
 }
