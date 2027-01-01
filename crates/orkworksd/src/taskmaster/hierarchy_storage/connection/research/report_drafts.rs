@@ -181,12 +181,7 @@ impl<'a> Drafts<'a> {
         )
     }
 
-    pub(super) fn finish(
-        mut self,
-        expected: &mut Expected,
-        initialized: bool,
-        budget: &mut Budget,
-    ) -> Option<()> {
+    pub(super) fn finish(mut self, expected: &mut Expected, budget: &mut Budget) -> Option<()> {
         if let Some(pending) = self.pending {
             let run = pending_run(pending)?;
             if pending.key != self.workspace || self.artifacts.get(run)?.origin != &pending.origin {
@@ -197,8 +192,7 @@ impl<'a> Drafts<'a> {
         if self.earlier.is_some() || !self.artifacts.is_empty() || !self.states.is_empty() {
             return None;
         }
-        self.history
-            .check(&self.workspace, expected, initialized, budget)
+        self.history.check(&self.workspace, expected, budget)
     }
 }
 
@@ -254,7 +248,8 @@ pub(in super::super) fn check_command(manifest: &Value, expected: &[Value]) -> O
             && manifest["changes"].as_array()?.len() == expected.len())
         .then_some(()),
         None if kind == "initialize-store" => {
-            (manifest["changes"].as_array()?.len() == expected.len() && expected.len() == 14)
+            // One profile registration and fourteen workspace counters.
+            (manifest["changes"].as_array()?.len() == expected.len() && expected.len() == 15)
                 .then_some(())
         }
         None => (!matches!(

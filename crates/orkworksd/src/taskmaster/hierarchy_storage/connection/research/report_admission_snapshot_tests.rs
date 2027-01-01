@@ -238,7 +238,14 @@ fn initialization_must_create_the_workspace_catalog_once() {
                 return;
             }
             let changes = m["changes"].as_array_mut().unwrap();
-            assert_eq!(changes.len(), 14);
+            assert_eq!(changes.len(), 15);
+            assert_eq!(
+                changes
+                    .iter()
+                    .filter(|c| c["table"] == "quota_usage")
+                    .count(),
+                14
+            );
             let index = changes
                 .iter()
                 .position(|c| c["key"]["resource"] == "summary-pending-count")

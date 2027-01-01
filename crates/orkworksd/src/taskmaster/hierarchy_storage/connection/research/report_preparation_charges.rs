@@ -53,16 +53,13 @@ impl<'a> History<'a> {
         mut self,
         workspace: &Value,
         expected: &mut Expected,
-        initialized: bool,
         budget: &mut Budget,
     ) -> Option<()> {
         let owner = json!({"kind":"workspace", "workspaceId":workspace});
         let bytes = json!({"owner":owner, "resource":BYTES});
         let count = json!({"owner":owner, "resource":COUNT});
-        if initialized {
-            for key in [&bytes, &count] {
-                expected.entry(1).or_default().push(counter(key, 0)?);
-            }
+        for key in [&bytes, &count] {
+            expected.entry(1).or_default().push(counter(key, 0)?);
         }
 
         let mut latest = HashMap::new();

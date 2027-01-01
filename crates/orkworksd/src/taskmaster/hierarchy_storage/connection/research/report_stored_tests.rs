@@ -74,7 +74,7 @@ pub(super) fn published(e: &Example) -> Connection {
     db
 }
 
-fn check(
+pub(super) fn check(
     e: &Example,
     h: &Transaction<'_>,
     c: &Transaction<'_>,
@@ -335,20 +335,35 @@ fn the_second_snapshot_cannot_reset_the_discovery_budget() {
     // Independent SQLite counts. Header and catalog, thirty empty
     // families, proof shape and future probe, thirteen direct proofs
     // and one read of the checked manifest.
-    let fixed = 11 + 66 + 30 * 8 + 6 + 1 + 13 + 1;
-    // Each view has 31 active shapes and EOF probes. The 55 rows in
-    // 23 occupied tables at H become 59 in 26 tables at C.
-    let scans = 2 * 31 * (7 + 1) + (23 + 55) + (26 + 59);
+    let fixed = 11 + 67 + 30 * 8 + 6 + 1 + 13 + 1;
+    // Each view has 32 active shapes and EOF probes. The 56 rows in
+    // 24 occupied tables at H become 60 in 27 tables at C.
+    let scans = 2 * 32 * (7 + 1) + (24 + 56) + (27 + 60);
     let mut exact = Budget::new();
     for _ in 0..4096 - (proposal_observations() + fixed + scans) {
         exact.observe().unwrap();
     }
     // Independent SQL lengths for this fixture. Charge the catalog names,
     // header, direct proofs, decoded manifest and both sets of schema reads.
-    let metadata = 1250 + 449 + 53_833 + 4655 + 2598 + 5426;
+    let name = "profile_registrations".len();
+    let shape = 2 * name + "keyBLOBvalueBLOBlast_commitBLOBsequenceINTEGER".len();
+    let effect = canonical(&super::super::insert(&registration::row()))
+        .unwrap()
+        .len()
+        + 1;
+    let metadata = 1250 + name + 449 + 53_833 + effect + 4655 + 2598 + 5426 + 2 * shape;
     // Key, value, link and sequence columns at H and C. Recomputing the
     // changes also takes the original and final keys and unlinked bodies.
-    let bytes = metadata + 94_952 + 103_517 + 4660 + 11_659;
+    let stored: i64 = h
+        .query_row(
+            "SELECT length(key)+length(value)+length(last_commit)+length(sequence)
+         FROM main.profile_registrations",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let registration = usize::try_from(stored).unwrap();
+    let bytes = metadata + 94_952 + 103_517 + 2 * registration + 4660 + 11_659;
     let mut proposal = Budget::new();
     e.read_at(&h, &mut proposal).unwrap();
     exact.charge(proposal.remaining_bytes() - bytes).unwrap();

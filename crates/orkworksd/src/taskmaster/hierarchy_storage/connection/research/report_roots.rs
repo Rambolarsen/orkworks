@@ -135,7 +135,6 @@ pub(super) fn require(
     preparation: &ResearchPreparation,
     selection: &Selection<'_>,
     expected: &mut BTreeMap<u64, Vec<Value>>,
-    initialized: bool,
     budget: &mut Budget,
 ) -> Option<()> {
     let checkpoint = preparation.inventory.as_ref()?;
@@ -224,5 +223,5 @@ pub(super) fn require(
     if !starts.is_empty() || !earlier.is_empty() || !current.is_empty() {
         return None;
     }
-    drafts.finish(expected, initialized, budget)
+    drafts.finish(expected, budget)
 }

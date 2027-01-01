@@ -248,6 +248,12 @@ fn with_start(
             }
             admissions.apply(seq, m);
             drafts.apply(seq, m);
+            if seq == 1 {
+                m["changes"]
+                    .as_array_mut()
+                    .unwrap()
+                    .insert(0, insert(&physical::registration::row()));
+            }
             if let Some(changes) = spawn_steps.get(&seq) {
                 let original = m["changes"].as_array_mut().unwrap();
                 // The isolated selection packet supplies a placeholder
@@ -721,9 +727,20 @@ fn proposal_observations() -> usize {
     let spawn = 4 * (2 + 7 + 2 + 1) + 1 + 3;
     // Thirty table shapes and independent EOF probes at H, plus the
     // original four pairs of empty quota ranges before attachment.
-    // The main catalog contributes one seek, one page, 63 names and EOF.
-    let empty = 30 * (7 + 1) + 4 * 2 + 1 + 1 + 63 + 1;
-    logical + registry + controls + preparation + admission + child + launch + spawn + empty
+    // The main catalog contributes one seek, one page, 64 names and EOF.
+    let empty = 30 * (7 + 1) + 4 * 2 + 1 + 1 + 64 + 1;
+    // The registration has its own shape, page, single row and EOF.
+    let registration = 7 + 2 + 1;
+    logical
+        + registry
+        + controls
+        + preparation
+        + admission
+        + child
+        + launch
+        + spawn
+        + empty
+        + registration
 }
 
 #[test]
