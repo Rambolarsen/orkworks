@@ -212,7 +212,12 @@ fn with_peer_change(rows: Vec<Row>, change: Value) -> Example {
 #[test]
 fn a_proven_peer_write_cannot_disappear_from_both_storage_and_the_inventory() {
     let (_, peer) = peer_collection();
-    let e = with_peer_change(vec![], insertion_of(&peer));
+    let e = after_start(|m| {
+        m["changes"]
+            .as_array_mut()
+            .unwrap()
+            .push(insertion_of(&peer))
+    });
     let mut db = snapshot(&e);
     assert!(!accepted(&e, &mut db));
 }
@@ -264,16 +269,16 @@ fn a_visible_peer_change_must_match_its_origin_and_committed_value() {
 
 #[test]
 fn peer_writes_must_agree_across_consecutive_proofs() {
-    // A gap after reservation can hide a replacement, but never a second insertion.
+    // A gap after the peer report can hide a replacement, but never a second insertion.
     for (start, prior, valid) in [
         (PRIOR, "original", true),
         (PRIOR, "different", false),
         (PRIOR, "absent", false),
-        (RESERVE, "different", true),
-        (RESERVE, "absent", false),
+        (EARLY, "different", true),
+        (EARLY, "absent", false),
     ] {
         let (_, mut peer) = peer_collection();
-        peer["value"]["body"]["collectionVersion"] = json!(if start == RESERVE { 3 } else { 2 });
+        peer["value"]["body"]["collectionVersion"] = json!(if start == EARLY { 3 } else { 2 });
         let row = peer_row("research_collections", &peer);
         let mut first = peer.clone();
         first["value"]["body"]["collectionVersion"] = json!(1);
@@ -289,14 +294,14 @@ fn peer_writes_must_agree_across_consecutive_proofs() {
             e.local.proofs.insert(PRIOR, canonical(&manifest).unwrap());
             e
         } else {
-            with_proofs(vec![row], |seq, m| {
-                let change = match seq {
-                    RESERVE => &insert,
-                    H => &update,
-                    _ => return,
-                };
-                m["changes"].as_array_mut().unwrap().push(change.clone());
-            })
+            let mut rows = origins::other_run();
+            rows.push(row);
+            let mut e =
+                origins::earlier_report(rows, vec![insert], |changes| changes.push(update.clone()));
+            for report in origins::other_run() {
+                origins::add_prepared(&mut e, report);
+            }
+            e
         };
         let mut db = snapshot(&e);
         peer["value"]["lastCommit"] = e.before.predecessor.clone();

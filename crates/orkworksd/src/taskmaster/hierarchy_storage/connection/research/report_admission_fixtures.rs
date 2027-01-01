@@ -117,8 +117,8 @@ impl History {
             };
             if let Some(usage) = root.summary_before {
                 // A peer admitted after a gap can encounter an already
-                // populated workspace. Its counters last changed at PLAN.
-                h.set_summary(PLAN, usage);
+                // populated workspace. Give the counters their own origin.
+                h.set_summary(EARLY, usage);
             }
             if *at > ATTACH {
                 h.child_summary();

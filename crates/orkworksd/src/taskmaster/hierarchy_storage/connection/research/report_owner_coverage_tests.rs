@@ -114,17 +114,10 @@ fn the_local_report_cannot_publish_an_extra_owner_effect() {
 
 #[test]
 fn a_direct_proof_cannot_insert_an_owner_missing_from_both_lookups() {
-    for (seq, table) in [
-        (SPAWN_INTENT, "research_reviews"),
-        (H, "child_coordination_receipts"),
-    ] {
-        let e = with_proofs(vec![], |at, m| {
-            if seq == at {
-                extra(m, table, json!({"taskId":"outside"}));
-            }
-        });
+    for table in ["research_reviews", "child_coordination_receipts"] {
+        let e = after_start(|m| extra(m, table, json!({"taskId":"outside"})));
         assert!(e.local.verify().is_some());
-        assert!(e.read(&mut Budget::new()).is_none(), "{table} at {seq}");
+        assert!(e.read(&mut Budget::new()).is_none(), "{table} at {H}");
     }
 }
 
@@ -205,11 +198,7 @@ fn a_separately_read_owner_cannot_also_claim_a_retained_key() {
 #[test]
 fn every_direct_change_through_the_snapshot_must_have_an_owner() {
     for table in ["unknown_owner", "store_header", "commit_proof"] {
-        let e = with_proofs(vec![], |seq, m| {
-            if seq == SPAWN_INTENT {
-                extra(m, table, json!(1));
-            }
-        });
+        let e = after_start(|m| extra(m, table, json!(1)));
         assert!(e.local.verify().is_some());
         assert!(e.read(&mut Budget::new()).is_none(), "{table}");
     }

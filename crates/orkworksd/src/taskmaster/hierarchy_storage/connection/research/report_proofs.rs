@@ -18,6 +18,8 @@ pub(in super::super) use admission::{admission_quota, Before as AdmissionBefore}
 pub(in super::super) mod attachment;
 #[path = "report_balances.rs"]
 pub(in super::super) mod balances;
+#[path = "report_launch_effects.rs"]
+mod launch_effects;
 #[path = "report_origins.rs"]
 pub(in super::super) mod origins;
 #[path = "report_proposals.rs"]
@@ -213,6 +215,7 @@ impl Evidence<'_> {
             }
         }
         let mut launch = None;
+        let mut commands = BTreeMap::new();
         if let Some(selector) = self.selector {
             required.insert(attachment::require(
                 preparation,
@@ -243,7 +246,7 @@ impl Evidence<'_> {
             budget.json(intent)?;
             let pending = add_link(&mut links, before.header, intent)?;
             required.insert(pending);
-            spawn::require(
+            let started = spawn::require(
                 preparation,
                 report,
                 selection,
@@ -252,6 +255,10 @@ impl Evidence<'_> {
                 &mut membership,
                 budget,
             )?;
+            // Freeze the local sets before unrelated root and admission
+            // histories can contribute changes at the same sequence.
+            commands =
+                launch_effects::commands(preparation, self.history, pending, started, &membership)?;
             let link = admission::selector_link(selector, preparation, &before.run["key"], budget)?;
             required.insert(add_link(&mut links, before.header, link)?);
             admissions.require(
@@ -314,7 +321,11 @@ impl Evidence<'_> {
             }
             if let Some(history) = &mut launch {
                 history.check(seq, consecutive_from, &manifest, budget)?;
-                proposals::check_pending(preparation, seq, changes, &membership)?;
+                if let Some(command) = commands.remove(&seq) {
+                    let pending = proposals::check_pending(preparation, seq, changes, &membership)?;
+                    let local = membership.get(&seq).map_or(&[][..], Vec::as_slice);
+                    command.check(local, &pending, changes)?;
+                }
             }
             let mut previous = None;
             let mut published = 0;
@@ -460,6 +471,7 @@ impl Evidence<'_> {
             }
         }
         (missing == 0
+            && commands.is_empty()
             && membership.is_empty()
             && balances.complete(self.manifests.contains_key(&1)))
         .then_some(())?;

@@ -41,6 +41,8 @@ const START: u64 = 4;
 const PEER_DRAFT: u64 = 5;
 const PEER_ADMIT: u64 = 6;
 const PEER_START: u64 = 7;
+// A peer can publish before preparation when there is no third run.
+const EARLY: u64 = PEER_START + 1;
 const SUBJECT_DRAFT: u64 = 8;
 const SUBJECT_ADMIT: u64 = 9;
 const PLAN: u64 = 10;
@@ -58,6 +60,7 @@ const INTENT: u64 = RESERVE + 1;
 const ALLOCATE: u64 = RESERVE + 2;
 const ATTACH: u64 = RESERVE + 3;
 const SPAWN_INTENT: u64 = ATTACH + 2;
+const EARLY_START: u64 = SPAWN_INTENT + 1;
 const H: u64 = AT.header();
 const PRIOR: u64 = H - 1;
 const PUBLISH: u64 = AT.report();
@@ -133,8 +136,20 @@ fn with_runs(rows: Vec<Row>, runs: Vec<(u64, Row)>, mutate: impl Fn(u64, &mut Va
 }
 
 fn with_sources(
+    rows: Vec<Row>,
+    runs: Vec<(u64, Row)>,
+    alter: impl Fn(&Row, &mut roots::Root),
+    mutate: impl Fn(u64, &mut Value),
+) -> Example {
+    // Leave H for earlier reports, evidence or other work in the workspace.
+    let child = if rows.is_empty() { H } else { EARLY_START };
+    with_start(rows, runs, child, alter, mutate)
+}
+
+fn with_start(
     mut rows: Vec<Row>,
     runs: Vec<(u64, Row)>,
+    child: u64,
     alter: impl Fn(&Row, &mut roots::Root),
     mutate: impl Fn(u64, &mut Value),
 ) -> Example {
@@ -172,29 +187,37 @@ fn with_sources(
         })
         .collect();
     let drafts = drafts::History::new(&runs, &roots);
-    let earlier = drafts
-        .steps
-        .keys()
-        .copied()
-        .filter(|s| *s > 1)
-        .chain([APPROVE, INTENT, ALLOCATE, SPAWN_INTENT])
-        .collect::<Vec<_>>();
     let mut selector = json!({"table":"research_lifecycle_state","key":key,
         "value":{"schemaVersion":1,"body":{"schemaVersion":1,"run":key,
           "summaryVersion":0,"completedResearchPlan":null,"currentSummary":null,
           "pendingStageContinue":null,"finishDisposition":null}}});
     let mut admissions = admitted::History::new(&runs, &roots, &selector, &mut rows);
+    let earlier = drafts
+        .steps
+        .keys()
+        .copied()
+        .filter(|s| *s > 1)
+        .chain(
+            admissions
+                .stored
+                .values()
+                .any(|(seq, _)| *seq == EARLY)
+                .then_some(EARLY),
+        )
+        .chain([APPROVE, INTENT, ALLOCATE, SPAWN_INTENT])
+        .collect::<Vec<_>>();
     let launch_steps = launch::steps(&prefix, admissions.prior_peer_controls);
     // A later peer can change the workspace total without rewriting
     // the publisher's original successful spawn or run balance.
     let mut at = AT;
-    if charges::peer_bytes(&rows, key) != admissions.prior_peer_controls {
-        at.child = SPAWN_INTENT + 1;
-    }
+    let later_control = charges::peer_bytes(&rows, key) != admissions.prior_peer_controls;
+    at.child = if later_control { EARLY_START } else { child };
     let workspace_origin = if admissions.before.contains_key(&PRIOR) {
         PRIOR
-    } else {
+    } else if later_control {
         H
+    } else {
+        at.child
     };
     let spawn_steps = spawned::steps(&prefix, admissions.prior_peer_controls, at.child);
     let mut owners = spawned::rows(&prefix);

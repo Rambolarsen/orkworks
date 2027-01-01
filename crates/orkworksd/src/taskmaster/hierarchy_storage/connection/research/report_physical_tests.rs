@@ -15,6 +15,8 @@ mod drafts;
 mod evidence;
 #[path = "report_launch_snapshot_tests.rs"]
 mod launch;
+#[path = "report_launch_outcome_tests.rs"]
+mod launch_outcomes;
 #[path = "report_ledger_snapshot_tests.rs"]
 mod ledger;
 #[path = "report_owner_coverage_tests.rs"]
@@ -243,6 +245,17 @@ impl Example {
 fn accepted(e: &Example, db: &mut Connection) -> bool {
     let at = db.transaction().unwrap();
     e.read_at(&at, &mut Budget::new()).is_some()
+}
+
+// Put a disputed write in a required proof outside the launch. The
+// assignment balance anchors H even when the disputed row is missing.
+pub(super) fn after_start(extra: impl Fn(&mut Value)) -> Example {
+    let (e, _) = admissions::with_later_charge(extra);
+    assert_eq!(
+        e.local.rows["run"]["value"]["lastCommit"],
+        e.proof_link(EARLY_START)
+    );
+    e
 }
 
 #[test]

@@ -373,16 +373,14 @@ fn a_relinked_source_or_parent_needs_its_exact_last_write() {
 #[test]
 fn an_unmatched_parent_write_cannot_hide_between_start_and_publication() {
     for replace in [true, false] {
-        let e = with_proofs(vec![], |seq, m| {
-            if seq == H {
-                let change = json!({
-                    "table":"parent_attachments",
-                    "key":if replace { "parent-1" } else { "unrelated" },
-                    "beforeDigest":replace.then(|| "8".repeat(64)),
-                    "afterDigest":"7".repeat(64)
-                });
-                m["changes"].as_array_mut().unwrap().push(change);
-            }
+        let e = after_start(|m| {
+            let change = json!({
+                "table":"parent_attachments",
+                "key":if replace { "parent-1" } else { "unrelated" },
+                "beforeDigest":replace.then(|| "8".repeat(64)),
+                "afterDigest":"7".repeat(64)
+            });
+            m["changes"].as_array_mut().unwrap().push(change);
         });
         assert!(e.local.verify().is_some());
         assert!(e.read(&mut Budget::new()).is_none());
