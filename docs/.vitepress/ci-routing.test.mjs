@@ -118,6 +118,18 @@ test('PR text edits validate privacy without replacing native checkpoint results
   }
 });
 
+test('macOS SQLite group steps time out well before the job so a hang keeps its log', () => {
+  const workflow = parse(readFileSync(resolve(root, '.github/workflows/session-storage-qualification.yml'), 'utf8'));
+  const suite = workflow.jobs.suite;
+  for (const name of ['SQLite runtime, session store and workflow observations', 'Remaining SQLite tests']) {
+    const step = suite.steps.find(item => item.name === name);
+    assert.ok(step, name);
+    assert.ok(Number.isInteger(step['timeout-minutes']), name + ' needs timeout-minutes');
+    // Two groups plus build must fit inside the job limit, and a cancelled job loses the log.
+    assert.ok(step['timeout-minutes'] * 2 < suite['timeout-minutes'], name);
+  }
+});
+
 test('SQLite PRs measure every workload once and manual qualification repeats macOS SQLite', () => {
   const workflow = parse(readFileSync(resolve(root, '.github/workflows/session-storage-qualification.yml'), 'utf8'));
   assert.ok(workflow.on.pull_request.paths.includes('.github/workflows/session-storage-qualification.yml'));

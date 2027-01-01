@@ -348,6 +348,7 @@ test('SQLite qualification runs feature tests for storage and its activation cal
   assert.match(suite, /id: inventory\n +if: runner\.os == 'macOS'\n +run: python3 -B scripts\/qualify_session_storage\.py inventory/);
   for (const group of ['runtime', 'remaining']) {
     assert.ok(suite.includes(`if: \${{ !cancelled() && steps.inventory.outcome == 'success' }}
+        timeout-minutes: 25
         run: python3 -B scripts/qualify_session_storage.py ${group}`));
   }
 
