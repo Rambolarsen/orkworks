@@ -153,7 +153,7 @@ fn a_marker_after_a_gap_binds_the_next_summary_write() {
             .stored
             .get_mut(&("quota_usage", key.clone()))
             .unwrap();
-        assert_eq!(*entry, (PLAN, value(8_000_000)));
+        assert_eq!(*entry, (EARLY, value(8_000_000)));
         *entry = (H, value(8_000_002));
         assert!(e.local.verify().is_some());
         assert_eq!(
@@ -281,32 +281,53 @@ fn a_fresh_ledger_must_survive_at_its_last_proven_value() {
     }
 }
 
-#[test]
-fn a_later_balance_needs_its_own_proof_without_changing_the_fresh_insertion() {
-    let original = example(vec![], |_| {});
-    let key = json!({"owner":{"kind":"assignment","assignmentIdentity":summary_key(&original,ADMIT)},
+pub(super) fn assignment_charge(original: &Example) -> (Value, Value, Value) {
+    let key = json!({"owner":{"kind":"assignment","assignmentIdentity":summary_key(original,ADMIT)},
         "resource":"evaluation-artifact-read-bytes"});
     let body = json!({"used":"256","reserved":"0"});
     let effect =
         |value: &Value| insertion_of(&json!({"table":"quota_usage","key":key,"value":value}));
     let mut charge = effect(&body);
     charge["beforeDigest"] = effect(&json!({"used":"0","reserved":"0"}))["afterDigest"].take();
-    let mut e = with_proofs(vec![], |seq, m| {
-        if seq == H {
-            m["changes"].as_array_mut().unwrap().push(charge.clone());
-        }
-    });
-    // An unchanged SQL row omits the later write listed in the proof.
-    assert!(e.read(&mut Budget::new()).is_none());
+    (key, body, charge)
+}
+
+pub(super) fn with_later_charge(extra: impl Fn(&mut Value)) -> (Example, Value) {
+    let (key, body, charge) = assignment_charge(&example(vec![], |_| {}));
+    let mut e = with_start(
+        vec![],
+        initial_runs(&[]),
+        EARLY_START,
+        |_, _| {},
+        |seq, m| {
+            if seq == H {
+                m["changes"].as_array_mut().unwrap().push(charge.clone());
+                extra(m);
+            }
+        },
+    );
     let stored = ("quota_usage", key.clone());
     let old = e.admissions.stored.insert(stored, (H, body)).unwrap();
     assert_eq!(old, (ADMIT, json!({"used":"0","reserved":"0"})));
+    (e, key)
+}
+
+#[test]
+fn a_later_balance_needs_its_own_proof_without_changing_the_fresh_insertion() {
+    let (mut e, key) = with_later_charge(|_| {});
+    assert!(e.read(&mut Budget::new()).is_some());
     let mut db = snapshot(&e);
-    assert!(accepted(&e, &mut db));
     evidence::replace(&db, "quota_usage", &key, |value| {
         value["lastCommit"] = e.proof_link(ADMIT)
     });
     assert!(!accepted(&e, &mut db));
+
+    // An unchanged SQL row omits the later write listed in the proof.
+    e.admissions.stored.insert(
+        ("quota_usage", key),
+        (ADMIT, json!({"used":"0","reserved":"0"})),
+    );
+    assert!(e.read(&mut Budget::new()).is_none());
 }
 
 #[test]

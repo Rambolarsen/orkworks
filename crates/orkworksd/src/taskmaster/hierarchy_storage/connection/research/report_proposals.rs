@@ -232,32 +232,32 @@ pub(super) fn activation(
 // The proposal must have advanced the run and both control balances to
 // the exact states independently derived for approval. A proof gap may
 // obscure the prior values but cannot turn these updates into insertions.
-pub(super) fn check_pending(
+pub(super) fn check_pending<'a>(
     p: &ResearchPreparation,
     seq: u64,
-    changes: &[Value],
+    changes: &'a [Value],
     required: &BTreeMap<u64, Vec<Value>>,
-) -> Option<()> {
+) -> Option<Vec<&'a Value>> {
     if seq != sequence(&p.approved.plan_commit)? {
-        return Some(());
+        return Some(Vec::new());
     }
     let activation = required.get(&sequence(&p.approved.approval["lastCommit"])?)?;
-    let mut matched = 0;
+    let mut matched = Vec::new();
     for effect in activation {
         if effect["table"] == "research_run_controls"
             || (effect["table"] == "quota_usage"
                 && effect["key"]["resource"] == "child-control-retained-bytes")
         {
-            changes.iter().find(|c| {
+            let change = changes.iter().find(|c| {
                 c["table"] == effect["table"]
                     && c["key"] == effect["key"]
                     && !c["beforeDigest"].is_null()
                     && c["afterDigest"] == effect["beforeDigest"]
             })?;
-            matched += 1;
+            matched.push(change);
         }
     }
-    (matched == 3).then_some(())
+    (matched.len() == 3).then_some(matched)
 }
 
 // A second occurrence of these keys cannot repair a missing change.

@@ -107,24 +107,16 @@ fn corrected(
     let mut rows = other_run();
     rows.remove(1);
     rows.extend(second);
-    let mut e = with_proofs(rows, |seq, m| {
-        let changes = m["changes"].as_array_mut().unwrap();
-        if seq == RESERVE {
-            changes.extend(effects.clone());
-        }
-        if seq == H {
-            changes.retain(|c| !effects.contains(c));
-            let head = changes
-                .iter_mut()
-                .find(|v| v["table"] == "report_heads")
-                .unwrap();
-            head["beforeDigest"] = effects[1]["afterDigest"].clone();
-            alter(changes);
-        }
+    let mut e = earlier_report(rows, vec![], |changes| {
+        let head = changes
+            .iter_mut()
+            .find(|v| v["table"] == "report_heads")
+            .unwrap();
+        head["beforeDigest"] = effects[1]["afterDigest"].clone();
+        alter(changes);
     });
     for table in ["objects", "report_receipts"] {
         let entries = &mut e.report_rows.get_mut(table).unwrap()[0].entries;
-        entries[0].1 = relink(&entries[0].1, &e.local.p.reservation_commit);
         entries.reverse();
     }
     for row in first {

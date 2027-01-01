@@ -586,7 +586,9 @@ five assignment balances and source charges. The
 [start check](first-report-outcome-inventory.md#original-child-start-at-h)
 requires a separate intent and successful start. The physical task
 version must match the report receipt, and the session must match the
-reporting runtime. The stored links cannot establish live child authority.
+reporting runtime. The reader checks [each launch step](first-report-outcome-inventory.md#separate-launch-outcomes)
+against its own set of changes. Even a valid peer report needs a
+separate commit. The stored links cannot establish live child authority.
 
 The [named owner check](first-report-outcome-inventory.md#named-owner-tables-at-h)
 requires the 30 unsupported tables to be present and empty. The

@@ -53,14 +53,14 @@ pub(super) fn alternate(field: &str, value: &str) -> Vec<Row> {
 
 #[test]
 fn a_direct_proof_exposes_an_omission_from_both_retained_ranges() {
-    assert!(example(vec![], |_| {}).read(&mut Budget::new()).is_some());
+    assert!(physical::after_start(|_| {})
+        .read(&mut Budget::new())
+        .is_some());
     for row in other_run() {
-        let e = with_proofs(vec![], |seq, m| {
-            if seq == H {
-                m["changes"].as_array_mut().unwrap().push(insert(
-                    &json!({"table":row.table,"key":row.key,"value":row.committed}),
-                ));
-            }
+        let e = physical::after_start(|m| {
+            m["changes"].as_array_mut().unwrap().push(insert(
+                &json!({"table":row.table,"key":row.key,"value":row.committed}),
+            ));
         });
         assert!(e.local.verify().is_some());
         assert!(e.read(&mut Budget::new()).is_none(), "{}", row.table);
@@ -77,7 +77,7 @@ fn a_retained_report_cannot_disappear_since_preparation() {
     }
 }
 
-fn add_prepared(e: &mut Example, row: Row) {
+pub(super) fn add_prepared(e: &mut Example, row: Row) {
     let p = &mut e.local.p;
     let rows = &mut p.inventory.as_mut().unwrap().retained;
     p.retained_usage.as_mut().unwrap().report.workspace += retained_tests::size(&row);
@@ -161,6 +161,42 @@ fn insertion_of(row: &Row) -> Value {
     insert(&json!({"table":row.table,"key":row.key,"value":row.committed}))
 }
 
+// Keep the peer's first report separate from the local launch. Its parent
+// has started, and a gap before PLAN leaves the next predecessor unobserved.
+pub(super) fn earlier_report(
+    rows: Vec<Row>,
+    mut effects: Vec<Value>,
+    at_h: impl Fn(&mut Vec<Value>),
+) -> Example {
+    let first = other_run();
+    effects.extend(first.iter().map(insertion_of));
+    effects.sort_by_cached_key(|c| (c["table"].to_string(), canonical(&c["key"]).unwrap()));
+    let mut e = with_proofs(rows, |seq, m| {
+        if seq == H {
+            let changes = m["changes"].as_array_mut().unwrap();
+            changes.retain(|c| !effects.contains(c));
+            at_h(changes);
+        }
+    });
+    let prev = drafts::link(&e.roots[&PEER_START]);
+    let proof = canonical(&json!({"schemaVersion":7,"workspaceId":"workspace-1",
+        "storageEpoch":prev["storageEpoch"],"commitSequence":EARLY.to_string(),
+        "predecessor":prev,"commandKind":"test-only","claim":null,"changes":effects}))
+    .unwrap();
+    let link = drafts::link(&proof);
+    assert!(e.roots.insert(EARLY, proof).is_none());
+    // A correction at H keeps the first object and receipt but updates the head.
+    for row in first {
+        let bytes = &mut e.report_rows.get_mut(row.table).unwrap()[0].entries[0].1;
+        if row.table != "report_heads"
+            || serde_json::from_slice::<Value>(bytes).unwrap()["head"] == row.committed["head"]
+        {
+            *bytes = relink(bytes, &link);
+        }
+    }
+    e
+}
+
 // The other run's report keys require the proof before H. Its
 // immediate predecessor is outside this projection.
 pub(super) fn report_before_h(
@@ -206,20 +242,8 @@ fn linked_reports_require_their_own_proof_but_not_every_predecessor() {
 
 #[test]
 fn preparation_must_keep_an_earlier_proven_report_intact() {
-    let effects = other_run().iter().map(insertion_of).collect::<Vec<_>>();
     for replace in [false, true] {
-        let mut e = with_proofs(other_run(), |seq, m| {
-            let changes = m["changes"].as_array_mut().unwrap();
-            if seq == RESERVE {
-                changes.extend(effects.clone());
-            }
-            if seq == H {
-                changes.retain(|c| !effects.contains(c));
-            }
-        });
-        for pages in e.report_rows.values_mut() {
-            pages[0].entries[0].1 = relink(&pages[0].entries[0].1, &e.local.p.reservation_commit);
-        }
+        let mut e = earlier_report(other_run(), vec![], |_| {});
         assert!(e.read(&mut Budget::new()).is_none());
         for mut row in other_run() {
             if replace && row.table == "report_receipts" {

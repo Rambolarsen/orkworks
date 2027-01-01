@@ -485,9 +485,27 @@ Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkwo
 The [tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_launch_snapshot_tests.rs)
 remove individual proofs, effects and physical records. They also replace
 both sides of an intermediate balance and recompute the linked proofs.
-These synthetic histories cannot prove the UI decision, the actual
-filesystem allocation or a live grant. The command owner still has to
-establish the complete effects and original disposition of each command.
+
+## Separate launch outcomes
+
+The [offline check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_launch_effects.rs)
+binds each change to one of the five steps above, spawn intent or
+successful start. It uses the original input, approval, reservation,
+allocation and runtime identities together with the expected controls
+and charges. The [attachment](#original-child-attachment-at-h) has its
+own exact proof between allocation and spawn intent. Each step needs
+every expected change exactly once. An extra write invalidates the
+proof even when its row and both balances agree with the snapshot.
+
+The [tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_launch_outcome_tests.rs)
+add an unrelated balance change at each step and recompute the links.
+A peer report can follow child start in a separate commit. Combining
+the two in one proof makes the history unavailable. Run
+`cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- publication::physical::launch_outcomes::`.
+
+These synthetic histories cannot prove the UI decision, actual
+allocation, native start or a live grant. The command owner still
+has to establish each original command and its disposition.
 
 ## Original child attachment at H
 

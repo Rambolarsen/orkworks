@@ -17,13 +17,11 @@ fn both_draft_and_artifact_ranges_must_exist_even_after_admission() {
 
 #[test]
 fn an_unaccounted_draft_write_cannot_follow_admission() {
-    let e = with_proofs(vec![], |seq, manifest| {
-        if seq == H {
-            manifest["changes"].as_array_mut().unwrap().push(json!({
-                "table":"root_drafts", "key":"workspace-1",
-                "beforeDigest":null, "afterDigest":"c".repeat(64)
-            }));
-        }
+    let e = after_start(|manifest| {
+        manifest["changes"].as_array_mut().unwrap().push(json!({
+            "table":"root_drafts", "key":"workspace-1",
+            "beforeDigest":null, "afterDigest":"c".repeat(64)
+        }));
     });
     assert!(e.local.verify().is_some());
     assert!(e.read(&mut Budget::new()).is_none());

@@ -185,10 +185,8 @@ fn an_independent_source_requires_its_own_direct_proof_in_both_places() {
 #[test]
 fn a_known_write_cannot_disappear_from_both_storage_and_the_inventory() {
     let change = effect(&output_source());
-    let e = with_proofs(vec![], |seq, m| {
-        if seq == H {
-            m["changes"].as_array_mut().unwrap().push(change.clone());
-        }
+    let e = after_start(|m| {
+        m["changes"].as_array_mut().unwrap().push(change.clone());
     });
     assert!(e.local.verify().is_some());
     assert!(!accepted(&e, &mut snapshot(&e)));

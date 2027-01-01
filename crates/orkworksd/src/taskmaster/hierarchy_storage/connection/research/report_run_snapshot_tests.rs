@@ -266,10 +266,8 @@ fn no_replacement_or_unaccounted_insertion_can_disappear_from_the_proofs() {
             row.committed["state"]["parentSessionId"] = json!("changed");
             change["afterDigest"] = json!(retained_tests::entry(&row).digest);
         }
-        let e = with_proofs(vec![], |seq, m| {
-            if seq == H {
-                m["changes"].as_array_mut().unwrap().push(change.clone());
-            }
+        let e = after_start(|m| {
+            m["changes"].as_array_mut().unwrap().push(change.clone());
         });
         assert!(e.local.verify().is_some());
         assert!(e.read(&mut Budget::new()).is_none());

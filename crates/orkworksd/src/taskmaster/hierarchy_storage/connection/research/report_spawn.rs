@@ -66,15 +66,15 @@ impl Step {
     }
 }
 
-pub(super) fn require(
+pub(super) fn require<'a>(
     p: &ResearchPreparation,
     report: &Binding,
     selection: &Selection<'_>,
-    rows: &[CustodyRow],
+    rows: &'a [CustodyRow],
     pending_at: u64,
     membership: &mut BTreeMap<u64, Vec<Value>>,
     budget: &mut Budget,
-) -> Option<()> {
+) -> Option<&'a CustodyRow> {
     let before = &selection.before;
     let child = before.child;
     let start = runtime(p, child, rows)?;
@@ -158,7 +158,7 @@ pub(super) fn require(
         .entry(started_at)
         .or_default()
         .extend(started.changes);
-    Some(())
+    Some(start)
 }
 
 // An unexpected write in a separate, otherwise required proof cannot
