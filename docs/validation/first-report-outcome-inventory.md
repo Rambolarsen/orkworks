@@ -258,11 +258,11 @@ ranges together.
 For each report object, compact head and receipt the check reads the
 value by primary key and compares the exact bytes, including `lastCommit`.
 The separate `last_commit` BLOB and integer `sequence` must agree with that
-link. The reader also checks [assignment evidence](#physical-evidence-and-dependencies-at-h).
-For remaining object kinds and generic heads it reads only keys. Schema
-checks, pages, keys, repeated lookups, values, links, sequences and end
-probes share the discovery budget. A later header cannot substitute for
-the original snapshot.
+link. The reader also checks [assignment objects and heads](#assignment-objects-and-heads-at-h)
+and [evidence links](#physical-evidence-and-dependencies-at-h).
+Schema checks, pages, keys, repeated lookups, values, links, sequences
+and end probes share the discovery budget. A later header cannot
+substitute for the original snapshot.
 
 Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- report_proofs::stream::publication::physical`.
 The [in-memory tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_physical_tests.rs)
@@ -339,8 +339,10 @@ tables with an active reader. Registration, quota balances, summary checkpoints
 and dependency edges have separate projections. Neither retained index may
 claim keys from those tables. The original preparation also needs both
 empty lookup directions for payloads, receipt slots, artifact streams
-and artifact read debits at its own predecessor. The catalog scan and
-all end probes count against the shared discovery budget.
+and artifact read debits at its own predecessor. The fifth pair of
+lookups covers [assignment objects](#assignment-objects-and-heads-at-h).
+The catalog scan and all end probes count against the shared discovery
+budget.
 
 Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- publication::physical::owners::`.
 The [tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_owner_coverage_tests.rs)
@@ -418,13 +420,52 @@ change the stored rows independently of the supplied evidence. They
 also cover a collection charged only to workspace usage and an attempted
 replacement of an immutable runtime attachment.
 
+## Assignment objects and heads at H
+
+The [assignment history check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_assignment_heads.rs)
+orders each result stream by its original commits. Evaluations have
+separate streams for each result and reviewer. Revision 1 must name
+no predecessor. Each later revision must name the exact preceding
+revision and digest. An evaluation starts without a correction reason.
+Corrections require a nonempty reason of at most 2 KiB.
+
+Each immutable insertion must advance the matching generic head in
+that same proof, using the preceding target's commitment. The current
+head must match the final target, owner run and original commit link.
+For example, a stored head pointing to revision 2 cannot cover an
+omitted head write for revision 1. A generic report head has no owner
+in this projection. Research reports use the compact head table.
+
+At preparation, both assignment object lookups must agree with the
+result and evaluation insertions proven by that checkpoint. A result
+first inserted after preparation cannot appear in that earlier index.
+At H the physical objects and heads must match the retained rows and
+their index. Only report rows count toward report usage. The reader
+rejects objects and heads without a supported owner. A result may
+declare missing outputs. A present output would require a payload row,
+even at zero bytes, and this projection requires that table to be empty.
+An elapsed observation must name the result's generation. No cost source
+is approved in the [evaluation contract](../superpowers/specs/2026-10-04-assignment-evaluation-design.md).
+
+Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- publication::custody::citations publication::physical::evidence`.
+The [revision tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_citation_tests.rs)
+rebuild commitments after changing predecessor data. The
+[snapshot tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_evidence_snapshot_tests.rs)
+check a result from a different run, the original receipt after a later
+assessment and a replaced head link. This verifies record history only.
+Candidate finalization, output provenance, the evaluation's subject
+result, reviewer authority, eligibility and disposition still need their
+own evidence.
+
 ## Physical evidence and dependencies at H
 
 The [SQLite reader](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/physical_evidence.rs)
 scans every key in `main.objects` and `main.dependencies` in the original
 transaction. A single dependency row represents both lookup directions.
-The reader checks the key envelope and purpose before selecting a link.
-A different purpose cannot authorize a direct report consumer.
+The reader checks every key, value and origin. Only the two supported
+`evaluation-evidence` mappings have independent lookups in this example.
+A different purpose, even one recognized by storage, cannot establish
+membership here.
 
 Every retained assignment evaluation and evidence source must match its
 stored committed body, including older revisions and uncited sources.

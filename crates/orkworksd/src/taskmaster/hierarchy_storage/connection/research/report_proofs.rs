@@ -52,23 +52,17 @@ pub(in super::super) fn preparation_quota(key: &Value) -> bool {
     )
 }
 
-pub(in super::super) fn custody_key(table: &str, key: &Value) -> bool {
-    if attachment::assignment_row(table, key) {
-        return true;
-    }
-    match table {
-        "run_states"
-        | "root_preparations"
-        | "preparation_artifacts"
-        | "research_runtime_attachments"
-        | "summary_state" => true,
-        "objects" => matches!(
-            key["kind"].as_str(),
-            Some("assignment-evidence-source" | "assignment-evaluation")
-        ),
-        "dependencies" => key["purpose"] == "evaluation-evidence",
-        _ => false,
-    }
+fn custody_key(table: &str, key: &Value) -> bool {
+    attachment::assignment_row(table, key)
+        || matches!(
+            table,
+            "run_states"
+                | "root_preparations"
+                | "preparation_artifacts"
+                | "research_runtime_attachments"
+                | "summary_state"
+                | "dependencies"
+        )
 }
 
 pub(in super::super) enum Accounting<'a> {
@@ -138,7 +132,7 @@ impl Evidence<'_> {
                 report_rows,
                 custody,
             } => {
-                let (rows, originals) =
+                let (mut rows, originals) =
                     origins::Origins::read(report_rows, &local.view, publication, budget)?;
                 rows.custody(custody, budget)?;
                 (balances, Some(rows), originals, custody)
@@ -204,6 +198,11 @@ impl Evidence<'_> {
             }
             admissions.record(row, seq)?;
             required.insert(seq);
+            if matches!(row.table, "objects" | "heads") {
+                // The registry compares every object and every head version
+                // with both retained checkpoints and the direct proofs.
+                continue;
+            }
             if matches!(
                 row.table,
                 "parent_attachments" | "root_drafts" | "quota_usage"
@@ -337,7 +336,7 @@ impl Evidence<'_> {
             // before observing the first subsequent commit.
             if seq > prepared {
                 if let (Some(rows), Some(inventory)) = (&reports, checkpoint.take()) {
-                    rows.prepared(inventory)?;
+                    rows.prepared(inventory, budget)?;
                 }
             }
             // A supplied manifest accounts for unchanged rows too. Only

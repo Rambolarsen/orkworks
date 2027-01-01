@@ -24,7 +24,7 @@ mod owners;
 #[path = "physical_stored.rs"]
 pub(super) mod stored;
 
-const TABLES: [&str; 3] = ["heads", "report_heads", "report_receipts"];
+const TABLES: [&str; 2] = ["report_heads", "report_receipts"];
 const LINKED_COLUMNS: &[(&str, &str)] = &[
     ("key", "BLOB"),
     ("value", "BLOB"),
@@ -51,7 +51,7 @@ pub(super) fn capture<'a>(
     }
     let h = &proof.before.predecessor;
     header(at, h, &local.preparation.workspace_id, budget)?;
-    owners::check(at, local, budget)?;
+    owners::check_catalog(at, budget)?;
     let reports = linked_lookup(at, "objects", budget)?;
     let (object_keys, mut custody) = evidence::read(at, h, budget)?;
     // Parent replacements require their original runtime insertions. Capture
@@ -106,7 +106,7 @@ pub(super) fn check(
     }
     for table in TABLES {
         // Both projections have already been exhausted, paired and charged.
-        // Borrow the index keys so even a shared non-report key must match.
+        // Every compact key needs one exact value.
         let mut expected: HashMap<&[u8], Option<&[u8]>> = proof
             .retained
             .index
@@ -115,17 +115,15 @@ pub(super) fn check(
             .filter(|entry| entry.table == table)
             .map(|entry| (entry.key.as_slice(), None))
             .collect();
-        if table != "heads" {
-            for (key, value) in local
-                .report_rows
-                .get(table)?
-                .iter()
-                .flat_map(|p| &p.entries)
-            {
-                let slot = expected.get_mut(key.as_slice())?;
-                if slot.replace(value).is_some() {
-                    return None;
-                }
+        for (key, value) in local
+            .report_rows
+            .get(table)?
+            .iter()
+            .flat_map(|p| &p.entries)
+        {
+            let slot = expected.get_mut(key.as_slice())?;
+            if slot.replace(value).is_some() {
+                return None;
             }
         }
         family(at, table, expected, budget)?;
@@ -300,10 +298,7 @@ fn family(
 ) -> Option<()> {
     let mut lookup = linked_lookup(at, table, budget)?;
     scan_keys(at, table, budget, |key, b| {
-        if let Some(bytes) = expected.remove(key)? {
-            linked_row(&mut lookup, key, bytes, b)?;
-        }
-        Some(())
+        linked_row(&mut lookup, key, expected.remove(key)??, b)
     })?;
     expected.is_empty().then_some(())
 }
@@ -375,6 +370,7 @@ fn read_owner(
     let limit = match table {
         "root_preparations" | "root_drafts" => 1_081_344,
         REGISTRATION
+        | "heads"
         | "preparation_artifacts"
         | "summary_state"
         | "research_preparation_authorizations"
@@ -407,7 +403,7 @@ fn read_owner(
         if table == REGISTRATION {
             owners::registration(&key, &committed)?;
         }
-        if table == "research_objects" {
+        if matches!(table, "research_objects" | "heads") {
             exact(&key, "kind identity").ok()?;
             key["kind"].as_str()?;
         }
@@ -653,24 +649,22 @@ fn the_last_probe_and_the_second_copy_of_a_report_key_must_fit() {
     let bytes = canonical(&serde_json::json!({"lastCommit":link})).unwrap();
     let commit = canonical(&link).unwrap();
     db.execute(
-        "INSERT INTO objects VALUES (x'61', ?1, ?2, 12), (x'62', zeroblob(32768), ?2, 12)",
+        "INSERT INTO objects VALUES (x'61', ?1, ?2, 12), (x'62', ?1, ?2, 12)",
         (&bytes, &commit),
     )
     .unwrap();
     let tx = db.transaction().unwrap();
-    // Table lookup, four columns with a page and EOF, two keys with one
-    // value lookup, a page and EOF. The unrelated value stays unread.
-    let observations = 1 + 6 + 5;
+    // Table lookup, four columns with a page and EOF, two keys with
+    // two value lookups, a page and EOF.
+    let observations = 1 + 6 + 6;
     let cost = 2 * "objects".len()
         + "keyBLOBvalueBLOBlast_commitBLOBsequenceINTEGER".len()
-        + b"aba".len()
-        + bytes.len()
-        + commit.len()
-        + "12".len();
+        + b"abab".len()
+        + 2 * (bytes.len() + commit.len() + "12".len());
     assert_cost(observations, cost, |budget| {
         let rows = HashMap::from([
             (b"a".as_slice(), Some(bytes.as_slice())),
-            (b"b".as_slice(), None),
+            (b"b".as_slice(), Some(bytes.as_slice())),
         ]);
         family(&tx, "objects", rows, budget)
     });

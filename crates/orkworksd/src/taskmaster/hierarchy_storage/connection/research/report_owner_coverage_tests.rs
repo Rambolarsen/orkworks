@@ -136,6 +136,7 @@ fn a_retained_owner_missing_from_sql_is_still_a_consumer() {
 #[test]
 fn an_empty_owner_needs_an_original_end_probe_in_both_directions() {
     for table in [
+        "objects",
         "payloads",
         "receipt_slots",
         "artifact_read_debits",

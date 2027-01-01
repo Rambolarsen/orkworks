@@ -9,6 +9,10 @@ use super::*;
 #[path = "report_balance_tests.rs"]
 mod balances;
 
+// Selection, initializer, balances, descriptor/profile, registry and proof,
+// retained ranges, report links and five pairs of preparation end probes.
+pub(super) const ACCOUNTING_OBSERVATIONS: usize = 67 + 1 + 4 + 2 + 4 + 16 + 3 + 5 * 2;
+
 pub(super) struct Publication {
     pub(super) origins: Vec<(Value, Value)>,
     pub(super) report_rows: ReportRows,
@@ -59,6 +63,7 @@ pub(super) struct Prefix<'a> {
     pub(super) earlier: &'a [u64],
     pub(super) owners: &'a [(&'static str, Value)],
     pub(super) workspace_origin: u64,
+    pub(super) report_origin: u64,
 }
 
 pub(super) fn peer_bytes(rows: &[Row], run: &Value) -> u64 {
@@ -92,6 +97,7 @@ pub(super) fn with_rows(
     let run = &base.rows["run"]["key"];
     let mut index: Vec<_> = rows.iter().rev().map(retained_tests::entry).collect();
     let mut totals = Pool::default();
+    let report_origin = prefix.as_ref().map_or(at.header(), |p| p.report_origin);
     let mut prior_changes: BTreeMap<u64, Vec<Value>> = BTreeMap::new();
     let mut reports = BTreeMap::from([
         ("objects", vec![]),
@@ -106,7 +112,7 @@ pub(super) fn with_rows(
                 .get_mut(row.table)
                 .unwrap()
                 .push((row.key.clone(), row.committed.clone()));
-            prior_changes.entry(at.header()).or_default().push(insert(
+            prior_changes.entry(report_origin).or_default().push(insert(
                 &json!({"table":row.table,"key":row.key,"value":row.committed}),
             ));
             totals.workspace += retained_tests::size(row);
@@ -242,7 +248,11 @@ pub(super) fn with_rows(
                     },
                 ));
                 origin["beforeDigest"] = json!("d".repeat(64));
-                at.header()
+                if resource == "report-retained-bytes" {
+                    report_origin
+                } else {
+                    at.header()
+                }
             } else if owner["kind"] == "run" {
                 at.admission
             } else {
@@ -292,6 +302,12 @@ pub(super) fn with_rows(
             .sort_by_cached_key(|v| (v["table"].to_string(), canonical(&v["key"]).unwrap()));
     });
     let h = p.rows["header"].clone();
+    let report_link = if report_origin == at.header() {
+        h.clone()
+    } else {
+        let m: Value = serde_json::from_slice(&p.proofs[&report_origin]).unwrap();
+        json!({"storageEpoch":epoch,"commitSequence":report_origin.to_string(),"changeDigest":domain(CHANGE_DOMAIN,&m).unwrap()})
+    };
     for (key, value) in &mut origins {
         value["lastCommit"] = if let Some(snapshot) = prefix
             .as_ref()
@@ -304,6 +320,8 @@ pub(super) fn with_rows(
             };
             let m: Value = serde_json::from_slice(&p.proofs[&seq]).unwrap();
             json!({"storageEpoch":epoch,"commitSequence":seq.to_string(),"changeDigest":domain(CHANGE_DOMAIN,&m).unwrap()})
+        } else if value["used"] != "0" && key["resource"] == "report-retained-bytes" {
+            report_link.clone()
         } else if value["used"] != "0" {
             h.clone()
         } else if key["owner"]["kind"] == "workspace" {
@@ -338,7 +356,7 @@ pub(super) fn with_rows(
             let entries = rows
                 .into_iter()
                 .map(|(key, mut body)| {
-                    body["lastCommit"] = h.clone();
+                    body["lastCommit"] = report_link.clone();
                     (canonical(&key).unwrap(), canonical(&body).unwrap())
                 })
                 .collect();

@@ -1,15 +1,13 @@
 //! The first local report has no effects from these owners. Until their
 //! own histories and consumers can be resolved, require evidence of absence
 //! in this prefix. This is not an initializer or a format admission check.
-use super::{
-    exact, table_shape, Budget, ControlInputs, Transaction, Value, LINKED_COLUMNS, REGISTRATION,
-};
-use crate::taskmaster::hierarchy_storage::connection::research::discovery::{traverse, FAMILIES};
+use super::{exact, table_shape, Budget, Transaction, Value, LINKED_COLUMNS, REGISTRATION};
 use std::collections::HashSet;
 
 // These are the rows captured by read_owner before we select proofs.
-pub(super) const LINKED: [&str; 17] = [
+pub(super) const LINKED: [&str; 18] = [
     REGISTRATION,
+    "heads",
     "root_drafts",
     "preparation_artifacts",
     "run_states",
@@ -170,24 +168,5 @@ pub(super) fn check_catalog(at: &Transaction<'_>, budget: &mut Budget) -> Option
         }
     }
 
-    Some(())
-}
-
-pub(super) fn check(
-    at: &Transaction<'_>,
-    local: &ControlInputs<'_>,
-    budget: &mut Budget,
-) -> Option<()> {
-    check_catalog(at, budget)?;
-    let earlier = local.preparation.inventory.as_ref()?;
-    // The original attachment used both directions of these quota ranges.
-    // An end probe at H cannot substitute for one at its predecessor.
-    for table in FAMILIES {
-        if EMPTY.contains(&table) {
-            let range = earlier.ranges.get(table)?;
-            traverse(&range.owners, &earlier.view, budget, |_, _| None)?;
-            traverse(&range.sources, &earlier.view, budget, |_, _| None)?;
-        }
-    }
     Some(())
 }

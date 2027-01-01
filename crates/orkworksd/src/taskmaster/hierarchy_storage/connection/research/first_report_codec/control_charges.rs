@@ -136,10 +136,12 @@ impl Controls {
             if expected != digest {
                 return None;
             }
-        } else if matches!(row.table, "objects" | "report_heads" | "report_receipts")
-            || covered_history(row.table, &row.key, selection)
+        } else if matches!(
+            row.table,
+            "objects" | "heads" | "report_heads" | "report_receipts"
+        ) || covered_history(row.table, &row.key, selection)
         {
-            // Each retained report and each covered input or attachment at H
+            // Each retained registry row and each covered input or attachment at H
             // needs its own original commitment.
             return None;
         }

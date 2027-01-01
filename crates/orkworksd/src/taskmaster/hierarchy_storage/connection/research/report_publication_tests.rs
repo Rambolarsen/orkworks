@@ -192,6 +192,11 @@ fn with_start(
           "summaryVersion":0,"completedResearchPlan":null,"currentSummary":null,
           "pendingStageContinue":null,"finishDisposition":null}}});
     let mut admissions = admitted::History::new(&runs, &roots, &selector, &mut rows);
+    // Leave one commit for the report, another for the first evaluation
+    // and H for the correction. Each version advances its own head.
+    let evaluated = rows
+        .iter()
+        .any(|r| r.table == "objects" && r.key["kind"] == "assignment-evaluation");
     let earlier = drafts
         .steps
         .keys()
@@ -205,6 +210,12 @@ fn with_start(
                 .then_some(EARLY),
         )
         .chain([APPROVE, INTENT, ALLOCATE, SPAWN_INTENT])
+        .chain(
+            evaluated
+                .then_some([PRIOR - 1, PRIOR])
+                .into_iter()
+                .flatten(),
+        )
         .collect::<Vec<_>>();
     let launch_steps = launch::steps(&prefix, admissions.prior_peer_controls);
     // A later peer can change the workspace total without rewriting
@@ -238,6 +249,7 @@ fn with_start(
             earlier: &earlier,
             owners: &owners,
             workspace_origin,
+            report_origin: if evaluated { PRIOR - 1 } else { H },
         }),
         |seq, m| {
             if seq == ADMIT {
@@ -468,10 +480,17 @@ impl Example {
         self.with_publication(|publication, local| publication.verify(snapshot, local, budget))
     }
 
-    fn with_publication(
+    fn keys_match(&self) -> bool {
+        self.with_publication(|p, local| {
+            p.check_keys(&local.preparation.frozen["runId"], &local.evidence)
+        })
+        .is_some()
+    }
+
+    fn with_publication<T>(
         &self,
-        check: impl FnOnce(Publication<'_>, &ControlInputs<'_>) -> Option<Binding>,
-    ) -> Option<Binding> {
+        check: impl FnOnce(Publication<'_>, &ControlInputs<'_>) -> Option<T>,
+    ) -> Option<T> {
         let p = &self.local;
         let registry = &p.rows["registry"];
         let r = &registry["request"];
@@ -620,6 +639,7 @@ fn the_run_owners_and_the_retained_keys_must_agree_in_both_directions() {
                 }
             }
         }
+        assert!(!e.keys_match(), "{table} missing owner");
         assert!(
             e.read(&mut Budget::new()).is_none(),
             "{table} missing owner"
@@ -629,9 +649,17 @@ fn the_run_owners_and_the_retained_keys_must_agree_in_both_directions() {
             r.owners = pages(&r.owners[0].view, vec![key]);
         };
         set(&mut e.local, key.clone());
-        assert!(e.read(&mut Budget::new()).is_some(), "{table}");
+        assert!(e.keys_match(), "{table}");
+        // A disjoint generic report key passes the scope test. This
+        // profile has only compact report heads and needs a real target.
+        assert_eq!(
+            e.read(&mut Budget::new()).is_some(),
+            table != "heads",
+            "{table}"
+        );
         let mut missing = example(vec![], |_| {});
         set(&mut missing.local, key.clone());
+        assert!(!missing.keys_match());
         assert!(
             missing.read(&mut Budget::new()).is_none(),
             "{table} missing retained row"
@@ -644,19 +672,101 @@ fn the_run_owners_and_the_retained_keys_must_agree_in_both_directions() {
         }
         set(&mut e.local, key);
         assert!(e.local.verify().is_some());
+        assert!(!e.keys_match());
         assert!(e.read(&mut Budget::new()).is_none(), "{table} same count");
+    }
+}
+
+// An independently committed result in the older report's run. Its bytes
+// must survive publication without being added to the report charge.
+fn peer_rows(alter: impl FnOnce(&mut Value)) -> (Vec<Row>, Vec<Value>) {
+    let mut rows = origins::other_run();
+    let assignment = &roots::source(custody::owners::PEER)["receipt"]["rootAssignmentIdentity"];
+    let mut body = json!({"schemaVersion":1,"assignmentIdentity":assignment,
+        "authorityGeneration":{"kind":"parent-runtime","generation":"2".repeat(64),"sidecarGeneration":"1".repeat(64)},
+        "predecessor":{"kind":"no-head"},"outputs":[]});
+    body["candidateDigest"] =
+        json!(domain("orkworks.assignment-result-candidate.v1", &body).unwrap());
+    body["timeCostEvidence"] = json!([]);
+    body["resultRevision"] = json!(1);
+    alter(&mut body);
+    let digest = domain("orkworks.assignment-result.v1", &body).unwrap();
+    let key = json!({"kind":"assignment-result","identity":{
+        "assignmentIdentity":assignment,"resultRevision":1,"resultDigest":digest}});
+    let head = json!({"kind":"assignment-result","identity":assignment});
+    let target = json!({"target":{"key":key,"digest":digest}});
+    let mut changes = Vec::new();
+    for (table, key, committed) in [
+        ("objects", key, json!({"body":body,"digest":digest})),
+        ("heads", head, target),
+    ] {
+        changes.push(insert(&json!({"table":table,"key":key,"value":committed})));
+        rows.push(Row {
+            table,
+            key,
+            committed,
+            run: rows[0].run.clone(),
+        });
+    }
+    (rows, changes)
+}
+
+fn peer_result() -> Example {
+    with_peer_result(|_| {})
+}
+
+fn with_peer_result(alter: impl FnOnce(&mut Value)) -> Example {
+    let (rows, changes) = peer_rows(alter);
+    with_proofs(rows, |seq, m| {
+        if seq == H {
+            m["changes"]
+                .as_array_mut()
+                .unwrap()
+                .extend_from_slice(&changes);
+        }
+    })
+}
+
+#[test]
+fn a_resealed_result_needs_a_matching_generation_and_cannot_imply_missing_payloads() {
+    for case in [
+        "generation",
+        "digest",
+        "payload",
+        "missing",
+        "elapsed",
+        "other-runtime",
+    ] {
+        let e = with_peer_result(|body| match case {
+            "generation" => body["authorityGeneration"]["kind"] = json!("child-launch"),
+            "digest" => body["authorityGeneration"]["generation"] = json!("invalid"),
+            "payload" => {
+                body["outputs"] = json!([{"declarationId":"a","declarationKind":"text","state":"present",
+                "source":{"kind":"workspace-path","path":"a.txt"},"sizeBytes":0,"contentDigest":"0".repeat(64)}])
+            }
+            "missing" => {
+                body["outputs"] =
+                    json!([{"declarationId":"a","declarationKind":"text","state":"missing"}])
+            }
+            _ => {
+                let mut authority = body["authorityGeneration"].clone();
+                if case == "other-runtime" {
+                    authority["generation"] = json!("3".repeat(64));
+                }
+                body["timeCostEvidence"] = json!([{"kind":"elapsed","elapsedMilliseconds":1,"authorityGeneration":authority}]);
+            }
+        });
+        assert_eq!(
+            e.read(&mut Budget::new()).is_some(),
+            matches!(case, "missing" | "elapsed"),
+            "{case}"
+        );
     }
 }
 
 #[test]
 fn check_the_local_run_while_counting_the_entire_workspace() {
-    let mut rows = origins::other_run();
-    let unrelated = prior(
-        "objects",
-        json!({"kind":"assignment-result","identity":report_keys()[1].1}),
-    );
-    rows.push(unrelated);
-    let e = example(rows, |_| {});
+    let e = peer_result();
     assert_eq!(e.before.report.run, 0);
     assert_eq!(e.after.report.run, REPORT_BYTES);
     assert!(e.before.report.workspace > 0);
@@ -681,7 +791,8 @@ fn generic_heads_belong_to_their_own_run_and_stream() {
     let mut foreign = prior(table, key);
     foreign.run["runId"] = json!("other");
     let e = example(vec![foreign], |_| {});
-    assert!(e.read(&mut Budget::new()).is_some());
+    assert!(e.keys_match());
+    assert!(e.read(&mut Budget::new()).is_none());
 }
 
 #[test]
@@ -696,14 +807,13 @@ fn one_resealed_manifest_must_cover_registry_controls_and_balances() {
 }
 
 fn proposal_observations() -> usize {
-    // The isolated accounting check costs 97 observations. The combined
-    // example adds three paired rows (the seed at H and the lifecycle
+    // The combined example adds three paired rows (the seed at H and the lifecycle
     // selector at both checkpoints), draft and admission proofs, the current
     // selector observation and three terminal probes for custody.
     // Four capability references at both checkpoints. At H the source
     // and the parent also have independent retained rows and index entries.
     // The earlier retained pair includes the parent runtime as well.
-    let logical = 97 + 6 + 2 + 1 + 3 + 4 * 2 * 2 + 2 * 2 + 2;
+    let logical = charges::ACCOUNTING_OBSERVATIONS + 6 + 2 + 1 + 3 + 4 * 2 * 2 + 2 * 2 + 2;
     // Header, report and dependency tables. Then quota and proof schemas,
     // seven quota rows plus page and EOF, seven proof seeks and one future probe.
     let registry = 43 + 8 + 13 + (7 + 2) + 7 + 1;
@@ -725,10 +835,9 @@ fn proposal_observations() -> usize {
     // Four paired controls and table scans. The intent has a separate
     // captured link and one direct proof in each of the three passes.
     let spawn = 4 * (2 + 7 + 2 + 1) + 1 + 3;
-    // Thirty table shapes and independent EOF probes at H, plus the
-    // original four pairs of empty quota ranges before attachment.
+    // Thirty table shapes and independent EOF probes at H.
     // The main catalog contributes one seek, one page, 64 names and EOF.
-    let empty = 30 * (7 + 1) + 4 * 2 + 1 + 1 + 64 + 1;
+    let empty = 30 * (7 + 1) + 1 + 1 + 64 + 1;
     // The registration has its own shape, page, single row and EOF.
     let registration = 7 + 2 + 1;
     logical

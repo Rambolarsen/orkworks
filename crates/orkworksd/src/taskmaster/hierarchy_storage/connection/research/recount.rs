@@ -62,7 +62,7 @@ impl Inventory {
     pub(super) fn recount_with_budget(
         &self,
         child: &Value,
-        budget: super::discovery::Budget,
+        mut budget: super::discovery::Budget,
     ) -> Option<BTreeMap<&'static str, Totals>> {
         if child["workspaceId"] != self.view.workspace {
             return None;
@@ -70,7 +70,7 @@ impl Inventory {
         let mut totals = BTreeMap::from(ASSIGNMENT_RESOURCES.map(|name| (name, Totals::default())));
         let mut outputs = BTreeMap::new();
         let mut payloads = BTreeMap::new();
-        for (row, indexed_owner) in self.paired(budget)? {
+        for (row, indexed_owner) in self.paired(&mut budget)? {
             let charge = row.measure(&mut outputs, &mut payloads)?;
             let owner = charge.owner;
             if owner != indexed_owner

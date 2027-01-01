@@ -216,12 +216,20 @@ fn snapshot(e: &Example) -> Connection {
             h,
         );
     }
+    let source_link = |key: &Value| {
+        let at = custody::source_origin(key, &e.retained.rows[0].entries);
+        if at == H {
+            h.clone()
+        } else {
+            e.proof_link(at)
+        }
+    };
     for edge in e.custody.forward.iter().flat_map(|p| &p.entries) {
         insert(
             &db,
             "dependencies",
             &canonical(edge).unwrap(),
-            &canonical(&json!({"lastCommit":h})).unwrap(),
+            &canonical(&json!({"lastCommit":source_link(&edge["consumer"]["key"])})).unwrap(),
             h,
         );
     }
@@ -240,7 +248,7 @@ fn snapshot(e: &Example) -> Connection {
             .map_or_else(
                 || {
                     let mut value = row.committed.clone();
-                    value["lastCommit"] = h.clone();
+                    value["lastCommit"] = source_link(&row.key);
                     canonical(&value).unwrap()
                 },
                 |(_, v)| v.clone(),

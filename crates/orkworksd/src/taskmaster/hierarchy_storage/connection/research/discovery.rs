@@ -101,7 +101,7 @@ impl Write for Budget {
 }
 
 impl Inventory {
-    pub(super) fn paired(&self, mut budget: Budget) -> Option<Vec<(&Occurrence, &Value)>> {
+    pub(super) fn paired(&self, budget: &mut Budget) -> Option<Vec<(&Occurrence, &Value)>> {
         if self.ranges.len() != FAMILIES.len() {
             return None;
         }
@@ -109,7 +109,7 @@ impl Inventory {
         for family in FAMILIES {
             let ranges = self.ranges.get(family)?;
             let mut owners = BTreeMap::new();
-            traverse(&ranges.owners, &self.view, &mut budget, |entry, budget| {
+            traverse(&ranges.owners, &self.view, budget, |entry, budget| {
                 budget.charge(entry.key.len())?;
                 budget.json(&entry.owner)?;
                 owners
@@ -117,7 +117,7 @@ impl Inventory {
                     .is_none()
                     .then_some(())
             })?;
-            traverse(&ranges.sources, &self.view, &mut budget, |row, budget| {
+            traverse(&ranges.sources, &self.view, budget, |row, budget| {
                 if row.source.table() != family {
                     return None;
                 }
