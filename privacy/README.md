@@ -191,6 +191,11 @@ Privacy decision: approved 0123456789abcdef0123456789abcdef01234567 | Evidence: 
 - Use a non-sensitive record ID of 3–64 ASCII letters, digits, underscores
   or hyphens. Start with a letter or digit and include both a letter and a
   digit. Keep private links and evidence out of the PR.
+- There is no pre-existing public registry of record IDs in this repository:
+  the reviewer mints the ID to match their private review record outside the
+  repository. By convention, OrkWorks PRs use `<TOPIC>-<ISSUE>-<short-sha>`
+  (for example, `QUOTA-2172-c65af78b`, `DISC-2172-dc9bbc94`, or
+  `QUOTA-4356-50311f4d`).
 
 CI checks the statement and commit. Reviewers verify the record and who
 approved it. This step grants no vendor or release approval. Changes to

@@ -332,61 +332,42 @@ fn resolve_claude_reading(
     expected_command_digest: &str,
     now_secs: i64,
 ) -> Option<Value> {
-    enum MemoryState {
-        Live(Value),
-        Expired,
-        Miss,
-    }
-    let memory_state = slot.lock().ok().map_or(MemoryState::Miss, |mut guard| {
-        let Some(snapshot) = guard.as_ref() else {
-            return MemoryState::Miss;
-        };
-        if !Arc::ptr_eq(&snapshot.workspace, workspace)
-            || snapshot.command_digest != expected_command_digest
+    // Hold `slot` across disk reads and expiry cleanup so an overlapping
+    // rate-limits report cannot publish a fresh file right before expiry
+    // cleanup unlinks `claude-quota.json`.
+    let Ok(mut guard) = slot.lock() else {
+        return None;
+    };
+    if let Some(snapshot) = guard.as_ref() {
+        if Arc::ptr_eq(&snapshot.workspace, workspace)
+            && snapshot.command_digest == expected_command_digest
         {
-            return MemoryState::Miss;
-        }
-        let Some(observed_secs) = parse_observed_timestamp(&snapshot.observed_at) else {
+            if let Some(observed_secs) = parse_observed_timestamp(&snapshot.observed_at) {
+                let live = filter_live_claude_windows(&snapshot.windows, observed_secs, now_secs);
+                if live.is_empty() {
+                    *guard = None;
+                    remove_persisted_claude_quota(metadata_root);
+                    return None;
+                }
+                return Some(json!({
+                    "observedAt": snapshot.observed_at,
+                    "windows": live,
+                }));
+            }
             *guard = None;
-            return MemoryState::Miss;
-        };
-        let live = filter_live_claude_windows(&snapshot.windows, observed_secs, now_secs);
-        if live.is_empty() {
-            *guard = None;
-            return MemoryState::Expired;
         }
-        MemoryState::Live(json!({
-            "observedAt": snapshot.observed_at,
-            "windows": live,
-        }))
-    });
-    match memory_state {
-        MemoryState::Live(reading) => return Some(reading),
-        MemoryState::Expired => {
-            remove_persisted_claude_quota(metadata_root);
-            return None;
-        }
-        MemoryState::Miss => {}
     }
     match read_persisted_claude_quota(metadata_root, expected_command_digest, now_secs) {
         PersistedRead::Live {
             observed_at,
             windows,
         } => {
-            if let Ok(mut guard) = slot.lock() {
-                let should_cache = guard.as_ref().is_none_or(|existing| {
-                    !Arc::ptr_eq(&existing.workspace, workspace)
-                        || existing.command_digest != expected_command_digest
-                });
-                if should_cache {
-                    *guard = Some(ClaudeQuotaSnapshot {
-                        workspace: workspace.clone(),
-                        command_digest: expected_command_digest.to_string(),
-                        observed_at: observed_at.clone(),
-                        windows: windows.clone(),
-                    });
-                }
-            }
+            *guard = Some(ClaudeQuotaSnapshot {
+                workspace: workspace.clone(),
+                command_digest: expected_command_digest.to_string(),
+                observed_at: observed_at.clone(),
+                windows: windows.clone(),
+            });
             Some(json!({
                 "observedAt": observed_at,
                 "windows": windows,
@@ -500,19 +481,18 @@ fn report_claude_rate_limits_with(
         return StatusCode::NO_CONTENT;
     };
     let observed_at = chrono::Utc::now().to_rfc3339();
+    let Ok(mut guard) = slot.lock() else {
+        return StatusCode::INTERNAL_SERVER_ERROR;
+    };
     if let Err(error) = persist_claude_quota(&metadata_root, &digest, &observed_at, &windows) {
         tracing::warn!("Failed to persist Claude quota snapshot: {error}");
     }
-    let snapshot = ClaudeQuotaSnapshot {
+    *guard = Some(ClaudeQuotaSnapshot {
         workspace: adopted_identity,
         command_digest: digest,
         observed_at,
         windows,
-    };
-    let Ok(mut guard) = slot.lock() else {
-        return StatusCode::INTERNAL_SERVER_ERROR;
-    };
-    *guard = Some(snapshot);
+    });
     StatusCode::NO_CONTENT
 }
 
