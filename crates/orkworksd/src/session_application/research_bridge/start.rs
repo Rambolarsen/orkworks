@@ -30,13 +30,32 @@ impl Observation<'_> {
 pub(in crate::session_application) struct PendingStart(BoundLaunch);
 
 /// Only a confirmed start can supply a current runtime observation.
-pub(in crate::session_application) struct RunningLaunch(BoundLaunch, Option<ReportRevoker>);
+pub(in crate::session_application) struct RunningLaunch {
+    bound: BoundLaunch,
+    reports: Option<ReportRevoker>,
+    session: Box<[u8]>,
+}
+
+/// One borrowed input for a comparison, never a publication permit.
+/// Only the original waiter's owner can obtain it from an observation.
+pub(crate) struct ReportSource<'a> {
+    assignment: &'a VerifiedAssignment,
+    generation: &'a str,
+    session: &'a [u8],
+}
+
+impl<'a> ReportSource<'a> {
+    pub(crate) fn into_parts(self) -> (&'a VerifiedAssignment, &'a str, &'a [u8]) {
+        (self.assignment, self.generation, self.session)
+    }
+}
 
 /// Consumed by one synchronous decision, including a receipt lookup.
 /// This checks runtime ownership only. It grants no report authority.
 pub(crate) struct ReportObservation<'a> {
     launch: &'a mut BoundLaunch,
     reports: &'a ReportRevoker,
+    session: &'a [u8],
     state: &'a AppState,
     #[cfg(test)]
     interrupt: Option<(Checkpoint, Box<dyn FnOnce()>)>,
@@ -47,6 +66,8 @@ impl ReportObservation<'_> {
         &mut self,
         check: impl FnOnce(&SessionRuntime, &RuntimeIdentity) -> Option<T>,
     ) -> Option<T> {
+        // A prior check can retire this launch within the same callback.
+        self.launch.checks.as_ref()?;
         let original = &self.launch.original;
         let current = original.inspect_at(self.state, Some(true), |runtime| {
             let runtime = runtime.filter(|r| self.reports.belongs_to(r))?;
@@ -60,12 +81,16 @@ impl ReportObservation<'_> {
         current?
     }
 
-    pub(crate) fn parts(&mut self, owner: &ReportRevoker) -> Option<(&VerifiedAssignment, &str)> {
+    pub(crate) fn source(&mut self, owner: &ReportRevoker) -> Option<ReportSource<'_>> {
         let reports = self.reports;
         // Both cancellation and publication must use this exact waiter's
         // atomic decision. Two independently open waiters cannot prove that.
         self.current(|runtime, _| (owner.belongs_to(runtime) && reports.open()).then_some(()))?;
-        Some((&self.launch.assignment, &self.launch.generation))
+        Some(ReportSource {
+            assignment: &self.launch.assignment,
+            generation: &self.launch.generation,
+            session: self.session,
+        })
     }
 
     pub(crate) fn install<T>(mut self, staged: T, target: &mut T) -> Option<bool> {
@@ -123,10 +148,11 @@ impl RunningLaunch {
         state: &AppState,
         accept: impl FnOnce(ReportObservation<'_>) -> Option<()>,
     ) -> Option<()> {
-        self.0.revalidate(state, Some(true)).await?;
+        self.bound.revalidate(state, Some(true)).await?;
         accept(ReportObservation {
-            launch: &mut self.0,
-            reports: self.1.as_ref()?,
+            launch: &mut self.bound,
+            reports: self.reports.as_ref()?,
+            session: &self.session,
             state,
             #[cfg(test)]
             interrupt: None,
@@ -175,6 +201,8 @@ impl PendingStart {
             return None;
         }
         launch.revalidate(state, Some(true)).await?;
+        // Build once from the matched start, outside the session guards.
+        let session = launch.assignment.started_session(&launch.generation)?;
         // Pin the waiter at the original start. Never discover a replacement
         // on a later report. An unobserved start supplies no report path.
         let original = &launch.original;
@@ -186,7 +214,11 @@ impl PendingStart {
             stage: Stage::Started,
             reports: reports.as_ref(),
         })?;
-        Some(RunningLaunch(launch, reports))
+        Some(RunningLaunch {
+            bound: launch,
+            reports,
+            session,
+        })
     }
 }
 
@@ -219,7 +251,7 @@ impl SimulatedRun {
     pub(crate) fn stop(&self) -> impl FnOnce() + 'static {
         use crate::runtime::session_runtime::CapturedRuntimeStop;
         let state = self.state.clone();
-        let id = self.launch.0.original.id.clone();
+        let id = self.launch.bound.original.id.clone();
         let captured = CapturedRuntimeStop::capture(&state.sessions.lock().unwrap()[&id]);
         move || {
             captured.close();
@@ -233,7 +265,7 @@ impl SimulatedRun {
 
     pub(crate) fn start_waiter(&self) -> crate::runtime::session_runtime::SimulatedWaiter {
         let sessions = self.state.sessions.lock().unwrap();
-        let runtime = &sessions[&self.launch.0.original.id].runtime;
+        let runtime = &sessions[&self.launch.bound.original.id].runtime;
         crate::runtime::session_runtime::SimulatedWaiter::start(runtime)
     }
 

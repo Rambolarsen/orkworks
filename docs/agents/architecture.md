@@ -1652,12 +1652,16 @@ spawn holds the slot and blocks late success, reports, readiness and retry.
 
 Before first publication or receipt replay, the retained-input model
 rechecks the original running session, runtime, workspace and executable.
-Each decision consumes a fresh observation for that assignment and launch
-generation. The runtime must have the same active exit waiter captured at
-start. Before counting a request or looking up a receipt, the bridge checks
-that the run's cancellation handle and the report observation both belong
-to that waiter. A current UI cancellation closes that waiter's report path without
-releasing the child's slot. A stale cancellation leaves the path open.
+The bridge builds the [session body](../validation/first-report-outcome-inventory.md#first-submission-from-the-ordinary-child)
+once at the confirmed start. Before counting a request or looking up a
+receipt, it checks that the run's cancellation handle and the report
+observation both belong to the original active waiter. Each decision
+borrows the assignment, launch generation and body together. A proven
+loss of the original session or lease retires that observation even
+inside the same callback. A busy lock denies the check and allows a
+later attempt. A current UI cancellation closes that waiter's report
+path without releasing the child's slot. A stale cancellation leaves
+the path open.
 
 The [first-report cutoff](../validation/first-report-producer-contract.md#ordering-a-reserved-candidate-against-stop-and-cancellation)
 applies to one staged in-memory outcome. Natural exit after reservation

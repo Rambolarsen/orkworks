@@ -51,7 +51,8 @@ impl ResearchRun {
                 return Err(Refusal::Unauthorized);
             };
             let owner = self.report_revoker.as_ref().ok_or(Refusal::Unauthorized)?;
-            let (assignment, generation) = observed.parts(owner).ok_or(Refusal::Unauthorized)?;
+            let source = observed.source(owner).ok_or(Refusal::Unauthorized)?;
+            let (assignment, generation, _) = source.into_parts();
             return (self.state.original_child(assignment, generation) == Some(child))
                 .then_some(())
                 .ok_or(Refusal::Unauthorized);

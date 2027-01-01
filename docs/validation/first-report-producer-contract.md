@@ -676,8 +676,7 @@ No runtime caller, notification, storage or transport change is included.
 
 ### Ordinary child and report candidate on 2027-01-01
 
-At [c5d9b0d8](https://github.com/Rambolarsen/orkworks/commit/c5d9b0d8c0a685dfa583ad3e8dcd304f0c14c879)
-the ordinary owner can identify one attempt in the model. The hierarchy
+The ordinary owner can identify one attempt in the model. The hierarchy
 writer still has no qualified route from that attempt to a durable report.
 
 1. [`OriginalSession::capture`](../../crates/orkworksd/src/session_application/research_bridge.rs)
@@ -689,15 +688,16 @@ writer still has no qualified route from that attempt to a durable report.
    preparation proof. The launch pairs the verified assignment with a
    fresh 32-byte generation and checks ownership around delivery.
 2. [`PendingStart::confirm`](../../crates/orkworksd/src/session_application/research_bridge/start.rs)
-   requires a matching successful start. A report needs the revocation
+   requires a matching successful start. It builds the [session body](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/startup.rs)
+   outside the workspace and session locks. A report needs the revocation
    handle captured from that runtime at confirmation. `observe_report`
    rechecks the executable, catalog, directory, workspace, session and
-   runtime. `ReportObservation::parts` lends the assignment and generation
-   only when the run's cancellation handle and the captured handle belong
-   to the same open waiter. No production owner supplies `Spawned`.
+   runtime. `ReportObservation::source` lends the assignment, generation
+   and body together only when the run's cancellation handle and the captured
+   handle belong to the same open waiter. No production owner supplies `Spawned`.
 3. [`ResearchRun::apply_report`](../../crates/orkworksd/src/taskmaster/orchestration.rs)
    checks the current binding. [`check_observation`](../../crates/orkworksd/src/taskmaster/orchestration/ordinary.rs)
-   joins that pair to the run, approval and exact child. `stage_report`
+   joins the assignment and generation to the run, approval and exact child. `stage_report`
    requires the running child and charges its rate before receipt lookup.
    For a new report, `install` asks the
    [waiter](../../crates/orkworksd/src/runtime/session_runtime/waiter.rs)
@@ -705,11 +705,11 @@ writer still has no qualified route from that attempt to a durable report.
    settle it in memory. Delivery and replay require another open check.
 
 The [offline comparison](first-report-outcome-inventory.md#first-submission-from-the-ordinary-child)
-checks the supplied ordinary session body, startup and submitted bytes
-against the same proposal and stored successor. It cannot establish that
-the session came from the original waiter or stayed current through
-commit. No production call passes that observation, the ordinary producer
-revision and the canonical submission into a hierarchy transaction. The
+checks that source and the submitted bytes against the same proposal and
+stored successor. A fresh disposable child cannot claim another child's
+report. A successful comparison proves consistency at the supplied
+snapshots. No production call keeps that observation valid through
+commit or passes it into a hierarchy transaction. The
 [approved design](../superpowers/specs/2026-12-30-first-report-transaction-design.md#one-writer-and-two-decisions)
 gives that transaction to the hierarchy writer.
 [ADR 0090](../adr/0090-workspace-hierarchy-sqlite-transactions.md) describes
@@ -718,12 +718,21 @@ allows a shared connection on the ordinary worker only for a separately
 qualified linked workspace. The [production opener](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection.rs)
 still refuses before path access.
 
-There is no owner evidence that excludes resume, replacement, final
-completion or changes to authority, lease, namespace, ordinary lineage,
-revision or the captured header through durability after the commit hook
-returns. Repeating a check leaves that interval open. Input and lifecycle
-locks cannot span storage I/O or delay Stop. Keep publication, fault
-trials and restart qualification gated.
+The [cutoff](../superpowers/specs/2026-11-30-first-research-report-cutoff-design.md#publication-order-to-qualify)
+requires the owners to cover the interval after the last check, including
+after the commit hook returns. Each check below ends before durability.
+
+| What could change | What the model checks | What the writer still needs |
+| --- | --- | --- |
+| Resume or replacement | `OriginalSession::inspect_at` checks identity, generation, lifecycle and resume state under short guards. [Resume](../../crates/orkworksd/src/session_application.rs) can replace the handle under its own guards. | Exclude replacement through settlement. Restoring the original handle or lease cannot revive an observed mismatch, even within one callback. Changes between samples can still escape detection. |
+| Exit, driver loss, Stop or cancellation | The waiter orders reservation against observed exit and the decision against revocation. Driver loss can veto installation in memory. [Runtime finalization](../../crates/orkworksd/src/runtime/session_runtime.rs) runs separately. | Attach those decisions to the exact staged transaction. Preserve a winning reservation across natural exit, deny delivery after closure and keep Stop responsive. |
+| Final completion or loss of authority | The run checks its binding and closes the report handle on completion or workspace loss. | Order the original grant, epoch, owner and health checks against durable acceptance. A borrowed source grants no authority. |
+| Workspace lease or namespace | The bridge checks adoption and lease identity, the allocation, directory and executable. | Prove the same owner and namespace through commit. Holding a reference alone cannot prevent replacement. |
+| Ordinary lineage or revision | The reader matches the preparation member and the confirmed session body at revision 2. | Prove the ordinary record and lineage remain current. The model has no durable revision owner. |
+| Hierarchy header or read set | The offline checks compare supplied snapshots at H and C. | The qualified writer must serialize the original reads, including absences, and all effects under the same header. |
+
+Input and lifecycle locks cannot span storage I/O or delay Stop. Keep
+publication, fault trials and restart qualification gated.
 
 ### Restart check on 2026-12-30
 
