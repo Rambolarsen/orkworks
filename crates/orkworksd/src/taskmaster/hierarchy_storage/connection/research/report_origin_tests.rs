@@ -7,6 +7,71 @@ pub(super) fn other_run() -> Vec<Row> {
     alternate("runId", custody::owners::PEER)
 }
 
+pub(super) fn peer_ledger() -> Value {
+    json!({"owner":{"kind":"run","workspaceId":"workspace-1","runId":custody::owners::PEER},
+        "resource":"report-retained-bytes"})
+}
+
+#[test]
+fn the_workspace_charge_cannot_replace_the_reporting_runs_debit() {
+    let clean = example(other_run(), |_| {});
+    let key = peer_ledger();
+    let storage = ("quota_usage", key.clone());
+    let bytes: u64 = other_run().iter().map(retained_tests::size).sum();
+    assert_eq!(
+        clean.admissions.stored[&storage],
+        (H, json!({"used":bytes.to_string(),"reserved":"0"}))
+    );
+    assert!(clean.read(&mut Budget::new()).is_some());
+    for used in [0, bytes - 1, bytes + 1] {
+        let value = json!({"used":used.to_string(),"reserved":"0"});
+        let mut e = with_proofs(other_run(), |seq, m| {
+            if seq != H {
+                return;
+            }
+            let changes = m["changes"].as_array_mut().unwrap();
+            let i = changes.iter().position(|c| c["key"] == key).unwrap();
+            if used == 0 {
+                changes.remove(i);
+            } else {
+                changes[i]["afterDigest"] =
+                    insert(&json!({"table":"quota_usage","key":key,"value":value}))["afterDigest"]
+                        .take();
+            }
+        });
+        let at = if used == 0 { PEER_ADMIT } else { H };
+        e.admissions.stored.insert(storage.clone(), (at, value));
+        assert!(e.local.verify().is_some());
+        assert_eq!(e.before.report.workspace, bytes);
+        assert!(
+            e.read(&mut Budget::new()).is_none(),
+            "reported {bytes} bytes, charged {used}"
+        );
+    }
+}
+
+#[test]
+fn a_proof_gap_cannot_substitute_either_prior_report_balance() {
+    for owner in ["run", "workspace"] {
+        let e = with_proofs(other_run(), |seq, m| {
+            if seq == H {
+                let c = m["changes"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|c| {
+                        c["key"]["resource"] == "report-retained-bytes"
+                            && c["key"]["owner"]["kind"] == owner
+                    })
+                    .unwrap();
+                c["beforeDigest"] = json!("f".repeat(64));
+            }
+        });
+        assert!(e.local.verify().is_some());
+        assert!(e.read(&mut Budget::new()).is_none(), "{owner}");
+    }
+}
+
 pub(super) fn alternate(field: &str, value: &str) -> Vec<Row> {
     let (prefix, registry) = vectors();
     let registry = &registry["registryComponents"];
@@ -161,6 +226,39 @@ fn insertion_of(row: &Row) -> Value {
     insert(&json!({"table":row.table,"key":row.key,"value":row.committed}))
 }
 
+// Move both original charges with the three registry rows. A correction
+// at H then replaces the original balances instead of starting at zero.
+fn first_charges(rows: &[Row]) -> [Value; 2] {
+    let total: u64 = rows.iter().map(retained_tests::size).sum();
+    let workspace = json!({"owner":{"kind":"workspace","workspaceId":"workspace-1"},
+        "resource":"report-retained-bytes"});
+    [workspace, peer_ledger()].map(|key| {
+        let counter = |n: u64| {
+            insert(&json!({"table":"quota_usage","key":key,
+            "value":{"used":n.to_string(),"reserved":"0"}}))
+        };
+        let mut change = counter(total);
+        change["beforeDigest"] = counter(0)["afterDigest"].take();
+        change
+    })
+}
+
+fn relink_charges(e: &mut Example, at: u64, link: &Value) {
+    let (_, value) = e
+        .origins
+        .iter_mut()
+        .find(|(key, _)| {
+            key["owner"]["kind"] == "workspace" && key["resource"] == "report-retained-bytes"
+        })
+        .unwrap();
+    value["lastCommit"] = link.clone();
+    e.admissions
+        .stored
+        .get_mut(&("quota_usage", peer_ledger()))
+        .unwrap()
+        .0 = at;
+}
+
 // Keep the peer's first report separate from the local launch. Its parent
 // has started, and a gap before PLAN leaves the next predecessor unobserved.
 pub(super) fn earlier_report(
@@ -170,11 +268,22 @@ pub(super) fn earlier_report(
 ) -> Example {
     let first = other_run();
     effects.extend(first.iter().map(insertion_of));
+    effects.extend(first_charges(&first));
+    let correction = rows
+        .iter()
+        .any(|row| row.table == "report_receipts" && row.key["reportVersion"] == 2);
     effects.sort_by_cached_key(|c| (c["table"].to_string(), canonical(&c["key"]).unwrap()));
     let mut e = with_proofs(rows, |seq, m| {
         if seq == H {
             let changes = m["changes"].as_array_mut().unwrap();
             changes.retain(|c| !effects.contains(c));
+            for change in changes
+                .iter_mut()
+                .filter(|c| c["key"]["resource"] == "report-retained-bytes")
+            {
+                let old = effects.iter().find(|c| c["key"] == change["key"]).unwrap();
+                change["beforeDigest"] = old["afterDigest"].clone();
+            }
             at_h(changes);
         }
     });
@@ -185,6 +294,9 @@ pub(super) fn earlier_report(
     .unwrap();
     let link = drafts::link(&proof);
     assert!(e.roots.insert(EARLY, proof).is_none());
+    if !correction {
+        relink_charges(&mut e, EARLY, &link);
+    }
     // A correction at H keeps the first object and receipt but updates the head.
     for row in first {
         let bytes = &mut e.report_rows.get_mut(row.table).unwrap()[0].entries[0].1;
@@ -207,6 +319,7 @@ pub(super) fn report_before_h(
     let prev = prior_predecessor();
     let reports = other_run();
     effects.extend(reports.iter().map(insertion_of));
+    effects.extend(first_charges(&reports));
     effects.sort_by_cached_key(|v| (v["table"].to_string(), canonical(&v["key"]).unwrap()));
     rows.extend(reports);
     let manifest = json!({"schemaVersion":7,"workspaceId":"workspace-1",
@@ -223,6 +336,7 @@ pub(super) fn report_before_h(
         }
     });
     assert!(e.local.verify().is_some());
+    relink_charges(&mut e, PRIOR, &link);
     for pages in e.report_rows.values_mut() {
         pages[0].entries[0].1 = relink(&pages[0].entries[0].1, &link);
     }
@@ -232,8 +346,13 @@ pub(super) fn report_before_h(
 #[test]
 fn linked_reports_require_their_own_proof_but_not_every_predecessor() {
     let (mut e, manifest) = report_before_h(vec![], vec![], &[]);
-    assert!(e.read(&mut Budget::new()).is_none());
     e.local.proofs.insert(PRIOR, canonical(&manifest).unwrap());
+    let mut db = physical::snapshot(&e);
+    let proof = e.local.proofs.remove(&PRIOR).unwrap();
+    assert!(e
+        .read_at(&db.transaction().unwrap(), &mut Budget::new())
+        .is_none());
+    e.local.proofs.insert(PRIOR, proof);
     assert!(e.read(&mut Budget::new()).is_some());
     let pages = e.report_rows.get_mut("report_heads").unwrap();
     pages[0].entries[0].1 = relink(&pages[0].entries[0].1, &e.before.predecessor);

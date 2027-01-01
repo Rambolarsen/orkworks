@@ -5,7 +5,7 @@
 use super::super::{
     first_report_codec::input::history::History,
     ledger::{check_manifest, LaunchOrigins},
-    proof::{change_key, insertion},
+    proof::{change_key, insertion, ASSIGNMENT_RESOURCES},
 };
 use super::{add_link, Binding, Budget, Consumers, ResearchPreparation, Selection, Value, View};
 use crate::taskmaster::root_bootstrap::wire::decode;
@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "report_admission.rs"]
 mod admission;
-pub(in super::super) use admission::{admission_quota, Before as AdmissionBefore};
+pub(in super::super) use admission::Before as AdmissionBefore;
 #[path = "report_attachment.rs"]
 pub(in super::super) mod attachment;
 #[path = "report_balances.rs"]
@@ -50,6 +50,22 @@ pub(in super::super) fn preparation_quota(key: &Value) -> bool {
         key["resource"].as_str(),
         Some("preparation-retained-bytes" | "preparation-run-count")
     )
+}
+
+fn replayed_quota(change: &Value) -> bool {
+    let key = &change["key"];
+    // The child attachment already checks its own fresh assignment inserts.
+    // Receipt slots, payloads, artifact streams and read debits are empty in
+    // this projection. They cannot account for a later balance replacement.
+    preparation_quota(key)
+        || matches!(
+            key["resource"].as_str(),
+            Some("report-retained-bytes" | "summary-pending-count")
+        )
+        || (!change["beforeDigest"].is_null()
+            && key["resource"]
+                .as_str()
+                .is_some_and(|r| ASSIGNMENT_RESOURCES.contains(&r)))
 }
 
 fn custody_key(table: &str, key: &Value) -> bool {
@@ -180,7 +196,7 @@ impl Evidence<'_> {
         let mut admissions = admission::Admissions::default();
         let mut registration = None;
         for row in custody {
-            if row.table == "quota_usage" && admission_quota(&row.key) {
+            if row.table == "quota_usage" && !preparation_quota(&row.key) {
                 // Balance origins, including workspace initialization, are
                 // already bound to their direct proofs above.
                 continue;
@@ -311,6 +327,7 @@ impl Evidence<'_> {
             budget.json(&row.committed)?;
             initial.push(insertion(REGISTRATION, &row.key, row.committed.clone())?);
             admission::initialize(&self.view.workspace, initial, budget)?;
+            reports.as_mut()?.require_charges(&mut membership, budget)?;
         }
         if !required.iter().eq(self.manifests.keys()) {
             return None;
@@ -420,7 +437,7 @@ impl Evidence<'_> {
                 } else if (self.selector.is_some()
                     && seq < publication
                     && (matches!(key.0, "parent_attachments" | "root_drafts")
-                        || (key.0 == "quota_usage" && preparation_quota(&change["key"]))))
+                        || (key.0 == "quota_usage" && replayed_quota(change))))
                     || (self.selector.is_some()
                         && seq <= publication
                         && seq != attached

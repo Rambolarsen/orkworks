@@ -336,9 +336,9 @@ fn the_second_snapshot_cannot_reset_the_discovery_budget() {
     // families, proof shape and future probe, thirteen direct proofs
     // and one read of the checked manifest.
     let fixed = 11 + 67 + 30 * 8 + 6 + 1 + 13 + 1;
-    // Each view has 32 active shapes and EOF probes. The 56 rows in
-    // 24 occupied tables at H become 60 in 27 tables at C.
-    let scans = 2 * 32 * (7 + 1) + (24 + 56) + (27 + 60);
+    // Each view has 32 active shapes and EOF probes. The 62 rows in
+    // 24 occupied tables at H become 66 in 27 tables at C.
+    let scans = 2 * 32 * (7 + 1) + (24 + 62) + (27 + 66);
     let mut exact = Budget::new();
     for _ in 0..4096 - (proposal_observations() + fixed + scans) {
         exact.observe().unwrap();
@@ -363,7 +363,20 @@ fn the_second_snapshot_cannot_reset_the_discovery_budget() {
         )
         .unwrap();
     let registration = usize::try_from(stored).unwrap();
-    let bytes = metadata + 94_952 + 103_517 + 2 * registration + 4660 + 11_659;
+    // Six untouched workspace counters still carry their initializer link.
+    let report = json!({"owner":{"kind":"workspace","workspaceId":"workspace-1"},
+        "resource":"report-retained-bytes"});
+    let (count, size): (i64, i64) = h
+        .query_row(
+            "SELECT count(*), sum(length(key)+length(value)+length(last_commit)+length(sequence))
+         FROM main.quota_usage WHERE sequence=1 AND key<>?1",
+            [canonical(&report).unwrap()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(count, 6);
+    let extra = usize::try_from(size).unwrap();
+    let bytes = metadata + 94_952 + 103_517 + 2 * (registration + extra) + 4660 + 11_659;
     let mut proposal = Budget::new();
     e.read_at(&h, &mut proposal).unwrap();
     exact.charge(proposal.remaining_bytes() - bytes).unwrap();

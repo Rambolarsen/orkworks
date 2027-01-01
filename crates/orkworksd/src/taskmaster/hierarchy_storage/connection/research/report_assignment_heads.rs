@@ -44,8 +44,21 @@ pub(super) fn record(
         budget.json(&row.committed)?;
         origins.record_body("objects", &row.key, row.committed.clone(), at, budget)?;
         let id = &row.key["identity"];
+        if row.key["kind"] == "assignment-evidence-source" {
+            continue;
+        }
+        // Candidates, results and evaluations charge the subject's body
+        // once, regardless of who wrote it or which head is current.
+        let body = &row.committed["body"];
+        budget.json(body)?;
+        let size = super::super::super::super::recount::record_bytes(body)?;
+        origins.charge(
+            at,
+            super::Debit::Record(&body["assignmentIdentity"]),
+            size,
+            budget,
+        )?;
         let key = match row.key["kind"].as_str()? {
-            "assignment-evidence-source" => continue,
             "assignment-result-candidate" => {
                 // Proposals are immutable objects without a head.
                 let reference = (&id["assignmentIdentity"], &id["candidateDigest"]);

@@ -3,7 +3,11 @@
 //! Later observations can disprove this history but cannot supply it.
 use super::super::super::{discovery::Inventory, recount::Source};
 use super::super::{canonical, sequence, traverse, Page};
-use super::{insertion, stream::report_identity, BTreeMap, Budget, Value, View};
+use super::{
+    attachment::byte_change, insertion, stream::report_identity, BTreeMap, Budget, Value, View,
+};
+use serde_json::json;
+use std::collections::HashMap;
 
 #[path = "report_assignment_heads.rs"]
 mod assignment_heads;
@@ -22,8 +26,15 @@ struct Row {
     later: Option<(u64, Value)>,
 }
 
+enum Debit<'a> {
+    Report(&'a Value),
+    Record(&'a Value),
+}
+
 pub(super) struct Origins {
     rows: BTreeMap<&'static str, BTreeMap<Vec<u8>, Row>>,
+    // One coalesced delta per ledger and original commit.
+    charges: HashMap<(&'static str, Value), BTreeMap<u64, u64>>,
     publication: u64,
 }
 
@@ -36,6 +47,7 @@ impl Origins {
     ) -> Option<(Self, Vec<Value>)> {
         let mut origins = Self {
             rows: BTreeMap::new(),
+            charges: HashMap::new(),
             publication,
         };
         let links = history::resolve(ranges, view, &mut origins, budget)?;
@@ -74,6 +86,56 @@ impl Origins {
         Some(())
     }
 
+    fn charge(
+        &mut self,
+        seq: u64,
+        debit: Debit<'_>,
+        bytes: u64,
+        budget: &mut Budget,
+    ) -> Option<()> {
+        let (resource, target) = match debit {
+            Debit::Report(stream) => ("report-retained-bytes", stream),
+            Debit::Record(subject) => ("assignment-record-bytes", subject),
+        };
+        let mut add = |owner: Value| {
+            budget.json(&owner)?;
+            let amount = self
+                .charges
+                .entry((resource, owner))
+                .or_default()
+                .entry(seq)
+                .or_default();
+            *amount = amount.checked_add(bytes)?;
+            Some(())
+        };
+        let workspace = &target["workspaceId"];
+        add(json!({"kind":"workspace","workspaceId":workspace}))?;
+        add(json!({"kind":"run","workspaceId":workspace,"runId":target["runId"]}))?;
+        if let Debit::Record(subject) = debit {
+            add(json!({"kind":"assignment","assignmentIdentity":subject}))?;
+        }
+        Some(())
+    }
+
+    // Complete immutable histories account for all growth in this prefix.
+    // Start at the proven zero and replay even across gaps in other proofs.
+    pub(super) fn require_charges(
+        &mut self,
+        expected: &mut BTreeMap<u64, Vec<Value>>,
+        budget: &mut Budget,
+    ) -> Option<()> {
+        for ((resource, owner), deltas) in self.charges.drain() {
+            let mut used = 0u64;
+            for (at, bytes) in deltas {
+                let next = used.checked_add(bytes)?;
+                let change = byte_change(resource, owner.clone(), used, next, budget)?;
+                expected.entry(at).or_default().push(change);
+                used = next;
+            }
+        }
+        Some(())
+    }
+
     fn record(
         &mut self,
         table: &'static str,
@@ -81,9 +143,15 @@ impl Origins {
         mut value: Value,
         seq: u64,
         budget: &mut Budget,
-    ) -> Option<()> {
+    ) -> Option<u64> {
         value.as_object_mut()?.remove("lastCommit")?;
-        self.record_body(table, key, value, seq, budget)
+        let bytes = canonical(key)
+            .ok()?
+            .len()
+            .checked_add(canonical(&value).ok()?.len())?;
+        budget.charge(bytes)?;
+        self.record_body(table, key, value, seq, budget)?;
+        u64::try_from(bytes).ok()
     }
 
     fn record_body(

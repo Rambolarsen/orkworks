@@ -87,6 +87,7 @@ impl Stream {
         }
         let mut previous = &Value::Null;
         let mut prior_head = Value::Null;
+        let mut prior_bytes = 0;
         // The initialization commit cannot publish a report.
         let mut last = 1;
         for version in 1..=count {
@@ -136,10 +137,19 @@ impl Stream {
             last = seq;
             budget.json(link)?;
             links.push(link.clone());
-            origins.record("objects", key, object.clone(), seq, budget)?;
-            origins.record("report_heads", stream, accepted.head, seq, budget)?;
+            let object_bytes = origins.record("objects", key, object.clone(), seq, budget)?;
+            let head_bytes = origins.record("report_heads", stream, accepted.head, seq, budget)?;
             let receipt_key = json!({"stream":stream,"reportVersion":version});
-            origins.record("report_receipts", &receipt_key, receipt, seq, budget)?;
+            let receipt_bytes =
+                origins.record("report_receipts", &receipt_key, receipt, seq, budget)?;
+            // Only the head is replaced. Every object and receipt remains
+            // charged even when the next version displaces this head.
+            let delta = object_bytes
+                .checked_add(head_bytes)?
+                .checked_add(receipt_bytes)?
+                .checked_sub(prior_bytes)?;
+            origins.charge(seq, super::Debit::Report(stream), delta, budget)?;
+            prior_bytes = head_bytes;
         }
         Some(())
     }

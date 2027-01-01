@@ -1,10 +1,11 @@
 //! Compare the research controls at H with paired retained
 //! rows. The earlier parent check captures the runtime family.
 //! Other owners still owe their own source codecs and original proofs.
-use super::{read_pair, scan_linked, sequence, Budget, ControlInputs, RegistryProof};
+use super::{read_pair, scan_linked, sequence, Budget, ControlInputs, CustodyRow, RegistryProof};
 use crate::taskmaster::hierarchy_storage::connection::research::{
+    accounting::Charge,
     ledger::{add_link, check_manifest},
-    retained::Row as RetainedRow,
+    retained::{control_table, Row as RetainedRow},
 };
 use crate::taskmaster::root_bootstrap::wire::decode;
 use rusqlite::{Row, Transaction};
@@ -28,8 +29,15 @@ pub(super) fn check(
     at: &Transaction<'_>,
     proof: &RegistryProof<'_>,
     local: &ControlInputs<'_>,
+    custody: &[CustodyRow],
     budget: &mut Budget,
 ) -> Option<()> {
+    peer_charges(
+        proof,
+        &local.selection.before.root["runId"],
+        custody,
+        budget,
+    )?;
     let h = &proof.before.predecessor;
     let through = sequence(h)?;
     let mut origins = Vec::new();
@@ -93,6 +101,41 @@ pub(super) fn check(
         }
     }
     check_origins(&origins, local, budget)
+}
+
+// The registry already measured the publisher and the whole workspace.
+// A workspace total alone cannot identify which peer paid for a control.
+fn peer_charges(
+    proof: &RegistryProof<'_>,
+    publisher: &Value,
+    custody: &[CustodyRow],
+    budget: &mut Budget,
+) -> Option<()> {
+    let mut peers = HashMap::new();
+    for row in proof.retained.rows.iter().flat_map(|p| &p.entries) {
+        let run = &row.run["runId"];
+        if run == publisher || !control_table(row.table) {
+            continue;
+        }
+        // Include runtime attachments, captured separately from FAMILIES.
+        budget.json(&row.key)?;
+        budget.json(&row.committed)?;
+        peers
+            .entry(run)
+            .or_insert_with(Charge::default)
+            .record(&row.key, None, &row.committed)?;
+    }
+    for row in custody
+        .iter()
+        .filter(|r| r.table == "quota_usage" && r.key["resource"] == "child-control-retained-bytes")
+    {
+        let charge = peers.remove(&row.key["owner"]["runId"])?;
+        let used = charge.apply(0, 8 * 1024 * 1024)?;
+        if row.committed["used"] != used.to_string() {
+            return None;
+        }
+    }
+    peers.is_empty().then_some(())
 }
 
 // The index commitments are already paired with the retained bodies. A

@@ -23,8 +23,7 @@ fn proof(e: &Example, seq: u64) -> Value {
 fn a_launch_command_cannot_also_change_an_unrelated_assignment_balance() {
     let clean = example(vec![], |_| {});
     assert!(clean.read(&mut Budget::new()).is_some());
-    // This real assignment charge succeeds at its own commit in the
-    // admission tests. Keep both the stored row and its link consistent.
+    // Keep the extra ledger row and its link consistent with the proof.
     let (key, body, charge) = admissions::assignment_charge(&clean);
     let mut accepted = Vec::new();
     for at in STEPS {

@@ -164,6 +164,30 @@ fn the_explicit_head_requires_its_complete_prefix_and_original_cas() {
 }
 
 #[test]
+fn a_correction_keeps_the_original_charge_across_an_unrelated_gap() {
+    let clean = corrected(false, |_| {}, |_| {});
+    assert!(clean.read(&mut Budget::new()).is_some());
+    for owner in ["run", "workspace"] {
+        let e = corrected(
+            false,
+            |_| {},
+            |changes| {
+                let change = changes
+                    .iter_mut()
+                    .find(|c| {
+                        c["key"]["resource"] == "report-retained-bytes"
+                            && c["key"]["owner"]["kind"] == owner
+                    })
+                    .unwrap();
+                change["beforeDigest"] = json!("f".repeat(64));
+            },
+        );
+        assert!(e.local.verify().is_some());
+        assert!(e.read(&mut Budget::new()).is_none(), "{owner}");
+    }
+}
+
+#[test]
 fn a_gap_cannot_hide_a_forged_or_missing_head_transition() {
     for case in 0..5 {
         let e = corrected(

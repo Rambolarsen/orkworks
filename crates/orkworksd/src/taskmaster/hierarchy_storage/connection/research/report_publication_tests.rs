@@ -157,14 +157,14 @@ fn with_start(
     alter: impl Fn(&Row, &mut roots::Root),
     mutate: impl Fn(u64, &mut Value),
 ) -> Example {
-    with_steps(rows, runs, child, &[], alter, mutate)
+    with_steps(rows, runs, child, &BTreeMap::new(), alter, mutate)
 }
 
 fn with_steps(
     mut rows: Vec<Row>,
     runs: Vec<(u64, Row)>,
     child: u64,
-    writes: &[u64],
+    writes: &BTreeMap<u64, Vec<Value>>,
     alter: impl Fn(&Row, &mut roots::Root),
     mutate: impl Fn(u64, &mut Value),
 ) -> Example {
@@ -207,10 +207,26 @@ fn with_steps(
           "summaryVersion":0,"completedResearchPlan":null,"currentSummary":null,
           "pendingStageContinue":null,"finishDisposition":null}}});
     let mut admissions = admitted::History::new(&runs, &roots, &selector, &mut rows);
+    admissions.record_charges(&rows, writes);
     // Leave room for the cited report before the first evaluation.
     let evaluated = rows
         .iter()
         .any(|r| r.table == "objects" && r.key["kind"] == "assignment-evaluation");
+    let report_origin = if evaluated { PRIOR - 1 } else { H };
+    // The publication packet supplies the publisher and workspace. Count
+    // the other run's retained entries, including just its surviving head.
+    let peer_bytes = rows
+        .iter()
+        .filter(|row| {
+            row.run["runId"] == custody::owners::PEER
+                && (matches!(row.table, "report_heads" | "report_receipts")
+                    || (row.table == "objects" && row.key["kind"] == "research-report"))
+        })
+        .map(retained_tests::size)
+        .sum::<u64>();
+    if peer_bytes != 0 {
+        admissions.replace_usage(report_origin, origins::peer_ledger(), 0, peer_bytes);
+    }
     let earlier = drafts
         .steps
         .keys()
@@ -224,7 +240,7 @@ fn with_steps(
                 .then_some(EARLY),
         )
         .chain([APPROVE, INTENT, ALLOCATE, SPAWN_INTENT])
-        .chain(writes.iter().copied())
+        .chain(writes.keys().copied())
         .chain(evaluated.then_some(PRIOR - 1))
         .collect::<Vec<_>>();
     let launch_steps = launch::steps(&prefix, admissions.prior_peer_controls);
@@ -259,7 +275,7 @@ fn with_steps(
             earlier: &earlier,
             owners: &owners,
             workspace_origin,
-            report_origin: if evaluated { PRIOR - 1 } else { H },
+            report_origin,
         }),
         |seq, m| {
             if seq == ADMIT {
@@ -291,6 +307,12 @@ fn with_steps(
             }
             for (_, effect) in peer_starts.iter().filter(|(at, _)| *at == seq) {
                 m["changes"].as_array_mut().unwrap().push(effect.clone());
+            }
+            if let Some(effects) = writes.get(&seq) {
+                m["changes"]
+                    .as_array_mut()
+                    .unwrap()
+                    .extend_from_slice(effects);
             }
             mutate(seq, m);
         },
@@ -456,7 +478,15 @@ fn with_steps(
                 "questionIds":request["report"]["questionIds"],"captures":[]}))
         }).collect();
     Example {
-        custody_origins: Default::default(),
+        custody_origins: writes
+            .iter()
+            .flat_map(|(&at, effects)| {
+                effects
+                    .iter()
+                    .filter(|c| matches!(c["table"].as_str(), Some("objects" | "heads")))
+                    .map(move |c| (c["key"].clone(), at))
+            })
+            .collect(),
         run_links,
         runtime_links,
         drafts,
@@ -583,8 +613,18 @@ fn complete_custody_still_requires_the_original_quota_rows_and_proofs() {
     assert!(e.read(&mut Budget::new()).is_none());
     e.origins.push(row);
     assert!(e.read(&mut Budget::new()).is_some());
+    // Keep all physical rows and their original links while withholding
+    // the initializer from both proof sources.
+    let mut db = physical::snapshot(&e);
+    assert_eq!(
+        db.execute("DELETE FROM main.commit_proof WHERE sequence=1", [])
+            .unwrap(),
+        1
+    );
     e.initializer.clear();
-    assert!(e.read(&mut Budget::new()).is_none());
+    assert!(e
+        .read_at(&db.transaction().unwrap(), &mut Budget::new())
+        .is_none());
 }
 
 #[test]
@@ -885,8 +925,8 @@ fn proposal_observations() -> usize {
     // Seed, source and parent. Empty draft table and four artifact occurrences.
     let preparation = 3 * (7 + 2 + 1) + (7 + 1) + (7 + 2 + 4);
     // One predecessor, the summary schema and row, eleven additional
-    // root balances and three workspace summary counters.
-    let admission = 1 + (7 + 2 + 1) + 11 + 3;
+    // root balances, four workspace summary and five subject counters.
+    let admission = 1 + (7 + 2 + 1) + 11 + 4 + 5;
     // Eight retained source rows and their index. Four nonempty assignment
     // families, one plan object, two empty alternative families. The child
     // summary and five ledgers, workspace source counter and proof (three passes).

@@ -1,5 +1,6 @@
 //! Physical before-images and direct proof records can disagree with
-//! the supplied accounting packet. Change only SQLite in these tests.
+//! the supplied accounting packet. Exercise each side independently.
+use super::super::super::super::insert as insertion_of;
 use super::*;
 
 fn proof(db: &Connection, seq: u64, bytes: &[u8]) {
@@ -156,19 +157,113 @@ fn publication_and_later_proofs_cannot_already_exist_in_the_before_image() {
 }
 
 #[test]
-fn unrelated_ledgers_and_empty_temporary_tables_do_not_replace_main() {
+fn every_initializer_counter_survives_even_if_never_written_again() {
+    let e = example(vec![], |_| {});
+    let manifest: Value = serde_json::from_slice(&e.initializer).unwrap();
+    let mut db = snapshot(&e);
+    assert!(accepted(&e, &mut db));
+    let keys: Vec<_> = manifest["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["table"] == "quota_usage")
+        .map(|c| &c["key"])
+        .collect();
+    assert_eq!(keys.len(), 14);
+    for key in keys {
+        let h = db.transaction().unwrap();
+        assert_eq!(
+            h.execute(
+                "DELETE FROM main.quota_usage WHERE key=?1",
+                [canonical(key).unwrap()]
+            )
+            .unwrap(),
+            1
+        );
+        assert!(e.read_at(&h, &mut Budget::new()).is_none(), "missing {key}");
+    }
+    assert!(accepted(&e, &mut db));
+}
+
+fn unexpected_keys() -> [Value; 4] {
+    let workspace = json!({"kind":"workspace","workspaceId":"workspace-1"});
+    [
+        json!({"owner":workspace,"resource":"summary-pending-counts"}),
+        json!({"owner":{"kind":"workspace","workspaceId":"other"},"resource":"report-retained-bytes"}),
+        json!({"owner":{"kind":"run","workspaceId":"workspace-1","runId":custody::owners::PEER},"resource":"summary-row-count"}),
+        json!({"owner":{"kind":"unknown"},"resource":"assignment-record-bytes"}),
+    ]
+}
+
+#[test]
+fn identical_extra_counters_in_both_snapshots_cannot_escape_the_owner_check() {
+    let e = example(vec![], |_| {});
+    let mut before = snapshot(&e);
+    let mut after = stored::published(&e);
+    let value = json!({"used":"0","reserved":"0","lastCommit":e.proof_link(1)});
+    assert!(stored::check(
+        &e,
+        &before.transaction().unwrap(),
+        &after.transaction().unwrap(),
+        &mut Budget::new()
+    )
+    .is_some());
+    for key in unexpected_keys() {
+        let h = before.transaction().unwrap();
+        let c = after.transaction().unwrap();
+        for db in [&h, &c] {
+            insert(
+                db,
+                "quota_usage",
+                &canonical(&key).unwrap(),
+                &canonical(&value).unwrap(),
+                &e.before.predecessor,
+            );
+        }
+        assert!(
+            stored::check(&e, &h, &c, &mut Budget::new()).is_none(),
+            "unexpected {key}"
+        );
+    }
+}
+
+#[test]
+fn a_direct_proof_cannot_add_a_counter_that_both_snapshots_omit() {
+    let mut keys = unexpected_keys().to_vec();
+    keys.push(json!({"owner":{"kind":"run","workspaceId":"workspace-1","runId":custody::owners::PEER},"resource":"report-retained-bytes"}));
+    assert!(after_start(|_| {}).read(&mut Budget::new()).is_some());
+    for key in keys {
+        let extra = insertion_of(
+            &json!({"table":"quota_usage","key":key,"value":{"used":"0","reserved":"0"}}),
+        );
+        let e = after_start(|m| m["changes"].as_array_mut().unwrap().push(extra.clone()));
+        assert!(e.local.verify().is_some());
+        assert!(e.read(&mut Budget::new()).is_none(), "unowned {key}");
+    }
+}
+
+#[test]
+fn a_resealed_pending_balance_needs_actual_pending_material() {
+    let key = json!({"owner":{"kind":"workspace","workspaceId":"workspace-1"},"resource":"summary-pending-count"});
+    let body = json!({"used":"1","reserved":"0"});
+    let effect =
+        |value: &Value| insertion_of(&json!({"table":"quota_usage","key":key,"value":value}));
+    let mut change = effect(&body);
+    change["beforeDigest"] = effect(&json!({"used":"0","reserved":"0"}))["afterDigest"].take();
+    let mut e = after_start(|m| m["changes"].as_array_mut().unwrap().push(change.clone()));
+    assert!(e
+        .admissions
+        .stored
+        .insert(("quota_usage", key), (H, body))
+        .is_some());
+    assert!(e.local.verify().is_some());
+    assert!(e.read(&mut Budget::new()).is_none());
+}
+
+#[test]
+fn empty_temporary_tables_do_not_replace_main() {
     let e = example(vec![], |_| {});
     let mut db = snapshot(&e);
-    let unrelated = json!({"owner":{"kind":"workspace","workspaceId":"workspace-1"},
-        "resource":"summary-pending-count"});
-    let value = json!({"used":"0","reserved":"0","lastCommit":e.proof_link(1)});
-    insert(
-        &db,
-        "quota_usage",
-        &canonical(&unrelated).unwrap(),
-        &canonical(&value).unwrap(),
-        &e.before.predecessor,
-    );
     db.execute_batch(
         "CREATE TEMP TABLE quota_usage AS SELECT * FROM main.quota_usage WHERE 0;
          CREATE TEMP TABLE commit_proof AS SELECT * FROM main.commit_proof WHERE 0;",

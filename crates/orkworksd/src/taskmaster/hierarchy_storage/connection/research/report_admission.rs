@@ -237,21 +237,6 @@ const CONTROL: &str = "child-control-retained-bytes";
 const SOURCE: &str = "child-source-retained-bytes";
 const REPORT: &str = "report-retained-bytes";
 
-pub(in super::super::super) fn admission_quota(key: &Value) -> bool {
-    let owner = &key["owner"];
-    if owner["kind"] == "assignment" {
-        return true;
-    }
-    let Some(resource) = key["resource"].as_str() else {
-        return false;
-    };
-    match owner["kind"].as_str() {
-        Some("workspace") => resource == SOURCE || prepared::summary_cap(resource).is_some(),
-        Some("run") => SUBJECT.contains(&resource) || matches!(resource, CONTROL | REPORT | SOURCE),
-        _ => false,
-    }
-}
-
 fn counters(used: u64) -> Value {
     json!({"used":used.to_string(),"reserved":"0"})
 }
