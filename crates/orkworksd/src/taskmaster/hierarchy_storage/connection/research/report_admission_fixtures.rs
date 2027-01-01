@@ -122,6 +122,7 @@ impl History {
             }
             if *at > ATTACH {
                 h.child_summary();
+                h.control = 15500 + h.prior_peer_controls;
             }
             let [count, row_bytes, lineage_bytes] = h.summary;
             h.before.insert(
@@ -292,19 +293,6 @@ impl History {
         let changes = m["changes"].as_array_mut().unwrap();
         if let Some(effects) = self.steps.get(&seq) {
             changes.extend_from_slice(effects);
-        }
-        if seq == H && self.before.contains_key(&PRIOR) {
-            let change = changes
-                .iter_mut()
-                .find(|c| {
-                    c["key"]["resource"] == CONTROL && c["key"]["owner"]["kind"] == "workspace"
-                })
-                .unwrap();
-            let previous = self.steps[&PRIOR]
-                .iter()
-                .find(|c| c["key"] == change["key"])
-                .unwrap();
-            change["beforeDigest"] = previous["afterDigest"].clone();
         }
     }
 

@@ -4,13 +4,13 @@
 use super::super::super::insert as effect;
 use super::*;
 
-fn replace(old: &Value, new: &Value) -> Value {
+pub(super) fn replace(old: &Value, new: &Value) -> Value {
     let mut change = effect(new);
     change["beforeDigest"] = effect(old)["afterDigest"].clone();
     change
 }
 
-fn charge(resource: &str, before: u64, after: u64, peers: u64) -> [Value; 2] {
+pub(super) fn charge(resource: &str, before: u64, after: u64, peers: u64) -> [Value; 2] {
     [
         json!({"kind":"run","workspaceId":"workspace-1","runId":format!("{}-1", "a".repeat(64))}),
         json!({"kind":"workspace","workspaceId":"workspace-1"}),

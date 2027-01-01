@@ -44,6 +44,7 @@ impl Packet {
         Evidence {
             admissions: &BTreeMap::new(),
             selector: None,
+            spawn_intent: None,
             history: &self.history,
             prior: &self.prior,
             view: &self.view,
@@ -107,6 +108,7 @@ struct Timeline {
     admission: u64,
     parent: u64,
     plan: u64,
+    child: u64,
     header: u64,
 }
 
@@ -114,6 +116,7 @@ const ISOLATED: Timeline = Timeline {
     admission: 2,
     parent: 2,
     plan: 4,
+    child: 11,
     header: 11,
 };
 
@@ -164,10 +167,11 @@ fn timeline(
     let mut steps = BTreeMap::from([
         (at.parent, vec![insert(&runtimes[0])]),
         (at.reservation(), reserved),
-        (at.header(), vec![run, insert(&runtimes[1])]),
+        (at.child, vec![run, insert(&runtimes[1])]),
         (at.report(), changes.to_vec()),
     ]);
     steps.entry(at.admission).or_default();
+    steps.entry(at.header()).or_default();
     for seq in extra {
         steps.entry(*seq).or_default();
     }
@@ -208,9 +212,9 @@ fn timeline(
     assert!(p.check_approval().is_some());
     rows["assessment"]["value"]["lastCommit"] = commits[&at.plan].clone();
     runtimes[0]["value"]["lastCommit"] = commits[&at.parent].clone();
-    runtimes[1]["value"]["lastCommit"] = h.clone();
+    runtimes[1]["value"]["lastCommit"] = commits[&at.child].clone();
     rows["header"] = h.clone();
-    rows["run"]["value"]["lastCommit"] = h.clone();
+    rows["run"]["value"]["lastCommit"] = commits[&at.child].clone();
     for key in ["headRow", "receiptRow"] {
         rows["registry"][key]["value"]["lastCommit"] = c.clone();
     }

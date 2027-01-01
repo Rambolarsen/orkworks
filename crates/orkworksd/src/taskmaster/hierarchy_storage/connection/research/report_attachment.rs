@@ -136,16 +136,6 @@ pub(super) fn require<'a>(
         ("summary_state", &p.frozen),
     ]);
     for row in rows {
-        // A successful runtime registration requires a separate spawn
-        // intent after preparation. Both must precede report publication.
-        if row.table == "research_runtime_attachments"
-            && row.key["kind"] == "child"
-            && row.key["sessionId"] == p.frozen["childSessionId"]
-            && (row.key["runId"] != p.frozen["runId"]
-                || sequence(&row.origin)? < at.checked_add(2)?)
-        {
-            return None;
-        }
         let owned = assignment_row(row.table, &row.key)
             || (row.table == "summary_state" && row.key["kind"] != "root");
         if owned && (row.origin != p.commit || expected.remove(row.table)? != &row.key) {
@@ -306,7 +296,7 @@ pub(super) fn control_charges(
     Some(())
 }
 
-fn byte_change(
+pub(super) fn byte_change(
     resource: &str,
     owner: Value,
     old: u64,

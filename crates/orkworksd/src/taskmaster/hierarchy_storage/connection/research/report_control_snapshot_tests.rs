@@ -3,18 +3,22 @@
 use super::super::super::super::insert as insertion_of;
 use super::*;
 
-pub(super) const TABLES: [&str; 6] = [
+pub(super) const TABLES: [&str; 10] = [
     "research_lifecycle_state",
     "research_collections",
     "research_expectations",
     "research_run_controls",
     "research_control_inputs",
     "research_runtime_attachments",
+    "research_plan_controls",
+    "research_task_controls",
+    "research_launch_controls",
+    "research_session_states",
 ];
 
-// These are the seven rows in the original example. Neither the new child
+// Include the four live controls of the active plan and child. Neither the new child
 // input nor any later parent decision was present in the database at H.
-fn originals(e: &Example) -> [&Value; 7] {
+fn originals(e: &Example) -> [&Value; 11] {
     let p = &e.local;
     [
         &p.consumers.collections[0].entries[0],
@@ -24,6 +28,10 @@ fn originals(e: &Example) -> [&Value; 7] {
         &p.history.runtimes[0].entries[0],
         &p.history.runtimes[0].entries[1],
         &e.selector,
+        &e.owners[0].1,
+        &e.owners[1].1,
+        &e.owners[2].1,
+        &e.owners[3].1,
     ]
 }
 
@@ -157,7 +165,7 @@ fn a_peer_collection_must_match_its_workspace_charge_and_snapshot() {
     assert!(!accepted(&e, &mut db));
     // The intervening command is outside this projection. Its link is
     // nevertheless known from the header proof at H.
-    let prior: Value = serde_json::from_slice(&e.local.proofs[&H]).unwrap();
+    let prior: Value = serde_json::from_slice(&e.roots[&H]).unwrap();
     peer["value"]["lastCommit"] = prior["predecessor"].clone();
     assert_eq!(
         peer["value"]["lastCommit"]["commitSequence"],

@@ -26,6 +26,8 @@ mod origins;
 mod physical;
 #[path = "report_root_fixtures.rs"]
 mod roots;
+#[path = "report_spawn_fixtures.rs"]
+mod spawned;
 
 // Independently measured from the two checked-in component vectors. These
 // are canonical keys plus committed bodies, excluding only outer lastCommit.
@@ -46,14 +48,16 @@ const AT: Timeline = Timeline {
     admission: ADMIT,
     parent: START,
     plan: PLAN,
-    // Leave an unobserved command between attachment and PRIOR.
-    header: 18,
+    // Independent proofs allow gaps before intent and before PRIOR.
+    child: 21,
+    header: 21,
 };
 const RESERVE: u64 = AT.reservation();
 const APPROVE: u64 = PLAN + 1;
 const INTENT: u64 = RESERVE + 1;
 const ALLOCATE: u64 = RESERVE + 2;
 const ATTACH: u64 = RESERVE + 3;
+const SPAWN_INTENT: u64 = ATTACH + 2;
 const H: u64 = AT.header();
 const PRIOR: u64 = H - 1;
 const PUBLISH: u64 = AT.report();
@@ -74,6 +78,9 @@ struct Example {
     admissions: admitted::History,
     roots: BTreeMap<u64, Vec<u8>>,
     selector: Value,
+    task_version: u32,
+    spawn_intent: Value,
+    owners: [(&'static str, Value); 4],
     origins: Vec<(Value, Value)>,
     report_rows: ReportRows,
     initializer: Vec<u8>,
@@ -170,7 +177,7 @@ fn with_sources(
         .keys()
         .copied()
         .filter(|s| *s > 1)
-        .chain([APPROVE, INTENT, ALLOCATE])
+        .chain([APPROVE, INTENT, ALLOCATE, SPAWN_INTENT])
         .collect::<Vec<_>>();
     let mut selector = json!({"table":"research_lifecycle_state","key":key,
         "value":{"schemaVersion":1,"body":{"schemaVersion":1,"run":key,
@@ -178,8 +185,19 @@ fn with_sources(
           "pendingStageContinue":null,"finishDisposition":null}}});
     let mut admissions = admitted::History::new(&runs, &roots, &selector, &mut rows);
     let launch_steps = launch::steps(&prefix, admissions.prior_peer_controls);
-    // Independently measured key and committed value bytes of the prefix
-    // vector and its version-zero lifecycle selector.
+    // A later peer can change the workspace total without rewriting
+    // the publisher's original successful spawn or run balance.
+    let mut at = AT;
+    if charges::peer_bytes(&rows, key) != admissions.prior_peer_controls {
+        at.child = SPAWN_INTENT + 1;
+    }
+    let workspace_origin = if admissions.before.contains_key(&PRIOR) {
+        PRIOR
+    } else {
+        H
+    };
+    let spawn_steps = spawned::steps(&prefix, admissions.prior_peer_controls, at.child);
+    let mut owners = spawned::rows(&prefix);
     let charges::Publication {
         origins,
         report_rows,
@@ -192,7 +210,12 @@ fn with_sources(
     } = charges::with_rows(
         rows,
         Some(("research_lifecycle_state", selector.clone())),
-        Some((AT, &earlier, 1190 + 388)),
+        Some(charges::Prefix {
+            at,
+            earlier: &earlier,
+            owners: &owners,
+            workspace_origin,
+        }),
         |seq, m| {
             if seq == ADMIT {
                 m["changes"]
@@ -202,6 +225,13 @@ fn with_sources(
             }
             admissions.apply(seq, m);
             drafts.apply(seq, m);
+            if let Some(changes) = spawn_steps.get(&seq) {
+                let original = m["changes"].as_array_mut().unwrap();
+                // The isolated selection packet supplies a placeholder
+                // before-image. Use the actual pending state here.
+                original.retain(|c| c["table"] != "research_run_controls");
+                original.extend_from_slice(changes);
+            }
             if let Some(changes) = launch_steps.get(&seq) {
                 m["changes"]
                     .as_array_mut()
@@ -216,10 +246,28 @@ fn with_sources(
     );
     launch::bind(&mut local);
     admissions.bind(&local.proofs);
+    let spawn_intent = drafts::link(&local.proofs[&SPAWN_INTENT]);
+    for (table, row) in &mut owners {
+        row["value"]["lastCommit"] = if *table == "research_plan_controls" {
+            local.p.approved.approval["lastCommit"].clone()
+        } else {
+            local.rows["run"]["value"]["lastCommit"].clone()
+        };
+    }
     let mut separate = BTreeMap::new();
     local.proofs.retain(|&seq, proof| {
-        if matches!(seq, START | PLAN | RESERVE | H | PUBLISH) {
+        if matches!(seq, START | PLAN | RESERVE | PUBLISH) || seq == at.child {
             return true;
+        }
+        // After a later peer admission H may be an unrelated gap.
+        // Retain its proof when it actually writes a summary or ledger.
+        if seq == H
+            && serde_json::from_slice::<Value>(proof).unwrap()["changes"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        {
+            return false;
         }
         separate.insert(seq, std::mem::take(proof));
         false
@@ -363,6 +411,9 @@ fn with_sources(
         admissions,
         roots: separate,
         selector,
+        task_version: 7,
+        spawn_intent,
+        owners,
         custody: Custody {
             profiles: capture(h, profiles),
             forward: capture(h, vec![]),
@@ -419,6 +470,7 @@ impl Example {
             evidence: Evidence {
                 admissions: &self.admissions.before,
                 selector: Some(&self.selector),
+                spawn_intent: Some(&self.spawn_intent),
                 history: &p.history,
                 prior: &p.prior,
                 view: &p.view,
@@ -432,7 +484,7 @@ impl Example {
             registry: proof,
             stored,
             profile: &profile,
-            task_version: 7,
+            task_version: self.task_version,
         }
         .verify(snapshot, &local, budget)
     }
@@ -637,7 +689,12 @@ fn one_budget_covers_selection_accounting_and_custody() {
     // Two retained pairs before attachment, three more source tables
     // and three more direct proofs in each of the three passes.
     let launch = 2 * 2 + 3 * (7 + 2 + 1) + 3 * 3;
-    for _ in 0..4096 - (logical + registry + controls + preparation + admission + child + launch) {
+    // Four paired controls and table scans. The intent has a separate
+    // captured link and one direct proof in each of the three passes.
+    let spawn = 4 * (2 + 7 + 2 + 1) + 1 + 3;
+    for _ in
+        0..4096 - (logical + registry + controls + preparation + admission + child + launch + spawn)
+    {
         exact.observe().unwrap();
     }
     let mut short = exact;

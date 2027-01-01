@@ -24,6 +24,8 @@ pub(in super::super) mod origins;
 mod proposals;
 #[path = "report_roots.rs"]
 mod roots;
+#[path = "report_spawn.rs"]
+mod spawn;
 #[path = "report_stream.rs"]
 pub(in super::super) mod stream;
 
@@ -76,6 +78,8 @@ pub(in super::super) struct Evidence<'a> {
     pub(in super::super) admissions: &'a BTreeMap<u64, AdmissionBefore>,
     // Only the isolated selection and accounting tests omit lifecycle evidence.
     pub(in super::super) selector: Option<&'a Value>,
+    // Independently captured at intent. The runtime links only success.
+    pub(in super::super) spawn_intent: Option<&'a Value>,
     pub(in super::super) history: &'a History,
     pub(in super::super) prior: &'a stream::PriorReports,
     pub(in super::super) view: &'a View,
@@ -234,6 +238,20 @@ impl Evidence<'_> {
             )?);
             attachment::control_charges(preparation, charges, &mut membership, budget)?;
             attachment::source_charges(preparation, custody, &mut membership, budget)?;
+            let intent = self.spawn_intent?;
+            budget.observe()?;
+            budget.json(intent)?;
+            let pending = add_link(&mut links, before.header, intent)?;
+            required.insert(pending);
+            spawn::require(
+                preparation,
+                report,
+                selection,
+                custody,
+                pending,
+                &mut membership,
+                budget,
+            )?;
             let link = admission::selector_link(selector, preparation, &before.run["key"], budget)?;
             required.insert(add_link(&mut links, before.header, link)?);
             admissions.require(
@@ -368,6 +386,10 @@ impl Evidence<'_> {
                         && seq != attached
                         && key.0 == "quota_usage"
                         && change["key"]["resource"] == "child-source-retained-bytes")
+                    || (self.selector.is_some()
+                        && seq > attached
+                        && seq <= publication
+                        && spawn::unexpected(preparation, change, seq == publication))
                     || proposals::contradicts(preparation, change, seq, publication)?
                 {
                     return None;
