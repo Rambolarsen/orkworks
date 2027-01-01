@@ -909,7 +909,7 @@ test('PR and Main CI run reporter tests once after Node setup and before Cargo c
     assert.ok(prRust.includes(expectedStep), `expected runtime-gated step for ${label} in pr-ci.yml`);
   }
 
-  const prNode = prRust.indexOf('uses: actions/setup-node@v4');
+  const prNode = prRust.search(/uses: actions\/setup-node@v\d+/);
   const prToolchain = prRust.indexOf('bash scripts/toolchain-versions.sh');
   const prOpencode = prRust.indexOf(opencodeCmd);
   const prPosix = prRust.indexOf(posixCmd);
@@ -936,7 +936,7 @@ test('PR and Main CI run reporter tests once after Node setup and before Cargo c
     assert.equal(mainRust.split(cmd).length - 1, 1, `expected single invocation of ${cmd} in main-ci.yml rust job`);
   }
 
-  const mainNode = mainRust.indexOf('uses: actions/setup-node@v4');
+  const mainNode = mainRust.search(/uses: actions\/setup-node@v\d+/);
   const mainToolchain = mainRust.indexOf('bash scripts/toolchain-versions.sh');
   const mainOpencode = mainRust.indexOf(opencodeCmd);
   const mainPosix = mainRust.indexOf(posixCmd);
