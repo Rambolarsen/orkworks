@@ -1,7 +1,9 @@
 //! Compare the proposed changes with a separately supplied ordinary
 //! startup and submission. No grant or live waiter is created here.
 use super::*;
-use crate::taskmaster::hierarchy_storage::connection::research::VerifiedAssignment;
+use crate::taskmaster::hierarchy_storage::connection::research::{
+    first_report_codec::publication::Submission, VerifiedAssignment,
+};
 use rusqlite::Transaction;
 
 fn original() -> VerifiedAssignment {
@@ -9,6 +11,16 @@ fn original() -> VerifiedAssignment {
     // The component vectors deliberately use a synthetic session ID.
     let p = example(vec![], |_| {}).local.p;
     p.into_verified().unwrap()
+}
+
+// The ordinary side supplies the body, without hierarchy-owned commit
+// links. Read it independently of the proposal and both SQL snapshots.
+fn current_session() -> Value {
+    let (prefix, _) = vectors();
+    let session = &prefix["views"][2]["rows"][4];
+    assert_eq!(prefix["views"][2]["id"], "before-selection");
+    assert_eq!(session["table"], "research_session_states");
+    session["value"]["body"].clone()
 }
 
 fn submit(
@@ -20,7 +32,18 @@ fn submit(
     budget: &mut Budget,
 ) -> Option<Binding> {
     e.with_publication(|p, local| {
-        p.verify_submission(h, local, (assignment, generation), request, budget)
+        let session = canonical(&current_session()).unwrap();
+        p.verify_submission(
+            h,
+            local,
+            Submission {
+                assignment,
+                generation,
+                session: &session,
+                request,
+            },
+            budget,
+        )
     })
 }
 
@@ -173,12 +196,12 @@ fn the_ordinary_observation_and_request_share_the_proposal_budget() {
     let check = |budget: &mut Budget| submit(&e, &h, &observed, &launch, &request, budget);
     let mut baseline = Budget::new();
     e.read_at(&h, &mut baseline).unwrap();
-    // Add the fixed generation, the ordinary member and the checked-in
-    // request to the cost of the original proposal at the same snapshot.
-    let extra = 64 + canonical(&observed.member).unwrap().len() + 1363;
+    // Count the ordinary member and generation, independent session body
+    // and request in addition to the proposal at the same snapshot.
+    let extra = 64 + canonical(&observed.member).unwrap().len() + 1488 + 1363;
     let mut exact = Budget::new();
     exact.charge(baseline.remaining_bytes() - extra).unwrap();
-    for _ in 0..4096 - (proposal_observations() + 2) {
+    for _ in 0..4096 - (proposal_observations() + 3) {
         exact.observe().unwrap();
     }
     let mut short = exact;
@@ -190,4 +213,167 @@ fn the_ordinary_observation_and_request_share_the_proposal_budget() {
     assert!(check(&mut exact).is_some());
     assert_eq!(exact.remaining_bytes(), 0);
     assert!(exact.observe().is_none());
+}
+
+#[test]
+fn the_current_ordinary_session_must_agree_with_the_started_child_at_h() {
+    let e = example(vec![], |_| {});
+    let mut db = snapshot(&e);
+    let mut published = stored::published(&e);
+    let h = db.transaction().unwrap();
+    let c = published.transaction().unwrap();
+    let observed = original();
+    let launch = "d".repeat(64);
+    let request = canonical(&vectors().1["registryComponents"]["request"]).unwrap();
+    let read = |session: &[u8], stored: bool| {
+        e.with_publication(|p, local| {
+            let child = Submission {
+                assignment: &observed,
+                generation: &launch,
+                session,
+                request: &request,
+            };
+            if stored {
+                p.verify_stored_submission(&h, &c, local, child, &mut Budget::new())
+            } else {
+                p.verify_submission(&h, local, child, &mut Budget::new())
+            }
+        })
+    };
+    let current = current_session();
+    let bytes = canonical(&current).unwrap();
+    assert_eq!(current["producerRevision"], "2");
+    assert_eq!(bytes.len(), 1488);
+    assert_eq!(read(&bytes, true).unwrap().request, request);
+    for (pointer, replacement) in [
+        ("/producerRevision", json!("1")),
+        ("/producerRevision", json!("3")),
+        ("/producerRevision", json!(2)),
+        ("/state", json!("terminal")),
+        ("/attachmentId", json!("another")),
+        ("/assignmentIdentity/taskVersion", json!(7)),
+        ("/reservation/reservationDigest", json!("a".repeat(64))),
+        ("/sessionId", json!("another")),
+        ("/runtime/launchGeneration", json!("e".repeat(64))),
+        ("/runtime/sidecarGeneration", json!("f".repeat(64))),
+        ("/runtime/attachmentDigest", json!("a".repeat(64))),
+        ("/runtime", Value::Null),
+    ] {
+        let mut other = current.clone();
+        *other.pointer_mut(pointer).unwrap() = replacement;
+        assert_ne!(other, current, "{pointer}");
+        let changed = canonical(&other).unwrap();
+        assert!(read(&changed, false).is_none(), "proposal {pointer}");
+        assert!(read(&changed, true).is_none(), "stored {pointer}");
+    }
+    let mut extended = current;
+    extended["extra"] = json!(true);
+    for invalid in [
+        vec![],
+        canonical(&extended).unwrap(),
+        [bytes.as_slice(), b" "].concat(),
+        vec![b' '; 16385],
+    ] {
+        assert!(read(&invalid, false).is_none());
+    }
+    assert!(read(&bytes, false).is_some());
+}
+
+#[test]
+fn a_stored_report_and_an_ordinary_submission_must_describe_one_attempt() {
+    let mut e = example(vec![], |_| {});
+    let mut prior = snapshot(&e);
+    let mut published = stored::published(&e);
+    let h = prior.transaction().unwrap();
+    let c = published.transaction().unwrap();
+    let observed = original();
+    let other = example(origins::other_run(), |_| {})
+        .local
+        .p
+        .into_verified()
+        .unwrap();
+    let launch = "d".repeat(64);
+    let session = canonical(&current_session()).unwrap();
+    let request = &vectors().1["registryComponents"]["request"];
+    let bytes = canonical(request).unwrap();
+    let read = |e: &Example, assignment: &VerifiedAssignment, generation: &str, request: &[u8]| {
+        let child = Submission {
+            assignment,
+            generation,
+            session: &session,
+            request,
+        };
+        e.with_publication(|p, local| {
+            p.verify_stored_submission(&h, &c, local, child, &mut Budget::new())
+        })
+    };
+    let original = read(&e, &observed, &launch, &bytes).unwrap();
+    assert!(read(&e, &other, &launch, &bytes).is_none());
+    assert!(read(&e, &observed, &"e".repeat(64), &bytes).is_none());
+    for changed in changed_submissions(request) {
+        assert!(read(&e, &observed, &launch, &changed).is_none());
+    }
+    // A later assessment is legitimate history, never part of this
+    // original submission. A historical read requires no live child.
+    let mut later = stored::published(&e);
+    retained::assess(&mut e, &later, |_| {});
+    let d = later.transaction().unwrap();
+    assert!(read(&e, &observed, &launch, &bytes).is_none());
+    assert_eq!(
+        retained::read(&e, &h, &d, &mut Budget::new())
+            .unwrap()
+            .response,
+        original.response
+    );
+}
+
+#[test]
+fn the_stored_submission_checks_both_snapshots_with_one_budget() {
+    let e = example(vec![], |_| {});
+    let mut prior = snapshot(&e);
+    let mut published = stored::published(&e);
+    let h = prior.transaction().unwrap();
+    let c = published.transaction().unwrap();
+    let observed = original();
+    let launch = "d".repeat(64);
+    let session = canonical(&current_session()).unwrap();
+    let request = canonical(&vectors().1["registryComponents"]["request"]).unwrap();
+    let read = |after: &Transaction<'_>, budget: &mut Budget| {
+        let child = Submission {
+            assignment: &observed,
+            generation: &launch,
+            session: &session,
+            request: &request,
+        };
+        e.with_publication(|p, local| p.verify_stored_submission(&h, after, local, child, budget))
+    };
+    let changes = (h.total_changes(), c.total_changes());
+    let mut standalone = Budget::new();
+    let stored = stored::check(&e, &h, &c, &mut standalone).unwrap();
+    let extra = 64 + canonical(&observed.member).unwrap().len() + session.len() + request.len();
+    let mut exact = Budget::new();
+    exact.charge(standalone.remaining_bytes() - extra).unwrap();
+    for _ in 0..3 {
+        standalone.observe().unwrap();
+    }
+    while standalone.observe().is_some() {
+        exact.observe().unwrap();
+    }
+    let mut short = exact;
+    short.observe().unwrap();
+    assert!(read(&c, &mut short).is_none());
+    let mut short = exact;
+    short.charge(1).unwrap();
+    assert!(read(&c, &mut short).is_none());
+    assert_eq!(read(&c, &mut exact).unwrap().response, stored.response);
+    assert_eq!(exact.remaining_bytes(), 0);
+    assert!(exact.observe().is_none());
+    assert_eq!((h.total_changes(), c.total_changes()), changes);
+    assert!(read(&h, &mut Budget::new()).is_none());
+    assert_eq!(
+        c.execute("DELETE FROM main.report_receipts", []).unwrap(),
+        1
+    );
+    assert!(submit(&e, &h, &observed, &launch, &request, &mut Budget::new()).is_some());
+    assert!(read(&c, &mut Budget::new()).is_none());
 }
