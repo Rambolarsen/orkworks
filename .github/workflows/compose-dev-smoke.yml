@@ -39,7 +39,7 @@ jobs:
     env:
       COMPOSE_PROJECT_NAME: orkworks-dev-smoke-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Build the Compose dev image
