@@ -709,8 +709,11 @@ writer still has no qualified route from that attempt to a durable report.
 The [offline comparison](first-report-outcome-inventory.md#first-submission-from-the-ordinary-child)
 checks that source and the submitted bytes against the same proposal and
 stored successor. A fresh disposable child cannot claim another child's
-report. A successful comparison proves consistency at the supplied
-snapshots. No production call keeps that observation valid through
+report. The checked submission ties [later reads](first-report-outcome-inventory.md#retained-acceptance-at-a-later-header)
+to the original member, binding and direct proofs. A separate
+[prior-state check](first-report-outcome-inventory.md#checking-for-unchanged-prior-state)
+can compare two supplied views at H. Neither check proves how the writer
+settled the attempt. No production call keeps that observation valid through
 commit or passes it into a hierarchy transaction. The
 [approved design](../superpowers/specs/2026-12-30-first-report-transaction-design.md#one-writer-and-two-decisions)
 gives that transaction to the hierarchy writer.
@@ -731,7 +734,7 @@ after the commit hook returns. Each check below ends before durability.
 | Final completion or loss of authority | The run checks its binding and closes the report handle on completion or workspace loss. | Order the original grant, epoch, owner and health checks against durable acceptance. A borrowed source grants no authority. |
 | Workspace lease or namespace | The bridge checks adoption and lease identity, the allocation, directory and executable. | Prove the same owner and namespace through commit. Holding a reference alone cannot prevent replacement. |
 | Ordinary lineage or revision | The reader matches the preparation member and the confirmed session body at revision 2. | Prove the ordinary record and lineage remain current. The model has no durable revision owner. |
-| Hierarchy header or read set | The offline checks compare supplied snapshots at H and C. | The qualified writer must serialize the original reads, including absences, and all effects under the same header. |
+| Hierarchy header or read set | The offline checks compare H with a second view at H, the publication at C or a later parent assessment. | The qualified writer must serialize the original reads, including absences, and all effects under the same header. |
 
 Input and lifecycle locks cannot span storage I/O or delay Stop. Keep
 publication, fault trials and restart qualification gated.

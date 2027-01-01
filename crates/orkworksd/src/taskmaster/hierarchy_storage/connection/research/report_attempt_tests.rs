@@ -7,6 +7,9 @@ use crate::taskmaster::hierarchy_storage::connection::research::{
 };
 use rusqlite::Transaction;
 
+#[path = "report_attempt_history_tests.rs"]
+mod history;
+
 fn original() -> VerifiedAssignment {
     // Use a second preparation, without copying the proposal's member.
     // The component vectors deliberately use a synthetic session ID.

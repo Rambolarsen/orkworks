@@ -118,7 +118,7 @@ registry that an isolated registry lookup would ignore.
 ## First submission from the ordinary child
 
 A consistent proposal can name the wrong launch. The private
-[`verify_submission` check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/publication.rs)
+[`capture_submission` check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/publication.rs)
 takes the ordinary startup assignment, launch generation, current session
 body and complete submitted request together. It checks the proposal
 against H and requires its history to end at the proposed successor C.
@@ -141,6 +141,12 @@ reservation digest, sidecar and launch generation. It computes the child
 runtime attachment independently of the hierarchy. The reader compares
 the full body byte for byte with the verified `research_session_states`
 body for the reserved task at H. The hierarchy owns the outer commit link.
+
+The caller can keep a checked submission after closing the read transaction
+and releasing the ordinary observation. It borrows H, the verified member
+and the required proof bytes through C. It keeps the proposed binding
+private, including the request, response, source, version and origin.
+It carries no waiter or authority to send the response.
 
 `verify_stored_submission` also requires the [stored changes at C](#stored-changes-from-h-to-c).
 One discovery budget covers the ordinary evidence, request and both
@@ -185,6 +191,13 @@ replacement, an unrelated insert, a deletion or a change to another run's
 receipt makes the evidence unavailable. The 30 other tables must stay
 empty. Both reads draw on the same discovery budget.
 
+The reader also compares both `commit_proof` tables in sequence order.
+Each row through H must keep its sequence, body and format 7 digest,
+including rows between required lookups. The reader checks their size,
+storage types and digest without replaying unrelated commands. Only
+the publication and any [later assessments](#retained-acceptance-at-a-later-header)
+can append proofs. Both scans charge each row and probe for the end.
+
 Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- publication::physical::stored::`.
 The [tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_stored_tests.rs)
 populate separate in-memory databases from the component examples and
@@ -197,12 +210,32 @@ cannot prove rollback. The [recovery check](../superpowers/specs/2026-12-30-firs
 still needs the writer's disposition and independent validation of current
 state after reopening the store.
 
+## Checking for unchanged prior state
+
+`verify_unchanged_submission` rechecks the original proposal ending at C,
+then requires a distinct open transaction at H. It compares both supplied
+views at H with no changes allowed in the rows or proof history. A match
+returns no receipt. Only the writer can establish that it rolled back the
+attempt. A missing receipt never selects this check.
+
+The [attempt tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_attempt_history_tests.rs)
+leave each of the eleven changes behind in turn, with its outer link set
+to H. Every partial write fails. They also remove the receipt or proof at
+C and after a later assessment. Neither remaining view proves an outcome.
+Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- publication::physical::attempt::history::`.
+
 ## Retained acceptance at a later header
 
-The private [`verify_retained` check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/publication.rs)
-compares the complete submitted request with the canonical request from
-the original report and receipt. The caller supplies H and a current
-read transaction. Its header must match the supplied history. At C the
+The private [`verify_retained_submission` check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/publication.rs)
+requires the [checked submission](#first-submission-from-the-ordinary-child).
+The original member, H, complete binding and every original direct proof
+must still agree. Two histories can have identical requests and receipts
+under different preparations. Even matching headers can miss an earlier
+proof separated by a gap. The test-only `verify_retained` comparison
+isolates the history checks without identifying the submitting attempt.
+
+The caller supplies H and a current read transaction. Its header must
+match the supplied history. At C the
 same eleven changes apply. At a later header D the check still needs
 the direct proof at C, but it needs no separate database snapshot at C.
 
@@ -335,8 +368,8 @@ For each distinct [required proof](#direct-proofs-for-local-changes)
 through H, the reader compares the exact manifest bytes and format 7
 change digest in `main.commit_proof`. An empty range probe above H rules
 out a publication or later commit already present in that snapshot.
-The reader leaves gaps between unrelated proofs alone. It checks the
-supplied publication and later assessments separately. All lookups,
+Direct lookups skip unrelated proofs. The [two-snapshot comparison](#stored-changes-from-h-to-c)
+also checks that those rows survive unchanged. All lookups,
 proof bytes, digests and the end probe share the discovery budget.
 
 Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- ::publication::physical::`.
