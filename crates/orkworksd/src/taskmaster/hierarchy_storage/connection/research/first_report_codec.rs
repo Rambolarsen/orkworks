@@ -20,6 +20,7 @@ pub(super) struct StoredReport<'a> {
     pub(super) receipt: &'a [u8],
 }
 
+#[derive(PartialEq)]
 pub(super) struct Binding {
     origin: Value,
     pub(super) task_version: u32,

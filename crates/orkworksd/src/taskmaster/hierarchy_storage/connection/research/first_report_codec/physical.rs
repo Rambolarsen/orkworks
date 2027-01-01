@@ -501,15 +501,7 @@ fn read_linked_pair(
     Some((key, value))
 }
 
-// Evidence::verify has already bound these canonical manifest bytes to
-// their links under the format-7 domain. Resolve each direct read once,
-// including shared origins. C and later assessments are outside H.
-fn direct_proofs(
-    at: &Transaction<'_>,
-    through: u64,
-    manifests: &BTreeMap<u64, Vec<u8>>,
-    budget: &mut Budget,
-) -> Option<()> {
+fn proof_shape(at: &Transaction<'_>, budget: &mut Budget) -> Option<()> {
     table_shape(
         at,
         "commit_proof",
@@ -519,7 +511,29 @@ fn direct_proofs(
             ("change_digest", "TEXT"),
         ],
         budget,
-    )?;
+    )
+}
+
+fn proof_digest(body: &[u8]) -> String {
+    hex::encode(
+        Sha256::new()
+            .chain_update(CHANGE_DOMAIN)
+            .chain_update(b"\n")
+            .chain_update(body)
+            .finalize(),
+    )
+}
+
+// Evidence::verify has already bound these canonical manifest bytes to
+// their links under the format-7 domain. Resolve each direct read once,
+// including shared origins. C and later assessments are outside H.
+fn direct_proofs(
+    at: &Transaction<'_>,
+    through: u64,
+    manifests: &BTreeMap<u64, Vec<u8>>,
+    budget: &mut Budget,
+) -> Option<()> {
+    proof_shape(at, budget)?;
     // Probe only the range above the trusted header. A future entry
     // contradicts this snapshot even if intervening proofs are absent.
     budget.observe()?;
@@ -548,16 +562,10 @@ fn direct_proofs(
         budget.json(&seq)?;
         budget.charge(body.len())?;
         budget.charge(64)?;
-        let digest = Sha256::new()
-            .chain_update(CHANGE_DOMAIN)
-            .chain_update(b"\n")
-            .chain_update(body)
-            .finalize();
         lookup
-            .query_row(
-                (i64::try_from(seq).ok()?, body, hex::encode(digest)),
-                |_| Ok(()),
-            )
+            .query_row((i64::try_from(seq).ok()?, body, proof_digest(body)), |_| {
+                Ok(())
+            })
             .ok()?;
     }
     Some(())
