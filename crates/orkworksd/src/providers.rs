@@ -843,22 +843,6 @@ fn discover_antigravity_session_models_with_timeout(
     });
 
     let deadline = Instant::now() + timeout;
-    let stdout_bytes = match out_rx.recv_timeout(timeout) {
-        Ok(Ok(bytes)) => bytes,
-        Ok(Err(error)) => {
-            terminate_child(&mut child);
-            return Err(format!("failed to read {executable} output: {error}"));
-        }
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-            terminate_child(&mut child);
-            return Err(format!("{executable} models timed out"));
-        }
-        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-            terminate_child(&mut child);
-            return Err(format!("failed to read {executable} output"));
-        }
-    };
-
     let observed = loop {
         match observe_exit(&mut child) {
             Ok(Some(observed)) => break observed,
@@ -877,12 +861,12 @@ fn discover_antigravity_session_models_with_timeout(
     };
 
     // Terminate any lingering background helpers in the process group / Job
-    // before reaping the leader so stderr readers never stay blocked.
+    // before reaping the leader so stdout/stderr readers observe EOF promptly.
     terminate_child(&mut child);
 
     if observed.code != Some(0) {
         let stderr = err_rx
-            .recv_timeout(Duration::from_millis(100))
+            .recv_timeout(remaining_until(deadline))
             .ok()
             .and_then(Result::ok)
             .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_owned())
@@ -896,6 +880,19 @@ fn discover_antigravity_session_models_with_timeout(
             stderr
         });
     }
+
+    let stdout_bytes = match out_rx.recv_timeout(remaining_until(deadline)) {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(error)) => {
+            return Err(format!("failed to read {executable} output: {error}"));
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            return Err(format!("{executable} models timed out"));
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            return Err(format!("failed to read {executable} output"));
+        }
+    };
 
     let stdout = String::from_utf8_lossy(&stdout_bytes);
     parse_antigravity_models_output(&stdout)
@@ -9393,5 +9390,65 @@ exit 1\n",
     assert!(
         err_gone,
         "nonzero discovery exit should terminate background helper pid {err_pid}"
+    );
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn discover_antigravity_session_models_succeeds_when_background_helper_inherits_stdout() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("stdout-helper-agy");
+    let pid_file = dir.path().join("stdout-helper.pid");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\n\
+sleep 30 &\n\
+echo $! > '{}'\n\
+printf 'gemini-pro-orchestrator-neon  Orchestrator (Neon)\\n'\n\
+printf 'gemini-helium-high            Gemini Helium (High)\\n'\n\
+exit 0\n",
+            pid_file.display()
+        ),
+    )
+    .unwrap();
+    let mut perms = std::fs::metadata(&script).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&script, perms).unwrap();
+
+    let options = discover_antigravity_session_models_with_timeout(
+        script.to_str().unwrap(),
+        Duration::from_millis(500),
+    )
+    .unwrap();
+    let pairs: Vec<(&str, &str)> = options
+        .iter()
+        .map(|option| (option.id.as_str(), option.display_name.as_str()))
+        .collect();
+    assert_eq!(
+        pairs,
+        vec![
+            ("gemini-pro-orchestrator-neon", "Orchestrator (Neon)"),
+            ("gemini-helium-high", "Gemini Helium (High)"),
+        ]
+    );
+    let pid: i32 = std::fs::read_to_string(&pid_file)
+        .expect("stdout helper pid written")
+        .trim()
+        .parse()
+        .unwrap();
+    let mut gone = false;
+    for _ in 0..100 {
+        if unsafe { libc::kill(pid, 0) } != 0 {
+            gone = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        gone,
+        "discovery should terminate background helper inheriting stdout pid {pid}"
     );
 }
