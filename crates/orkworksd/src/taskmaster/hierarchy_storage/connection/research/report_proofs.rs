@@ -22,6 +22,8 @@ pub(in super::super) mod balances;
 mod launch_effects;
 #[path = "report_origins.rs"]
 pub(in super::super) mod origins;
+#[path = "report_parent.rs"]
+mod parent;
 #[path = "report_proposals.rs"]
 mod proposals;
 #[path = "report_roots.rs"]
@@ -235,9 +237,28 @@ impl Evidence<'_> {
                 custody,
                 budget,
             )?);
+            let mut root_changes = BTreeMap::new();
+            let initial = admissions.require(
+                selection,
+                self.history,
+                self.admissions,
+                &mut root_changes,
+                budget,
+            )?;
+            let parent =
+                roots::require(custody, preparation, selection, &mut root_changes, budget)?;
+            let at = super::sequence(&parent.origin)?;
+            let started_parent = initial.start(
+                parent,
+                &before.run["key"],
+                root_changes.get_mut(&at)?,
+                budget,
+            )?;
             proposals::activation(
                 preparation,
                 local.proposals.last()?,
+                self.history,
+                started_parent.run,
                 &mut membership,
                 &mut charges,
                 budget,
@@ -250,7 +271,13 @@ impl Evidence<'_> {
                 &mut required,
                 budget,
             )?);
-            attachment::control_charges(preparation, charges, &mut membership, budget)?;
+            attachment::control_charges(
+                preparation,
+                charges,
+                started_parent.used,
+                &mut membership,
+                budget,
+            )?;
             attachment::source_charges(preparation, custody, &mut membership, budget)?;
             let intent = self.spawn_intent?;
             budget.observe()?;
@@ -269,16 +296,14 @@ impl Evidence<'_> {
             // Freeze the local sets before unrelated root and admission
             // histories can contribute changes at the same sequence.
             commands =
-                launch_effects::commands(preparation, self.history, pending, started, &membership)?;
+                launch_effects::commands(preparation, parent, pending, started, &membership)?;
             let link = admission::selector_link(selector, preparation, &before.run["key"], budget)?;
             required.insert(add_link(&mut links, before.header, link)?);
-            admissions.require(
-                selection,
-                self.history,
-                self.admissions,
-                &mut membership,
-                budget,
-            )?;
+            for (seq, changes) in root_changes {
+                if membership.insert(seq, changes).is_some() {
+                    return None;
+                }
+            }
             // The excluded admittedBy link already joined the other
             // origins above. Commit the original list in its supplied order.
             let row = registration?;
@@ -287,13 +312,13 @@ impl Evidence<'_> {
             budget.json(&row.committed)?;
             initial.push(insertion(REGISTRATION, &row.key, row.committed.clone())?);
             admission::initialize(&self.view.workspace, initial, budget)?;
-            roots::require(custody, preparation, selection, &mut membership, budget)?;
         }
         if !required.iter().eq(self.manifests.keys()) {
             return None;
         }
         let mut missing = immutable.len().checked_add(controls.len())?;
         let prepared = super::sequence(predecessor)?;
+        let proposed = super::sequence(&preparation.approved.plan_commit)?;
         let attached = super::sequence(&preparation.commit)?;
         let mut checkpoint = Some(inventory);
         let mut consecutive_from = 1;
@@ -327,9 +352,8 @@ impl Evidence<'_> {
             if let Some(history) = &mut launch {
                 history.check(seq, consecutive_from, &manifest, budget)?;
                 if let Some(command) = commands.remove(&seq) {
-                    let pending = proposals::check_pending(preparation, seq, changes, &membership)?;
                     let local = membership.get(&seq).map_or(&[][..], Vec::as_slice);
-                    command.check(local, &pending, changes)?;
+                    command.check(local, &manifest)?;
                 }
             }
             let mut previous = None;
@@ -404,7 +428,7 @@ impl Evidence<'_> {
                         && key.0 == "quota_usage"
                         && change["key"]["resource"] == "child-source-retained-bytes")
                     || (self.selector.is_some()
-                        && seq > attached
+                        && (seq < proposed || seq > attached)
                         && seq <= publication
                         && spawn::unexpected(preparation, change, seq == publication))
                     || proposals::contradicts(preparation, change, seq, publication)?

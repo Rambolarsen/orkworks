@@ -529,12 +529,22 @@ Later root summary transitions require their own checks.
 ## Original launch records at H
 
 The [report reader](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_proofs.rs)
-requires five ordered, unclaimed proofs for the publishing child. The
-proposal must leave the run waiting for the same plan the approval
-activates. The reservation must bind the task and the collecting
-expectation. A separate allocation intent must precede the recorded
-outcome. An allocated directory in the preparation record alone cannot
-establish that order.
+follows the publishing run from admission through its parent's first
+proposal. In this [one-task history](../superpowers/specs/2026-11-12-research-input-control-prefix-design.md#proposed-normal-version-trace-and-local-effect-contract)
+the first parent attachment advances the run once and preserves the
+initial input. Its proof needs seven changes. It replaces the reserved
+parent, inserts the immutable runtime, updates the run with that runtime
+and charges both the run and workspace for preparation and control bytes.
+
+The [parent check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_parent.rs)
+starts with the run and balances from the [original admission](#original-research-admissions).
+The [proposal check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_proposals.rs)
+requires that parent to produce input 2. It advances the pointer and
+run version, records the pending plan and checks the full run again at
+approval. Two matching commitments can both be wrong. The reader derives
+the expected run from the original bodies before comparing the proofs.
+The reservation must bind the task and the collecting expectation. A
+separate allocation intent must precede the recorded outcome.
 
 The [physical scan](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/physical.rs)
 reads `research_objects`, `research_plan_approvals`,
@@ -552,6 +562,8 @@ give these cumulative byte counts for both the run and the workspace.
 
 | Step | Source bytes | Control bytes |
 | --- | ---: | ---: |
+| Admit the root | 0 | 1,578 |
+| Attach the parent | 0 | 2,914 |
 | Propose the plan | 2,016 | 9,056 |
 | Approve the plan | 3,416 | 9,395 |
 | Reserve the task | 4,784 | 11,700 |
@@ -559,11 +571,13 @@ give these cumulative byte counts for both the run and the workspace.
 | Record allocation | 6,726 | 12,518 |
 
 The [charge check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_attachment.rs)
-counts immutable source insertions in commit order. For the four control
-transitions after proposal it works back from the measured inventory
-before attachment. It accounts for each changed body once per owner.
-Existing peer costs stay in the workspace balance. An intervening change
-to these balances needs independent evidence.
+counts immutable source insertions in commit order. For controls it
+works back from the measured inventory before child attachment through
+the proposal. The run total must agree with the forward count at parent
+start. In the example, the runtime adds 936 bytes and the run grows by
+400. The proposal adds 6,142 bytes, including the 2,751-byte input.
+Another run can change the workspace total between startup and proposal
+without changing this run's balance.
 
 Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- publication::physical::launch::`.
 The [tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_launch_snapshot_tests.rs)
@@ -573,8 +587,9 @@ both sides of an intermediate balance and recompute the linked proofs.
 ## Separate launch outcomes
 
 The [offline check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_launch_effects.rs)
-binds each change to one of the five steps above, spawn intent or
-successful start. It uses the original input, approval, reservation,
+checks the first parent attachment, proposal, approval, reservation,
+allocation intent, allocation, spawn intent and child start separately.
+It uses the original input, approval, reservation,
 allocation and runtime identities together with the expected controls
 and charges. The [attachment](#original-child-attachment-at-h) has its
 own exact proof between allocation and spawn intent. Each step needs
@@ -583,11 +598,18 @@ proof even when its row and both balances agree with the snapshot.
 
 The [tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_launch_outcome_tests.rs)
 add an unrelated balance change at each step and recompute the links.
-A peer report can follow child start in a separate commit. Combining
-the two in one proof makes the history unavailable. Run
+They also substitute a different parent generation of the same size in
+both the startup and proposal proofs. Neither the stored receipt nor a
+later assessment can repair that substitution. A peer can change its own
+run and the workspace total. A peer write to the publisher's control or
+run balance before proposal invalidates the history. Labels reserved for
+other operations also fail. Run
 `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- publication::physical::launch_outcomes::`.
 
-These synthetic histories cannot prove the UI decision, actual
+This comparison covers one uninterrupted parent start and first proposal.
+Other histories need their own original transitions. The
+[retirement checks](#original-proposals-and-retirements) cover membership
+separately. These synthetic histories cannot prove the UI decision, actual
 allocation, native start or a live grant. The command owner still
 has to establish each original command and its disposition.
 
