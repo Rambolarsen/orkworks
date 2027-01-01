@@ -77,6 +77,11 @@ impl Budget {
         Some(())
     }
 
+    #[cfg(test)]
+    pub(super) fn remaining_bytes(&self) -> usize {
+        self.bytes
+    }
+
     // Compact JSON has the same byte length in any key order. Stream into
     // the limit instead of allocating another canonical body to measure it.
     pub(super) fn json(&mut self, value: &impl serde::Serialize) -> Option<()> {

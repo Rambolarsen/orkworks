@@ -436,6 +436,13 @@ impl Example {
         snapshot: &rusqlite::Transaction<'_>,
         budget: &mut Budget,
     ) -> Option<Binding> {
+        self.with_publication(|publication, local| publication.verify(snapshot, local, budget))
+    }
+
+    fn with_publication(
+        &self,
+        check: impl FnOnce(Publication<'_>, &ControlInputs<'_>) -> Option<Binding>,
+    ) -> Option<Binding> {
         let p = &self.local;
         let registry = &p.rows["registry"];
         let r = &registry["request"];
@@ -479,14 +486,14 @@ impl Example {
             balances: &self.origins,
             report_rows: &self.report_rows,
         };
-        Publication {
+        let publication = Publication {
             custody: &self.custody,
             registry: proof,
             stored,
             profile: &profile,
             task_version: self.task_version,
-        }
-        .verify(snapshot, &local, budget)
+        };
+        check(publication, &local)
     }
 }
 
@@ -659,10 +666,7 @@ fn one_resealed_manifest_must_cover_registry_controls_and_balances() {
     }
 }
 
-#[test]
-fn one_budget_covers_selection_accounting_and_custody() {
-    let e = example(vec![], |_| {});
-    let mut exact = Budget::new();
+fn proposal_observations() -> usize {
     // The isolated accounting check costs 97 observations. The combined
     // example adds three paired rows (the seed at H and the lifecycle
     // selector at both checkpoints), draft and admission proofs, the current
@@ -696,9 +700,14 @@ fn one_budget_covers_selection_accounting_and_custody() {
     // original four pairs of empty quota ranges before attachment.
     // The main catalog contributes one seek, one page, 63 names and EOF.
     let empty = 30 * (7 + 1) + 4 * 2 + 1 + 1 + 63 + 1;
-    for _ in 0..4096
-        - (logical + registry + controls + preparation + admission + child + launch + spawn + empty)
-    {
+    logical + registry + controls + preparation + admission + child + launch + spawn + empty
+}
+
+#[test]
+fn one_budget_covers_selection_accounting_and_custody() {
+    let e = example(vec![], |_| {});
+    let mut exact = Budget::new();
+    for _ in 0..4096 - proposal_observations() {
         exact.observe().unwrap();
     }
     let mut short = exact;

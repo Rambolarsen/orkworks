@@ -115,6 +115,37 @@ and [control charges](#control-charges-at-publication). It compares the
 whole set of local publication changes, including changes outside the
 registry that an isolated registry lookup would ignore.
 
+## Stored changes from H to C
+
+A correct proposal can still be missing its stored receipt. The private
+[`verify_stored` check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/publication.rs)
+requires two open read transactions. One holds the original predecessor H.
+The other must hold its immediate successor C. The reader first derives
+the [eleven local changes](#control-charges-at-publication) from the
+proposal and H. It then checks the header, named tables and required
+direct proofs through C, including the original publication proof.
+
+The [comparison](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/physical_stored.rs)
+scans each of the 31 active data tables in both transactions. It pairs
+canonical rows by key, independent of scan order. Every changed row must
+name C in its value, link column and sequence. The stored before and after
+commitments must account for every expected change exactly once. A missing
+replacement, an unrelated insert, a deletion or a change to another run's
+receipt makes the evidence unavailable. The 30 other tables must stay
+empty. Both reads draw on the same discovery budget.
+
+Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- publication::physical::stored::`.
+The [tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_stored_tests.rs)
+populate separate in-memory databases from the component examples and
+independent byte counts. They read the original pair twice after a later
+parent assessment. Its newer header cannot stand in for C.
+
+These examples do not capture a live writer transaction, establish the
+origin of either snapshot or demonstrate durability. A missing receipt
+cannot prove rollback. The [recovery check](../superpowers/specs/2026-12-30-first-report-transaction-design.md#recovery-after-an-interrupted-reply)
+still needs the writer's disposition and independent validation of current
+state after reopening the store.
+
 ## Original report proofs at H
 
 The [history check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_history.rs)
