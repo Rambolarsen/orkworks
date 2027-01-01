@@ -119,8 +119,8 @@ registry that an isolated registry lookup would ignore.
 
 A consistent proposal can name the wrong launch. The private
 [`verify_submission` check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/publication.rs)
-takes an ordinary startup assignment and launch generation from the
-caller, alongside the complete submitted bytes. It checks the proposal
+takes the ordinary startup assignment, launch generation, current session
+body and complete submitted request together. It checks the proposal
 against H and requires its history to end at the proposed successor C.
 An assessment after C belongs to the
 [retained acceptance check](#retained-acceptance-at-a-later-header).
@@ -131,16 +131,29 @@ It also checks every startup field derived from the original preparation,
 including the parent and sidecar generations, approved plan and task,
 review context, worktree group, allocation and child attachment.
 The child's launch generation must equal the one in the proven runtime
-reference and report. The same discovery budget covers the ordinary
-member, generation and submitted request. The request must match the
-canonical bytes reconstructed from the report and receipt.
+reference and report. The request must match the canonical bytes
+reconstructed from the report and receipt.
+
+The caller supplies the canonical [session body](../superpowers/specs/2026-11-02-child-launch-control-design.md#task-launch-and-ordinary-session-controls)
+independently. The reader compares it byte for byte with the verified
+`research_session_states` body for the reserved task at H. This includes
+the exact runtime, attachment and ordinary producer revision. The
+hierarchy owns the outer commit link.
+
+`verify_stored_submission` also requires the [stored changes at C](#stored-changes-from-h-to-c).
+One discovery budget covers the ordinary evidence, request and both
+snapshots. A missing receipt prevents a match even when the proposal
+passes. A later assessment can still support a historical read without
+supplying a current child.
 
 Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- publication::physical::attempt::`.
 The [tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_attempt_tests.rs)
-use separate synthetic preparations and an in-memory predecessor. The
+use separate synthetic preparations and in-memory snapshots. The
 same run, reservation and child can occur in two examples with different
 preparation commitments. Only the matching example passes. The frozen
 assignment uses task version 2 while the submission must name version 7.
+The [successful start](#original-child-start-at-h) sets the session
+revision to 2. Revisions 1 and 3 both fail against that same report.
 
 The comparison cannot establish who supplied those values, whether the
 ordinary child can still report or whether any write took place. The

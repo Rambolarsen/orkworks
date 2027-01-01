@@ -705,9 +705,11 @@ writer still has no qualified route from that attempt to a durable report.
    settle it in memory. Delivery and replay require another open check.
 
 The [offline comparison](first-report-outcome-inventory.md#first-submission-from-the-ordinary-child)
-can reject a proposal for a different attempt. No production call passes
-this observation, the current ordinary producer revision and the canonical
-submission into a hierarchy transaction. The
+checks the supplied ordinary session body, startup and submitted bytes
+against the same proposal and stored successor. It cannot establish that
+the session came from the original waiter or stayed current through
+commit. No production call passes that observation, the ordinary producer
+revision and the canonical submission into a hierarchy transaction. The
 [approved design](../superpowers/specs/2026-12-30-first-report-transaction-design.md#one-writer-and-two-decisions)
 gives that transaction to the hierarchy writer.
 [ADR 0090](../adr/0090-workspace-hierarchy-sqlite-transactions.md) describes
