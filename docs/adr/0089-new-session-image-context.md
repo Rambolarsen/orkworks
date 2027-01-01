@@ -191,3 +191,35 @@ visual identification for both the two-image ordered prompt and the image-only
 prompt from private `0700`/`0600` storage containing spaces and `é`;
 compatibility admission for newer stable versions does not claim every future
 release or model was visually tested.
+
+## Amendment — Windows x64 Claude Code delivery (2027-01-01)
+
+The owner authorized extending new-session image context for Claude Code
+(`claude.exe`) to Windows x64
+([#4364](https://github.com/Rambolarsen/orkworks/issues/4364)), following the
+same pattern as the existing Windows Codex and Antigravity routes. This route
+reuses the existing fixed local NTFS private bundle store, preflight dispatch
+handle pinning, and native `.exe` executable pinning built for those two
+harnesses without widening filesystem permissions or altering trust/approval
+flows — no new storage, ACL, or retention design is required. Delivery reuses
+the same positional argv prompt mechanism as macOS arm64 (`-- <prompt>`,
+instructing the agent to inspect each file in order using the `Read` tool,
+with queued PTY prompt submission disabled and session labels/Peon hints bound
+to the clean user prompt). Admission requires a pinned native `claude.exe`
+whose bounded `--version` probe reports a complete single-stream stable
+version banner `MAJOR.MINOR.PATCH (Claude Code)` at or above `2.1.332` and
+whose successful `--help` probe advertises `Usage: claude ... [prompt]` in a
+single stream — the same qualification predicates already used on macOS arm64,
+confirmed to match the real Windows x64 CLI's `--version`/`--help` output.
+Capability discovery and session creation require the standard startup
+arguments with an optional model selection. Live Windows x64 OrkWorks PTY
+qualification against installed `claude.exe 2.1.358` (Opus 5.6, medium
+effort) in this trusted workspace, with private fixed-local-NTFS storage
+containing spaces and `é`, confirmed single-turn visual identification for
+both the two-image ordered prompt (`red, green, blue, orange`, exact order)
+and the image-only prompt (red circle, green square), and a typed
+`ImageAttachmentUnavailable` startup failure with no spawned PID for an
+exclusively locked attachment. The opt-in
+`image_context::tests::qualify_installed_image_delivery` and
+`qualify_windows_claude_code_production_delivery_resolves_the_native_executable`
+fixtures both passed.

@@ -75,11 +75,13 @@ Current source builds can include images on macOS arm64 when starting Codex
 0.163.0 or later, Antigravity CLI (`agy`) 1.5.25 or later, Claude Code
 (`claude`) 2.1.332 or later, or OpenCode 2 (`opencode`) 2.4.5 or later. On
 Windows x64, image attachments require a workspace metadata directory on fixed
-local NTFS and either stable native Codex 0.172.0 or later or stable native
-Antigravity CLI (`agy.exe`) 1.5.20 or later. The installed CLI must pass its
+local NTFS and stable native Codex 0.172.0 or later, stable native
+Antigravity CLI (`agy.exe`) 1.5.20 or later, or stable native Claude Code
+(`claude.exe`) 2.1.332 or later. The installed CLI must pass its
 startup capability checks. macOS delivery was verified with Antigravity `agy`
 1.5.25, Claude Code `claude` 2.1.332, and OpenCode `opencode` 2.4.5, and
-Windows delivery was verified with Codex 0.174.0 and Antigravity 1.5.25; newer
+Windows delivery was verified with Codex 0.174.0, Antigravity 1.5.25, and
+Claude Code 2.1.358; newer
 stable versions are admitted by compatibility evidence, not by a claim about
 every model or release. Antigravity, Claude Code, and OpenCode image
 attachments require the standard launch arguments, which allow an optional

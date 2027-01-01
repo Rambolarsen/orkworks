@@ -1094,9 +1094,12 @@ are configured and strict bounded single-stream version/help probes advertise
 and/or `--model {model}`) are configured and strict bounded single-stream
 version/help probes advertise `--prompt` (delivering explicit image path
 references through `--prompt=<prompt>` with queued PTY submission disabled). On
-Windows x64, image context requires fixed local NTFS and either a pinned native Codex 0.172.0 or
-newer executable advertising `--image <FILE>...` or a pinned native Antigravity
-CLI (`agy.exe`) 1.5.20 or newer advertising `--prompt-interactive`. Unqualified
+Windows x64, image context requires fixed local NTFS and a pinned native Codex 0.172.0 or
+newer executable advertising `--image <FILE>...`, a pinned native Antigravity
+CLI (`agy.exe`) 1.5.20 or newer advertising `--prompt-interactive`, or a pinned
+native Claude Code (`claude.exe`) 2.1.332 or newer advertising `Usage: claude
+... [prompt]` (delivering explicit image path references through `-- <prompt>`
+with queued PTY submission disabled, same as macOS). Unqualified
 tool and platform routes remain disabled. For already-running interactive
 sessions across all coding tools and shells, `CenterPanel` accepts local file
 drops (resolved via Electron `webUtils.getPathForFile` in preload) and clipboard

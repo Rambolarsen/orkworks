@@ -65,6 +65,7 @@ pub(super) fn configure(state: &Arc<AppState>, harness: &str) {
     let env_var = match harness {
         "codex" => "ORKWORKS_IMAGE_FIXTURE_CODEX",
         "antigravity" => "ORKWORKS_IMAGE_FIXTURE_ANTIGRAVITY",
+        "claude-code" => "ORKWORKS_IMAGE_FIXTURE_CLAUDE_CODE",
         other => panic!("unsupported Windows image qualification harness: {other}"),
     };
     let path = PathBuf::from(
