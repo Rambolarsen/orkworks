@@ -82,7 +82,10 @@ async fn a_review_names_the_plan_that_was_chosen_when_it_was_sent() {
     let choice = tokio::spawn(async move {
         let printed_path = OTHER_PLAN.into();
         let selection = crate::session_application::PlanSelection { printed_path };
-        application.select_plan(id, selection).await.map(|_| ())
+        application
+            .select_plan_with_home(id, selection, None)
+            .await
+            .map(|_| ())
     });
     tokio::time::sleep(Duration::from_millis(50)).await;
     let plan = f.record().await.plan_path.unwrap();

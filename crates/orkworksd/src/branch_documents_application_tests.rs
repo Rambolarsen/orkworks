@@ -39,13 +39,44 @@ fn legacy_branch_document_reads_reject_replacement_symlinks() {
         .is_err());
 }
 
+async fn isolated_branch_doc_app_home(test: &str) -> Option<PathBuf> {
+    let exact = format!("session_application::branch_documents_application::tests::{test}");
+    crate::test_support::isolated_git_fixture::home(
+        &exact,
+        "orkworks-branch-doc-app-",
+        "branch_documents_application_tests.rs",
+    )
+    .await
+}
+
 fn fixture() -> (
     tempfile::TempDir,
     Arc<AppState>,
     Arc<crate::branch_documents_store::Store>,
     tokio::sync::mpsc::Receiver<crate::runtime::session_runtime::RuntimeCommand>,
 ) {
-    let root = tempfile::tempdir().unwrap();
+    fixture_with_dir(tempfile::tempdir().unwrap())
+}
+
+fn fixture_in(
+    parent: &std::path::Path,
+) -> (
+    tempfile::TempDir,
+    Arc<AppState>,
+    Arc<crate::branch_documents_store::Store>,
+    tokio::sync::mpsc::Receiver<crate::runtime::session_runtime::RuntimeCommand>,
+) {
+    fixture_with_dir(tempfile::tempdir_in(parent).unwrap())
+}
+
+fn fixture_with_dir(
+    root: tempfile::TempDir,
+) -> (
+    tempfile::TempDir,
+    Arc<AppState>,
+    Arc<crate::branch_documents_store::Store>,
+    tokio::sync::mpsc::Receiver<crate::runtime::session_runtime::RuntimeCommand>,
+) {
     let repo = git2::Repository::init(root.path()).unwrap();
     repo.set_head("refs/heads/task").unwrap();
     std::fs::create_dir(root.path().join("specs")).unwrap();
@@ -193,7 +224,14 @@ fn branch_document_content_rejects_an_effective_worktree_switch_after_read() {
 
 #[tokio::test]
 async fn branch_document_sibling_read_rejects_a_session_branch_switch_after_read() {
-    let (root, state, store, _rx) = fixture();
+    let Some(home) = isolated_branch_doc_app_home(
+        "branch_document_sibling_read_rejects_a_session_branch_switch_after_read",
+    )
+    .await
+    else {
+        return;
+    };
+    let (root, state, store, _rx) = fixture_in(&home);
     let repo = git2::Repository::open(root.path()).unwrap();
     let tree = repo
         .find_tree(repo.index().unwrap().write_tree().unwrap())
@@ -201,7 +239,7 @@ async fn branch_document_sibling_read_rejects_a_session_branch_switch_after_read
     let sig = git2::Signature::now("Test", "test@example.com").unwrap();
     repo.commit(Some("HEAD"), &sig, &sig, "base", &tree, &[])
         .unwrap();
-    let siblings = tempfile::tempdir().unwrap();
+    let siblings = tempfile::tempdir_in(&home).unwrap();
     let other = siblings.path().join("other");
     repo.worktree("other", &other, None).unwrap();
     std::fs::create_dir(other.join("specs")).unwrap();
@@ -209,11 +247,12 @@ async fn branch_document_sibling_read_rejects_a_session_branch_switch_after_read
     std::fs::write(&path, "# Sibling\n").unwrap();
     let app = SessionApplication::new(state.clone());
     let selected = app
-        .select_plan(
+        .select_plan_with_home(
             "runtime-review",
             crate::session_application::PlanSelection {
                 printed_path: path.to_string_lossy().into_owned(),
             },
+            Some(home),
         )
         .await
         .unwrap();
@@ -235,9 +274,16 @@ async fn branch_document_sibling_read_rejects_a_session_branch_switch_after_read
 
 #[tokio::test]
 async fn branch_document_terminal_paths_follow_the_effective_sibling_worktree() {
+    let Some(home) = isolated_branch_doc_app_home(
+        "branch_document_terminal_paths_follow_the_effective_sibling_worktree",
+    )
+    .await
+    else {
+        return;
+    };
     // Both checkouts contain the path: launch-first resolution picks the wrong one.
     for explicit in [false, true] {
-        let (root, state, _store, _rx) = fixture();
+        let (root, state, _store, _rx) = fixture_in(&home);
         let repo = git2::Repository::open(root.path()).unwrap();
         let tree = repo
             .find_tree(repo.index().unwrap().write_tree().unwrap())
@@ -245,7 +291,7 @@ async fn branch_document_terminal_paths_follow_the_effective_sibling_worktree() 
         let sig = git2::Signature::now("Test", "test@example.com").unwrap();
         repo.commit(Some("HEAD"), &sig, &sig, "base", &tree, &[])
             .unwrap();
-        let siblings = tempfile::tempdir().unwrap();
+        let siblings = tempfile::tempdir_in(&home).unwrap();
         let other = siblings.path().join("other");
         repo.worktree("other", &other, None).unwrap();
         std::fs::create_dir(other.join("specs")).unwrap();
@@ -256,16 +302,21 @@ async fn branch_document_terminal_paths_follow_the_effective_sibling_worktree() 
         );
         let app = SessionApplication::new(state.clone());
         if explicit {
-            app.select_plan(
+            app.select_plan_with_home(
                 "runtime-review",
                 crate::session_application::PlanSelection {
                     printed_path: "specs/current.md".into(),
                 },
+                Some(home.clone()),
             )
             .await
             .unwrap();
         } else {
-            assert!(app.persist_printed_plan_fallback("runtime-review", "specs/current.md"));
+            assert!(app.persist_printed_plan_fallback_with_home(
+                "runtime-review",
+                "specs/current.md",
+                Some(&home),
+            ));
         }
         let ws = state.workspace.lock().unwrap();
         let meta = ws
@@ -322,7 +373,14 @@ async fn legacy_branch_document_access_rejects_a_new_nested_repository() {
 
 #[tokio::test]
 async fn unbound_branch_document_selection_reads_and_reviews_the_sibling() {
-    let (root, state, _store, mut receiver) = fixture();
+    let Some(home) = isolated_branch_doc_app_home(
+        "unbound_branch_document_selection_reads_and_reviews_the_sibling",
+    )
+    .await
+    else {
+        return;
+    };
+    let (root, state, _store, mut receiver) = fixture_in(&home);
     let repo = git2::Repository::open(root.path()).unwrap();
     let tree = repo
         .find_tree(repo.index().unwrap().write_tree().unwrap())
@@ -330,7 +388,7 @@ async fn unbound_branch_document_selection_reads_and_reviews_the_sibling() {
     let sig = git2::Signature::now("Test", "test@example.com").unwrap();
     repo.commit(Some("HEAD"), &sig, &sig, "base", &tree, &[])
         .unwrap();
-    let siblings = tempfile::tempdir().unwrap();
+    let siblings = tempfile::tempdir_in(&home).unwrap();
     let other = siblings.path().join("other");
     repo.worktree("other", &other, None).unwrap();
     std::fs::create_dir(other.join("specs")).unwrap();
@@ -338,11 +396,12 @@ async fn unbound_branch_document_selection_reads_and_reviews_the_sibling() {
     std::fs::write(&path, "# Sibling design\n").unwrap();
     let app = SessionApplication::new(state.clone());
     let selection = app
-        .select_plan(
+        .select_plan_with_home(
             "runtime-review",
             crate::session_application::PlanSelection {
                 printed_path: path.to_string_lossy().into_owned(),
             },
+            Some(home),
         )
         .await
         .unwrap();
@@ -422,7 +481,14 @@ fn untyped_branch_document_read_skips_an_unavailable_pin_in_another_slot() {
 
 #[tokio::test]
 async fn branch_document_explicit_binding_rejects_terminal_paths_in_a_sibling() {
-    let (root, state, _store, _rx) = fixture();
+    let Some(home) = isolated_branch_doc_app_home(
+        "branch_document_explicit_binding_rejects_terminal_paths_in_a_sibling",
+    )
+    .await
+    else {
+        return;
+    };
+    let (root, state, _store, _rx) = fixture_in(&home);
     let repo = git2::Repository::open(root.path()).unwrap();
     let tree = repo
         .find_tree(repo.index().unwrap().write_tree().unwrap())
@@ -430,7 +496,7 @@ async fn branch_document_explicit_binding_rejects_terminal_paths_in_a_sibling() 
     let sig = git2::Signature::now("Test", "test@example.com").unwrap();
     repo.commit(Some("HEAD"), &sig, &sig, "base", &tree, &[])
         .unwrap();
-    let siblings = tempfile::tempdir().unwrap();
+    let siblings = tempfile::tempdir_in(&home).unwrap();
     let other = siblings.path().join("other");
     repo.worktree("other", &other, None).unwrap();
     std::fs::create_dir(other.join("specs")).unwrap();
@@ -459,15 +525,20 @@ async fn branch_document_explicit_binding_rejects_terminal_paths_in_a_sibling() 
         .unwrap();
     let app = SessionApplication::new(state.clone());
     assert!(app
-        .select_plan(
+        .select_plan_with_home(
             "runtime-review",
             crate::session_application::PlanSelection {
                 printed_path: path.to_string_lossy().into_owned()
-            }
+            },
+            Some(home.clone()),
         )
         .await
         .is_err());
-    assert!(!app.persist_printed_plan_fallback("runtime-review", path.to_str().unwrap()));
+    assert!(!app.persist_printed_plan_fallback_with_home(
+        "runtime-review",
+        path.to_str().unwrap(),
+        Some(&home),
+    ));
     let reference = branch_documents::document(
         &other,
         "specs/other.md",
