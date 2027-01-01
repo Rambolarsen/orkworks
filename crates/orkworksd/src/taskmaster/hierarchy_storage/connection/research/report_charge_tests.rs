@@ -54,15 +54,40 @@ fn with_origins(
     })
 }
 
+pub(super) struct Prefix<'a> {
+    pub(super) at: Timeline,
+    pub(super) earlier: &'a [u64],
+    pub(super) owners: &'a [(&'static str, Value)],
+    pub(super) workspace_origin: u64,
+}
+
+pub(super) fn peer_bytes(rows: &[Row], run: &Value) -> u64 {
+    rows.iter()
+        .filter(|row| {
+            matches!(
+                row.table,
+                "research_collections"
+                    | "research_runtime_attachments"
+                    | "research_run_controls"
+                    | "research_lifecycle_state"
+            ) && row.run != *run
+        })
+        .map(retained_tests::size)
+        .sum()
+}
+
 // Keep the retained reports and evidence in front of the control rows so
 // custody tests can change an older source independently of its index.
 pub(super) fn with_rows(
     mut rows: Vec<Row>,
     extra: Option<(&'static str, Value)>,
-    prefix: Option<(Timeline, &[u64], u64)>,
+    prefix: Option<Prefix<'_>>,
     mutate: impl Fn(u64, &mut Value),
 ) -> Publication {
-    let (at, earlier, initial_control) = prefix.unwrap_or((ISOLATED, &[], 128));
+    let (at, earlier, initial_control) = match &prefix {
+        Some(p) => (p.at, p.earlier, 1190 + 388),
+        None => (ISOLATED, &[][..], 128),
+    };
     let base = packet(|_, _| {});
     let run = &base.rows["run"]["key"];
     let mut index: Vec<_> = rows.iter().rev().map(retained_tests::entry).collect();
@@ -92,19 +117,7 @@ pub(super) fn with_rows(
     }
     // An unchanged control in a peer run occupies only workspace
     // bytes, both before and after this publication.
-    let peers: u64 = rows
-        .iter()
-        .filter(|row| {
-            matches!(
-                row.table,
-                "research_collections"
-                    | "research_runtime_attachments"
-                    | "research_run_controls"
-                    | "research_lifecycle_state"
-            ) && row.run != *run
-        })
-        .map(retained_tests::size)
-        .sum();
+    let peers = peer_bytes(&rows, run);
     let mut old = 0;
     let mut next = 0;
     for (table, row) in [
@@ -128,6 +141,12 @@ pub(super) fn with_rows(
         ),
     ]
     .into_iter()
+    .chain(
+        prefix
+            .iter()
+            .flat_map(|p| p.owners)
+            .map(|(table, row)| (*table, row)),
+    )
     .chain(extra.as_ref().map(|(table, row)| (*table, row)))
     {
         let key = &row["key"];
@@ -135,7 +154,13 @@ pub(super) fn with_rows(
         old += size(key, &committed);
         if matches!(
             table,
-            "research_control_inputs" | "research_runtime_attachments" | "research_lifecycle_state"
+            "research_control_inputs"
+                | "research_runtime_attachments"
+                | "research_lifecycle_state"
+                | "research_plan_controls"
+                | "research_task_controls"
+                | "research_launch_controls"
+                | "research_session_states"
         ) {
             next += size(key, &committed);
         }
@@ -201,8 +226,8 @@ pub(super) fn with_rows(
             let mut effect = change(after);
             let mut origin = change(prior);
             effect["beforeDigest"] = origin["afterDigest"].clone();
-            // Workspace report usage starts at initialization. Run usage
-            // starts at admission. Nonzero totals last changed at H.
+            // Workspace usage starts at initialization and run usage at
+            // admission. The full prefix supplies earlier control writes.
             let seq = if prior != 0 {
                 let admission = if owner["kind"] == "run" {
                     at.admission
@@ -227,7 +252,17 @@ pub(super) fn with_rows(
                 effect["key"].clone(),
                 json!({"used":prior.to_string(),"reserved":"0"}),
             ));
-            prior_changes.entry(seq).or_default().push(origin);
+            // Full snapshots supply the actual spawn charges. A later
+            // peer may separately change the workspace balance at H.
+            if resource != "child-control-retained-bytes"
+                || prefix.as_ref().is_none_or(|p| {
+                    owner["kind"] == "workspace"
+                        && p.workspace_origin == at.header()
+                        && at.child != at.header()
+                })
+            {
+                prior_changes.entry(seq).or_default().push(origin);
+            }
             extra.push(effect);
         }
     }
@@ -258,7 +293,18 @@ pub(super) fn with_rows(
     });
     let h = p.rows["header"].clone();
     for (key, value) in &mut origins {
-        value["lastCommit"] = if value["used"] != "0" {
+        value["lastCommit"] = if let Some(snapshot) = prefix
+            .as_ref()
+            .filter(|_| key["resource"] == "child-control-retained-bytes")
+        {
+            let seq = if key["owner"]["kind"] == "workspace" {
+                snapshot.workspace_origin
+            } else {
+                at.child
+            };
+            let m: Value = serde_json::from_slice(&p.proofs[&seq]).unwrap();
+            json!({"storageEpoch":epoch,"commitSequence":seq.to_string(),"changeDigest":domain(CHANGE_DOMAIN,&m).unwrap()})
+        } else if value["used"] != "0" {
             h.clone()
         } else if key["owner"]["kind"] == "workspace" {
             first.clone()
@@ -355,6 +401,7 @@ impl Publication {
             evidence: Evidence {
                 admissions: &BTreeMap::new(),
                 selector: None,
+                spawn_intent: None,
                 history: &p.history,
                 prior: &p.prior,
                 view: &p.view,

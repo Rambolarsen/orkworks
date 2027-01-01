@@ -1,10 +1,9 @@
-//! Compare the five remaining control ranges at H with paired retained
+//! Compare the research controls at H with paired retained
 //! rows. The earlier parent check captures the runtime family.
 //! Other owners still owe their own source codecs and original proofs.
 use super::{read_pair, scan_linked, sequence, Budget, ControlInputs, RegistryProof};
 use crate::taskmaster::hierarchy_storage::connection::research::{
     ledger::{add_link, check_manifest},
-    report_consumers::proofs::covered_history,
     retained::Row as RetainedRow,
 };
 use crate::taskmaster::root_bootstrap::wire::decode;
@@ -13,9 +12,13 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 
 // Complete {key,value} limits from the control prefix and lifecycle profile.
-const FAMILIES: [(&str, usize); 5] = [
+const FAMILIES: [(&str, usize); 9] = [
     ("research_lifecycle_state", 16 * 1024),
     ("research_run_controls", 1024 * 1024),
+    ("research_plan_controls", 16 * 1024),
+    ("research_task_controls", 16 * 1024),
+    ("research_launch_controls", 32 * 1024),
+    ("research_session_states", 16 * 1024),
     ("research_collections", 16 * 1024),
     ("research_expectations", 16 * 1024),
     ("research_control_inputs", 64 * 1024),
@@ -50,6 +53,13 @@ pub(super) fn check(
             .map(|entry| (entry.key.as_slice(), entry.digest.as_str()))
             .collect();
         let mut expected = originals(local, table, through)?;
+        // The start proof independently reconstructs all three committed
+        // bodies. Require their actual rows and excluded links as well.
+        let child = matches!(
+            table,
+            "research_task_controls" | "research_launch_controls" | "research_session_states"
+        );
+        let mut started = child.then_some(&local.preparation.reservation_key);
         scan_linked(at, table, limit, budget, |row, b| {
             let (key, mut value) = read(row, limit, h, b)?;
             let original = retained.remove(&key)?;
@@ -63,16 +73,14 @@ pub(super) fn check(
                 if source != &value {
                     return None;
                 }
-            } else if covered_history(table, &key, &local.selection)
-                || (key["runId"] == local.selection.before.root["runId"]
-                    && matches!(
-                        table,
-                        "research_run_controls"
-                            | "research_lifecycle_state"
-                            | "research_collections"
-                            | "research_expectations"
-                    ))
-            {
+            } else if started == Some(&key) {
+                if value["lastCommit"] != local.selection.before.run["value"]["lastCommit"] {
+                    return None;
+                }
+                started = None;
+            } else if key["runId"] == local.selection.before.root["runId"] {
+                // Every publisher row in these nine families needs an
+                // independent origin in this one-task prefix.
                 return None;
             }
             let link = value.as_object_mut()?.remove("lastCommit")?;
@@ -80,7 +88,7 @@ pub(super) fn check(
             origins.push((original, *digest, link));
             (original.committed == value).then_some(())
         })?;
-        if !retained.is_empty() || !expected.is_empty() {
+        if !retained.is_empty() || !expected.is_empty() || started.is_some() {
             return None;
         }
     }
@@ -100,7 +108,7 @@ fn check_origins(
     let predecessor = &prep.inventory.as_ref()?.view.predecessor;
     let mut links = BTreeMap::new();
     prep.link_source_origins(predecessor, &mut links)?;
-    for anchor in [predecessor, &prep.commit, h] {
+    for anchor in [predecessor, &prep.commit, local.evidence.spawn_intent?, h] {
         add_link(&mut links, h, anchor)?;
     }
 
@@ -207,7 +215,8 @@ fn originals<'a>(
         .chain(&history.inputs)
         .flat_map(|page| &page.entries);
     let mut originals = HashMap::new();
-    for row in [local.selection.before.run, local.evidence.selector?]
+    let plan = &local.preparation.authorization["body"]["intent"]["controls"]["plan"];
+    for row in [local.selection.before.run, local.evidence.selector?, plan]
         .into_iter()
         .chain(rows)
     {

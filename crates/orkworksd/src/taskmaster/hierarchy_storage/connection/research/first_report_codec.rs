@@ -22,6 +22,7 @@ pub(super) struct StoredReport<'a> {
 
 pub(super) struct Binding {
     origin: Value,
+    pub(super) task_version: u32,
     pub(super) source: Value,
     pub(super) request: Vec<u8>,
     pub(super) response: Vec<u8>,
@@ -57,6 +58,7 @@ impl StoredReport<'_> {
         }
         Some(Binding {
             origin: origin.clone(),
+            task_version,
             source: reports::evidence_source(&report, &stream["workspaceId"]).ok()?,
             request: accepted.request,
             response: canonical(&accepted.receipt["response"]).ok()?,

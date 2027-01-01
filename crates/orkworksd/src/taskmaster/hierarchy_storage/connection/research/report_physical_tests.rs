@@ -21,6 +21,8 @@ mod ledger;
 mod roots;
 #[path = "report_run_snapshot_tests.rs"]
 mod runs;
+#[path = "report_spawn_snapshot_tests.rs"]
+mod spawn;
 
 const TABLES: [&str; 4] = ["objects", "heads", "report_heads", "report_receipts"];
 

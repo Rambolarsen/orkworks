@@ -180,7 +180,7 @@ The tests use the [mechanical fixture](../../crates/orkworksd/src/taskmaster/hie
 for the header, objects, dependencies, generic heads, summaries, quotas and proofs.
 They add two report tables, [original run records](#original-run-records-at-h),
 [drafts and capability artifacts](#draft-creation-and-capability-artifacts-at-h)
-and six [control tables](#physical-control-rows-at-h) in memory with the
+and ten [control tables](#physical-control-rows-at-h) in memory with the
 same four columns and no rowid.
 They change the link and sequence independently while preserving the value.
 
@@ -222,12 +222,14 @@ still refuses the profile before accessing a path.
 The [reader](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/physical.rs)
 captures runtime attachments before selecting the direct proofs. The
 [control reader](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/physical_controls.rs)
-scans the other five tables in the same transaction as the report and balances.
+scans the other nine tables in the same transaction as the report and balances.
 Together they compare every key and committed value with the paired workspace
 inventory in both directions, including other runs. They also check the
 producer's run control, lifecycle selector, collection, expectations,
-inputs and runtime attachments against their supplied records, including each
-outer `lastCommit`. A later history page can describe the new input at C
+inputs and runtime attachments against their supplied records. The
+[original child start](#original-child-start-at-h) supplies the expected
+active plan, task, launch and session controls. Each outer `lastCommit`
+must match its own origin. A later history page can describe the new input at C
 or a parent reassessment. Neither belongs in the database at H.
 
 Each key and value must be a canonical BLOB. Together they must fit the
@@ -442,8 +444,8 @@ The reader compares the complete `research_objects` range with the
 retained rows and direct insertion proofs. The earlier source occurrences
 must survive at H. Only the four new assignment occurrences may increase
 source usage in this example. The report itself leaves those bytes
-unchanged. A child runtime needs room for a separate spawn intent and
-successful spawn after preparation.
+unchanged. The [start check](#original-child-start-at-h) follows this
+preparation to two later commits.
 
 Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- publication::physical::attachment::`.
 The [tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_attachment_snapshot_tests.rs)
@@ -460,6 +462,48 @@ summary transition or additional source change needs its own evidence.
 The storage owner still has to qualify the original reads, paired ordinary
 session, live authority and command dispositions. A retained permit cannot
 authorize a new launch.
+
+## Original child start at H
+
+The [start check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_spawn.rs)
+rebuilds the prepared controls from the allocation and authorization.
+It requires a separate intent link and a later runtime insertion for
+the reporting child. Both proofs must follow preparation in the same
+epoch and precede publication. A gap in the sequence alone proves neither
+event. The active plan still points to approval.
+
+The [prefix](research-prefix-components.json) and
+[authorization](research-authorization-components.json) examples give
+these values for a single run. Control bytes include the keys and
+committed values. They exclude the outer links.
+
+| Event | Run version | Task version | Session revision | Control bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Prepare the child | 8 | 5 | 1 | 13,810 |
+| Record spawn intent | 9 | 6 | 1 | 13,985 |
+| Record successful start | 10 | 7 | 2 | 15,500 |
+
+Intent records the proposed sidecar and launch generations. Success
+keeps that pair, marks the task and launch running, advances the session
+to nonterminal and inserts the runtime. The session and the input must
+identify the same child runtime, including its attachment digest.
+The reader compares the resulting task version with the one bound into
+the request and receipt. The assignment keeps its reservation version of 2.
+
+Both steps charge the run and workspace. Only success adds the 1,116
+runtime bytes. An earlier peer contributes to the workspace total.
+A later peer can move that balance without moving the child's start.
+The [control scan](#physical-control-rows-at-h) requires the original
+task, launch and session rows at H to point to that start.
+
+Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- publication::physical::spawn::`.
+The [tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_spawn_snapshot_tests.rs)
+alter the proof, retained row, index and SQLite record together. They
+also change the task version in a matching request and receipt.
+This check covers one uninterrupted start. A restart, interrupted launch,
+later task change or different attempt needs its own evidence.
+The examples cannot prove an ordinary process ran. The ordinary owner
+still has to establish its original outcome, revision and authority.
 
 ## Root preparations and parent attachments at H
 

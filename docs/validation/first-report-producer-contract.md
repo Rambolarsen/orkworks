@@ -410,8 +410,9 @@ and the [collecting task](first-report-outcome-inventory.md#local-collection-mem
 The expectation selects the report added to the new input. Both the expectation
 and collection advance once from their own versions. Shared commit numbers
 must have matching digests. The run version must allow for preparation,
-spawn intent and successful spawn within the intervening commits. The reader
-still has to verify those [individual events](../superpowers/specs/2026-11-12-research-input-control-prefix-design.md#proposed-normal-version-trace-and-local-effect-contract).
+spawn intent and successful spawn within the intervening commits. The
+[combined reader](first-report-outcome-inventory.md#original-child-start-at-h)
+checks the original proofs for those [individual events](../superpowers/specs/2026-11-12-research-input-control-prefix-design.md#proposed-normal-version-trace-and-local-effect-contract).
 
 The [tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_selection_tests.rs) compare all four original and final
 row commitments with the [membership example](research-membership-components.md).
@@ -493,7 +494,7 @@ Other runs still count toward workspace usage. The same read budget
 covers the [original balances and their proofs](first-report-outcome-inventory.md#control-charges-at-publication),
 both reads of the publication manifest, the [SQLite report ranges](first-report-outcome-inventory.md#report-ranges-at-h),
 the [quota and proof lookups at H](first-report-outcome-inventory.md#quota-rows-and-direct-proofs-at-h),
-the [six control tables](first-report-outcome-inventory.md#physical-control-rows-at-h),
+the [ten control tables](first-report-outcome-inventory.md#physical-control-rows-at-h),
 the [original run records](first-report-outcome-inventory.md#original-run-records-at-h),
 the [draft and artifact histories](first-report-outcome-inventory.md#draft-creation-and-capability-artifacts-at-h)
 and the [physical evidence and dependencies](first-report-outcome-inventory.md#physical-evidence-and-dependencies-at-h).
@@ -507,7 +508,7 @@ the original report, run, control and evidence rows, the four publication
 balances, the preparation counters and
 each required direct proof through H against the supplied records. The reader
 still owes the provenance of that snapshot, coverage of the remaining
-families, the original live task version and shared custody. Durable
+families, live ordinary-session evidence and shared custody. Durable
 acceptance and crash recovery remain open.
 
 ### Retained report evidence
@@ -581,8 +582,12 @@ charges with the original proofs. The
 [attachment check](first-report-outcome-inventory.md#original-child-attachment-at-h)
 requires the original assignment, authorization and ordinary lineage in
 the same snapshot. It compares the preparation proof, initial summary,
-five assignment balances and source charges. The stored links cannot
-establish live child authority. Profile selection, predecessor provenance, fresh
+five assignment balances and source charges. The
+[start check](first-report-outcome-inventory.md#original-child-start-at-h)
+requires a separate intent and successful start. The physical task
+version must match the report receipt, and the session must match the
+reporting runtime. The stored links cannot establish live child authority.
+Profile selection, predecessor provenance, fresh
 ownership and command dispositions still require independent evidence.
 The seed cannot establish live tracking or a visible change. The
 [membership contract](../superpowers/specs/2026-11-12-research-membership-publication-design.md#complete-discovery-and-the-positive-first-report-slice)

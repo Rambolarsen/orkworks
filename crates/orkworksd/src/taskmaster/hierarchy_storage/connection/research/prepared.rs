@@ -42,11 +42,35 @@ pub(super) fn replace(table: &str, key: &Value, before: Value, after: Value) -> 
     Some(change)
 }
 
+// The same projected bodies feed both the attachment proof and the
+// subsequent child start. Only the session is a new control at attachment.
+pub(super) struct PreparedControl<'a> {
+    pub(super) table: &'static str,
+    pub(super) key: &'a Value,
+    original: Option<Value>,
+    pub(super) prepared: Value,
+}
+
 impl ResearchPreparation {
     pub(super) fn prepared_changes(
         &self,
         charge: &mut super::accounting::Charge,
     ) -> Option<Vec<Value>> {
+        let mut changes = Vec::new();
+        for row in self.prepared_controls(charge)? {
+            changes.push(match row.original {
+                Some(old) => replace(row.table, row.key, old, row.prepared)?,
+                None => insertion(row.table, row.key, row.prepared)?,
+            });
+        }
+        self.append_summary(&mut changes)?;
+        Some(changes)
+    }
+
+    pub(super) fn prepared_controls(
+        &self,
+        charge: &mut super::accounting::Charge,
+    ) -> Option<Vec<PreparedControl<'_>>> {
         let intent = &self.authorization["body"]["intent"];
         let controls = &intent["controls"];
         let reservation = &self.source["reservation"];
@@ -59,7 +83,7 @@ impl ResearchPreparation {
             .as_str()?
             .parse::<u64>()
             .ok()?;
-        let mut changes = Vec::new();
+        let mut rows = Vec::with_capacity(4);
         for (name, table, key) in [
             ("run", "research_run_controls", &run),
             ("plan", "research_plan_controls", &self.source["plan"]),
@@ -158,7 +182,12 @@ impl ResearchPreparation {
             }
             let next = wrapper(&next);
             charge.record(key, Some(&original), &next)?;
-            changes.push(replace(table, key, original, next)?);
+            rows.push(PreparedControl {
+                table,
+                key: &snapshot["key"],
+                original: Some(original),
+                prepared: next,
+            });
         }
         let session = json!({
             "schemaVersion":1,"task":task,"reservation":reservation,
@@ -168,9 +197,13 @@ impl ResearchPreparation {
         });
         let session = wrapper(&session);
         charge.record(task, None, &session)?;
-        changes.push(insertion("research_session_states", task, session)?);
-        self.append_summary(&mut changes)?;
-        Some(changes)
+        rows.push(PreparedControl {
+            table: "research_session_states",
+            key: task,
+            original: None,
+            prepared: session,
+        });
+        Some(rows)
     }
 
     fn append_summary(&self, changes: &mut Vec<Value>) -> Option<()> {

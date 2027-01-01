@@ -98,7 +98,17 @@ fn the_same_total_cannot_stand_in_for_the_original_commit_link() {
 #[test]
 fn every_required_direct_proof_through_h_must_be_in_storage() {
     let e = example(vec![], |_| {});
-    for seq in [1, DRAFT, ADMIT, START, PLAN, RESERVE, ATTACH, H] {
+    for seq in [
+        1,
+        DRAFT,
+        ADMIT,
+        START,
+        PLAN,
+        RESERVE,
+        ATTACH,
+        SPAWN_INTENT,
+        H,
+    ] {
         let mut db = snapshot(&e);
         assert!(accepted(&e, &mut db));
         assert_eq!(
@@ -180,7 +190,7 @@ fn physical_types_and_redundant_columns_cannot_disagree() {
         "UPDATE commit_proof SET body = CAST(replace(CAST(body AS TEXT), 'test-only', 'peer-only') AS BLOB) WHERE sequence = 4",
         "UPDATE commit_proof SET body = zeroblob(2097153) WHERE sequence = 4",
         "UPDATE commit_proof SET change_digest = CAST(change_digest AS BLOB) WHERE sequence = 12",
-        "UPDATE commit_proof SET change_digest = lower(hex(zeroblob(32))) WHERE sequence = 18",
+        "UPDATE commit_proof SET change_digest = lower(hex(zeroblob(32))) WHERE sequence = (SELECT max(sequence) FROM commit_proof)",
         "UPDATE commit_proof SET body = CAST(body || x'20' AS BLOB) WHERE sequence = 4",
     ] {
         let mut db = snapshot(&e);
