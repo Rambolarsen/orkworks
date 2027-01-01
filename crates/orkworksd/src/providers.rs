@@ -656,6 +656,248 @@ pub(crate) fn simple_model_options(models: Vec<String>) -> Vec<ProviderModelOpti
         .collect()
 }
 
+const ANTIGRAVITY_MODEL_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn antigravity_fallback_display_name(id: &str) -> &str {
+    match id {
+        "gemini-pro-orchestrator-neon" => "Orchestrator (Neon)",
+        "gemini-pro-orchestrator" => "Orchestrator (Carbon)",
+        "gemini-pro-orchestrator-argon" => "Orchestrator (Argon)",
+        _ => id,
+    }
+}
+
+pub(crate) fn antigravity_fallback_model_options(models: Vec<String>) -> Vec<ProviderModelOption> {
+    models
+        .into_iter()
+        .map(|id| {
+            let display_name = antigravity_fallback_display_name(&id).to_owned();
+            ProviderModelOption {
+                id,
+                display_name,
+                reasoning_efforts: Vec::new(),
+                default_reasoning_effort: None,
+            }
+        })
+        .collect()
+}
+
+fn is_valid_antigravity_model_id(token: &str) -> bool {
+    let mut chars = token.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !first.is_ascii_alphanumeric() {
+        return false;
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | ':'))
+        && !token.ends_with(':')
+        && (token.contains('-') || token.contains('.') || token.contains('/'))
+}
+
+fn strip_ansi_csi(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' && chars.peek() == Some(&'[') {
+            let _ = chars.next();
+            for seq_ch in chars.by_ref() {
+                if ('@'..='~').contains(&seq_ch) {
+                    break;
+                }
+            }
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+pub(crate) fn parse_antigravity_models_output(
+    stdout: &str,
+) -> Result<Vec<ProviderModelOption>, String> {
+    let mut seen = HashSet::new();
+    let mut options = Vec::new();
+    for raw_line in stdout.lines() {
+        let stripped = strip_ansi_csi(raw_line);
+        let line = stripped
+            .trim_end_matches('\r')
+            .rsplit('\r')
+            .next()
+            .unwrap_or(&stripped)
+            .trim();
+        if line.is_empty() {
+            continue;
+        }
+        let delimiter = match (line.find('\t'), line.find("  ")) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+        let parsed = if let Some(split_idx) = delimiter {
+            let id = line[..split_idx].trim();
+            let display_name = line[split_idx..].trim();
+            if is_valid_antigravity_model_id(id)
+                && !id.contains(char::is_whitespace)
+                && !display_name.is_empty()
+            {
+                Some((id.to_owned(), display_name.to_owned()))
+            } else {
+                None
+            }
+        } else if !line.contains(char::is_whitespace) && is_valid_antigravity_model_id(line) {
+            Some((line.to_owned(), line.to_owned()))
+        } else {
+            None
+        };
+
+        if let Some((id, display_name)) = parsed {
+            if seen.insert(id.clone()) {
+                options.push(ProviderModelOption {
+                    id,
+                    display_name,
+                    reasoning_efforts: Vec::new(),
+                    default_reasoning_effort: None,
+                });
+            }
+        }
+    }
+    if options.is_empty() {
+        return Err("antigravity model list was empty".into());
+    }
+    Ok(options)
+}
+
+pub(crate) fn discover_antigravity_session_models(
+    executable: &str,
+) -> Result<Vec<ProviderModelOption>, String> {
+    discover_antigravity_session_models_with_timeout(
+        executable,
+        ANTIGRAVITY_MODEL_DISCOVERY_TIMEOUT,
+    )
+}
+
+fn discover_antigravity_session_models_with_timeout(
+    executable: &str,
+    timeout: Duration,
+) -> Result<Vec<ProviderModelOption>, String> {
+    let mut command = harness_provider_command(executable);
+    command
+        .arg("models")
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    #[cfg(unix)]
+    command.process_group(0);
+
+    #[cfg(windows)]
+    let job = {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_SUSPENDED);
+        windows_process::ProcessJob::new()
+            .map_err(|error| format!("failed to prepare {executable} job: {error}"))?
+    };
+
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("failed to run {executable}: {error}"))?;
+
+    let terminate_child = |child: &mut std::process::Child| {
+        #[cfg(unix)]
+        kill_owned_process_group(child);
+        #[cfg(windows)]
+        {
+            let _ = job.terminate();
+            let _ = child.kill();
+        }
+        #[cfg(not(any(unix, windows)))]
+        let _ = child.kill();
+        let _ = child.wait();
+    };
+
+    #[cfg(windows)]
+    if let Err(error) = job.attach_and_resume_with(&child, || Ok(())) {
+        terminate_child(&mut child);
+        return Err(format!("failed to start {executable}: {error}"));
+    }
+
+    let Some(mut child_stdout) = child.stdout.take() else {
+        terminate_child(&mut child);
+        return Err(format!("{executable} stdout was unavailable"));
+    };
+    let Some(mut child_stderr) = child.stderr.take() else {
+        terminate_child(&mut child);
+        return Err(format!("{executable} stderr was unavailable"));
+    };
+
+    let (out_tx, out_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = out_tx.send(read_limited(&mut child_stdout));
+    });
+    let (err_tx, err_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = err_tx.send(read_limited(&mut child_stderr));
+    });
+
+    let deadline = Instant::now() + timeout;
+    let observed = loop {
+        match observe_exit(&mut child) {
+            Ok(Some(observed)) => break observed,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    terminate_child(&mut child);
+                    return Err(format!("{executable} models timed out"));
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => {
+                terminate_child(&mut child);
+                return Err(format!("failed to wait on {executable}: {error}"));
+            }
+        }
+    };
+
+    // Terminate any lingering background helpers in the process group / Job
+    // before reaping the leader so stdout/stderr readers observe EOF promptly.
+    terminate_child(&mut child);
+
+    if observed.code != Some(0) {
+        let stderr = err_rx
+            .recv_timeout(remaining_until(deadline))
+            .ok()
+            .and_then(Result::ok)
+            .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_owned())
+            .unwrap_or_default();
+        return Err(if stderr.is_empty() {
+            match observed.code {
+                Some(code) => format!("{executable} models exited with status {code}"),
+                None => format!("{executable} models terminated by signal"),
+            }
+        } else {
+            stderr
+        });
+    }
+
+    let stdout_bytes = match out_rx.recv_timeout(remaining_until(deadline)) {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(error)) => {
+            return Err(format!("failed to read {executable} output: {error}"));
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            return Err(format!("{executable} models timed out"));
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            return Err(format!("failed to read {executable} output"));
+        }
+    };
+
+    let stdout = String::from_utf8_lossy(&stdout_bytes);
+    parse_antigravity_models_output(&stdout)
+}
+
 pub fn builtin_provider_registry() -> Vec<ProviderDefinition> {
     let ollama = native_inference::NativeProfile::Ollama;
     vec![ProviderDefinition {
@@ -8906,4 +9148,307 @@ fn registered_version_probe_selection_change_is_stale_for_both_consumers() {
         .discover_registered_codex_models(&make_binding())
         .unwrap_err();
     assert_eq!(error.code, ProviderOperationErrorCode::StaleGeneration);
+}
+
+#[cfg(test)]
+#[test]
+fn parse_antigravity_models_output_extracts_ids_and_display_names() {
+    let stdout = "\
+MODEL                         DISPLAY NAME\n\
+\r\x1b[2K⠋ Fetching available models...\r\x1b[0mgemini-4-neon-high            Gemini Neon (High)\r\n\
+gemini-helium-high            Gemini Helium\t(High)\n\
+\n\
+Please run agy login\n\
+gemini-pro-orchestrator-neon  Orchestrator (Neon)\n\
+gemini-pro-orchestrator       Orchestrator (Carbon)\n\
+gemini-pro-orchestrator-neon  Duplicate Ignored\n\
+gemini-4-hydrogen-medium\r";
+
+    let parsed = parse_antigravity_models_output(stdout).unwrap();
+    let pairs: Vec<(&str, &str)> = parsed
+        .iter()
+        .map(|option| (option.id.as_str(), option.display_name.as_str()))
+        .collect();
+    assert_eq!(
+        pairs,
+        vec![
+            ("gemini-4-neon-high", "Gemini Neon (High)"),
+            ("gemini-helium-high", "Gemini Helium\t(High)"),
+            ("gemini-pro-orchestrator-neon", "Orchestrator (Neon)"),
+            ("gemini-pro-orchestrator", "Orchestrator (Carbon)"),
+            ("gemini-4-hydrogen-medium", "gemini-4-hydrogen-medium"),
+        ]
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn parse_antigravity_models_output_errors_on_empty_or_unparseable_output() {
+    assert!(parse_antigravity_models_output("").is_err());
+    assert!(parse_antigravity_models_output("   \n\t\n").is_err());
+    assert!(
+        parse_antigravity_models_output("Please run agy login\nError: unauthorized\n").is_err()
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn antigravity_fallback_model_options_labels_orchestrator_variants() {
+    let options = antigravity_fallback_model_options(vec![
+        "gemini-4-neon-high".into(),
+        "gemini-pro-orchestrator-neon".into(),
+        "gemini-pro-orchestrator".into(),
+        "gemini-pro-orchestrator-argon".into(),
+    ]);
+    let pairs: Vec<(&str, &str)> = options
+        .iter()
+        .map(|option| (option.id.as_str(), option.display_name.as_str()))
+        .collect();
+    assert_eq!(
+        pairs,
+        vec![
+            ("gemini-4-neon-high", "gemini-4-neon-high"),
+            ("gemini-pro-orchestrator-neon", "Orchestrator (Neon)"),
+            ("gemini-pro-orchestrator", "Orchestrator (Carbon)"),
+            ("gemini-pro-orchestrator-argon", "Orchestrator (Argon)"),
+        ]
+    );
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn discover_antigravity_session_models_runs_models_subcommand_and_ignores_stderr() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("fake-agy");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\n\
+if [ \"$1\" != \"models\" ]; then\n\
+  echo \"unexpected arg: $1\" >&2\n\
+  exit 2\n\
+fi\n\
+printf '\\rFetching available models...\\n' >&2\n\
+printf 'gemini-helium-high            Gemini Helium (High)\\n'\n\
+printf 'gemini-pro-orchestrator-neon  Orchestrator (Neon)\\n'\n\
+printf 'gemini-pro-orchestrator       Orchestrator (Carbon)\\n'\n",
+    )
+    .unwrap();
+    let mut perms = std::fs::metadata(&script).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&script, perms).unwrap();
+
+    let options = discover_antigravity_session_models(script.to_str().unwrap()).unwrap();
+    let pairs: Vec<(&str, &str)> = options
+        .iter()
+        .map(|option| (option.id.as_str(), option.display_name.as_str()))
+        .collect();
+    assert_eq!(
+        pairs,
+        vec![
+            ("gemini-helium-high", "Gemini Helium (High)"),
+            ("gemini-pro-orchestrator-neon", "Orchestrator (Neon)"),
+            ("gemini-pro-orchestrator", "Orchestrator (Carbon)"),
+        ]
+    );
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn discover_antigravity_session_models_fails_on_timeout_and_nonzero_exit() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let failing = dir.path().join("fail-agy");
+    std::fs::write(&failing, "#!/bin/sh\necho 'not logged in' >&2\nexit 1\n").unwrap();
+    let mut perms = std::fs::metadata(&failing).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&failing, perms).unwrap();
+    assert!(discover_antigravity_session_models(failing.to_str().unwrap()).is_err());
+
+    let slow = dir.path().join("slow-agy");
+    let pid_file = dir.path().join("grandchild.pid");
+    std::fs::write(
+        &slow,
+        format!(
+            "#!/bin/sh\nsleep 30 &\necho $! > '{}'\nwait\n",
+            pid_file.display()
+        ),
+    )
+    .unwrap();
+    let mut slow_perms = std::fs::metadata(&slow).unwrap().permissions();
+    slow_perms.set_mode(0o755);
+    std::fs::set_permissions(&slow, slow_perms).unwrap();
+    let err = discover_antigravity_session_models_with_timeout(
+        slow.to_str().unwrap(),
+        std::time::Duration::from_millis(500),
+    )
+    .unwrap_err();
+    assert!(err.contains("timed out"), "{err}");
+    let pid: i32 = std::fs::read_to_string(&pid_file)
+        .expect("timed-out wrapper should write grandchild pid")
+        .trim()
+        .parse()
+        .unwrap();
+    let mut gone = false;
+    for _ in 0..200 {
+        if unsafe { libc::kill(pid, 0) } != 0 {
+            gone = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        gone,
+        "timed-out discovery should terminate wrapper grandchild pid {pid}"
+    );
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn discover_antigravity_session_models_terminates_background_helper_on_success_and_error() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+
+    // Case 1: wrapper prints models, leaves a background helper holding stderr open, and exits 0.
+    let ok_script = dir.path().join("ok-with-helper-agy");
+    let ok_pid_file = dir.path().join("ok-helper.pid");
+    std::fs::write(
+        &ok_script,
+        format!(
+            "#!/bin/sh\n\
+sleep 30 >/dev/null &\n\
+echo $! > '{}'\n\
+printf 'gemini-pro-orchestrator-neon  Orchestrator (Neon)\\n'\n\
+exit 0\n",
+            ok_pid_file.display()
+        ),
+    )
+    .unwrap();
+    let mut perms = std::fs::metadata(&ok_script).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&ok_script, perms).unwrap();
+
+    let options = discover_antigravity_session_models(ok_script.to_str().unwrap()).unwrap();
+    assert_eq!(options.len(), 1);
+    assert_eq!(options[0].id, "gemini-pro-orchestrator-neon");
+    assert_eq!(options[0].display_name, "Orchestrator (Neon)");
+    let ok_pid: i32 = std::fs::read_to_string(&ok_pid_file)
+        .expect("ok helper pid written")
+        .trim()
+        .parse()
+        .unwrap();
+    let mut ok_gone = false;
+    for _ in 0..100 {
+        if unsafe { libc::kill(ok_pid, 0) } != 0 {
+            ok_gone = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        ok_gone,
+        "successful discovery should terminate background helper pid {ok_pid}"
+    );
+
+    // Case 2: wrapper writes stderr, leaves a background helper holding stderr open, and exits 1.
+    let err_script = dir.path().join("err-with-helper-agy");
+    let err_pid_file = dir.path().join("err-helper.pid");
+    std::fs::write(
+        &err_script,
+        format!(
+            "#!/bin/sh\n\
+sleep 30 >/dev/null &\n\
+echo $! > '{}'\n\
+echo 'not logged in' >&2\n\
+exit 1\n",
+            err_pid_file.display()
+        ),
+    )
+    .unwrap();
+    let mut err_perms = std::fs::metadata(&err_script).unwrap().permissions();
+    err_perms.set_mode(0o755);
+    std::fs::set_permissions(&err_script, err_perms).unwrap();
+
+    let err = discover_antigravity_session_models(err_script.to_str().unwrap()).unwrap_err();
+    assert!(err.contains("not logged in"), "{err}");
+    let err_pid: i32 = std::fs::read_to_string(&err_pid_file)
+        .expect("err helper pid written")
+        .trim()
+        .parse()
+        .unwrap();
+    let mut err_gone = false;
+    for _ in 0..100 {
+        if unsafe { libc::kill(err_pid, 0) } != 0 {
+            err_gone = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        err_gone,
+        "nonzero discovery exit should terminate background helper pid {err_pid}"
+    );
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn discover_antigravity_session_models_succeeds_when_background_helper_inherits_stdout() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("stdout-helper-agy");
+    let pid_file = dir.path().join("stdout-helper.pid");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\n\
+sleep 30 &\n\
+echo $! > '{}'\n\
+printf 'gemini-pro-orchestrator-neon  Orchestrator (Neon)\\n'\n\
+printf 'gemini-helium-high            Gemini Helium (High)\\n'\n\
+exit 0\n",
+            pid_file.display()
+        ),
+    )
+    .unwrap();
+    let mut perms = std::fs::metadata(&script).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&script, perms).unwrap();
+
+    let options = discover_antigravity_session_models_with_timeout(
+        script.to_str().unwrap(),
+        Duration::from_millis(500),
+    )
+    .unwrap();
+    let pairs: Vec<(&str, &str)> = options
+        .iter()
+        .map(|option| (option.id.as_str(), option.display_name.as_str()))
+        .collect();
+    assert_eq!(
+        pairs,
+        vec![
+            ("gemini-pro-orchestrator-neon", "Orchestrator (Neon)"),
+            ("gemini-helium-high", "Gemini Helium (High)"),
+        ]
+    );
+    let pid: i32 = std::fs::read_to_string(&pid_file)
+        .expect("stdout helper pid written")
+        .trim()
+        .parse()
+        .unwrap();
+    let mut gone = false;
+    for _ in 0..100 {
+        if unsafe { libc::kill(pid, 0) } != 0 {
+            gone = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        gone,
+        "discovery should terminate background helper inheriting stdout pid {pid}"
+    );
 }

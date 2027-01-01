@@ -447,7 +447,7 @@
       "people": "Device users and people identifiable in paths, tool settings or metadata",
       "fields": "Tool ID, command, inherited environment, model IDs and options",
       "trigger": "New Session selects or changes a tool and the catalog is uncached",
-      "route": "Dynamic lookup via Codex app-server, OpenCode models or configured command. Static lists are local",
+      "route": "Dynamic lookup via Codex app-server, OpenCode models, Antigravity models or configured command. Static lists are local",
       "access": "Local app and configured coding tool or wrapper",
       "recipient": "native",
       "retention": "model-lookup",

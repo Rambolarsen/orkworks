@@ -1,7 +1,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { CUSTOM_MODEL_VALUE, activeNewSessionHarnesses, canStartNewSession, resolveModelChoice, detectedSelectableHarnesses, normalizeActiveHarnessIds, syncDraftWithHarnesses } from "../src/newSessionDialogState.ts";
+import {
+  CUSTOM_MODEL_VALUE,
+  activeNewSessionHarnesses,
+  antigravityOrchestratorHint,
+  canStartNewSession,
+  detectedSelectableHarnesses,
+  isAntigravityOrchestratorModel,
+  modelOptionDisplayName,
+  normalizeActiveHarnessIds,
+  orderVisibleModels,
+  resolveModelChoice,
+  syncDraftWithHarnesses,
+} from "../src/newSessionDialogState.ts";
 import type { HarnessConfig } from "../src/harnessTypes.ts";
 
 function harness(id: string, name = id, defaultModel = ""): HarnessConfig {
@@ -148,4 +160,49 @@ test("resolveModelChoice drops an unlisted model unless custom entry is flagged"
 
 test("resolveModelChoice offers no custom entry without a model list", () => {
   assert.deepEqual(resolveModelChoice([], "claude-x", true), { custom: false, selectValue: "", model: undefined });
+});
+
+test("orderVisibleModels places Antigravity Orchestrator models first while preserving order", () => {
+  const models = [
+    "gemini-4-neon-high",
+    "gemini-helium-high",
+    "gemini-pro-orchestrator-neon",
+    "gemini-pro-orchestrator",
+    "claude-sonnet-5-5-high",
+  ];
+  assert.deepEqual(orderVisibleModels("antigravity", models), [
+    "gemini-pro-orchestrator-neon",
+    "gemini-pro-orchestrator",
+    "gemini-4-neon-high",
+    "gemini-helium-high",
+    "claude-sonnet-5-5-high",
+  ]);
+  assert.deepEqual(orderVisibleModels("codex", models), models);
+});
+
+test("modelOptionDisplayName prefers non-empty displayName and falls back to model id", () => {
+  const options = [
+    { id: "gemini-pro-orchestrator-neon", displayName: "Orchestrator (Neon)", reasoningEfforts: [], defaultReasoningEffort: null },
+    { id: "gemini-4-neon-high", displayName: "   ", reasoningEfforts: [], defaultReasoningEffort: null },
+  ];
+  assert.equal(modelOptionDisplayName("gemini-pro-orchestrator-neon", options), "Orchestrator (Neon)");
+  assert.equal(modelOptionDisplayName("gemini-4-neon-high", options), "gemini-4-neon-high");
+  assert.equal(modelOptionDisplayName("unknown-model", options), "unknown-model");
+  assert.equal(modelOptionDisplayName("unknown-model", undefined), "unknown-model");
+});
+
+test("antigravityOrchestratorHint explains planner/executor pairing only for Antigravity Orchestrator models", () => {
+  assert.equal(isAntigravityOrchestratorModel("gemini-pro-orchestrator"), true);
+  assert.equal(isAntigravityOrchestratorModel("gemini-pro-orchestrator-neon"), true);
+  assert.equal(isAntigravityOrchestratorModel("gemini-helium-high"), false);
+
+  const hint = antigravityOrchestratorHint("antigravity", "gemini-pro-orchestrator-neon");
+  assert.ok(hint);
+  assert.match(hint, /planner/i);
+  assert.match(hint, /executor/i);
+  assert.match(hint, /\/model/);
+
+  assert.equal(antigravityOrchestratorHint("antigravity", "gemini-helium-high"), null);
+  assert.equal(antigravityOrchestratorHint("antigravity", ""), null);
+  assert.equal(antigravityOrchestratorHint("codex", "gemini-pro-orchestrator-neon"), null);
 });

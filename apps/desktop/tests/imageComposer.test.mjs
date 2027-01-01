@@ -169,6 +169,35 @@ if (process.versions.electron) {
       assert.equal(await evaluate('fixture.submitted.pop().model'),longModelId,'restored selection keeps the exact launch ID');
       await evaluate('fixture.choose("#nsd-model","__custom__")');
       await wait('!!document.querySelector("input[aria-label=\\"Custom model id\\"]")');
+      await evaluate('fixture.choose("#nsd-harness","antigravity")');
+      await wait('Array.from(document.querySelector("#nsd-model").options, option=>option.value).includes("gemini-pro-orchestrator-neon")');
+      assert.deepEqual(
+        await evaluate('Array.from(document.querySelector("#nsd-model").options, option=>[option.value, option.textContent])'),
+        [
+          ['', 'my default model'],
+          ['gemini-pro-orchestrator-neon', 'Orchestrator (Neon)'],
+          ['gemini-pro-orchestrator', 'Orchestrator (Carbon)'],
+          ['gemini-helium-high', 'Gemini Helium (High)'],
+          ['__custom__', 'Custom model…'],
+        ],
+        'Antigravity puts Orchestrator models first with human-readable display names',
+      );
+      assert.equal(await evaluate('document.querySelector("[data-antigravity-orchestrator-hint]")'), null);
+      await evaluate('fixture.choose("#nsd-model","gemini-pro-orchestrator-neon")');
+      await wait('!!document.querySelector("[data-antigravity-orchestrator-hint]")');
+      assert.equal(
+        await evaluate('document.querySelector("#nsd-model").title'),
+        'Orchestrator (Neon) (gemini-pro-orchestrator-neon)',
+      );
+      await evaluate('document.querySelector(".new-session-confirm").click()');
+      await wait('fixture.submitted.length===1');
+      assert.equal(
+        await evaluate('fixture.submitted.pop().model'),
+        'gemini-pro-orchestrator-neon',
+        'selecting a labeled Antigravity Orchestrator submits its exact CLI model id',
+      );
+      await evaluate('fixture.choose("#nsd-model","gemini-helium-high")');
+      await wait('!document.querySelector("[data-antigravity-orchestrator-hint]")');
       await evaluate('fixture.choose("#nsd-harness","codex")');
       await wait('document.querySelector("#nsd-model").options.length===4');
       assert.equal(await evaluate('document.querySelector("#nsd-harness").title'),'Codex');
@@ -728,6 +757,14 @@ if (process.versions.electron) {
               return {models:['codex-fast','codex-review'],modelOptions:[{id:'codex-fast',reasoningEfforts:[{id:'low',description:''},{id:'high',description:'Deep'}]}]};
             }
             if(id==='claude-code') return {models:['fable','best','opus','sonnet','haiku','opusplan','opus[1m]','sonnet[1m]',${JSON.stringify(longModelId)}]};
+            if(id==='antigravity') return {
+              models:['gemini-helium-high','gemini-pro-orchestrator-neon','gemini-pro-orchestrator'],
+              modelOptions:[
+                {id:'gemini-helium-high',displayName:'Gemini Helium (High)',reasoningEfforts:[],defaultReasoningEffort:null},
+                {id:'gemini-pro-orchestrator-neon',displayName:'Orchestrator (Neon)',reasoningEfforts:[],defaultReasoningEffort:null},
+                {id:'gemini-pro-orchestrator',displayName:'Orchestrator (Carbon)',reasoningEfforts:[],defaultReasoningEffort:null},
+              ],
+            };
             if(id==='other'){
               if(fixture.failModels) throw new Error('offline');
               return new Promise(resolve=>fixture.finishOther=resolve);
@@ -779,7 +816,7 @@ if (process.versions.electron) {
         function App(){
           const [runtime,setRuntime]=useState(null);
           fixture.resolveRuntime=capped=>setRuntime(capped?providerRuntime:{appliedRevision:1,providers:[]});
-          const[visible,setVisible]=useState(true);const[generation,setGeneration]=useState(0);fixture.hide=()=>setVisible(false);fixture.show=()=>{setGeneration(n=>n+1);setVisible(true)};if(fixture.transfer)return <TransferFixture/>;return visible?<Composer key={generation} workspacePath={fixture.capTrial ? session.cwd : '/tmp/image-workspace'} harnesses={[{id:'codex',name:'Codex',launch:{command:'codex',args:[]}},{id:'claude-code',name:'Claude Code',command:'claude',args:[]},{id:'other',name:'Other',defaultModel:'unlisted-default',launch:{command:'other',args:[]}},{id:'generic-shell',name:'Shell',launch:{command:'sh',args:[]}}]} providerRuntime={fixture.capTrial ? runtime : providerRuntime}
+          const[visible,setVisible]=useState(true);const[generation,setGeneration]=useState(0);fixture.hide=()=>setVisible(false);fixture.show=()=>{setGeneration(n=>n+1);setVisible(true)};if(fixture.transfer)return <TransferFixture/>;return visible?<Composer key={generation} workspacePath={fixture.capTrial ? session.cwd : '/tmp/image-workspace'} harnesses={[{id:'codex',name:'Codex',launch:{command:'codex',args:[]}},{id:'claude-code',name:'Claude Code',command:'claude',args:[]},{id:'other',name:'Other',defaultModel:'unlisted-default',launch:{command:'other',args:[]}},{id:'antigravity',name:'Antigravity CLI',launch:{command:'agy',args:['--model','{model}']}},{id:'generic-shell',name:'Shell',launch:{command:'sh',args:[]}}]} providerRuntime={fixture.capTrial ? runtime : providerRuntime}
           continuationSeed={fixture.capTrial ? continuation : null} capacitySessions={fixture.capTrial ? [session] : []}
           onCancel={()=>setVisible(false)} onConfirm={async options=>{if(fixture.fail)throw new Error('fixture creation failed');fixture.submitted.push(options)}}/>:<p>Closed</p>}
         createRoot(root).render(<App/>);

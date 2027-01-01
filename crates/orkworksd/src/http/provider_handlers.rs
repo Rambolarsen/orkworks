@@ -75,7 +75,20 @@ pub(crate) async fn discover_provider_models(
         .filter(|harness| harness.definition.peon.is_none())
     {
         if let Some(models) = harness.session_model_catalog() {
-            let options = providers::simple_model_options(models);
+            let options = if provider_id == "antigravity" {
+                let executable = harness.build_launch("/", None).program;
+                let fallback_on_join_error = models.clone();
+                tokio::task::spawn_blocking(move || {
+                    providers::discover_antigravity_session_models(&executable)
+                        .unwrap_or_else(|_| providers::antigravity_fallback_model_options(models))
+                })
+                .await
+                .unwrap_or_else(|_| {
+                    providers::antigravity_fallback_model_options(fallback_on_join_error)
+                })
+            } else {
+                providers::simple_model_options(models)
+            };
             return axum::Json(serde_json::json!({
                 "models": options.iter().map(|option| &option.id).collect::<Vec<_>>(),
                 "modelOptions": options,
@@ -301,6 +314,27 @@ mod tests {
     async fn discover_provider_models_serves_antigravity_static_session_catalog() {
         let dir = tempfile::tempdir().unwrap();
         let state = test_app_state_with_workspace(dir.path());
+        let missing_bin = dir.path().join("missing-agy-binary");
+        {
+            let mut catalog = state.harness_catalog.write().unwrap();
+            let mut user_doc = crate::harness::definition::HarnessUserDocument::default();
+            user_doc.overrides.insert(
+                "antigravity".into(),
+                crate::harness::definition::HarnessPatch {
+                    launch: Some(crate::harness::definition::LaunchPatch {
+                        command: Some(missing_bin.to_string_lossy().into_owned()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            );
+            let builtins = crate::harness::definition::BuiltinDocument::parse(
+                crate::harness::definition::EMBEDDED_BUILTINS,
+            )
+            .unwrap();
+            *catalog =
+                Arc::new(crate::harness::registry::resolve_document(&builtins, &user_doc).unwrap());
+        }
         let response = discover_provider_models(
             State(state),
             axum::extract::Path("antigravity".into()),
@@ -319,6 +353,144 @@ mod tests {
         assert_eq!(models.len(), options.len());
         assert_eq!(models[0], options[0]["id"]);
         assert!(models.iter().any(|model| model == "gemini-4-neon-high"));
+        assert!(models.iter().any(|model| model == "gemini-helium-high"));
+        assert!(options.iter().any(|option| {
+            option["id"] == "gemini-pro-orchestrator-neon"
+                && option["displayName"] == "Orchestrator (Neon)"
+        }));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn discover_provider_models_uses_live_antigravity_executable_override() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let fake_agy = dir.path().join("custom-agy");
+        std::fs::write(
+            &fake_agy,
+            "#!/bin/sh\n\
+if [ \"$1\" = \"models\" ]; then\n\
+  printf 'gemini-helium-high            Gemini Helium (High)\\n'\n\
+  printf 'gemini-pro-orchestrator-neon  Orchestrator (Neon)\\n'\n\
+  printf 'gemini-pro-orchestrator       Orchestrator (Carbon)\\n'\n\
+  exit 0\n\
+fi\n\
+exit 1\n",
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&fake_agy).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake_agy, perms).unwrap();
+
+        let state = test_app_state_with_workspace(dir.path());
+        {
+            let mut catalog = state.harness_catalog.write().unwrap();
+            let mut user_doc = crate::harness::definition::HarnessUserDocument::default();
+            user_doc.overrides.insert(
+                "antigravity".into(),
+                crate::harness::definition::HarnessPatch {
+                    launch: Some(crate::harness::definition::LaunchPatch {
+                        command: Some(fake_agy.to_string_lossy().into_owned()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            );
+            let builtins = crate::harness::definition::BuiltinDocument::parse(
+                crate::harness::definition::EMBEDDED_BUILTINS,
+            )
+            .unwrap();
+            *catalog =
+                Arc::new(crate::harness::registry::resolve_document(&builtins, &user_doc).unwrap());
+        }
+
+        let response = discover_provider_models(
+            State(state),
+            axum::extract::Path("antigravity".into()),
+            Err(JsonRejection::MissingJsonContentType(Default::default())),
+        )
+        .await;
+
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            body["models"],
+            serde_json::json!([
+                "gemini-helium-high",
+                "gemini-pro-orchestrator-neon",
+                "gemini-pro-orchestrator"
+            ])
+        );
+        assert_eq!(
+            body["modelOptions"][0]["displayName"],
+            "Gemini Helium (High)"
+        );
+        assert_eq!(
+            body["modelOptions"][1]["displayName"],
+            "Orchestrator (Neon)"
+        );
+        assert_eq!(
+            body["modelOptions"][2]["displayName"],
+            "Orchestrator (Carbon)"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn discover_provider_models_respects_antigravity_models_null_override() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("should-not-run");
+        let fake_agy = dir.path().join("probe-agy");
+        std::fs::write(
+            &fake_agy,
+            format!("#!/bin/sh\ntouch '{}'\nexit 0\n", marker.display()),
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&fake_agy).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake_agy, perms).unwrap();
+
+        let state = test_app_state_with_workspace(dir.path());
+        {
+            let mut catalog = state.harness_catalog.write().unwrap();
+            let mut user_doc = crate::harness::definition::HarnessUserDocument::default();
+            user_doc.overrides.insert(
+                "antigravity".into(),
+                crate::harness::definition::HarnessPatch {
+                    launch: Some(crate::harness::definition::LaunchPatch {
+                        command: Some(fake_agy.to_string_lossy().into_owned()),
+                        ..Default::default()
+                    }),
+                    models: Some(None),
+                    ..Default::default()
+                },
+            );
+            let builtins = crate::harness::definition::BuiltinDocument::parse(
+                crate::harness::definition::EMBEDDED_BUILTINS,
+            )
+            .unwrap();
+            *catalog =
+                Arc::new(crate::harness::registry::resolve_document(&builtins, &user_doc).unwrap());
+        }
+
+        let response = discover_provider_models(
+            State(state),
+            axum::extract::Path("antigravity".into()),
+            Err(JsonRejection::MissingJsonContentType(Default::default())),
+        )
+        .await;
+
+        assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
+        assert!(
+            !marker.exists(),
+            "models: null override must not execute live Antigravity discovery"
+        );
     }
 
     #[tokio::test]
