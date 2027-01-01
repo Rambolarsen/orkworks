@@ -1064,11 +1064,6 @@ pub(crate) mod test_support {
         );
     }
 
-    pub(crate) fn with_fake_home<T>(home: &std::path::Path, f: impl FnOnce() -> T) -> T {
-        let _home = FakeHome::set(home);
-        f()
-    }
-
     pub(crate) fn test_app_state_with_workspace(path: &std::path::Path) -> Arc<AppState> {
         test_app_state_with_workspace_and_harness_path(path, test_harness_path())
     }

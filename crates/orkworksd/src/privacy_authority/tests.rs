@@ -703,23 +703,91 @@ async fn management_route_requires_desktop_and_removes_exact_grant() {
     assert!(view.get("recoveryToken").is_none());
 }
 
+const PRIVACY_CHILD_HOME_PREFIX: &str = "orkworks-privacy-home-";
+const PRIVACY_CHILD_HOME_RESTORED: &str = "privacy authority child home restored";
+
+fn privacy_child_synthetic_home(gate_env: &str) -> PathBuf {
+    assert_eq!(std::env::var(gate_env).as_deref(), Ok("1"));
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    assert_eq!(home.parent(), Some(std::env::temp_dir().as_path()));
+    assert!(home
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .starts_with(PRIVACY_CHILD_HOME_PREFIX));
+    // Poison only this dedicated child's guard to prove the fixture neither
+    // reacquires FakeHome nor relies on mutating a shared test-runner HOME.
+    let unrelated = tempfile::tempdir().unwrap();
+    let failure = std::panic::catch_unwind(|| {
+        let _home = crate::test_support::FakeHome::set(unrelated.path());
+        panic!("intentional unrelated privacy authority fixture failure");
+    });
+    assert_eq!(
+        failure.unwrap_err().downcast_ref::<&str>().copied(),
+        Some("intentional unrelated privacy authority fixture failure")
+    );
+    assert_eq!(std::env::var_os("HOME").as_deref(), Some(home.as_os_str()));
+    println!("{PRIVACY_CHILD_HOME_RESTORED}");
+    home
+}
+
+fn run_privacy_authority_child(child_test: &str, gate_env: &str, label: &str) {
+    let home = tempfile::Builder::new()
+        .prefix(PRIVACY_CHILD_HOME_PREFIX)
+        .tempdir()
+        .unwrap();
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    child.args(["--exact", child_test, "--ignored", "--nocapture"]);
+    for key in [
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+    ] {
+        child.env_remove(key);
+    }
+    child.env("HOME", home.path()).env(gate_env, "1");
+    #[cfg(windows)]
+    child
+        .env("USERPROFILE", home.path())
+        .env("APPDATA", home.path().join("appdata"))
+        .env("LOCALAPPDATA", home.path().join("localappdata"))
+        .env_remove("HOMEDRIVE")
+        .env_remove("HOMEPATH");
+    let result = child.output().unwrap();
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        result.status.success(),
+        "{label} failed: stdout={stdout} stderr={stderr}",
+    );
+    assert!(stdout.contains("1 passed"), "{label} missing pass marker");
+    assert!(
+        stdout.contains(PRIVACY_CHILD_HOME_RESTORED),
+        "{label} missing home-restore negative control"
+    );
+    assert!(
+        !stderr.contains("PoisonError"),
+        "{label} observed FakeHome lock poison cascade: {stderr}"
+    );
+}
+
 #[test]
 #[ignore = "child only: synthetic home and proxy-free no-send route construction"]
 fn adopted_peon_route_child() {
-    assert_eq!(
-        std::env::var("ORKWORKS_PEON_ROUTE_TEST").as_deref(),
-        Ok("1")
-    );
+    let home = privacy_child_synthetic_home("ORKWORKS_PEON_ROUTE_TEST");
     use crate::providers::{
         PeonAppliedState, PeonSelection, ProviderCapacityState, ProviderSettingsEntry,
         ProviderSettingsPayload,
     };
     let temp = tempfile::tempdir().unwrap();
-    let home = temp.path().join("home");
     let workspace = temp.path().join("workspace");
-    std::fs::create_dir(&home).unwrap();
     std::fs::create_dir(&workspace).unwrap();
-    crate::test_support::with_fake_home(&home, || {
+    {
         let mut state = crate::test_support::test_app_state_with_workspace(&workspace);
         let store = std::sync::Arc::new(Store::new(home.clone()));
         std::sync::Arc::get_mut(&mut state)
@@ -954,36 +1022,16 @@ fn adopted_peon_route_child() {
         std::fs::remove_file(origin).unwrap();
         assert!(replacement.revalidate(&state).is_err());
         assert!(peon_route::PreparedPeonRoute::capture(&state).is_err());
-    });
+    }
 }
 
 #[test]
 fn adopted_peon_route_revalidates_workspace_and_applied_selection() {
-    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
-    child.args([
-        "--exact",
+    run_privacy_authority_child(
         "privacy_authority::tests::adopted_peon_route_child",
-        "--ignored",
-    ]);
-    for key in [
-        "HTTP_PROXY",
-        "http_proxy",
-        "HTTPS_PROXY",
-        "https_proxy",
-        "ALL_PROXY",
-        "all_proxy",
-        "NO_PROXY",
-        "no_proxy",
-    ] {
-        child.env_remove(key);
-    }
-    let result = child.env("ORKWORKS_PEON_ROUTE_TEST", "1").output().unwrap();
-    assert!(
-        result.status.success(),
-        "synthetic adopted-route child failed: {}",
-        String::from_utf8_lossy(&result.stdout)
+        "ORKWORKS_PEON_ROUTE_TEST",
+        "synthetic adopted-route child",
     );
-    assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
 }
 
 #[test]
@@ -1202,10 +1250,7 @@ fn peon_review_queue_enforces_single_use_ttl_and_capacity() {
 #[test]
 #[ignore = "child only: synthetic home and proxy-free Peon consent approval"]
 fn peon_consent_approval_child() {
-    assert_eq!(
-        std::env::var("ORKWORKS_PEON_CONSENT_TEST").as_deref(),
-        Ok("1")
-    );
+    let home = privacy_child_synthetic_home("ORKWORKS_PEON_CONSENT_TEST");
     use crate::providers::{
         PeonAppliedState, PeonSelection, ProviderCapacityState, ProviderSettingsEntry,
         ProviderSettingsPayload,
@@ -1219,14 +1264,12 @@ fn peon_consent_approval_child() {
     use tower::ServiceExt;
 
     let temp = tempfile::tempdir().unwrap();
-    let home = temp.path().join("home");
     let workspace = temp.path().join("workspace");
     let other_workspace = temp.path().join("other-workspace");
-    std::fs::create_dir(&home).unwrap();
     std::fs::create_dir(&workspace).unwrap();
     std::fs::create_dir(&other_workspace).unwrap();
 
-    crate::test_support::with_fake_home(&home, || {
+    {
         let mut state = crate::test_support::test_app_state_with_workspace(&workspace);
         let store = Arc::new(Store::new(home.clone()));
         Arc::get_mut(&mut state)
@@ -2058,40 +2101,16 @@ fn peon_consent_approval_child() {
                 StatusCode::SERVICE_UNAVAILABLE
             );
         });
-    });
+    }
 }
 
 #[test]
 fn peon_reviewed_disclosure_approval_enforces_auth_revalidation_and_atomicity() {
-    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
-    child.args([
-        "--exact",
+    run_privacy_authority_child(
         "privacy_authority::tests::peon_consent_approval_child",
-        "--ignored",
-    ]);
-    for key in [
-        "HTTP_PROXY",
-        "http_proxy",
-        "HTTPS_PROXY",
-        "https_proxy",
-        "ALL_PROXY",
-        "all_proxy",
-        "NO_PROXY",
-        "no_proxy",
-    ] {
-        child.env_remove(key);
-    }
-    let result = child
-        .env("ORKWORKS_PEON_CONSENT_TEST", "1")
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "synthetic Peon consent approval child failed: stdout={} stderr={}",
-        String::from_utf8_lossy(&result.stdout),
-        String::from_utf8_lossy(&result.stderr),
+        "ORKWORKS_PEON_CONSENT_TEST",
+        "synthetic Peon consent approval child",
     );
-    assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
 }
 
 #[test]
