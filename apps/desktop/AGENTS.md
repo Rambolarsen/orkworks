@@ -82,7 +82,8 @@ Linux without a display uses the runner's Xvfb path.
 From the repository root, run the existing Electron runner's replay scenario:
 
 ```bash
-pnpm --dir apps/desktop exec node --experimental-strip-types --test --test-name-pattern='fixed shell: app-review-replay$' tests/applicationShell.test.mjs
+ORKWORKS_REPLAY_ARTIFACT_DIR="$(mktemp -d)" \
+  pnpm --dir apps/desktop exec node --experimental-strip-types --test --test-name-pattern='fixed shell: app-review-replay$' tests/applicationShell.test.mjs
 ```
 
 It exercises the real App, HistoricalTerminal, xterm DOM rendering and resize
@@ -92,8 +93,9 @@ when resized, and recovery after an initially hidden mount. This does not run
 a sidecar/PTY or qualify packaged/native-platform behavior.
 
 The runner uses a temporary Electron profile and removes its fixture directory.
-Replay PNG/JSON snapshots and the subprocess log remain in the printed temporary
-artifact directory; set `ORKWORKS_REPLAY_ARTIFACT_DIR` to choose another location.
+The command above keeps PNG/JSON snapshots and the subprocess log in the printed
+directory. Remove it after reviewing the evidence. Without `ORKWORKS_REPLAY_ARTIFACT_DIR`,
+the runner deletes generated replay output on success and keeps it on assertion failure.
 An assertion failure also attempts a `failure` snapshot. A subprocess timeout or
 startup failure may leave only its log. Linux without DISPLAY uses the runner's
 existing Xvfb path and test-only `--no-sandbox`; this command does not establish
