@@ -713,3 +713,102 @@ async fn claude_native_keeps_peon_descriptive() {
     assert_eq!(f.shown(), saved.attention);
     assert!(saved.detected_question.is_none());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn antigravity_reported_cwd_is_not_written_when_token_changes_during_sql_save() {
+    struct ClearTokens<'a>(&'a [&'a str]);
+    impl Drop for ClearTokens<'_> {
+        fn drop(&mut self) {
+            for id in self.0 {
+                clear_workflow_report_token(id);
+            }
+        }
+    }
+
+    let f_rotate = Fixture::new("sql-antigravity-token-rotate", "antigravity", None).await;
+    let f_revoke = Fixture::new("sql-antigravity-token-revoke", "antigravity", None).await;
+    let _clear = ClearTokens(&[f_rotate.id, f_revoke.id]);
+    set_workflow_report_token(f_rotate.id, TOKEN.into());
+    set_workflow_report_token(f_revoke.id, TOKEN.into());
+
+    // Seed an initial bound identity and reported_cwd on f_rotate.
+    let mut initial = identity(f_rotate.id, "agy-root-1", "antigravity_hook");
+    initial.reported_cwd = Some("/repo/initial".into());
+    assert_eq!(
+        report_harness_session(f_rotate.state.clone(), initial).await,
+        HarnessReportOutcome::Ok
+    );
+    assert_eq!(
+        f_rotate
+            .state
+            .peon
+            .reported_cwd
+            .read()
+            .unwrap()
+            .get(f_rotate.id)
+            .map(String::as_str),
+        Some("/repo/initial")
+    );
+
+    // Case 1: token rotates while finish() is pending on an IgnoredUnchanged report.
+    let held_rotate = test_worker::pause(&f_rotate.store);
+    let mut stale_rotate = identity(f_rotate.id, "agy-root-1", "antigravity_hook");
+    stale_rotate.reported_cwd = Some("/repo/stale-rotate".into());
+    let in_flight_rotate = report_harness_session(f_rotate.state.clone(), stale_rotate);
+    tokio::pin!(in_flight_rotate);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(
+        std::future::Future::poll(in_flight_rotate.as_mut(), &mut cx).is_pending(),
+        "report must pass initial auth and suspend inside finish() while SQLite is paused"
+    );
+    set_workflow_report_token(f_rotate.id, "rotated-session-token".into());
+    drop(held_rotate);
+    assert_eq!(in_flight_rotate.await, HarnessReportOutcome::Ok);
+    assert_eq!(
+        f_rotate
+            .state
+            .peon
+            .reported_cwd
+            .read()
+            .unwrap()
+            .get(f_rotate.id)
+            .map(String::as_str),
+        Some("/repo/initial"),
+        "rotating the report token during pending SQLite save must block stale reported_cwd"
+    );
+
+    // Case 2: token is revoked while finish() is pending on an initial Accepted report.
+    let held_revoke = test_worker::pause(&f_revoke.store);
+    let mut stale_revoke = identity(f_revoke.id, "agy-root-2", "antigravity_hook");
+    stale_revoke.reported_cwd = Some("/repo/stale-revoke".into());
+    let in_flight_revoke = report_harness_session(f_revoke.state.clone(), stale_revoke);
+    tokio::pin!(in_flight_revoke);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(
+        std::future::Future::poll(in_flight_revoke.as_mut(), &mut cx).is_pending(),
+        "initial report must pass initial auth and suspend inside finish() while SQLite is paused"
+    );
+    clear_workflow_report_token(f_revoke.id);
+    drop(held_revoke);
+    assert_eq!(in_flight_revoke.await, HarnessReportOutcome::Ok);
+    assert_eq!(
+        f_revoke
+            .record()
+            .await
+            .resume
+            .and_then(|r| r.harness_session_id)
+            .as_deref(),
+        Some("agy-root-2")
+    );
+    assert!(
+        f_revoke
+            .state
+            .peon
+            .reported_cwd
+            .read()
+            .unwrap()
+            .get(f_revoke.id)
+            .is_none(),
+        "revoking the report token during pending SQLite save must block stale reported_cwd"
+    );
+}
