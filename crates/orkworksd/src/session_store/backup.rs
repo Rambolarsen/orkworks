@@ -26,6 +26,7 @@ use super::org_parity_staging::{
 };
 use super::StoreError;
 use crate::durable_file;
+use crate::http::quota_handlers::CLAUDE_QUOTA_FILENAME;
 use crate::session_archive::{decode_organization_record_bytes, is_valid_session_id};
 use crate::taskmaster::brain_analysis_store::BRAIN_ANALYSIS_FILENAME;
 use crate::workspace_runtime::{ensure_single_link_regular_file, WorkspaceLease};
@@ -434,6 +435,7 @@ fn is_workspace_owned_file(name: &str) -> bool {
             | CODEX_HOOK_OBSERVATION_FILE
             | ORIGIN_FILE
             | BRAIN_ANALYSIS_FILENAME
+            | CLAUDE_QUOTA_FILENAME
     )
 }
 
@@ -3477,6 +3479,34 @@ mod tests {
         assert_eq!(
             std::fs::read(restored.join("brain-analysis.json")).unwrap(),
             b"{\"runs\":[]}"
+        );
+    }
+
+    #[test]
+    fn a_saved_claude_quota_snapshot_is_backed_up_and_restored_with_the_workspace() {
+        let work = tempfile::tempdir().unwrap();
+        let backups = tempfile::tempdir().unwrap();
+        let restores = tempfile::tempdir().unwrap();
+        seed_format1_workspace(work.path(), false);
+        let payload = br#"{"schemaVersion":1,"commandDigest":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","observedAt":"2027-01-01T00:00:00Z","windows":[{"bucket":"claude-code","remainingPercent":80.0,"minutes":300,"resetsAt":null}]}"#;
+        std::fs::write(work.path().join(CLAUDE_QUOTA_FILENAME), payload).unwrap();
+        let lease = WorkspaceLease::acquire(work.path()).unwrap();
+
+        let captured = capture_workspace_backup(
+            work.path(),
+            WORKSPACE,
+            &lease,
+            backups.path(),
+            BackupPurpose::RecoverableWorkspace,
+            BACKUP_AT,
+        )
+        .unwrap();
+        let restored = restores.path().join("restored");
+        restore_workspace_backup_isolated(&captured.bundle_dir, WORKSPACE, &restored).unwrap();
+
+        assert_eq!(
+            std::fs::read(restored.join(CLAUDE_QUOTA_FILENAME)).unwrap(),
+            payload
         );
     }
 

@@ -4,7 +4,7 @@ use crate::held_dir::{self, HeldDir};
 use crate::metadata::WorkspaceMemory;
 use crate::runtime::quota::{parse_claude_rate_limits, QuotaWindow};
 use crate::session_application::saved_record::{record_in, ReadFailure, SavedRecord};
-use crate::workspace_runtime::WorkspaceIdentity;
+use crate::workspace_runtime::{WorkspaceIdentity, WorkspaceLease};
 use crate::AppState;
 use axum::{
     extract::{Path, State},
@@ -16,14 +16,16 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::io::{self, Read, Write};
 use std::path::{Path as FsPath, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 pub(crate) const MAX_RATE_LIMITS_BODY_BYTES: usize = 4 * 1024;
-const CLAUDE_QUOTA_FILENAME: &str = "claude-quota.json";
+pub(crate) const CLAUDE_QUOTA_FILENAME: &str = "claude-quota.json";
+const CLAUDE_QUOTA_TMP_PREFIX: &str = ".claude-quota-";
 const CLAUDE_QUOTA_SCHEMA_VERSION: u32 = 1;
 const CLAUDE_FIVE_HOUR_MINUTES: u64 = 5 * 60;
 const CLAUDE_SEVEN_DAY_MINUTES: u64 = 7 * 24 * 60;
 const MAX_CLOCK_SKEW_SECS: i64 = 5 * 60;
+const MAX_ORPHAN_SCAN_ENTRIES: usize = 256;
 
 #[derive(Clone)]
 struct ClaudeQuotaSnapshot {
@@ -61,7 +63,8 @@ enum PersistedRead {
 }
 
 static REFRESH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-static CLAUDE_QUOTA: Mutex<Option<ClaudeQuotaSnapshot>> = Mutex::new(None);
+static CLAUDE_QUOTA: LazyLock<Arc<Mutex<Option<ClaudeQuotaSnapshot>>>> =
+    LazyLock::new(|| Arc::new(Mutex::new(None)));
 
 fn tool_enabled_with_command(
     store: &HarnessSnapshot,
@@ -167,7 +170,7 @@ impl<'a> StagedQuotaFile<'a> {
         let mut random = [0u8; 16];
         getrandom::fill(&mut random)
             .map_err(|_| io::Error::other("quota temporary name unavailable"))?;
-        let name = format!(".claude-quota-{}.tmp", hex::encode(random));
+        let name = format!("{CLAUDE_QUOTA_TMP_PREFIX}{}.tmp", hex::encode(random));
         let file = dir.create(&name)?;
         Ok(Self {
             dir,
@@ -186,8 +189,23 @@ impl Drop for StagedQuotaFile<'_> {
     }
 }
 
+/// Remove any orphaned `.claude-quota-*.tmp` files left behind by a prior abrupt
+/// sidecar exit. Callers must hold the `CLAUDE_QUOTA` mutex (and any active
+/// workspace lease) so no other in-flight report is staging concurrently.
+fn cleanup_orphaned_staging_files(dir: &HeldDir) {
+    let Ok(names) = dir.names(MAX_ORPHAN_SCAN_ENTRIES, || Ok(())) else {
+        return;
+    };
+    for name in names {
+        if name.starts_with(CLAUDE_QUOTA_TMP_PREFIX) && name.ends_with(".tmp") {
+            let _ = dir.remove(&name);
+        }
+    }
+}
+
 fn persist_claude_quota(
     metadata_root: &FsPath,
+    lease: Option<&WorkspaceLease>,
     command_digest: &str,
     observed_at: &str,
     windows: &[QuotaWindow],
@@ -227,6 +245,10 @@ fn persist_claude_quota(
         }
         Err(error) => return Err(error),
     };
+    if let Some(lease) = lease {
+        lease.validate_directory(dir.file())?;
+    }
+    cleanup_orphaned_staging_files(&dir);
     let mut staged = StagedQuotaFile::create(&dir)?;
     staged.file.write_all(&bytes)?;
     staged.file.sync_all()?;
@@ -243,12 +265,18 @@ fn persist_claude_quota(
 
 fn read_persisted_claude_quota(
     metadata_root: &FsPath,
+    lease: Option<&WorkspaceLease>,
     expected_command_digest: &str,
     now_secs: i64,
 ) -> PersistedRead {
     let Ok(dir) = HeldDir::open(metadata_root) else {
         return PersistedRead::MissingOrInvalid;
     };
+    if let Some(lease) = lease {
+        if lease.validate_directory(dir.file()).is_err() {
+            return PersistedRead::MissingOrInvalid;
+        }
+    }
     let Ok(Some(file)) = dir.open_file(CLAUDE_QUOTA_FILENAME) else {
         return PersistedRead::MissingOrInvalid;
     };
@@ -319,8 +347,14 @@ fn read_persisted_claude_quota(
     }
 }
 
-fn remove_persisted_claude_quota(metadata_root: &FsPath) {
+fn remove_persisted_claude_quota(metadata_root: &FsPath, lease: Option<&WorkspaceLease>) {
     if let Ok(dir) = HeldDir::open(metadata_root) {
+        if let Some(lease) = lease {
+            if lease.validate_directory(dir.file()).is_err() {
+                return;
+            }
+        }
+        cleanup_orphaned_staging_files(&dir);
         let _ = dir.remove(CLAUDE_QUOTA_FILENAME);
     }
 }
@@ -329,6 +363,7 @@ fn resolve_claude_reading(
     slot: &Mutex<Option<ClaudeQuotaSnapshot>>,
     workspace: &Arc<WorkspaceIdentity>,
     metadata_root: &FsPath,
+    lease: Option<&WorkspaceLease>,
     expected_command_digest: &str,
     now_secs: i64,
 ) -> Option<Value> {
@@ -346,7 +381,7 @@ fn resolve_claude_reading(
                 let live = filter_live_claude_windows(&snapshot.windows, observed_secs, now_secs);
                 if live.is_empty() {
                     *guard = None;
-                    remove_persisted_claude_quota(metadata_root);
+                    remove_persisted_claude_quota(metadata_root, lease);
                     return None;
                 }
                 return Some(json!({
@@ -357,7 +392,7 @@ fn resolve_claude_reading(
             *guard = None;
         }
     }
-    match read_persisted_claude_quota(metadata_root, expected_command_digest, now_secs) {
+    match read_persisted_claude_quota(metadata_root, lease, expected_command_digest, now_secs) {
         PersistedRead::Live {
             observed_at,
             windows,
@@ -374,7 +409,7 @@ fn resolve_claude_reading(
             }))
         }
         PersistedRead::Expired => {
-            remove_persisted_claude_quota(metadata_root);
+            remove_persisted_claude_quota(metadata_root, lease);
             None
         }
         PersistedRead::MissingOrInvalid => None,
@@ -384,6 +419,7 @@ fn resolve_claude_reading(
 struct Scope {
     workspace: Arc<WorkspaceIdentity>,
     metadata_root: PathBuf,
+    lease: Option<Arc<WorkspaceLease>>,
     active_revision: u64,
     config_revision: Option<HarnessDocumentRevision>,
     codex_enabled: bool,
@@ -412,6 +448,7 @@ impl Scope {
         Some(Self {
             workspace: workspace.adopted_identity.clone()?,
             metadata_root: workspace.metadata.root_path(),
+            lease: workspace.lease.clone(),
             active_revision: memory.active_harness_revision,
             config_revision: store.document_revision,
             codex_enabled,
@@ -443,17 +480,18 @@ pub(crate) async fn report_claude_rate_limits(
         Err(ReadFailure::Missing) => return StatusCode::NOT_FOUND,
         Err(ReadFailure::Unavailable) => return StatusCode::SERVICE_UNAVAILABLE,
     };
-    report_claude_rate_limits_with(&state, &CLAUDE_QUOTA, &id, &payload, saved.as_ref())
+    report_claude_rate_limits_with(&state, CLAUDE_QUOTA.clone(), &id, &payload, saved.as_ref())
+        .await
 }
 
-fn report_claude_rate_limits_with(
+async fn report_claude_rate_limits_with(
     state: &AppState,
-    slot: &Mutex<Option<ClaudeQuotaSnapshot>>,
+    slot: Arc<Mutex<Option<ClaudeQuotaSnapshot>>>,
     session_id: &str,
     payload: &Value,
     saved: Option<&SavedRecord>,
 ) -> StatusCode {
-    let (adopted_identity, metadata_root) = {
+    let (adopted_identity, metadata_root, lease) = {
         let Ok(guard) = state.workspace.lock() else {
             return StatusCode::INTERNAL_SERVER_ERROR;
         };
@@ -469,7 +507,11 @@ fn report_claude_rate_limits_with(
         if session.harness != "claude-code" {
             return StatusCode::BAD_REQUEST;
         }
-        (identity, workspace.metadata.root_path())
+        (
+            identity,
+            workspace.metadata.root_path(),
+            workspace.lease.clone(),
+        )
     };
     let Some(windows) = parse_claude_rate_limits(payload) else {
         return StatusCode::BAD_REQUEST;
@@ -481,26 +523,39 @@ fn report_claude_rate_limits_with(
         return StatusCode::NO_CONTENT;
     };
     let observed_at = chrono::Utc::now().to_rfc3339();
-    let Ok(mut guard) = slot.lock() else {
-        return StatusCode::INTERNAL_SERVER_ERROR;
-    };
-    if let Err(error) = persist_claude_quota(&metadata_root, &digest, &observed_at, &windows) {
-        tracing::warn!("Failed to persist Claude quota snapshot: {error}");
+    match tokio::task::spawn_blocking(move || {
+        let Ok(mut guard) = slot.lock() else {
+            return StatusCode::INTERNAL_SERVER_ERROR;
+        };
+        if let Err(error) = persist_claude_quota(
+            &metadata_root,
+            lease.as_deref(),
+            &digest,
+            &observed_at,
+            &windows,
+        ) {
+            tracing::warn!("Failed to persist Claude quota snapshot: {error}");
+        }
+        *guard = Some(ClaudeQuotaSnapshot {
+            workspace: adopted_identity,
+            command_digest: digest,
+            observed_at,
+            windows,
+        });
+        StatusCode::NO_CONTENT
+    })
+    .await
+    {
+        Ok(status) => status,
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
     }
-    *guard = Some(ClaudeQuotaSnapshot {
-        workspace: adopted_identity,
-        command_digest: digest,
-        observed_at,
-        windows,
-    });
-    StatusCode::NO_CONTENT
 }
 
 pub(crate) async fn refresh(State(state): State<Arc<AppState>>) -> Result<Json<Value>, StatusCode> {
     refresh_with(
         &state,
         &REFRESH,
-        &CLAUDE_QUOTA,
+        CLAUDE_QUOTA.clone(),
         crate::runtime::codex_native::read_installed_allowance,
         crate::runtime::quota::read_antigravity_allowance,
         crate::runtime::copilot_quota::read_copilot_allowance,
@@ -511,7 +566,7 @@ pub(crate) async fn refresh(State(state): State<Arc<AppState>>) -> Result<Json<V
 async fn refresh_with<FCodex, FAntigravity, FCopilot, FutCodex, FutAntigravity, FutCopilot>(
     state: &AppState,
     refresh_lock: &tokio::sync::Mutex<()>,
-    claude_slot: &Mutex<Option<ClaudeQuotaSnapshot>>,
+    claude_slot: Arc<Mutex<Option<ClaudeQuotaSnapshot>>>,
     read_codex: FCodex,
     read_antigravity: FAntigravity,
     read_copilot: FCopilot,
@@ -559,15 +614,27 @@ where
         return Err(StatusCode::CONFLICT);
     }
     let now = chrono::Utc::now();
-    let claude_reading = scope.claude_command_digest.as_deref().and_then(|digest| {
-        resolve_claude_reading(
-            claude_slot,
-            &scope.workspace,
-            &scope.metadata_root,
-            digest,
-            now.timestamp(),
-        )
-    });
+    let claude_reading = if let Some(digest) = scope.claude_command_digest.clone() {
+        let workspace = scope.workspace.clone();
+        let metadata_root = scope.metadata_root.clone();
+        let lease = scope.lease.clone();
+        let now_secs = now.timestamp();
+        tokio::task::spawn_blocking(move || {
+            resolve_claude_reading(
+                &claude_slot,
+                &workspace,
+                &metadata_root,
+                lease.as_deref(),
+                &digest,
+                now_secs,
+            )
+        })
+        .await
+        .ok()
+        .flatten()
+    } else {
+        None
+    };
     let observed_at = now.to_rfc3339();
     Ok(Json(json!({
         "codex": codex_windows.map(|windows| json!({"observedAt": observed_at, "windows": windows})),
@@ -586,6 +653,7 @@ fn allowance_scope_rejects_replacement_workspace_and_changed_revisions() {
     let initial = Scope {
         workspace: workspace.clone(),
         metadata_root: dir.path().to_path_buf(),
+        lease: None,
         active_revision: 1,
         config_revision: None,
         codex_enabled: true,
@@ -596,6 +664,7 @@ fn allowance_scope_rejects_replacement_workspace_and_changed_revisions() {
     let mut current = Scope {
         workspace,
         metadata_root: dir.path().to_path_buf(),
+        lease: None,
         active_revision: 1,
         config_revision: None,
         codex_enabled: true,
@@ -699,6 +768,9 @@ mod route_tests {
             .collect();
         memory.active_harness_revision = 1;
         workspace.metadata.write_workspace_memory(&memory);
+        workspace.lease = Some(Arc::new(
+            WorkspaceLease::acquire(&workspace.metadata.root_path()).unwrap(),
+        ));
         drop(guard);
         (dir, state)
     }
@@ -742,7 +814,7 @@ mod route_tests {
                         refresh_with(
                             &st,
                             &lock,
-                            &claude_slot,
+                            claude_slot,
                             || {
                                 counter.fetch_add(1, Ordering::SeqCst);
                                 async { None }
@@ -786,7 +858,7 @@ mod route_tests {
                         refresh_with(
                             &st,
                             &lock,
-                            &claude_slot,
+                            claude_slot,
                             || async {
                                 Some(vec![QuotaWindow {
                                     bucket: "codex".into(),
@@ -864,7 +936,7 @@ mod route_tests {
                         refresh_with(
                             &st,
                             &lock,
-                            &claude_slot,
+                            claude_slot,
                             || async { None },
                             || async { None },
                             || async { None },
@@ -895,7 +967,7 @@ mod route_tests {
                         refresh_with(
                             &st,
                             &lock,
-                            &claude_slot,
+                            claude_slot,
                             || async { None },
                             move || async move {
                                 let guard = st_for_probe.workspace.lock().unwrap();
@@ -949,23 +1021,25 @@ mod route_tests {
         let claude_slot = Arc::new(Mutex::new(None));
         let status = report_claude_rate_limits_with(
             &state,
-            &claude_slot,
+            claude_slot.clone(),
             "claude-session",
             &json!({
                 "fiveHour": { "usedPercentage": 12.5, "resetsAt": future_reset },
                 "sevenDay": { "usedPercentage": 24.0 }
             }),
             None,
-        );
+        )
+        .await;
         assert_eq!(status, StatusCode::NO_CONTENT);
 
         let bad_status = report_claude_rate_limits_with(
             &state,
-            &claude_slot,
+            claude_slot.clone(),
             "missing-session",
             &json!({}),
             None,
-        );
+        )
+        .await;
         assert_eq!(bad_status, StatusCode::NOT_FOUND);
 
         let lock = Arc::new(tokio::sync::Mutex::new(()));
@@ -980,7 +1054,7 @@ mod route_tests {
                         refresh_with(
                             &st,
                             &lock,
-                            &slot,
+                            slot,
                             || async { None },
                             || async { None },
                             || async { None },
@@ -1012,7 +1086,7 @@ mod route_tests {
                         refresh_with(
                             &st,
                             &lock,
-                            &slot,
+                            slot,
                             || async { None },
                             || async { None },
                             || async { None },
@@ -1051,23 +1125,22 @@ mod route_tests {
             .write_session(&session);
 
         let claude_slot = Arc::new(Mutex::new(None));
-        let router =
-            Router::new()
-                .route(
-                    "/sessions/:id/rate-limits",
-                    post(
-                        move |State(st): State<Arc<AppState>>,
-                              Path(id): Path<String>,
-                              Json(payload): Json<Value>| {
-                            let slot = claude_slot.clone();
-                            async move {
-                                report_claude_rate_limits_with(&st, &slot, &id, &payload, None)
-                            }
-                        },
-                    ),
-                )
-                .layer(DefaultBodyLimit::max(MAX_RATE_LIMITS_BODY_BYTES))
-                .with_state(state);
+        let router = Router::new()
+            .route(
+                "/sessions/:id/rate-limits",
+                post(
+                    move |State(st): State<Arc<AppState>>,
+                          Path(id): Path<String>,
+                          Json(payload): Json<Value>| {
+                        let slot = claude_slot.clone();
+                        async move {
+                            report_claude_rate_limits_with(&st, slot, &id, &payload, None).await
+                        }
+                    },
+                ),
+            )
+            .layer(DefaultBodyLimit::max(MAX_RATE_LIMITS_BODY_BYTES))
+            .with_state(state);
 
         let oversized = format!(
             r#"{{"fiveHour":{{"usedPercentage":10}},"padding":"{}"}}"#,
@@ -1119,31 +1192,34 @@ mod route_tests {
         assert_eq!(
             report_claude_rate_limits_with(
                 &state,
-                &claude_slot,
+                claude_slot.clone(),
                 "codex-session",
                 &json!({"fiveHour": {"usedPercentage": 25.0}}),
                 None,
-            ),
+            )
+            .await,
             StatusCode::BAD_REQUEST
         );
         assert_eq!(
             report_claude_rate_limits_with(
                 &state,
-                &claude_slot,
+                claude_slot.clone(),
                 "claude-session",
                 &json!({"fiveHour": {"usedPercentage": 101.0}}),
                 None,
-            ),
+            )
+            .await,
             StatusCode::BAD_REQUEST
         );
         assert_eq!(
             report_claude_rate_limits_with(
                 &state,
-                &claude_slot,
+                claude_slot.clone(),
                 "claude-session",
                 &json!({}),
                 None
-            ),
+            )
+            .await,
             StatusCode::BAD_REQUEST
         );
         assert!(claude_slot.lock().unwrap().is_none());
@@ -1200,7 +1276,7 @@ mod route_tests {
                         refresh_with(
                             &st,
                             &lock,
-                            &slot,
+                            slot,
                             || async { None },
                             || async { None },
                             || async { None },
@@ -1225,14 +1301,15 @@ mod route_tests {
         assert_eq!(
             report_claude_rate_limits_with(
                 &state,
-                &claude_slot,
+                claude_slot.clone(),
                 "claude-session",
                 &json!({
                     "fiveHour": { "usedPercentage": 20.0, "resetsAt": future_reset },
                     "sevenDay": { "usedPercentage": 10.0 }
                 }),
                 None,
-            ),
+            )
+            .await,
             StatusCode::NO_CONTENT
         );
 
@@ -1279,14 +1356,15 @@ mod route_tests {
         assert_eq!(
             report_claude_rate_limits_with(
                 &state_a,
-                &first_slot,
+                first_slot.clone(),
                 "claude-session",
                 &json!({
                     "fiveHour": { "usedPercentage": 15.0, "resetsAt": future_reset },
                     "sevenDay": { "usedPercentage": 30.0 }
                 }),
                 None,
-            ),
+            )
+            .await,
             StatusCode::NO_CONTENT
         );
         let original_observed_at = first_slot
@@ -1336,23 +1414,28 @@ mod route_tests {
             .root_path();
         let quota_file = metadata_root.join("claude-quota.json");
 
+        let orphan_tmp = metadata_root.join(".claude-quota-orphaned.tmp");
+        std::fs::write(&orphan_tmp, b"stale staged bytes").unwrap();
+
         let past_reset = chrono::Utc::now().timestamp() - 60;
         let future_reset = chrono::Utc::now().timestamp() + 7200;
         let slot = Arc::new(Mutex::new(None));
         assert_eq!(
             report_claude_rate_limits_with(
                 &state,
-                &slot,
+                slot.clone(),
                 "claude-session",
                 &json!({
                     "fiveHour": { "usedPercentage": 90.0, "resetsAt": past_reset },
                     "sevenDay": { "usedPercentage": 25.0, "resetsAt": future_reset }
                 }),
                 None,
-            ),
+            )
+            .await,
             StatusCode::NO_CONTENT
         );
         assert!(quota_file.is_file());
+        assert!(!orphan_tmp.exists());
 
         // Cold-start refresh drops the expired 5h window and keeps the live 7d window.
         let cold_slot = Arc::new(Mutex::new(None));
@@ -1363,25 +1446,30 @@ mod route_tests {
         assert_eq!(windows[0]["minutes"], 10080);
         assert_eq!(windows[0]["remainingPercent"], 75.0);
 
-        // When all reported windows have passed reset, refresh returns null and removes the file.
+        // When all reported windows have passed reset, refresh returns null and removes the file
+        // as well as any orphaned staging file left behind by an interrupted write.
         assert_eq!(
             report_claude_rate_limits_with(
                 &state,
-                &slot,
+                slot.clone(),
                 "claude-session",
                 &json!({
                     "fiveHour": { "usedPercentage": 95.0, "resetsAt": past_reset }
                 }),
                 None,
-            ),
+            )
+            .await,
             StatusCode::NO_CONTENT
         );
+        let orphan_tmp_2 = metadata_root.join(".claude-quota-orphaned-2.tmp");
+        std::fs::write(&orphan_tmp_2, b"stale staged bytes").unwrap();
         assert!(quota_file.is_file());
         let cold_slot_2 = Arc::new(Mutex::new(None));
         let (status, body) = post_refresh(refresh_router(state, cold_slot_2)).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["claude-code"], Value::Null);
         assert!(!quota_file.exists());
+        assert!(!orphan_tmp_2.exists());
     }
 
     #[tokio::test]
