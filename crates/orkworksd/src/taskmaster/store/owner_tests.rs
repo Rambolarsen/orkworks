@@ -291,6 +291,32 @@ async fn recommendation_owner_busy_application_read_leaves_acknowledged_input_fr
     assert!(app.list_recommendations().is_ok());
 }
 
+fn format_delivery_timeout_diagnostic(
+    reason: &str,
+    input_gate: &std::sync::Arc<tokio::sync::Mutex<()>>,
+    input_diag: &std::sync::Arc<crate::runtime::session_runtime::InputOwnerDiagnostics>,
+    elapsed: std::time::Duration,
+    delivered: bool,
+    cancel_caller: bool,
+    rec_id: &str,
+    request_finished: Option<bool>,
+) -> String {
+    let snap = input_diag.snapshot();
+    let input_gate_locked = input_gate.try_lock().is_err();
+    let delivery_in_flight =
+        crate::session_application::recommendation_delivery_in_flight_id(rec_id);
+    format!(
+        "{reason} (delivered={delivered} cancel_caller={cancel_caller} elapsed={elapsed:?} stage={:?} writer_ack_received={} bookkeeping_entered={} bookkeeping_exited={} input_gate_locked={} input_gate_holder={:?} delivery_in_flight={} request_finished={request_finished:?})",
+        snap.stage,
+        snap.writer_ack_received,
+        snap.bookkeeping_entered,
+        snap.bookkeeping_exited,
+        input_gate_locked,
+        snap.holder,
+        delivery_in_flight,
+    )
+}
+
 async fn wait_for_bookkeeping_release(
     input_gate: &std::sync::Arc<tokio::sync::Mutex<()>>,
     input_diag: &std::sync::Arc<crate::runtime::session_runtime::InputOwnerDiagnostics>,
@@ -306,24 +332,71 @@ async fn wait_for_bookkeeping_release(
             drop(guard);
             Ok(())
         }
-        Err(_) => {
-            let snap = input_diag.snapshot();
-            let input_gate_locked = input_gate.try_lock().is_err();
-            let delivery_in_flight =
-                crate::session_application::recommendation_delivery_in_flight_id(rec_id);
-            let request_finished = request_finished();
-            Err(format!(
-                "terminal owner did not release input_gate after writer ACK (delivered={delivered} cancel_caller={cancel_caller} elapsed={:?} stage={:?} writer_ack_received={} bookkeeping_entered={} bookkeeping_exited={} input_gate_locked={} input_gate_holder={:?} delivery_in_flight={} request_finished={request_finished:?})",
-                started.elapsed(),
-                snap.stage,
-                snap.writer_ack_received,
-                snap.bookkeeping_entered,
-                snap.bookkeeping_exited,
-                input_gate_locked,
-                snap.holder,
-                delivery_in_flight,
-            ))
+        Err(_) => Err(format_delivery_timeout_diagnostic(
+            "terminal owner did not release input_gate after writer ACK",
+            input_gate,
+            input_diag,
+            started.elapsed(),
+            delivered,
+            cancel_caller,
+            rec_id,
+            request_finished(),
+        )),
+    }
+}
+
+async fn wait_for_delivery_request<T>(
+    request: &mut tokio::task::JoinHandle<T>,
+    input_gate: &std::sync::Arc<tokio::sync::Mutex<()>>,
+    input_diag: &std::sync::Arc<crate::runtime::session_runtime::InputOwnerDiagnostics>,
+    timeout: std::time::Duration,
+    delivered: bool,
+    cancel_caller: bool,
+    rec_id: &str,
+) -> std::result::Result<T, String> {
+    let started = std::time::Instant::now();
+    match tokio::time::timeout(timeout, &mut *request).await {
+        Ok(joined) => Ok(joined.unwrap()),
+        Err(_) => Err(format_delivery_timeout_diagnostic(
+            "recommendation delivery settlement did not finish",
+            input_gate,
+            input_diag,
+            started.elapsed(),
+            delivered,
+            cancel_caller,
+            rec_id,
+            Some(request.is_finished()),
+        )),
+    }
+}
+
+async fn wait_for_delivery_in_flight_clear(
+    input_gate: &std::sync::Arc<tokio::sync::Mutex<()>>,
+    input_diag: &std::sync::Arc<crate::runtime::session_runtime::InputOwnerDiagnostics>,
+    timeout: std::time::Duration,
+    delivered: bool,
+    cancel_caller: bool,
+    rec_id: &str,
+) -> std::result::Result<(), String> {
+    let started = std::time::Instant::now();
+    match tokio::time::timeout(timeout, async {
+        while crate::session_application::recommendation_delivery_in_flight_id(rec_id) {
+            tokio::task::yield_now().await;
         }
+    })
+    .await
+    {
+        Ok(()) => Ok(()),
+        Err(_) => Err(format_delivery_timeout_diagnostic(
+            "cancelled recommendation delivery did not release in-flight guard",
+            input_gate,
+            input_diag,
+            started.elapsed(),
+            delivered,
+            cancel_caller,
+            rec_id,
+            None,
+        )),
     }
 }
 
@@ -435,20 +508,30 @@ async fn recommendation_owner_delivery_settlement_waits_for_contention_without_r
             waiting && retained,
             "contention discarded a delivered/failed input's settlement guard"
         );
-        if let Some(request) = request.take() {
-            let result = tokio::time::timeout(std::time::Duration::from_secs(1), request)
-                .await
-                .unwrap()
-                .unwrap();
+        if let Some(mut request) = request.take() {
+            let result = wait_for_delivery_request(
+                &mut request,
+                &input_gate,
+                &input_diag,
+                std::time::Duration::from_secs(1),
+                delivered,
+                cancel_caller,
+                rec_id,
+            )
+            .await
+            .unwrap_or_else(|diagnostic| panic!("{diagnostic}"));
             assert_eq!(result.is_ok(), delivered);
         } else {
-            tokio::time::timeout(std::time::Duration::from_secs(1), async {
-                while crate::session_application::recommendation_delivery_in_flight_id(rec_id) {
-                    tokio::task::yield_now().await;
-                }
-            })
+            wait_for_delivery_in_flight_clear(
+                &input_gate,
+                &input_diag,
+                std::time::Duration::from_secs(1),
+                delivered,
+                cancel_caller,
+                rec_id,
+            )
             .await
-            .unwrap();
+            .unwrap_or_else(|diagnostic| panic!("{diagnostic}"));
         }
         assert_eq!(
             store.get(rec_id).unwrap().unwrap().status,
@@ -656,10 +739,18 @@ async fn recommendation_owner_bookkeeping_timeout_reports_stage_and_holder_witho
     assert_eq!(final_snap.stage, InputOwnerStage::InputGateReleased);
 
     drop(operation);
-    let result = tokio::time::timeout(std::time::Duration::from_secs(1), request)
-        .await
-        .unwrap()
-        .unwrap();
+    let mut request = request;
+    let result = wait_for_delivery_request(
+        &mut request,
+        &input_gate,
+        &input_diag,
+        std::time::Duration::from_secs(1),
+        true,
+        false,
+        rec_id,
+    )
+    .await
+    .unwrap_or_else(|diagnostic| panic!("{diagnostic}"));
     assert!(result.is_ok());
     assert_eq!(
         store.get(rec_id).unwrap().unwrap().status,
@@ -701,15 +792,16 @@ async fn recommendation_owner_release_notification_handles_early_release_and_rec
         .await
         .unwrap();
 }
-fn delivery_fixture(
-    id: &str,
-    rec_id: &str,
-) -> (
-    tempfile::TempDir,
-    std::sync::Arc<crate::AppState>,
-    RecommendationStore,
-    tokio::sync::mpsc::Receiver<crate::runtime::session_runtime::RuntimeCommand>,
-) {
+struct DeliveryFixture {
+    _dir: tempfile::TempDir,
+    state: std::sync::Arc<crate::AppState>,
+    store: RecommendationStore,
+    commands: tokio::sync::mpsc::Receiver<crate::runtime::session_runtime::RuntimeCommand>,
+    input_gate: std::sync::Arc<tokio::sync::Mutex<()>>,
+    input_diag: std::sync::Arc<crate::runtime::session_runtime::InputOwnerDiagnostics>,
+}
+
+fn delivery_fixture(id: &str, rec_id: &str) -> DeliveryFixture {
     let dir = tempfile::tempdir().unwrap();
     let state = crate::test_support::test_app_state_with_workspace(dir.path());
     let store = {
@@ -732,6 +824,8 @@ fn delivery_fixture(
         ws.recommendation_store.clone()
     };
     let (runtime, commands) = crate::runtime::session_runtime::SessionRuntime::live(24, 80);
+    let input_gate = runtime.input_gate.clone();
+    let input_diag = runtime.input_owner_diagnostics.clone();
     let mut info = crate::test_support::test_session_info(
         id,
         "Delivery",
@@ -756,14 +850,20 @@ fn delivery_fixture(
             active_work_hook: false,
         },
     );
-    (dir, state, store, commands)
+    DeliveryFixture {
+        _dir: dir,
+        state,
+        store,
+        commands,
+        input_gate,
+        input_diag,
+    }
 }
 #[tokio::test(flavor = "current_thread")]
 async fn recommendation_owner_delivery_retry_does_not_finalize_a_replacement_workspace() {
     let _serial = crate::runtime::peon_runtime::diagnostic_test_guard();
-    let (_dir, state, store, mut commands) =
-        delivery_fixture("replace-target", "replace-recommendation");
-    let sent_state = state.clone();
+    let mut fixture = delivery_fixture("replace-target", "replace-recommendation");
+    let sent_state = fixture.state.clone();
     let mut request = tokio::spawn(async move {
         crate::session_application::SessionApplication::new(sent_state)
             .accept_recommendation_with_packet(
@@ -777,37 +877,61 @@ async fn recommendation_owner_delivery_retry_does_not_finalize_a_replacement_wor
     let crate::runtime::session_runtime::RuntimeCommand::Input {
         accepted: Some(accepted),
         ..
-    } = tokio::time::timeout(std::time::Duration::from_secs(1), commands.recv())
+    } = tokio::time::timeout(std::time::Duration::from_secs(1), fixture.commands.recv())
         .await
         .unwrap()
         .unwrap()
     else {
         panic!("expected input")
     };
-    let operation = store.try_operation().unwrap();
+    let operation = fixture.store.try_operation().unwrap();
     accepted.send(Ok(())).unwrap();
+    wait_for_bookkeeping_release(
+        &fixture.input_gate,
+        &fixture.input_diag,
+        std::time::Duration::from_secs(1),
+        true,
+        false,
+        "replace-recommendation",
+        || Some(request.is_finished()),
+    )
+    .await
+    .unwrap_or_else(|diagnostic| panic!("{diagnostic}"));
     assert!(
         tokio::time::timeout(std::time::Duration::from_millis(30), &mut request)
             .await
             .is_err()
     );
-    let (_other, replacement, replacement_store, _commands) =
-        delivery_fixture("replace-target", "replace-recommendation");
-    *state.workspace.lock().unwrap() = replacement.workspace.lock().unwrap().take();
+    let replacement = delivery_fixture("replace-target", "replace-recommendation");
+    *fixture.state.workspace.lock().unwrap() = replacement.state.workspace.lock().unwrap().take();
     drop(operation);
+    let result = wait_for_delivery_request(
+        &mut request,
+        &fixture.input_gate,
+        &fixture.input_diag,
+        std::time::Duration::from_secs(1),
+        true,
+        false,
+        "replace-recommendation",
+    )
+    .await
+    .unwrap_or_else(|diagnostic| panic!("{diagnostic}"));
     assert!(matches!(
-        tokio::time::timeout(std::time::Duration::from_secs(1), request)
-            .await
-            .unwrap()
-            .unwrap(),
+        result,
         Err(crate::session_application::RecommendationAcceptError::Conflict)
     ));
     assert_eq!(
-        store.get("replace-recommendation").unwrap().unwrap().status,
+        fixture
+            .store
+            .get("replace-recommendation")
+            .unwrap()
+            .unwrap()
+            .status,
         RecommendationStatus::Executing
     );
     assert_eq!(
-        replacement_store
+        replacement
+            .store
             .get("replace-recommendation")
             .unwrap()
             .unwrap()
@@ -821,9 +945,9 @@ async fn recommendation_owner_delivery_retry_does_not_finalize_a_replacement_wor
 #[tokio::test(flavor = "current_thread")]
 async fn recommendation_owner_delivery_persistence_failure_is_not_retried_as_contention() {
     let _serial = crate::runtime::peon_runtime::diagnostic_test_guard();
-    let (_dir, state, store, mut commands) = delivery_fixture("io-target", "io-recommendation");
-    let sent_state = state.clone();
-    let request = tokio::spawn(async move {
+    let mut fixture = delivery_fixture("io-target", "io-recommendation");
+    let sent_state = fixture.state.clone();
+    let mut request = tokio::spawn(async move {
         crate::session_application::SessionApplication::new(sent_state)
             .accept_recommendation_with_packet("io-recommendation", "io-target", None, None)
             .await
@@ -831,33 +955,59 @@ async fn recommendation_owner_delivery_persistence_failure_is_not_retried_as_con
     let crate::runtime::session_runtime::RuntimeCommand::Input {
         accepted: Some(accepted),
         ..
-    } = tokio::time::timeout(std::time::Duration::from_secs(1), commands.recv())
+    } = tokio::time::timeout(std::time::Duration::from_secs(1), fixture.commands.recv())
         .await
         .unwrap()
         .unwrap()
     else {
         panic!("expected input")
     };
-    let obstruction = store
+    let obstruction = fixture
+        .store
         .path_for("io-recommendation")
         .with_extension("json.tmp");
     fs::create_dir(&obstruction).unwrap();
     accepted.send(Ok(())).unwrap();
+    wait_for_bookkeeping_release(
+        &fixture.input_gate,
+        &fixture.input_diag,
+        std::time::Duration::from_secs(1),
+        true,
+        false,
+        "io-recommendation",
+        || Some(request.is_finished()),
+    )
+    .await
+    .unwrap_or_else(|diagnostic| panic!("{diagnostic}"));
+    let result = wait_for_delivery_request(
+        &mut request,
+        &fixture.input_gate,
+        &fixture.input_diag,
+        std::time::Duration::from_secs(1),
+        true,
+        false,
+        "io-recommendation",
+    )
+    .await
+    .unwrap_or_else(|diagnostic| panic!("{diagnostic}"));
     assert!(matches!(
-        tokio::time::timeout(std::time::Duration::from_secs(1), request)
-            .await
-            .unwrap()
-            .unwrap(),
+        result,
         Err(crate::session_application::RecommendationAcceptError::Store(StoreError::Io(_)))
     ));
     assert_eq!(
-        store.get("io-recommendation").unwrap().unwrap().status,
+        fixture
+            .store
+            .get("io-recommendation")
+            .unwrap()
+            .unwrap()
+            .status,
         RecommendationStatus::Executing
     );
     assert!(!crate::session_application::recommendation_delivery_in_flight_id("io-recommendation"));
-    assert!(commands.try_recv().is_err());
+    assert!(fixture.commands.try_recv().is_err());
     assert_eq!(
-        state
+        fixture
+            .state
             .workspace
             .lock()
             .unwrap()
@@ -870,4 +1020,94 @@ async fn recommendation_owner_delivery_persistence_failure_is_not_retried_as_con
             .count(),
         0
     );
+}
+#[tokio::test(flavor = "current_thread")]
+async fn recommendation_owner_settlement_timeout_reports_stage_without_payloads() {
+    let _serial = crate::runtime::peon_runtime::diagnostic_test_guard();
+    let rec_id = "settlement-timeout-rec";
+    let canary_payload = "CANARY-SETTLEMENT-PAYLOAD-NEVER-LOG";
+    let mut fixture = delivery_fixture("settlement-timeout-target", rec_id);
+    {
+        let mut rec = super::tests::recommendation(rec_id, "source");
+        rec.title = canary_payload.into();
+        rec.workflow_improvement.proposed_improvement = canary_payload.into();
+        fixture.store.put(&rec).unwrap();
+    }
+    let sent_state = fixture.state.clone();
+    let mut request = tokio::spawn(async move {
+        crate::session_application::SessionApplication::new(sent_state)
+            .accept_recommendation_with_packet(rec_id, "settlement-timeout-target", None, None)
+            .await
+    });
+    let crate::runtime::session_runtime::RuntimeCommand::Input {
+        accepted: Some(accepted),
+        ..
+    } = tokio::time::timeout(std::time::Duration::from_secs(1), fixture.commands.recv())
+        .await
+        .unwrap()
+        .unwrap()
+    else {
+        panic!("expected input")
+    };
+    let operation = fixture.store.try_operation().unwrap();
+    accepted.send(Ok(())).unwrap();
+    wait_for_bookkeeping_release(
+        &fixture.input_gate,
+        &fixture.input_diag,
+        std::time::Duration::from_secs(1),
+        true,
+        false,
+        rec_id,
+        || Some(request.is_finished()),
+    )
+    .await
+    .unwrap_or_else(|diagnostic| panic!("{diagnostic}"));
+
+    let diagnostic = wait_for_delivery_request(
+        &mut request,
+        &fixture.input_gate,
+        &fixture.input_diag,
+        std::time::Duration::from_millis(80),
+        true,
+        false,
+        rec_id,
+    )
+    .await
+    .expect_err("held store operation must stall recommendation delivery settlement");
+    assert!(
+        diagnostic.contains("recommendation delivery settlement did not finish")
+            && diagnostic.contains("writer_ack_received=true")
+            && diagnostic.contains("bookkeeping_entered=true")
+            && diagnostic.contains("bookkeeping_exited=true")
+            && diagnostic.contains("stage=InputGateReleased ")
+            && diagnostic.contains("input_gate_locked=false")
+            && diagnostic.contains("input_gate_holder=None")
+            && diagnostic.contains("delivery_in_flight=true")
+            && diagnostic.contains("request_finished=Some(false)")
+            && diagnostic.contains("elapsed="),
+        "unexpected settlement timeout diagnostic: {diagnostic}"
+    );
+    assert!(
+        !diagnostic.contains(canary_payload),
+        "diagnostic leaked recommendation payload: {diagnostic}"
+    );
+
+    drop(operation);
+    let result = wait_for_delivery_request(
+        &mut request,
+        &fixture.input_gate,
+        &fixture.input_diag,
+        std::time::Duration::from_secs(1),
+        true,
+        false,
+        rec_id,
+    )
+    .await
+    .unwrap_or_else(|diagnostic| panic!("{diagnostic}"));
+    assert!(result.is_ok());
+    assert_eq!(
+        fixture.store.get(rec_id).unwrap().unwrap().status,
+        RecommendationStatus::Accepted
+    );
+    assert!(fixture.commands.try_recv().is_err());
 }
