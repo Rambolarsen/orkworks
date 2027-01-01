@@ -1,0 +1,131 @@
+//! The first local report has no effects from these owners. Until their
+//! own histories and consumers can be resolved, require evidence of absence
+//! in this prefix. This is not an initializer or a format admission check.
+use super::{table_shape, Budget, ControlInputs, Transaction, LINKED_COLUMNS};
+use crate::taskmaster::hierarchy_storage::connection::research::discovery::{traverse, FAMILIES};
+
+// These are the rows captured by read_owner before we select proofs.
+pub(super) const LINKED: [&str; 16] = [
+    "root_drafts",
+    "preparation_artifacts",
+    "run_states",
+    "root_preparations",
+    "summary_state",
+    "ordinary_child_lineage",
+    "research_plan_approvals",
+    "research_reservations",
+    "research_allocations",
+    "research_attachments",
+    "research_preparation_authorizations",
+    "research_objects",
+    "child_preparation_authorizations",
+    "child_attachments",
+    "parent_attachments",
+    "research_runtime_attachments",
+];
+
+// Only tables with an active reader can contribute data. In particular,
+// the header and commit proof must never appear in their own effect set.
+pub(super) fn supports(table: &str) -> bool {
+    matches!(table, "objects" | "dependencies" | "quota_usage")
+        || super::TABLES.contains(&table)
+        || LINKED.contains(&table)
+        || super::controls::FAMILIES
+            .iter()
+            .any(|&(name, _)| name == table)
+}
+
+// Balances, summary checkpoints and dependency edges have their own
+// projections. No retained row can be reconciled by those readers.
+pub(super) fn retained(table: &str) -> bool {
+    supports(table) && !matches!(table, "quota_usage" | "summary_state" | "dependencies")
+}
+
+// Check the reverse direction too. Each required table has its own shape
+// check, but those checks alone would miss an unknown owner in main.
+// Scope this to the named projection, without admitting a store profile.
+fn check_names(at: &Transaction<'_>, budget: &mut Budget) -> Option<()> {
+    budget.observe()?;
+    let mut names = at
+        .prepare(
+            "SELECT name FROM main.sqlite_schema NOT INDEXED
+         WHERE type IN ('table', 'view') AND name NOT GLOB 'sqlite_*'",
+        )
+        .ok()?;
+    let rows = names.query([]).ok()?;
+    super::scan(rows, budget, |row, b| {
+        let table = row.get_ref(0).ok()?.as_str().ok()?;
+        b.charge(table.len())?;
+        (matches!(table, "store_header" | "commit_proof")
+            || supports(table)
+            || EMPTY.contains(&table))
+        .then_some(())
+    })
+}
+
+// Named families outside the active scans. Includes the later execution
+// reservation family as well as coordination, review and recovery history.
+const EMPTY: [&str; 30] = [
+    "payloads",
+    "pending_material",
+    "receipt_slots",
+    "candidate_work",
+    "claim_proofs",
+    "mutation_lookup",
+    "child_plan_approvals",
+    "child_reservations",
+    "child_allocations",
+    "child_control_inputs",
+    "child_runtime_attachments",
+    "child_run_controls",
+    "child_plan_controls",
+    "child_task_controls",
+    "child_launch_controls",
+    "child_session_states",
+    "child_coordination_receipts",
+    "child_recovery_decisions",
+    "evaluation_artifact_streams",
+    "artifact_read_debits",
+    "research_turn_completions",
+    "research_coordination_receipts",
+    "research_recovery_decisions",
+    "research_summaries",
+    "research_lifecycle_records",
+    "research_reviews",
+    "research_clarification_requests",
+    "research_clarification_answers",
+    "research_execution_plan_approvals",
+    "research_execution_reservations",
+];
+
+pub(super) fn check(
+    at: &Transaction<'_>,
+    local: &ControlInputs<'_>,
+    budget: &mut Budget,
+) -> Option<()> {
+    check_names(at, budget)?;
+    for table in EMPTY {
+        table_shape(at, table, LINKED_COLUMNS, budget)?;
+        // Only EOF proves absence. Never materialize an unsupported body,
+        // apply an owner predicate, or rely on a supplied count.
+        let mut probe = at
+            .prepare(&format!("SELECT 1 FROM main.{table} NOT INDEXED LIMIT 1"))
+            .ok()?;
+        budget.observe()?;
+        if probe.query([]).ok()?.next().ok()?.is_some() {
+            return None;
+        }
+    }
+
+    let earlier = local.preparation.inventory.as_ref()?;
+    // The original attachment used both directions of these quota ranges.
+    // An end probe at H cannot substitute for one at its predecessor.
+    for table in FAMILIES {
+        if EMPTY.contains(&table) {
+            let range = earlier.ranges.get(table)?;
+            traverse(&range.owners, &earlier.view, budget, |_, _| None)?;
+            traverse(&range.sources, &earlier.view, budget, |_, _| None)?;
+        }
+    }
+    Some(())
+}

@@ -111,7 +111,9 @@ Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkwo
 The isolated registry test covers these five changes only. Its paired
 ranges alone cannot expose an omission common to both. The publication
 check also requires [original report proofs](#original-report-proofs-at-h)
-and [control charges](#control-charges-at-publication).
+and [control charges](#control-charges-at-publication). It compares the
+whole set of local publication changes, including changes outside the
+registry that an isolated registry lookup would ignore.
 
 ## Original report proofs at H
 
@@ -216,6 +218,47 @@ owner still needs a qualified full catalog, evidence of the original
 commands and their outcomes, coverage of other source and index ranges,
 and bounded SQL work. The [production opener](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection.rs)
 still refuses the profile before accessing a path.
+
+## Named owner tables at H
+
+The private [owner check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/physical_owners.rs)
+compares the original SQLite snapshot with the names in the one-child
+example. For example, a review record could introduce another consumer.
+Empty report lookups cannot show that the review table itself is empty.
+
+| Source of the names | Tables |
+| --- | ---: |
+| [Inherited inventory](child-preparation-catalog-reconciliation.md#full-logical-inventory-and-original-attach-applicability), including the header and proof | 35 |
+| [Research metadata](../superpowers/specs/2026-11-23-research-catalog-closure-design.md#metadata-families-24) | 24 |
+| [Execution reservations](../superpowers/specs/2026-11-29-research-execution-launch-chain-design.md#new-catalog-and-discovery-entries) | 1 |
+| Research objects, report heads and report receipts | 3 |
+
+The reader checks all 63 names in the same transaction. It reads the
+header, direct proofs and 31 data tables. The remaining 30 tables need
+their expected shape and an independent end-of-range probe. Any row in
+one of those tables requires a history this example cannot verify, even
+if every supplied lookup omits it. The reader also checks the reverse
+direction. An unknown application table or view in `main` invalidates
+the projection. A temporary table cannot supply a missing owner.
+
+Both retained indexes and the direct proofs through H must use data
+tables with an active reader. Quota balances, summary checkpoints and
+dependency edges have separate projections. Neither retained index may
+claim keys from those tables. The original preparation also needs both
+empty lookup directions for payloads, receipt slots, artifact streams
+and artifact read debits at its own predecessor. The catalog scan and
+all end probes count against the shared discovery budget.
+
+Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- publication::physical::owners::`.
+The [tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_owner_coverage_tests.rs)
+remove and populate each of the 30 tables independently. They also
+substitute a view, omit earlier probes and change retained and proof
+records without changing the physical snapshot.
+
+This count describes the disposable projection only. The separate
+[profile registration](../superpowers/specs/2026-11-24-research-physical-profile-design.md#profile-registration),
+its original admission and the complete physical catalog still require
+qualification. The reader neither creates a store nor admits a profile.
 
 ## Physical control rows at H
 
@@ -599,8 +642,11 @@ and retained ranges share one discovery budget.
 At C the new input adds its entire key and committed value. Each mutable
 replacement contributes its final size less its original size. The same
 manifest must replace both control balances by this net amount, within
-8 MiB per run and 64 MiB per workspace. A further control change requires
-its own accounting and makes this narrow check unavailable.
+8 MiB per run and 64 MiB per workspace. The local proof must contain
+exactly the three registry inserts, four selection changes and four
+balance replacements derived for this case. Any extra effect, even an
+unrelated debit, makes this publication unavailable. The header and
+commit proof stay outside their own change set.
 
 Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- report_proofs::charges`.
 These tests isolate the eleven changes across the registry, local

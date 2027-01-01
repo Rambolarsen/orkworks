@@ -692,8 +692,12 @@ fn one_budget_covers_selection_accounting_and_custody() {
     // Four paired controls and table scans. The intent has a separate
     // captured link and one direct proof in each of the three passes.
     let spawn = 4 * (2 + 7 + 2 + 1) + 1 + 3;
-    for _ in
-        0..4096 - (logical + registry + controls + preparation + admission + child + launch + spawn)
+    // Thirty table shapes and independent EOF probes at H, plus the
+    // original four pairs of empty quota ranges before attachment.
+    // The main catalog contributes one seek, one page, 63 names and EOF.
+    let empty = 30 * (7 + 1) + 4 * 2 + 1 + 1 + 63 + 1;
+    for _ in 0..4096
+        - (logical + registry + controls + preparation + admission + child + launch + spawn + empty)
     {
         exact.observe().unwrap();
     }

@@ -12,7 +12,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 
 // Complete {key,value} limits from the control prefix and lifecycle profile.
-const FAMILIES: [(&str, usize); 9] = [
+pub(super) const FAMILIES: [(&str, usize); 9] = [
     ("research_lifecycle_state", 16 * 1024),
     ("research_run_controls", 1024 * 1024),
     ("research_plan_controls", 16 * 1024),
@@ -148,6 +148,11 @@ fn check_origins(
         }
         for change in manifest["changes"].as_array_mut()? {
             let table = change["table"].as_str()?;
+            // A direct proof can expose an earlier occurrence missing from
+            // both retained indexes and the physical snapshot at H.
+            if !super::owners::supports(table) {
+                return None;
+            }
             let Some(entries) = recorded.get_mut(table) else {
                 continue;
             };
