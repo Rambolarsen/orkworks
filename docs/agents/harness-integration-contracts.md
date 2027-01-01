@@ -420,7 +420,12 @@ validated snapshot in memory and in private workspace metadata
 (`<workspace_metadata_root>/claude-quota.json`, written atomically through
 `HeldDir` with `0600` owner-only mode on Unix and a 4 KiB read cap), bound to
 the active workspace and a SHA-256 digest of the configured launch command
-(never the raw path). On `POST /harnesses/usage/refresh`, the sidecar reloads
+(never the raw path). Each live `claude-code` `SessionRuntime` captures the
+SHA-256 digest of its launched or resumed executable, and
+`POST /sessions/:id/rate-limits` rejects (`409 Conflict`) reports from closed
+or unbound sessions or from sessions whose launch-time digest no longer
+matches the current `claude-code` command. On `POST /harnesses/usage/refresh`,
+the sidecar reloads
 a matching persisted snapshot on cold start, filters out expired windows
 (`resetsAt <= now`, or elapsed >= window duration when `resetsAt` is absent),
 and removes the file once all windows expire. No prompts, transcripts, account

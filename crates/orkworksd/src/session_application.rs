@@ -7643,6 +7643,10 @@ fn build_resumed_session_runtime(
         &prepared.command,
     );
     if let Some(harness) = registry.get(&prepared.meta.harness) {
+        runtime.claude_command_digest = crate::http::quota_handlers::claude_launch_command_digest(
+            harness,
+            &prepared.command.program,
+        );
         let model = (!prepared.meta.model.is_empty()).then_some(prepared.meta.model.as_str());
         let status_intent = match (&prepared.strategy, resume_native_session_id) {
             (crate::harness::ResumeStrategy::Exact, Some(native_id)) => Some(
@@ -8765,6 +8769,10 @@ fn build_created_session_runtime(
         &resolved_launch.command,
     );
     if let Some(harness) = session_harness {
+        runtime.claude_command_digest = crate::http::quota_handlers::claude_launch_command_digest(
+            harness,
+            &resolved_launch.command.program,
+        );
         runtime.terminal_status_request =
             crate::runtime::terminal_status_launch::LaunchRequest::new(
                 harness,
@@ -15737,6 +15745,160 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
         assert!(
             modified_runtime.terminal_status_request.is_none(),
             "modified --continue argv must be rejected"
+        );
+    }
+
+    #[test]
+    fn build_session_runtime_captures_claude_command_digest_on_create_and_resume() {
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(root.path());
+        let registry = state.harness_catalog.read().unwrap().clone();
+        let claude = registry.get("claude-code").unwrap();
+        let cwd = root.path().display().to_string();
+
+        // Fresh built-in `claude` launch captures sha256("claude").
+        let launch_command = claude.build_launch(&cwd, None);
+        let resolved_launch = ResolvedSessionLaunch {
+            session_harness_id: Some("claude-code".into()),
+            active_work_hook: true,
+            model: None,
+            command: launch_command.clone(),
+            provider_id: None,
+            provider_label: None,
+        };
+        let (created_runtime, _rx) = build_created_session_runtime(
+            None,
+            Some("claude-code"),
+            Some(claude),
+            &resolved_launch,
+            None,
+            None,
+            true,
+        );
+        let expected_default = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(b"claude"));
+        assert_eq!(
+            created_runtime.claude_command_digest.as_deref(),
+            Some(expected_default.as_str())
+        );
+
+        // Overridden absolute executable path captures sha256(override_path).
+        let custom_path = root.path().join("bin").join("claude");
+        let custom_path_str = custom_path.to_string_lossy().to_string();
+        state
+            .harness_store
+            .mutate(&state.harness_catalog, |document| {
+                document.overrides.insert(
+                    "claude-code".into(),
+                    serde_json::from_value(serde_json::json!({
+                        "launch": { "command": custom_path_str }
+                    }))
+                    .unwrap(),
+                );
+                Ok(())
+            })
+            .unwrap();
+        let overridden_registry = state.harness_catalog.read().unwrap().clone();
+        let overridden_claude = overridden_registry.get("claude-code").unwrap();
+        let overridden_resolved = ResolvedSessionLaunch {
+            session_harness_id: Some("claude-code".into()),
+            active_work_hook: true,
+            model: None,
+            command: overridden_claude.build_launch(&cwd, None),
+            provider_id: None,
+            provider_label: None,
+        };
+        let (overridden_runtime, _rx) = build_created_session_runtime(
+            None,
+            Some("claude-code"),
+            Some(overridden_claude),
+            &overridden_resolved,
+            None,
+            None,
+            true,
+        );
+        let expected_override = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(
+            custom_path_str.as_bytes(),
+        ));
+        assert_eq!(
+            overridden_runtime.claude_command_digest.as_deref(),
+            Some(expected_override.as_str())
+        );
+
+        // Relative command override leaves claude_command_digest as None.
+        let mut relative_resolved = overridden_resolved;
+        relative_resolved.command.program = "bin/claude".into();
+        let (relative_runtime, _rx) = build_created_session_runtime(
+            None,
+            Some("claude-code"),
+            Some(overridden_claude),
+            &relative_resolved,
+            None,
+            None,
+            true,
+        );
+        assert_eq!(relative_runtime.claude_command_digest, None);
+
+        // Non-Claude harness (codex) leaves claude_command_digest as None.
+        let codex = registry.get("codex").unwrap();
+        let codex_resolved = ResolvedSessionLaunch {
+            session_harness_id: Some("codex".into()),
+            active_work_hook: false,
+            model: None,
+            command: codex.build_launch(&cwd, None),
+            provider_id: None,
+            provider_label: None,
+        };
+        let (codex_runtime, _rx) = build_created_session_runtime(
+            None,
+            Some("codex"),
+            Some(codex),
+            &codex_resolved,
+            None,
+            None,
+            false,
+        );
+        assert_eq!(codex_runtime.claude_command_digest, None);
+
+        // Resumed built-in Claude session captures sha256(prepared.command.program).
+        let resume_command = claude
+            .build_resume(
+                harness::ResumeStrategy::Exact,
+                &cwd,
+                Some("12345678-1234-1234-1234-123456789abc"),
+                None,
+                None,
+            )
+            .unwrap();
+        let expected_resume = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(
+            resume_command.program.as_bytes(),
+        ));
+        let mut meta = crate::test_support::test_session_metadata(
+            "claude-resume-digest",
+            "Claude resume",
+            cwd,
+            "ended",
+            "before",
+            "before",
+        );
+        meta.harness = "claude-code".into();
+        let prepared = PreparedResumeLaunch {
+            meta,
+            command: resume_command,
+            strategy: harness::ResumeStrategy::Exact,
+            capacity_check_pending: false,
+            active_work_hook: true,
+            resume_root: root.path().to_path_buf(),
+            managed_worktree_root: None,
+        };
+        let (resumed_runtime, _rx) = build_resumed_session_runtime(
+            &registry,
+            &prepared,
+            Some(&"12345678-1234-1234-1234-123456789abc".to_string()),
+            None,
+        );
+        assert_eq!(
+            resumed_runtime.claude_command_digest.as_deref(),
+            Some(expected_resume.as_str())
         );
     }
 

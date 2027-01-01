@@ -128,6 +128,22 @@ fn command_digest(command: &str) -> String {
     hex::encode(Sha256::digest(command.as_bytes()))
 }
 
+pub(crate) fn claude_launch_command_digest(
+    harness: &crate::harness::registry::ResolvedHarness,
+    program: &str,
+) -> Option<String> {
+    if harness.definition.id != "claude-code"
+        || !matches!(
+            harness.origin,
+            DefinitionOrigin::Builtin | DefinitionOrigin::Override
+        )
+        || !is_supported_claude_command(program)
+    {
+        return None;
+    }
+    Some(command_digest(program))
+}
+
 fn parse_observed_timestamp(observed_at: &str) -> Option<i64> {
     chrono::DateTime::parse_from_rfc3339(observed_at)
         .ok()
@@ -499,7 +515,7 @@ async fn report_claude_rate_limits_with(
     payload: &Value,
     saved: Option<&SavedRecord>,
 ) -> StatusCode {
-    let (adopted_identity, metadata_root, lease) = {
+    let (adopted_identity, metadata_root, lease, launched_digest) = {
         let Ok(guard) = state.workspace.lock() else {
             return StatusCode::INTERNAL_SERVER_ERROR;
         };
@@ -515,30 +531,55 @@ async fn report_claude_rate_limits_with(
         if session.harness != "claude-code" {
             return StatusCode::BAD_REQUEST;
         }
+        let Ok(sessions) = state.sessions.lock() else {
+            return StatusCode::INTERNAL_SERVER_ERROR;
+        };
+        let launched_digest = sessions
+            .get(session_id)
+            .filter(|handle| handle.info.has_live_runtime())
+            .and_then(|handle| handle.runtime.claude_command_digest.clone());
         (
             identity,
             workspace.metadata.root_path(),
             workspace.lease.clone(),
+            launched_digest,
         )
     };
     let Some(windows) = parse_claude_rate_limits(payload) else {
         return StatusCode::BAD_REQUEST;
     };
+    let Some(launched_digest) = launched_digest else {
+        return StatusCode::CONFLICT;
+    };
     let Ok(store) = state.harness_store.snapshot() else {
         return StatusCode::INTERNAL_SERVER_ERROR;
     };
-    let Some(digest) = claude_configured_command(&store).map(command_digest) else {
-        return StatusCode::NO_CONTENT;
+    let Some(current_digest) = claude_configured_command(&store).map(command_digest) else {
+        return StatusCode::CONFLICT;
     };
+    if current_digest != launched_digest {
+        return StatusCode::CONFLICT;
+    }
     let observed_at = chrono::Utc::now().to_rfc3339();
+    let harness_store = state.harness_store.clone();
     match tokio::task::spawn_blocking(move || {
         let Ok(mut guard) = slot.lock() else {
             return StatusCode::INTERNAL_SERVER_ERROR;
         };
+        let Ok(store) = harness_store.snapshot() else {
+            return StatusCode::INTERNAL_SERVER_ERROR;
+        };
+        if claude_configured_command(&store)
+            .map(command_digest)
+            .as_deref()
+            != Some(launched_digest.as_str())
+        {
+            return StatusCode::CONFLICT;
+        }
         if let Err(error) = persist_claude_quota(
             &metadata_root,
             lease.as_deref(),
-            &digest,
+            &launched_digest,
             &observed_at,
             &windows,
         ) {
@@ -546,7 +587,7 @@ async fn report_claude_rate_limits_with(
         }
         *guard = Some(ClaudeQuotaSnapshot {
             workspace: adopted_identity,
-            command_digest: digest,
+            command_digest: launched_digest,
             observed_at,
             windows,
         });
@@ -1033,6 +1074,12 @@ mod route_tests {
             .unwrap()
             .metadata
             .write_session(&session);
+        insert_live_claude_handle(
+            &state,
+            dir.path(),
+            "claude-session",
+            Some(command_digest("claude")),
+        );
 
         let future_reset = chrono::Utc::now().timestamp() + 3600;
         let claude_slot = Arc::new(Mutex::new(None));
@@ -1311,7 +1358,14 @@ mod route_tests {
         write_claude_session(&state, dir.path(), "claude-session");
 
         let custom_claude = dir.path().join("bin").join("claude");
-        set_claude_command_override(&state, &custom_claude.to_string_lossy());
+        let custom_claude_str = custom_claude.to_string_lossy().to_string();
+        set_claude_command_override(&state, &custom_claude_str);
+        insert_live_claude_handle(
+            &state,
+            dir.path(),
+            "claude-session",
+            Some(command_digest(&custom_claude_str)),
+        );
 
         let future_reset = chrono::Utc::now().timestamp() + 3600;
         let claude_slot = Arc::new(Mutex::new(None));
@@ -1367,6 +1421,12 @@ mod route_tests {
     {
         let (dir_a, state_a) = adopted_state(&["claude-code"]);
         write_claude_session(&state_a, dir_a.path(), "claude-session");
+        insert_live_claude_handle(
+            &state_a,
+            dir_a.path(),
+            "claude-session",
+            Some(command_digest("claude")),
+        );
 
         let future_reset = chrono::Utc::now().timestamp() + 3600;
         let first_slot = Arc::new(Mutex::new(None));
@@ -1421,6 +1481,12 @@ mod route_tests {
     async fn claude_persisted_quota_filters_expired_windows_and_removes_fully_expired_file() {
         let (dir, state) = adopted_state(&["claude-code"]);
         write_claude_session(&state, dir.path(), "claude-session");
+        insert_live_claude_handle(
+            &state,
+            dir.path(),
+            "claude-session",
+            Some(command_digest("claude")),
+        );
         let metadata_root = state
             .workspace
             .lock()
@@ -1554,6 +1620,12 @@ mod route_tests {
     async fn refresh_route_returns_409_when_scope_changes_during_blocking_claude_read() {
         let (dir, state) = adopted_state(&["claude-code"]);
         write_claude_session(&state, dir.path(), "claude-session");
+        insert_live_claude_handle(
+            &state,
+            dir.path(),
+            "claude-session",
+            Some(command_digest("claude")),
+        );
 
         let future_reset = chrono::Utc::now().timestamp() + 3600;
         let write_slot = Arc::new(Mutex::new(None));
@@ -1591,5 +1663,139 @@ mod route_tests {
         // Proves the blocking worker actually ran and loaded the persisted file
         // before the post-blocking scope check rejected the superseded scope.
         assert!(cold_slot.lock().unwrap().is_some());
+    }
+
+    fn insert_live_claude_handle(
+        state: &AppState,
+        dir: &std::path::Path,
+        id: &str,
+        launched_command_digest: Option<String>,
+    ) {
+        let (kill_tx, _) = tokio::sync::watch::channel(false);
+        let mut runtime = crate::runtime::session_runtime::SessionRuntime::detached_test();
+        runtime.claude_command_digest = launched_command_digest;
+        let mut info = crate::test_support::test_session_info(
+            id,
+            "Claude session",
+            dir.display().to_string(),
+            "running",
+            "now",
+        );
+        info.harness = Some("claude-code".into());
+        state.sessions.lock().unwrap().insert(
+            id.into(),
+            crate::SessionHandle {
+                info,
+                active_work_hook: false,
+                kill_tx,
+                output_buffer: crate::peon::RingBuffer::new(32),
+                scan_buf: String::new(),
+                pending_work_signal: None,
+                runtime,
+                terminal_attached: false,
+                resume_in_progress: false,
+                capacity: Default::default(),
+            },
+        );
+    }
+
+    #[tokio::test]
+    async fn rate_limits_route_rejects_reports_after_command_override_changes_or_without_live_binding(
+    ) {
+        let (dir, state) = adopted_state(&["claude-code"]);
+        write_claude_session(&state, dir.path(), "claude-launched-a");
+        insert_live_claude_handle(
+            &state,
+            dir.path(),
+            "claude-launched-a",
+            Some(command_digest("claude")),
+        );
+
+        let metadata_root = state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .root_path();
+        let quota_file = metadata_root.join(CLAUDE_QUOTA_FILENAME);
+        let future_reset = chrono::Utc::now().timestamp() + 3600;
+        let payload = json!({
+            "fiveHour": { "usedPercentage": 25.0, "resetsAt": future_reset }
+        });
+
+        // Change the configured claude-code command to B while session A is still running.
+        let override_b = dir.path().join("bin").join("claude-b");
+        set_claude_command_override(&state, &override_b.to_string_lossy());
+
+        let slot = Arc::new(Mutex::new(None));
+        assert_eq!(
+            report_claude_rate_limits_with(
+                &state,
+                slot.clone(),
+                "claude-launched-a",
+                &payload,
+                None
+            )
+            .await,
+            StatusCode::CONFLICT
+        );
+        assert!(slot.lock().unwrap().is_none());
+        assert!(!quota_file.exists());
+        let (status, body) = post_refresh(refresh_router(state.clone(), slot.clone())).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["claude-code"], Value::Null);
+
+        // Reset override back to "claude": a live session launched without a supported
+        // command binding (None) is still rejected.
+        set_claude_command_override(&state, "claude");
+        write_claude_session(&state, dir.path(), "claude-unbound");
+        insert_live_claude_handle(&state, dir.path(), "claude-unbound", None);
+        assert_eq!(
+            report_claude_rate_limits_with(&state, slot.clone(), "claude-unbound", &payload, None)
+                .await,
+            StatusCode::CONFLICT
+        );
+        assert!(slot.lock().unwrap().is_none());
+        assert!(!quota_file.exists());
+
+        // A closed/saved-only Claude session with no live SessionHandle is also rejected.
+        write_claude_session(&state, dir.path(), "claude-closed");
+        assert_eq!(
+            report_claude_rate_limits_with(&state, slot.clone(), "claude-closed", &payload, None)
+                .await,
+            StatusCode::CONFLICT
+        );
+        assert!(slot.lock().unwrap().is_none());
+        assert!(!quota_file.exists());
+
+        // A retained ended SessionHandle in `state.sessions` (lifecycle dead/ended) is also rejected.
+        write_claude_session(&state, dir.path(), "claude-ended-handle");
+        insert_live_claude_handle(
+            &state,
+            dir.path(),
+            "claude-ended-handle",
+            Some(command_digest("claude")),
+        );
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let handle = sessions.get_mut("claude-ended-handle").unwrap();
+            handle.info.lifecycle = "dead".into();
+            handle.info.lifecycle_phase = "ended".into();
+        }
+        assert_eq!(
+            report_claude_rate_limits_with(
+                &state,
+                slot.clone(),
+                "claude-ended-handle",
+                &payload,
+                None
+            )
+            .await,
+            StatusCode::CONFLICT
+        );
+        assert!(slot.lock().unwrap().is_none());
+        assert!(!quota_file.exists());
     }
 }
