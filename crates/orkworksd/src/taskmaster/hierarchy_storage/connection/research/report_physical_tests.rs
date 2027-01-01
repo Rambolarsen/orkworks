@@ -13,6 +13,8 @@ mod controls;
 mod drafts;
 #[path = "report_evidence_snapshot_tests.rs"]
 mod evidence;
+#[path = "report_launch_snapshot_tests.rs"]
+mod launch;
 #[path = "report_ledger_snapshot_tests.rs"]
 mod ledger;
 #[path = "report_root_snapshot_tests.rs"]
@@ -97,10 +99,18 @@ fn snapshot(e: &Example) -> Connection {
     {
         let mut value = row.committed.clone();
         let p = &e.local.p;
-        let link = if row.table == "research_objects" && row.key["kind"] == "research-source-plan" {
-            &p.approved.plan_commit
-        } else {
-            &p.commit
+        let link = match row.table {
+            "research_plan_approvals" => {
+                let original = &p.approved.approval["lastCommit"];
+                value["receipt"]["commit"] = original.clone();
+                original
+            }
+            "research_reservations" => &p.reservation_commit,
+            "research_allocations" => &p.allocation_commit,
+            "research_objects" if row.key["kind"] == "research-source-plan" => {
+                &p.approved.plan_commit
+            }
+            _ => &p.commit,
         };
         value["lastCommit"] = link.clone();
         if row.table == "ordinary_child_lineage" {

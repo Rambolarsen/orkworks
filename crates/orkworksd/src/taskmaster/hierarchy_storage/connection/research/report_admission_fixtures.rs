@@ -73,6 +73,7 @@ pub(super) struct History {
     pub(super) stored: HashMap<(&'static str, Value), (u64, Value)>,
     steps: BTreeMap<u64, Vec<Value>>,
     control: u64,
+    pub(super) prior_peer_controls: u64,
     summary: [u64; 3],
     child_before: Option<[u64; 3]>,
 }
@@ -163,6 +164,21 @@ impl History {
                 h.replace(*at, CONTROL, h.control, h.control + size);
             }
             h.control += size;
+            if local {
+                // The parent attachment precedes all peer admissions.
+                // The runtime adds 936 bytes and the control grows by 400.
+                h.control += 1336;
+            } else if *at < PLAN {
+                h.prior_peer_controls += size;
+                if let Some((_, parent)) = root.parents.iter().find(|(n, _)| *n == PEER_START) {
+                    let extra = retained_tests::size(&roots::Root::peer_runtime(&seed.key, parent));
+                    h.replace(PEER_START, CONTROL, h.control, h.control + extra);
+                    h.control += extra;
+                    h.prior_peer_controls += extra;
+                    let key = json!({"owner":{"kind":"run","workspaceId":seed.key["workspaceId"],"runId":seed.key["runId"]},"resource":CONTROL});
+                    h.replace_usage(PEER_START, key, size, size + extra);
+                }
+            }
             let mut body = summary(identity);
             let row = canonical(&body["row"]).unwrap().len() as u64;
             let lineage = canonical(&body["checkpoint"]["material"]).unwrap().len() as u64;
@@ -249,12 +265,16 @@ impl History {
     fn replace(&mut self, at: u64, resource: &str, old: u64, next: u64) {
         let key =
             json!({"owner":{"kind":"workspace","workspaceId":"workspace-1"},"resource":resource});
+        self.replace_usage(at, key, old, next);
+    }
+
+    fn replace_usage(&mut self, at: u64, key: Value, old: u64, next: u64) {
         let body = |n: u64| json!({"used":n.to_string(),"reserved":"0"});
         let effect = |n| insert(&json!({"table":"quota_usage","key":key,"value":body(n)}));
         let mut change = effect(next);
         change["beforeDigest"] = effect(old)["afterDigest"].take();
         self.steps.entry(at).or_default().push(change);
-        if resource != CONTROL {
+        if key["resource"] != CONTROL || key["owner"]["kind"] == "run" {
             self.stored.insert(("quota_usage", key), (at, body(next)));
         }
     }

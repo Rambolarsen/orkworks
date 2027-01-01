@@ -4,7 +4,7 @@
 //! owner. These projections cannot establish a complete publication.
 use super::super::{
     first_report_codec::input::history::History,
-    ledger::check_manifest,
+    ledger::{check_manifest, LaunchOrigins},
     proof::{change_key, insertion},
 };
 use super::{add_link, Binding, Budget, Consumers, ResearchPreparation, Selection, Value, View};
@@ -102,7 +102,9 @@ impl Evidence<'_> {
         if input != local.changes[1] || run != local.changes[3] {
             return None;
         }
-        let mut membership = proposals::required(preparation, &local, self.history, budget)?;
+        let mut charges = super::super::accounting::LaunchCharges::default();
+        let mut membership =
+            proposals::required(preparation, &local, self.history, &mut charges, budget)?;
 
         // Compare every known link, including anchors that need no additional
         // manifest for this projection. Do not require recursive history.
@@ -206,6 +208,7 @@ impl Evidence<'_> {
                 return None;
             }
         }
+        let mut launch = None;
         if let Some(selector) = self.selector {
             required.insert(attachment::require(
                 preparation,
@@ -214,6 +217,23 @@ impl Evidence<'_> {
                 custody,
                 budget,
             )?);
+            proposals::activation(
+                preparation,
+                local.proposals.last()?,
+                &mut membership,
+                &mut charges,
+                budget,
+            )?;
+            launch = Some(LaunchOrigins::require(
+                preparation,
+                predecessor,
+                &mut charges,
+                &mut links,
+                &mut required,
+                budget,
+            )?);
+            attachment::control_charges(preparation, charges, &mut membership, budget)?;
+            attachment::source_charges(preparation, custody, &mut membership, budget)?;
             let link = admission::selector_link(selector, preparation, &before.run["key"], budget)?;
             required.insert(add_link(&mut links, before.header, link)?);
             admissions.require(
@@ -273,6 +293,10 @@ impl Evidence<'_> {
             let changes = manifest["changes"].as_array()?;
             if changes.len() > 4096 {
                 return None;
+            }
+            if let Some(history) = &mut launch {
+                history.check(seq, consecutive_from, &manifest, budget)?;
+                proposals::check_pending(preparation, seq, changes, &membership)?;
             }
             let mut previous = None;
             let mut published = 0;
@@ -339,6 +363,11 @@ impl Evidence<'_> {
                     && seq < publication
                     && (matches!(key.0, "parent_attachments" | "root_drafts")
                         || (key.0 == "quota_usage" && preparation_quota(&change["key"]))))
+                    || (self.selector.is_some()
+                        && seq <= publication
+                        && seq != attached
+                        && key.0 == "quota_usage"
+                        && change["key"]["resource"] == "child-source-retained-bytes")
                     || proposals::contradicts(preparation, change, seq, publication)?
                 {
                     return None;
@@ -352,6 +381,7 @@ impl Evidence<'_> {
                     || (self.selector.is_some()
                         && seq <= publication
                         && (key.0 == "research_objects"
+                            || attachment::launch_source(key.0)
                             || attachment::assignment_row(key.0, &change["key"])))
                     || (reports.is_some()
                         && seq < publication

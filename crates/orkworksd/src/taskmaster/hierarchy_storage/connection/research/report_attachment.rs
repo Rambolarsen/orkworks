@@ -1,6 +1,11 @@
 //! One original child preparation, independent of the current runtime.
 //! The report can use its evidence, never recover the permit or reattach.
-use super::super::super::{ledger::sequence, retained::Retained};
+use super::super::super::{
+    accounting::{Charge, LaunchCharges},
+    ledger::sequence,
+    prepared::replace,
+    retained::Retained,
+};
 use super::{add_link, BTreeMap, Budget, CustodyRow, ResearchPreparation, Value};
 use crate::taskmaster::root_bootstrap::wire::{digest, exact};
 use serde_json::json;
@@ -10,6 +15,13 @@ const LINEAGE: &str = "ordinary_child_lineage";
 const ATTACHMENT: &str = "research_attachments";
 const AUTHORIZATION: &str = "research_preparation_authorizations";
 const OBJECTS: &str = "research_objects";
+
+pub(in super::super::super) fn launch_source(table: &str) -> bool {
+    matches!(
+        table,
+        "research_plan_approvals" | "research_reservations" | "research_allocations"
+    )
+}
 
 pub(in super::super::super) fn assignment_row(table: &str, key: &Value) -> bool {
     match table {
@@ -159,14 +171,14 @@ pub(in super::super::super) fn retained(
     }
     let mut physical: HashMap<_, _> = rows
         .iter()
-        .filter(|r| r.table == OBJECTS || assignment_row(r.table, &r.key))
+        .filter(|r| r.table == OBJECTS || launch_source(r.table) || assignment_row(r.table, &r.key))
         .map(|r| ((r.table, &r.key), &r.committed))
         .collect();
     let run = json!({"workspaceId":p.workspace_id,"runId":p.frozen["runId"]});
     for r in retained.rows.iter().flat_map(|page| &page.entries) {
         let key = (r.table, &r.key);
         let added = assignment_row(r.table, &r.key);
-        if (r.table == OBJECTS || added)
+        if (r.table == OBJECTS || launch_source(r.table) || added)
             && (!r.source_table() || physical.remove(&key)? != &r.committed)
         {
             return None;
@@ -180,4 +192,129 @@ pub(in super::super::super) fn retained(
         }
     }
     (prior.is_empty() && physical.is_empty()).then_some(())
+}
+
+// Immutable insertions charge both owners in the inserting command.
+// Recount the earlier snapshot in commit order even when intervening
+// unrelated proofs have already been pruned. Attachment itself accounts
+// for the four new occurrences in matches_attachment_manifest.
+pub(super) fn source_charges(
+    p: &ResearchPreparation,
+    rows: &[CustodyRow],
+    changes: &mut BTreeMap<u64, Vec<Value>>,
+    budget: &mut Budget,
+) -> Option<()> {
+    let inventory = p.inventory.as_ref()?;
+    let mut prior: HashMap<_, _> = inventory
+        .retained
+        .rows
+        .iter()
+        .flat_map(|page| &page.entries)
+        .filter(|row| row.source_table())
+        .map(|row| ((row.table, &row.key), row))
+        .collect();
+    let mut steps: BTreeMap<u64, BTreeMap<&str, Charge>> = BTreeMap::new();
+    let through = sequence(&inventory.view.predecessor)?;
+    for row in rows {
+        if !(launch_source(row.table) || row.table == OBJECTS)
+            || assignment_row(row.table, &row.key)
+        {
+            continue;
+        }
+        let source = prior.remove(&(row.table, &row.key))?;
+        let seq = sequence(&row.origin)?;
+        if seq > through || source.committed != row.committed {
+            return None;
+        }
+        budget.json(&row.key)?;
+        budget.json(&row.committed)?;
+        let run = source.run["runId"].as_str()?;
+        steps
+            .entry(seq)
+            .or_default()
+            .entry(run)
+            .or_default()
+            .record(&row.key, None, &row.committed)?;
+    }
+    if !prior.is_empty() {
+        return None;
+    }
+    let mut totals = HashMap::new();
+    let mut workspace = 0u64;
+    for (seq, runs) in steps {
+        let expected = changes.entry(seq).or_default();
+        let old = workspace;
+        for (run, charge) in runs {
+            let current = totals.entry(run).or_insert(0);
+            let next = charge.apply(*current, 8 * 1024 * 1024)?;
+            let owner = json!({"kind":"run","workspaceId":p.workspace_id,"runId":run});
+            expected.push(byte_change(
+                "child-source-retained-bytes",
+                owner,
+                *current,
+                next,
+                budget,
+            )?);
+            workspace = charge.apply(workspace, 64 * 1024 * 1024)?;
+            *current = next;
+        }
+        let owner = json!({"kind":"workspace","workspaceId":p.workspace_id});
+        expected.push(byte_change(
+            "child-source-retained-bytes",
+            owner,
+            old,
+            workspace,
+            budget,
+        )?);
+    }
+    let usage = &p.retained_usage.as_ref()?.source;
+    (usage.workspace == workspace && usage.run == *totals.get(p.frozen["runId"].as_str()?)?)
+        .then_some(())
+}
+
+// The publisher's four transitions from pending plan to allocation have
+// known before and after bodies. Earlier peer costs stay in the workspace
+// balance only. An intervening charge needs its own independent evidence.
+pub(super) fn control_charges(
+    p: &ResearchPreparation,
+    charges: LaunchCharges,
+    changes: &mut BTreeMap<u64, Vec<Value>>,
+    budget: &mut Budget,
+) -> Option<()> {
+    let usage = &p.retained_usage.as_ref()?.control;
+    let run = json!({"kind":"run","workspaceId":p.workspace_id,"runId":p.frozen["runId"]});
+    let workspace = json!({"kind":"workspace","workspaceId":p.workspace_id});
+    for (owner, mut after, cap) in [
+        (run, usage.run, 8 * 1024 * 1024),
+        (workspace, usage.workspace, 64 * 1024 * 1024),
+    ] {
+        for (&seq, undo) in charges.undo.iter().rev() {
+            let before = undo.apply(after, cap)?;
+            if before != after {
+                let change = byte_change(
+                    "child-control-retained-bytes",
+                    owner.clone(),
+                    before,
+                    after,
+                    budget,
+                )?;
+                changes.entry(seq).or_default().push(change);
+            }
+            after = before;
+        }
+    }
+    Some(())
+}
+
+fn byte_change(
+    resource: &str,
+    owner: Value,
+    old: u64,
+    new: u64,
+    budget: &mut Budget,
+) -> Option<Value> {
+    let key = json!({"owner":owner,"resource":resource});
+    budget.json(&key)?;
+    let value = |n: u64| json!({"used":n.to_string(),"reserved":"0"});
+    replace("quota_usage", &key, value(old), value(new))
 }

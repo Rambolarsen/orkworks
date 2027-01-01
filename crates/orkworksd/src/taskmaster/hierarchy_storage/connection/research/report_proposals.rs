@@ -2,8 +2,8 @@
 //! a new proposal supersedes only an unapproved, unreserved predecessor.
 //! The command owner still owes full effects, authority and physical coverage.
 use super::super::super::{
-    exact, first_report_codec::input::history::RetiredTask, ledger::sequence, number,
-    prepared::replace, proof::insertion, report_coverage::Proposal,
+    accounting::LaunchCharges, exact, first_report_codec::input::history::RetiredTask,
+    ledger::sequence, number, prepared::replace, proof::insertion, report_coverage::Proposal,
 };
 use super::super::LocalChanges;
 use super::{Budget, History, ResearchPreparation, Value};
@@ -108,6 +108,7 @@ pub(super) fn required(
     p: &ResearchPreparation,
     local: &LocalChanges<'_>,
     history: &History,
+    charges: &mut LaunchCharges,
     budget: &mut Budget,
 ) -> Option<BTreeMap<u64, Vec<Value>>> {
     let inputs: BTreeMap<_, _> = history
@@ -167,8 +168,9 @@ pub(super) fn required(
                 &p.reservation_key,
                 control(p.reservation.clone()),
             )?,
-            replace(COLLECTION, run, old, bound)?,
-            replace(
+            charges.replace(reserved, COLLECTION, run, old, bound)?,
+            charges.replace(
+                reserved,
                 EXPECTATION,
                 &current.expectation["key"],
                 current.initial_expectation(),
@@ -180,6 +182,82 @@ pub(super) fn required(
         budget.json(&change["key"])?;
     }
     Some(expected)
+}
+
+// The original approval activates the proposed plan and the run that
+// made the reservation. It cannot confer a live grant.
+pub(super) fn activation(
+    p: &ResearchPreparation,
+    current: &Proposal<'_>,
+    changes: &mut BTreeMap<u64, Vec<Value>>,
+    charges: &mut LaunchCharges,
+    budget: &mut Budget,
+) -> Option<()> {
+    budget.json(&p.history.run_before)?;
+    let active = &p.approved.activated;
+    let run = &p.history.run_before[0];
+    let plan = &current.control.key;
+    if active["planVersion"] != 2
+        || !active["replaces"].is_null()
+        || run["currentPlan"] != *plan
+        || !run["pendingPlan"].is_null()
+        || run["state"] != "researching"
+        || run["parentRuntime"] != p.authorization["body"]["intent"]["authority"]["parentRuntime"]
+    {
+        return None;
+    }
+    let mut proposed = run.clone();
+    proposed["runVersion"] = json!(number(&run["runVersion"], 2, i32::MAX as u64).ok()? - 1);
+    proposed["state"] = json!("awaiting_research_approval");
+    proposed["pendingPlan"] = plan.clone();
+    proposed["currentPlan"] = Value::Null;
+    let key = json!({"workspaceId":p.workspace_id, "runId":p.frozen["runId"]});
+    let seq = sequence(&p.approved.approval["lastCommit"])?;
+    budget.json(plan)?;
+    budget.json(&key)?;
+    let activation = charges.replace(
+        seq,
+        "research_run_controls",
+        &key,
+        control(proposed),
+        control(run.clone()),
+    )?;
+    changes.entry(seq).or_default().extend([
+        charges.replace(seq, PLAN, plan, current.proposed(), control(active.clone()))?,
+        activation,
+    ]);
+    Some(())
+}
+
+// The proposal must have advanced the run and both control balances to
+// the exact states independently derived for approval. A proof gap may
+// obscure the prior values but cannot turn these updates into insertions.
+pub(super) fn check_pending(
+    p: &ResearchPreparation,
+    seq: u64,
+    changes: &[Value],
+    required: &BTreeMap<u64, Vec<Value>>,
+) -> Option<()> {
+    if seq != sequence(&p.approved.plan_commit)? {
+        return Some(());
+    }
+    let activation = required.get(&sequence(&p.approved.approval["lastCommit"])?)?;
+    let mut matched = 0;
+    for effect in activation {
+        if effect["table"] == "research_run_controls"
+            || (effect["table"] == "quota_usage"
+                && effect["key"]["resource"] == "child-control-retained-bytes")
+        {
+            changes.iter().find(|c| {
+                c["table"] == effect["table"]
+                    && c["key"] == effect["key"]
+                    && !c["beforeDigest"].is_null()
+                    && c["afterDigest"] == effect["beforeDigest"]
+            })?;
+            matched += 1;
+        }
+    }
+    (matched == 3).then_some(())
 }
 
 // A second occurrence of these keys cannot repair a missing change.

@@ -3,7 +3,10 @@
 use super::*;
 use crate::taskmaster::hierarchy_storage::connection::research::proof_tests;
 
-pub(super) const TABLES: [&str; 5] = [
+pub(super) const TABLES: [&str; 8] = [
+    "research_plan_approvals",
+    "research_reservations",
+    "research_allocations",
     "ordinary_child_lineage",
     "research_attachments",
     "research_preparation_authorizations",
@@ -19,16 +22,6 @@ pub(super) fn record(
 ) -> Pool {
     let run = json!({"workspaceId":p.workspace_id,"runId":p.frozen["runId"]});
     p.summary_usage = admissions.summary_at_attachment(p.allocation_commit.clone());
-    let controls = &mut p.authorization["body"]["intent"]["controls"];
-    for name in ["run", "task", "launch"] {
-        controls[name]["value"]["lastCommit"] = p.allocation_commit.clone();
-    }
-    controls["plan"]["value"]["lastCommit"] = p.approved.approval["lastCommit"].clone();
-    p.authorization["digest"] = json!(domain(
-        "orkworks.research-preparation-authorization.v1",
-        &p.authorization["body"]
-    )
-    .unwrap());
     proof_tests::attach_proof(p);
     let mut manifest = serde_json::from_slice(&p.manifest).unwrap();
     mutate(ATTACH, &mut manifest);

@@ -573,7 +573,12 @@ parent reservation and subsequent runtime proofs. Each retained capability
 reference also needs the [original draft insertion](first-report-outcome-inventory.md#draft-creation-and-capability-artifacts-at-h)
 and a separate charge.
 
-For the publishing child, the [attachment check](first-report-outcome-inventory.md#original-child-attachment-at-h)
+For the publishing child, the [launch records](first-report-outcome-inventory.md#original-launch-records-at-h)
+must link the proposed plan, original approval, task reservation,
+allocation intent and recorded allocation to the same preparation.
+The reader compares their source insertions, control transitions and
+charges with the original proofs. The
+[attachment check](first-report-outcome-inventory.md#original-child-attachment-at-h)
 requires the original assignment, authorization and ordinary lineage in
 the same snapshot. It compares the preparation proof, initial summary,
 five assignment balances and source charges. The stored links cannot
