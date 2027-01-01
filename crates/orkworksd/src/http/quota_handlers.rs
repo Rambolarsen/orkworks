@@ -189,6 +189,12 @@ impl Drop for StagedQuotaFile<'_> {
     }
 }
 
+pub(crate) fn is_claude_quota_staging_filename(name: &str) -> bool {
+    name.strip_prefix(CLAUDE_QUOTA_TMP_PREFIX)
+        .and_then(|rest| rest.strip_suffix(".tmp"))
+        .is_some_and(|mid| !mid.is_empty())
+}
+
 /// Remove any orphaned `.claude-quota-*.tmp` files left behind by a prior abrupt
 /// sidecar exit. Callers must hold the `CLAUDE_QUOTA` mutex (and any active
 /// workspace lease) so no other in-flight report is staging concurrently.
@@ -197,7 +203,7 @@ fn cleanup_orphaned_staging_files(dir: &HeldDir) {
         return;
     };
     for name in names {
-        if name.starts_with(CLAUDE_QUOTA_TMP_PREFIX) && name.ends_with(".tmp") {
+        if is_claude_quota_staging_filename(&name) {
             let _ = dir.remove(&name);
         }
     }
@@ -277,6 +283,7 @@ fn read_persisted_claude_quota(
             return PersistedRead::MissingOrInvalid;
         }
     }
+    cleanup_orphaned_staging_files(&dir);
     let Ok(Some(file)) = dir.open_file(CLAUDE_QUOTA_FILENAME) else {
         return PersistedRead::MissingOrInvalid;
     };
@@ -461,6 +468,7 @@ impl Scope {
     fn matches(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.workspace, &other.workspace)
             && self.metadata_root == other.metadata_root
+            && self.lease.as_ref().map(Arc::as_ptr) == other.lease.as_ref().map(Arc::as_ptr)
             && self.active_revision == other.active_revision
             && self.config_revision == other.config_revision
             && self.codex_enabled == other.codex_enabled
@@ -619,7 +627,7 @@ where
         let metadata_root = scope.metadata_root.clone();
         let lease = scope.lease.clone();
         let now_secs = now.timestamp();
-        tokio::task::spawn_blocking(move || {
+        match tokio::task::spawn_blocking(move || {
             resolve_claude_reading(
                 &claude_slot,
                 &workspace,
@@ -630,8 +638,13 @@ where
             )
         })
         .await
-        .ok()
-        .flatten()
+        {
+            Ok(reading) => reading,
+            Err(error) => {
+                tracing::warn!("Claude quota refresh task failed: {error}");
+                None
+            }
+        }
     } else {
         None
     };

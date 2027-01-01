@@ -26,7 +26,7 @@ use super::org_parity_staging::{
 };
 use super::StoreError;
 use crate::durable_file;
-use crate::http::quota_handlers::CLAUDE_QUOTA_FILENAME;
+use crate::http::quota_handlers::{is_claude_quota_staging_filename, CLAUDE_QUOTA_FILENAME};
 use crate::session_archive::{decode_organization_record_bytes, is_valid_session_id};
 use crate::taskmaster::brain_analysis_store::BRAIN_ANALYSIS_FILENAME;
 use crate::workspace_runtime::{ensure_single_link_regular_file, WorkspaceLease};
@@ -474,6 +474,9 @@ fn classify_excluded_name(name: &str, inside_durable_dir: bool) -> Option<Exclus
     }
     if lower.contains("action-grant") || lower.contains("action_grant") {
         return Some(ExclusionReason::ActionGrant);
+    }
+    if !inside_durable_dir && is_claude_quota_staging_filename(name) {
+        return Some(ExclusionReason::TransientRelay);
     }
     if lower.contains("relay") || lower.contains("mailbox") {
         return Some(ExclusionReason::TransientRelay);
@@ -3490,6 +3493,8 @@ mod tests {
         seed_format1_workspace(work.path(), false);
         let payload = br#"{"schemaVersion":1,"commandDigest":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","observedAt":"2027-01-01T00:00:00Z","windows":[{"bucket":"claude-code","remainingPercent":80.0,"minutes":300,"resetsAt":null}]}"#;
         std::fs::write(work.path().join(CLAUDE_QUOTA_FILENAME), payload).unwrap();
+        let orphan_tmp = ".claude-quota-0123456789abcdef0123456789abcdef.tmp";
+        std::fs::write(work.path().join(orphan_tmp), b"incomplete staged write").unwrap();
         let lease = WorkspaceLease::acquire(work.path()).unwrap();
 
         let captured = capture_workspace_backup(
@@ -3501,6 +3506,11 @@ mod tests {
             BACKUP_AT,
         )
         .unwrap();
+        assert!(captured
+            .manifest
+            .exclusions
+            .iter()
+            .any(|e| e.relative_path == orphan_tmp && e.reason == ExclusionReason::TransientRelay));
         let restored = restores.path().join("restored");
         restore_workspace_backup_isolated(&captured.bundle_dir, WORKSPACE, &restored).unwrap();
 
@@ -3508,6 +3518,7 @@ mod tests {
             std::fs::read(restored.join(CLAUDE_QUOTA_FILENAME)).unwrap(),
             payload
         );
+        assert!(!restored.join(orphan_tmp).exists());
     }
 
     #[test]
