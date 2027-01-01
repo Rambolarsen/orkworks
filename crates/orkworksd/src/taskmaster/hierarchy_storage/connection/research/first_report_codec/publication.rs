@@ -4,13 +4,13 @@
 use super::super::{
     discovery::Budget,
     report_consumers::proofs::{stream::report_identity, Evidence},
-    VerifiedAssignment,
 };
 use super::{
     canonical, decode,
     registry::{ControlInputs, RegistryProof},
     Binding, StoredReport, Value,
 };
+use crate::session_application::research_bridge::start::ReportSource;
 use crate::taskmaster::root_bootstrap::wire::list;
 use rusqlite::Transaction;
 use std::collections::{BTreeMap, HashSet};
@@ -24,9 +24,7 @@ mod physical;
 // The ordinary owner supplies these together. The session is the
 // canonical ResearchSessionStateV1 body, without a hierarchy commit link.
 pub(in super::super) struct Submission<'a> {
-    pub(in super::super) assignment: &'a VerifiedAssignment,
-    pub(in super::super) generation: &'a str,
-    pub(in super::super) session: &'a [u8],
+    pub(in super::super) source: ReportSource<'a>,
     pub(in super::super) request: &'a [u8],
 }
 
@@ -47,12 +45,8 @@ impl Publication<'_> {
         submission: Submission<'_>,
         budget: &mut Budget,
     ) -> Option<Binding> {
-        let Submission {
-            assignment,
-            generation,
-            session,
-            request,
-        } = submission;
+        let Submission { source, request } = submission;
+        let (assignment, generation, session) = source.into_parts();
         if generation.len() != 64 || session.is_empty() || session.len() > 16 * 1024 {
             return None;
         }

@@ -1,8 +1,8 @@
 //! Retain only the verified member and fixed-size references needed at startup.
 //! A receipt from storage alone is never a live startup observation.
 use super::{ResearchPreparation, VerifiedAssignment};
-use crate::taskmaster::root_bootstrap::wire::{digest, raw};
-use serde_json::Value;
+use crate::taskmaster::root_bootstrap::wire::{canonical, digest, raw};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 type Key = [u8; 32];
@@ -43,6 +43,47 @@ fn decode(hex: &str) -> Option<Key> {
 
 fn reference(value: &Value) -> Option<Key> {
     decode(digest(value).ok()?)
+}
+
+impl VerifiedAssignment {
+    // Project the original prepared -> running transition, independently
+    // of the hierarchy rows. The bytes alone prove no runtime ownership.
+    pub(crate) fn started_session(&self, generation: &str) -> Option<Box<[u8]>> {
+        let launch = Value::from(generation);
+        digest(&launch).ok()?;
+        let identity = &self.member["assignmentIdentity"];
+        let task = json!({
+            "workspaceId": identity["workspaceId"], "runId": identity["runId"],
+            "planId": identity["planId"], "planRevision": identity["planRevision"],
+            "taskId": identity["taskId"]
+        });
+        let reservation = json!({
+            "task": task, "reservationId": identity["reservationId"],
+            "reservationDigest": hex::encode(self.startup.reservation)
+        });
+        let sidecar = hex::encode(self.startup.sidecar);
+        let attachment = json!({
+            "schemaVersion": 1, "kind": "child", "assignmentIdentity": identity,
+            "attachmentId": self.member["attachmentId"], "sidecarGeneration": sidecar,
+            "launchGeneration": launch
+        });
+        let runtime = json!({
+            "kind": "child", "workspaceId": identity["workspaceId"], "runId": identity["runId"],
+            "sessionId": identity["childSessionId"], "sidecarGeneration": sidecar,
+            "launchGeneration": launch,
+            "attachmentDigest": super::domain("orkworks.research-source-runtime-attachment.v1", &attachment).ok()?
+        });
+        // Preparation was revision 1. Only the first confirmed start
+        // advances it to 2. Publication and replay leave it unchanged.
+        let body = canonical(&json!({
+            "schemaVersion": 1, "task": task, "reservation": reservation,
+            "assignmentIdentity": identity, "attachmentId": self.member["attachmentId"],
+            "sessionId": identity["childSessionId"], "producerRevision": "2",
+            "state": "nonterminal", "runtime": runtime
+        }))
+        .ok()?;
+        (body.len() <= 16 * 1024).then(|| body.into_boxed_slice())
+    }
 }
 
 impl ResearchPreparation {

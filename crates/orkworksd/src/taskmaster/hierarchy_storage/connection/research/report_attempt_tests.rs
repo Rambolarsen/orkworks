@@ -1,6 +1,7 @@
 //! Compare the proposed changes with a separately supplied ordinary
-//! startup and submission. No grant or live waiter is created here.
+//! startup and submission. Only the disposable peer supplies a waiter.
 use super::*;
+use crate::session_application::research_bridge::start::{simulate, ReportSource};
 use crate::taskmaster::hierarchy_storage::connection::research::{
     first_report_codec::publication::Submission, VerifiedAssignment,
 };
@@ -37,14 +38,79 @@ fn submit(
             h,
             local,
             Submission {
-                assignment,
-                generation,
-                session: &session,
+                source: ReportSource::fixture(assignment, generation, &session),
                 request,
             },
             budget,
         )
     })
+}
+
+#[test]
+fn confirmed_session_matches_the_independent_started_prefix() {
+    let assignment = original();
+    let launch = "d".repeat(64);
+    let session = assignment.started_session(&launch).unwrap();
+    assert_eq!(session.as_ref(), canonical(&current_session()).unwrap());
+    assert_ne!(
+        assignment.started_session(&"e".repeat(64)).unwrap(),
+        session
+    );
+    for invalid in [
+        launch.to_uppercase(),
+        launch[..63].to_owned(),
+        "z".repeat(64),
+    ] {
+        assert!(assignment.started_session(&invalid).is_none());
+    }
+}
+
+#[tokio::test]
+async fn an_open_waiter_for_a_different_child_cannot_claim_either_snapshot() {
+    let mut owner = None;
+    let mut peer = simulate(|start| {
+        owner = start.report_revoker();
+        Some(())
+    })
+    .await
+    .unwrap();
+    let owner = owner.unwrap();
+    let _waiter = peer.start_waiter();
+    let e = example(vec![], |_| {});
+    let mut prior = snapshot(&e);
+    let mut published = stored::published(&e);
+    let h = prior.transaction().unwrap();
+    let c = published.transaction().unwrap();
+    let request = canonical(&vectors().1["registryComponents"]["request"]).unwrap();
+    let changes = (h.total_changes(), c.total_changes());
+    let matching = original();
+    let launch = "d".repeat(64);
+    let body = matching.started_session(&launch).unwrap();
+    let read = |source: ReportSource<'_>, stored: bool| {
+        let child = Submission {
+            source,
+            request: &request,
+        };
+        e.with_publication(|p, local| {
+            if stored {
+                p.verify_stored_submission(&h, &c, local, child, &mut Budget::new())
+            } else {
+                p.verify_submission(&h, local, child, &mut Budget::new())
+            }
+        })
+    };
+    for stored in [false, true] {
+        let fixture = ReportSource::fixture(&matching, &launch, &body);
+        assert_eq!(read(fixture, stored).unwrap().request, request);
+        peer.observe_report(|mut observed| {
+            let source = observed.source(&owner)?;
+            assert!(read(source, stored).is_none());
+            Some(())
+        })
+        .await
+        .unwrap();
+    }
+    assert_eq!((h.total_changes(), c.total_changes()), changes);
 }
 
 #[test]
@@ -228,9 +294,7 @@ fn the_current_ordinary_session_must_agree_with_the_started_child_at_h() {
     let read = |session: &[u8], stored: bool| {
         e.with_publication(|p, local| {
             let child = Submission {
-                assignment: &observed,
-                generation: &launch,
-                session,
+                source: ReportSource::fixture(&observed, &launch, session),
                 request: &request,
             };
             if stored {
@@ -298,9 +362,7 @@ fn a_stored_report_and_an_ordinary_submission_must_describe_one_attempt() {
     let bytes = canonical(request).unwrap();
     let read = |e: &Example, assignment: &VerifiedAssignment, generation: &str, request: &[u8]| {
         let child = Submission {
-            assignment,
-            generation,
-            session: &session,
+            source: ReportSource::fixture(assignment, generation, &session),
             request,
         };
         e.with_publication(|p, local| {
@@ -340,9 +402,7 @@ fn the_stored_submission_checks_both_snapshots_with_one_budget() {
     let request = canonical(&vectors().1["registryComponents"]["request"]).unwrap();
     let read = |after: &Transaction<'_>, budget: &mut Budget| {
         let child = Submission {
-            assignment: &observed,
-            generation: &launch,
-            session: &session,
+            source: ReportSource::fixture(&observed, &launch, &session),
             request: &request,
         };
         e.with_publication(|p, local| p.verify_stored_submission(&h, after, local, child, budget))

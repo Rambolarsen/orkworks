@@ -134,11 +134,13 @@ The child's launch generation must equal the one in the proven runtime
 reference and report. The request must match the canonical bytes
 reconstructed from the report and receipt.
 
-The caller supplies the canonical [session body](../superpowers/specs/2026-11-02-child-launch-control-design.md#task-launch-and-ordinary-session-controls)
-independently. The reader compares it byte for byte with the verified
-`research_session_states` body for the reserved task at H. This includes
-the exact runtime, attachment and ordinary producer revision. The
-hierarchy owns the outer commit link.
+The [ordinary bridge](../../crates/orkworksd/src/session_application/research_bridge/start.rs)
+builds the canonical [session body](../superpowers/specs/2026-11-02-child-launch-control-design.md#task-launch-and-ordinary-session-controls)
+once at the confirmed start. It uses the verified member, original
+reservation digest, sidecar and launch generation. It computes the child
+runtime attachment independently of the hierarchy. The reader compares
+the full body byte for byte with the verified `research_session_states`
+body for the reserved task at H. The hierarchy owns the outer commit link.
 
 `verify_stored_submission` also requires the [stored changes at C](#stored-changes-from-h-to-c).
 One discovery budget covers the ordinary evidence, request and both
@@ -146,7 +148,7 @@ snapshots. A missing receipt prevents a match even when the proposal
 passes. A later assessment can still support a historical read without
 supplying a current child.
 
-Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- publication::physical::attempt::`.
+Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- publication::physical::attempt:: session_application::research_bridge::start::tests::`.
 The [tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_attempt_tests.rs)
 use separate synthetic preparations and in-memory snapshots. The
 same run, reservation and child can occur in two examples with different
@@ -155,8 +157,12 @@ assignment uses task version 2 while the submission must name version 7.
 The [successful start](#original-child-start-at-h) sets the session
 revision to 2. Revisions 1 and 3 both fail against that same report.
 
-The comparison cannot establish who supplied those values, whether the
-ordinary child can still report or whether any write took place. The
+The generated body matches the independent prefix fixture. Both the
+proposal and stored checks accept that fixture and reject the same request
+from a different disposable child with an open waiter. Only test code can
+assemble a source from separate values. The [bridge tests](../../crates/orkworksd/src/session_application/research_bridge/start/tests.rs)
+use a fresh child and launch for publication and replay. No matching
+live child has submitted to a durable store. The
 [owner trace](first-report-producer-contract.md#ordinary-child-and-report-candidate-on-2027-01-01)
 identifies the missing production evidence.
 
