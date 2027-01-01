@@ -218,20 +218,7 @@ fn compare_the_complete_submitted_request_at_publication_and_later() {
     let request = &registry["request"];
     let submitted = canonical(request).unwrap();
     let response = canonical(&registry["receiptRow"]["value"]["response"]).unwrap();
-    let mut task = request.clone();
-    task["expectedTaskVersion"] = json!(request["expectedTaskVersion"].as_u64().unwrap() + 1);
-    let mut other = request.clone();
-    let report = &mut other["report"];
-    report["limitations"] = json!(["A different limitation."]);
-    report.as_object_mut().unwrap().remove("contentDigest");
-    report["contentDigest"] = json!(domain("orkworks.research-report.v1", report).unwrap());
-    let mismatches = [
-        canonical(&task).unwrap(),
-        canonical(&other).unwrap(),
-        [submitted.as_slice(), b" "].concat(),
-        vec![],
-        vec![b'x'; 32769],
-    ];
+    let mismatches = changed_submissions(request);
     for later in [false, true] {
         if later {
             assess(&mut e, &db, |_| {});

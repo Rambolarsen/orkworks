@@ -4,6 +4,7 @@
 use super::super::{
     discovery::Budget,
     report_consumers::proofs::{stream::report_identity, Evidence},
+    VerifiedAssignment,
 };
 use super::{
     decode,
@@ -28,6 +29,34 @@ pub(in super::super) struct Publication<'a> {
 }
 
 impl Publication<'_> {
+    // For a new proposal the ordinary owner supplies this pair together.
+    // Equality at H proves neither a live waiter nor a durable acceptance.
+    pub(in super::super) fn verify_submission(
+        &self,
+        before: &rusqlite::Transaction<'_>,
+        local: &ControlInputs<'_>,
+        (assignment, generation): (&VerifiedAssignment, &str),
+        submitted: &[u8],
+        budget: &mut Budget,
+    ) -> Option<Binding> {
+        if generation.len() != 64 {
+            return None;
+        }
+        budget.observe()?;
+        budget.charge(generation.len())?;
+        budget.json(&assignment.member)?;
+        let binding = self.verify_request(before, local, submitted, budget)?;
+        // A retained chain may extend beyond C. Its tail cannot be an
+        // input to the original submission, even with identical bytes.
+        if local.evidence.view.predecessor != self.registry.after.predecessor
+            || local.selection.before.child["launchGeneration"].as_str()? != generation
+            || !local.preparation.matches_startup(assignment)
+        {
+            return None;
+        }
+        Some(binding)
+    }
+
     // Require the original pair. Neither a later current view nor a
     // successful comparison establishes the writer's durable disposition.
     pub(in super::super) fn verify_stored(
@@ -59,15 +88,7 @@ impl Publication<'_> {
         submitted: &[u8],
         budget: &mut Budget,
     ) -> Option<Binding> {
-        if submitted.is_empty() || submitted.len() > 32768 {
-            return None;
-        }
-        budget.observe()?;
-        budget.charge(submitted.len())?;
-        let binding = self.verify(before, local, budget)?;
-        if binding.request != submitted {
-            return None;
-        }
+        let binding = self.verify_request(before, local, submitted, budget)?;
         physical::stored::check(
             before,
             current,
@@ -77,6 +98,22 @@ impl Publication<'_> {
             budget,
         )?;
         Some(binding)
+    }
+
+    fn verify_request(
+        &self,
+        before: &rusqlite::Transaction<'_>,
+        local: &ControlInputs<'_>,
+        submitted: &[u8],
+        budget: &mut Budget,
+    ) -> Option<Binding> {
+        if submitted.is_empty() || submitted.len() > 32768 {
+            return None;
+        }
+        budget.observe()?;
+        budget.charge(submitted.len())?;
+        let binding = self.verify(before, local, budget)?;
+        (binding.request == submitted).then_some(binding)
     }
 
     pub(in super::super) fn verify(

@@ -642,6 +642,55 @@ live tracking and ordering before current reads resume. A dependent run
 omitted from all supplied ranges cannot be discovered by this comparison.
 No runtime caller, notification, storage or transport change is included.
 
+### Ordinary child and report candidate on 2027-01-01
+
+At [c5d9b0d8](https://github.com/Rambolarsen/orkworks/commit/c5d9b0d8c0a685dfa583ad3e8dcd304f0c14c879)
+the ordinary owner can identify one attempt in the model. The hierarchy
+writer still has no qualified route from that attempt to a durable report.
+
+1. [`OriginalSession::capture`](../../crates/orkworksd/src/session_application/research_bridge.rs)
+   retains the creation identity, directory, Codex model, runtime identity
+   and references to the original workspace adoption and lease.
+   `bind_research` consumes that admission and checks the reviewed startup.
+   [`ResearchPreparation::verify`](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research.rs)
+   checks the reservation, plan, allocation, ordinary lineage and original
+   preparation proof. The launch pairs the verified assignment with a
+   fresh 32-byte generation and checks ownership around delivery.
+2. [`PendingStart::confirm`](../../crates/orkworksd/src/session_application/research_bridge/start.rs)
+   requires a matching successful start. A report needs the revocation
+   handle captured from that runtime at confirmation. `observe_report`
+   rechecks the executable, catalog, directory, workspace, session and
+   runtime. `ReportObservation::parts` lends the assignment and generation
+   only when the run's cancellation handle and the captured handle belong
+   to the same open waiter. No production owner supplies `Spawned`.
+3. [`ResearchRun::apply_report`](../../crates/orkworksd/src/taskmaster/orchestration.rs)
+   checks the current binding. [`check_observation`](../../crates/orkworksd/src/taskmaster/orchestration/ordinary.rs)
+   joins that pair to the run, approval and exact child. `stage_report`
+   requires the running child and charges its rate before receipt lookup.
+   For a new report, `install` asks the
+   [waiter](../../crates/orkworksd/src/runtime/session_runtime/waiter.rs)
+   to reserve the staged run, order it against Stop and cancellation and
+   settle it in memory. Delivery and replay require another open check.
+
+The [offline comparison](first-report-outcome-inventory.md#first-submission-from-the-ordinary-child)
+can reject a proposal for a different attempt. No production call passes
+this observation, the current ordinary producer revision and the canonical
+submission into a hierarchy transaction. The
+[approved design](../superpowers/specs/2026-12-30-first-report-transaction-design.md#one-writer-and-two-decisions)
+gives that transaction to the hierarchy writer.
+[ADR 0090](../adr/0090-workspace-hierarchy-sqlite-transactions.md) describes
+its private worker. [ADR 0106](../adr/0106-joint-child-preparation.md)
+allows a shared connection on the ordinary worker only for a separately
+qualified linked workspace. The [production opener](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection.rs)
+still refuses before path access.
+
+There is no owner evidence that excludes resume, replacement, final
+completion or changes to authority, lease, namespace, ordinary lineage,
+revision or the captured header through durability after the commit hook
+returns. Repeating a check leaves that interval open. Input and lifecycle
+locks cannot span storage I/O or delay Stop. Keep publication, fault
+trials and restart qualification gated.
+
 ### Restart check on 2026-12-30
 
 **Durable first-report recovery remains unverified** at
