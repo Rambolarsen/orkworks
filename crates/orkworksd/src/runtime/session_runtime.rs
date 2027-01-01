@@ -966,6 +966,7 @@ pub(crate) struct SessionRuntime {
     instruction_fixture: Option<Arc<super::worktree_instructions::testing::RuntimeFixture>>,
     pub(crate) worktree_instruction_request: Option<super::worktree_instructions::LaunchRequest>,
     pub(crate) managed_worktree_root: Option<String>,
+    pub(crate) claude_command_digest: Option<String>,
     pub(crate) native_approval: Option<super::codex_approval_application::NativeApprovalState>,
     #[cfg(test)]
     pub(crate) native_diagnostic: Option<super::codex_approval_application::DiagnosticSink>,
@@ -1229,6 +1230,7 @@ impl SessionRuntime {
                 instruction_fixture: None,
                 worktree_instruction_request: None,
                 managed_worktree_root: None,
+                claude_command_digest: None,
                 attention_owner: super::observed_status::AttentionOwner::default(),
                 terminal_status_active: false,
                 claude_native: false,
