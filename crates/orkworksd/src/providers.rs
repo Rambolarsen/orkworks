@@ -720,7 +720,12 @@ pub(crate) fn parse_antigravity_models_output(
     let mut options = Vec::new();
     for raw_line in stdout.lines() {
         let stripped = strip_ansi_csi(raw_line);
-        let line = stripped.rsplit('\r').next().unwrap_or(&stripped).trim();
+        let line = stripped
+            .trim_end_matches('\r')
+            .rsplit('\r')
+            .next()
+            .unwrap_or(&stripped)
+            .trim();
         if line.is_empty() {
             continue;
         }
@@ -854,9 +859,9 @@ fn discover_antigravity_session_models_with_timeout(
         }
     };
 
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
+    let observed = loop {
+        match observe_exit(&mut child) {
+            Ok(Some(observed)) => break observed,
             Ok(None) => {
                 if Instant::now() >= deadline {
                     terminate_child(&mut child);
@@ -871,7 +876,11 @@ fn discover_antigravity_session_models_with_timeout(
         }
     };
 
-    if !status.success() {
+    // Terminate any lingering background helpers in the process group / Job
+    // before reaping the leader so stderr readers never stay blocked.
+    terminate_child(&mut child);
+
+    if observed.code != Some(0) {
         let stderr = err_rx
             .recv_timeout(Duration::from_millis(100))
             .ok()
@@ -879,7 +888,10 @@ fn discover_antigravity_session_models_with_timeout(
             .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_owned())
             .unwrap_or_default();
         return Err(if stderr.is_empty() {
-            format!("{executable} models exited with status {status}")
+            match observed.code {
+                Some(code) => format!("{executable} models exited with status {code}"),
+                None => format!("{executable} models terminated by signal"),
+            }
         } else {
             stderr
         });
@@ -9153,7 +9165,7 @@ Please run agy login\n\
 gemini-pro-orchestrator-neon  Orchestrator (Neon)\n\
 gemini-pro-orchestrator       Orchestrator (Carbon)\n\
 gemini-pro-orchestrator-neon  Duplicate Ignored\n\
-gemini-4-hydrogen-medium\n";
+gemini-4-hydrogen-medium\r";
 
     let parsed = parse_antigravity_models_output(stdout).unwrap();
     let pairs: Vec<(&str, &str)> = parsed
@@ -9273,24 +9285,113 @@ fn discover_antigravity_session_models_fails_on_timeout_and_nonzero_exit() {
     std::fs::set_permissions(&slow, slow_perms).unwrap();
     let err = discover_antigravity_session_models_with_timeout(
         slow.to_str().unwrap(),
-        std::time::Duration::from_millis(250),
+        std::time::Duration::from_millis(500),
     )
     .unwrap_err();
     assert!(err.contains("timed out"), "{err}");
-    if let Ok(pid_text) = std::fs::read_to_string(&pid_file) {
-        if let Ok(pid) = pid_text.trim().parse::<i32>() {
-            let mut gone = false;
-            for _ in 0..200 {
-                if unsafe { libc::kill(pid, 0) } != 0 {
-                    gone = true;
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            assert!(
-                gone,
-                "timed-out discovery should terminate wrapper grandchild pid {pid}"
-            );
+    let pid: i32 = std::fs::read_to_string(&pid_file)
+        .expect("timed-out wrapper should write grandchild pid")
+        .trim()
+        .parse()
+        .unwrap();
+    let mut gone = false;
+    for _ in 0..200 {
+        if unsafe { libc::kill(pid, 0) } != 0 {
+            gone = true;
+            break;
         }
+        std::thread::sleep(Duration::from_millis(50));
     }
+    assert!(
+        gone,
+        "timed-out discovery should terminate wrapper grandchild pid {pid}"
+    );
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn discover_antigravity_session_models_terminates_background_helper_on_success_and_error() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+
+    // Case 1: wrapper prints models, leaves a background helper holding stderr open, and exits 0.
+    let ok_script = dir.path().join("ok-with-helper-agy");
+    let ok_pid_file = dir.path().join("ok-helper.pid");
+    std::fs::write(
+        &ok_script,
+        format!(
+            "#!/bin/sh\n\
+sleep 30 >/dev/null &\n\
+echo $! > '{}'\n\
+printf 'gemini-pro-orchestrator-neon  Orchestrator (Neon)\\n'\n\
+exit 0\n",
+            ok_pid_file.display()
+        ),
+    )
+    .unwrap();
+    let mut perms = std::fs::metadata(&ok_script).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&ok_script, perms).unwrap();
+
+    let options = discover_antigravity_session_models(ok_script.to_str().unwrap()).unwrap();
+    assert_eq!(options.len(), 1);
+    assert_eq!(options[0].id, "gemini-pro-orchestrator-neon");
+    assert_eq!(options[0].display_name, "Orchestrator (Neon)");
+    let ok_pid: i32 = std::fs::read_to_string(&ok_pid_file)
+        .expect("ok helper pid written")
+        .trim()
+        .parse()
+        .unwrap();
+    let mut ok_gone = false;
+    for _ in 0..100 {
+        if unsafe { libc::kill(ok_pid, 0) } != 0 {
+            ok_gone = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        ok_gone,
+        "successful discovery should terminate background helper pid {ok_pid}"
+    );
+
+    // Case 2: wrapper writes stderr, leaves a background helper holding stderr open, and exits 1.
+    let err_script = dir.path().join("err-with-helper-agy");
+    let err_pid_file = dir.path().join("err-helper.pid");
+    std::fs::write(
+        &err_script,
+        format!(
+            "#!/bin/sh\n\
+sleep 30 >/dev/null &\n\
+echo $! > '{}'\n\
+echo 'not logged in' >&2\n\
+exit 1\n",
+            err_pid_file.display()
+        ),
+    )
+    .unwrap();
+    let mut err_perms = std::fs::metadata(&err_script).unwrap().permissions();
+    err_perms.set_mode(0o755);
+    std::fs::set_permissions(&err_script, err_perms).unwrap();
+
+    let err = discover_antigravity_session_models(err_script.to_str().unwrap()).unwrap_err();
+    assert!(err.contains("not logged in"), "{err}");
+    let err_pid: i32 = std::fs::read_to_string(&err_pid_file)
+        .expect("err helper pid written")
+        .trim()
+        .parse()
+        .unwrap();
+    let mut err_gone = false;
+    for _ in 0..100 {
+        if unsafe { libc::kill(err_pid, 0) } != 0 {
+            err_gone = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        err_gone,
+        "nonzero discovery exit should terminate background helper pid {err_pid}"
+    );
 }
