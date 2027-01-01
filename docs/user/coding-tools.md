@@ -246,6 +246,13 @@ supplies inference, including the observer you configure for Peon. These are
 different settings. You can also configure custom coding tools; advanced
 capabilities depend on the tool and its integration.
 
+In current source builds, Antigravity CLI loads available session models from
+`agy models` (falling back to the built-in catalog if the CLI is unavailable),
+shows human-readable names such as **Orchestrator (Neon)** and **Orchestrator
+(Carbon)** first in **New session**, and leaves Orchestrator planner/executor
+pairing configured natively in `agy` via `/model`. Antigravity is a coding tool
+only and is not used as a Peon inference provider.
+
 Try the experimental Freehand fixture as a custom coding tool on Apple Silicon. [Offline Freehand setup](freehand-offline.md)
 
 Native voice, where supported, belongs to the coding tool. OrkWorks does not

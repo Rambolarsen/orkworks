@@ -1,4 +1,5 @@
 import type { HarnessConfig } from "./harnessTypes.ts";
+import type { ProviderModelOption } from "./providerTypes.ts";
 
 export interface NewSessionDraft {
   harnessId: string;
@@ -107,4 +108,37 @@ export function resolveModelChoice(models: string[], draftModel: string, customR
   }
   const listed = models.includes(draftModel) ? draftModel : "";
   return { custom: false, selectValue: listed, model: listed || undefined };
+}
+
+export function isAntigravityOrchestratorModel(modelId: string): boolean {
+  return modelId === "gemini-pro-orchestrator" || modelId.startsWith("gemini-pro-orchestrator-");
+}
+
+export function orderVisibleModels(harnessId: string, models: string[]): string[] {
+  if (harnessId !== "antigravity") return models;
+  const orchestrators: string[] = [];
+  const others: string[] = [];
+  for (const model of models) {
+    if (isAntigravityOrchestratorModel(model)) {
+      orchestrators.push(model);
+    } else {
+      others.push(model);
+    }
+  }
+  return orchestrators.length > 0 ? [...orchestrators, ...others] : models;
+}
+
+export function modelOptionDisplayName(
+  modelId: string,
+  modelOptions?: readonly ProviderModelOption[],
+): string {
+  const label = modelOptions?.find((option) => option.id === modelId)?.displayName?.trim();
+  return label || modelId;
+}
+
+export function antigravityOrchestratorHint(harnessId: string, selectedModel: string): string | null {
+  if (harnessId !== "antigravity" || !isAntigravityOrchestratorModel(selectedModel)) {
+    return null;
+  }
+  return "Orchestrator pairs a planner model with a fast executor for better quota efficiency. Configure pairing via /model in agy.";
 }

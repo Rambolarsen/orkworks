@@ -10,7 +10,17 @@ import type { ProviderModelsResponse } from "../providerTypes";
 import type { CreationDraftOutcome, CreationDraftRecoveryControls } from "../creationDraftRecovery";
 import { CreateSessionError, getWorkspaceGitBranches, type ProviderRuntimeResponse, type WorkspaceGitBranchOption, type WorkspaceGitBranchesResponse } from "../api";
 import { getHarnessDetectionStatus } from "../harnessDetection";
-import { CUSTOM_MODEL_VALUE, canStartNewSession, detectedSelectableHarnesses, resolveModelChoice, syncDraftWithHarnesses, type NewSessionDraft } from "../newSessionDialogState";
+import {
+  CUSTOM_MODEL_VALUE,
+  antigravityOrchestratorHint,
+  canStartNewSession,
+  detectedSelectableHarnesses,
+  modelOptionDisplayName,
+  orderVisibleModels,
+  resolveModelChoice,
+  syncDraftWithHarnesses,
+  type NewSessionDraft,
+} from "../newSessionDialogState";
 import { unverifiedAdviceWarning } from "../advice.ts";
 import { MAX_CONTINUATION_HANDOVER_BYTES, computeHandoverDigest, frameUntrustedContinuationHandover, validateContinuationHandover, type OrdinaryContinuationDraft } from "../ordinaryContinuation";
 import type { RecommendationComposerSeed } from "../taskmasterFixHandoff";
@@ -233,14 +243,23 @@ function deriveModelAndEffortState(
   const selectedLookup = modelLookup?.harnessId === draft.harnessId ? modelLookup : null;
   const selectedCatalog = selectedLookup?.catalog;
   const models = selectedCatalog?.models ?? [];
+  const modelOptions = selectedCatalog?.modelOptions;
   const modelLookupPending = selectedLookup?.catalog === null && draft.harnessId !== "generic-shell";
+  const orderedModels = orderVisibleModels(draft.harnessId, models);
   const visibleModels = draft.harnessId === "claude-code" && !moreModels
-    ? models.filter((model) => CLAUDE_MAIN_MODELS.has(model) || model === draft.model)
-    : models;
+    ? orderedModels.filter((model) => CLAUDE_MAIN_MODELS.has(model) || model === draft.model)
+    : orderedModels;
   const modelChoice = resolveModelChoice(models, draft.model, customModelRequested);
   const selectedModel = models.includes(draft.model) ? draft.model : "";
+  const selectedModelLabel = modelChoice.model ? modelOptionDisplayName(modelChoice.model, modelOptions) : undefined;
+  const selectedModelTitle = modelChoice.model
+    ? (selectedModelLabel && selectedModelLabel !== modelChoice.model
+      ? `${selectedModelLabel} (${modelChoice.model})`
+      : modelChoice.model)
+    : undefined;
+  const orchestratorHint = modelChoice.custom ? null : antigravityOrchestratorHint(draft.harnessId, selectedModel);
   const efforts = draft.harnessId === "codex"
-    ? selectedCatalog?.modelOptions?.find((option) => option.id === selectedModel)?.reasoningEfforts ?? []
+    ? modelOptions?.find((option) => option.id === selectedModel)?.reasoningEfforts ?? []
     : [];
   const selectedEffortOption = efforts.find((effort) => effort.id === reasoningEffort);
   const selectedEffort = selectedEffortOption?.id ?? "";
@@ -248,7 +267,22 @@ function deriveModelAndEffortState(
   const effortDescription = selectedEffortOption?.description?.trim();
   const selectionPunctuation = workspacePath ? "," : ".";
   const modelPunctuation = !modelChoice.custom && efforts.length === 0 ? selectionPunctuation : "";
-  return { selectedCatalog, models, modelLookupPending, visibleModels, modelChoice, efforts, selectedEffort, effortLabel, effortDescription, selectionPunctuation, modelPunctuation };
+  return {
+    selectedCatalog,
+    models,
+    modelOptions,
+    modelLookupPending,
+    visibleModels,
+    modelChoice,
+    selectedModelTitle,
+    orchestratorHint,
+    efforts,
+    selectedEffort,
+    effortLabel,
+    effortDescription,
+    selectionPunctuation,
+    modelPunctuation,
+  };
 }
 
 type ModelAndEffortState = ReturnType<typeof deriveModelAndEffortState>;
@@ -455,7 +489,7 @@ function renderModelControls(
   onSelectModel: (value: string) => void,
   onChangeCustomModel: (value: string) => void,
 ) {
-  const { models, visibleModels, modelChoice, modelPunctuation, selectionPunctuation, efforts } = modelState;
+  const { models, modelOptions, visibleModels, modelChoice, selectedModelTitle, modelPunctuation, selectionPunctuation, efforts } = modelState;
   const defaultOptionLabel = !draft.harnessId || draft.harnessId === "generic-shell" ? "default settings" : "my default model";
   return (
     <span className="new-session-phrase">
@@ -465,13 +499,15 @@ function renderModelControls(
             id="nsd-model"
             className="new-session-select new-session-select--truncate"
             aria-label="Model"
-            title={modelChoice.custom ? undefined : modelChoice.model}
+            title={modelChoice.custom ? undefined : selectedModelTitle}
             disabled={confirmBusy || models.length === 0}
             value={modelChoice.selectValue}
             onChange={(e) => onSelectModel(e.target.value)}
           >
             <option value="">{defaultOptionLabel}</option>
-            {visibleModels.map((model) => <option key={model} value={model}>{model}</option>)}
+            {visibleModels.map((model) => (
+              <option key={model} value={model}>{modelOptionDisplayName(model, modelOptions)}</option>
+            ))}
             {visibleModels.length < models.length && <option value={MORE_MODELS_VALUE}>More options…</option>}
             {models.length > 0 && <option value={CUSTOM_MODEL_VALUE}>Custom model…</option>}
           </select>
@@ -1413,6 +1449,11 @@ export default function NewSessionDialog({
           <output id="nsd-model-status" className="new-session-lookup-status">
             {modelLookupPending ? "Checking available models…" : ""}
           </output>
+          {modelState.orchestratorHint && (
+            <p className="new-session-workspace-context" data-antigravity-orchestrator-hint>
+              {modelState.orchestratorHint}
+            </p>
+          )}
           <output id="nsd-branch-status" className="new-session-lookup-status">
             {branchLookup === "loading" ? "Checking which branches are available… You can still start in the current workspace." : ""}
           </output>

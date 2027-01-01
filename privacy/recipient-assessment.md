@@ -95,7 +95,8 @@ Never publish login identifiers, environment values or captured banners.
 - **session-catalog** — [New Session](../apps/desktop/src/components/NewSessionDialog.tsx)
   requests model options for the selected tool. Static lists stay local.
   On a cache miss, a dynamic list can involve Codex app-server `model/list`,
-  OpenCode `models` or a configured command. Review wrappers and account
+  OpenCode `models`, Antigravity `models` (falling back to the local static
+  list on failure), or a configured command. Review wrappers and account
   access. [Electron](../apps/desktop/electron/main.ts) keeps separate maps for
   session models and Peon options. Clearing one does not establish erasure
   of the other or of any provider records.
