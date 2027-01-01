@@ -23,7 +23,7 @@ fn a_prepared_child_still_needs_all_three_physical_source_families() {
 #[test]
 fn the_direct_proof_of_each_launch_step_is_required() {
     let e = example(vec![], |_| {});
-    for at in [PLAN, APPROVE, RESERVE, INTENT, ALLOCATE] {
+    for at in [START, PLAN, APPROVE, RESERVE, INTENT, ALLOCATE] {
         let mut db = snapshot(&e);
         assert!(accepted(&e, &mut db));
         assert_eq!(
@@ -203,7 +203,7 @@ fn published_examples_pin_the_original_sources_and_both_charges() {
 #[test]
 fn a_resealed_proof_cannot_omit_a_source_control_or_charge() {
     let e = example(vec![], |_| {});
-    for at in [PLAN, APPROVE, RESERVE, INTENT, ALLOCATE] {
+    for at in [START, PLAN, APPROVE, RESERVE, INTENT, ALLOCATE] {
         let manifest = manifest(&e, at);
         for change in manifest["changes"].as_array().unwrap() {
             let altered = with_proofs(vec![], |seq, m| {
@@ -248,7 +248,7 @@ fn the_proposal_must_advance_the_run_to_the_pending_plan() {
 
 #[test]
 fn a_resealed_launch_effect_cannot_introduce_a_claim() {
-    for at in [PLAN, APPROVE, RESERVE, INTENT, ALLOCATE] {
+    for at in [START, PLAN, APPROVE, RESERVE, INTENT, ALLOCATE] {
         let altered = with_proofs(vec![], |seq, m| {
             if at == seq {
                 m["claim"] = json!({"different":true});
@@ -278,6 +278,7 @@ fn substituted(first: u64, next: u64, matches: impl Fn(&Value) -> bool) -> Examp
 #[test]
 fn a_resealed_transition_must_match_each_original_control_body() {
     for (first, next, table) in [
+        (START, PLAN, "research_run_controls"),
         (PLAN, APPROVE, "research_plan_controls"),
         (APPROVE, RESERVE, "research_run_controls"),
         (RESERVE, INTENT, "research_task_controls"),
@@ -316,7 +317,7 @@ fn agreeing_adjacent_digests_cannot_change_an_original_source_charge() {
 fn agreeing_adjacent_digests_cannot_substitute_an_intermediate_control_total() {
     check_charges(
         "child-control-retained-bytes",
-        &[PLAN, APPROVE, RESERVE, INTENT, ALLOCATE],
+        &[START, PLAN, APPROVE, RESERVE, INTENT, ALLOCATE],
     );
 }
 

@@ -107,7 +107,7 @@ fn attached(reserved: &Value, runtime: &CustodyRow, budget: &mut Budget) -> Opti
     Some(value)
 }
 
-fn pointer(runtime: &CustodyRow) -> Value {
+pub(super) fn pointer(runtime: &CustodyRow) -> Value {
     let mut key = runtime.key.clone();
     key["attachmentDigest"] = runtime.committed["digest"].clone();
     key
@@ -130,13 +130,13 @@ fn producer(
     .then_some(())
 }
 
-pub(super) fn require(
-    rows: &[CustodyRow],
+pub(super) fn require<'a>(
+    rows: &'a [CustodyRow],
     preparation: &ResearchPreparation,
     selection: &Selection<'_>,
     expected: &mut BTreeMap<u64, Vec<Value>>,
     budget: &mut Budget,
-) -> Option<()> {
+) -> Option<&'a CustodyRow> {
     let checkpoint = preparation.inventory.as_ref()?;
     let through = sequence(&checkpoint.view.predecessor)?;
     let mut drafts = drafts::Drafts::new(rows, preparation, through)?;
@@ -168,6 +168,7 @@ pub(super) fn require(
             _ => (),
         }
     }
+    let mut first = None;
     for source in rows.iter().filter(|r| r.table == "root_preparations") {
         let at = sequence(&source.origin)?;
         let bootstrap = &source.committed["bootstrap"];
@@ -218,10 +219,12 @@ pub(super) fn require(
         }
         if source.key == selection.before.run["key"] {
             producer(&history, through, preparation, selection)?;
+            first = Some(*history.first_key_value()?.1);
         }
     }
     if !starts.is_empty() || !earlier.is_empty() || !current.is_empty() {
         return None;
     }
-    drafts.finish(expected, budget)
+    drafts.finish(expected, budget)?;
+    first
 }

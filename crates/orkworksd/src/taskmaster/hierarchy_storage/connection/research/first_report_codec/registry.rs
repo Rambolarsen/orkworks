@@ -4,7 +4,7 @@
 use super::super::{
     accounting::{Charge, Pool, RetainedUsage},
     discovery::{Budget, View},
-    ledger::{add_link, check_manifest},
+    ledger::{add_link, check_manifest, reserved_kind},
     prepared::replace,
     proof::{change_key, insertion},
     report_consumers::{
@@ -237,16 +237,7 @@ mod reassessment;
 // effects only. It does not select an executable command kind.
 fn check_step(manifest: &Value, previous: &Value) -> Option<()> {
     let kind = manifest["commandKind"].as_str()?;
-    if manifest["predecessor"] != *previous
-        || !manifest["claim"].is_null()
-        || kind.starts_with("child-source-")
-        || kind.starts_with("root-draft-")
-        || kind.starts_with("evaluation-")
-        || matches!(
-            kind,
-            "research-source-attach" | "subject-preparation" | "hierarchy-storage-journal"
-        )
-    {
+    if manifest["predecessor"] != *previous || !manifest["claim"].is_null() || reserved_kind(kind) {
         return None;
     }
     Some(())

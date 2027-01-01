@@ -2,8 +2,14 @@
 //! a new proposal supersedes only an unapproved, unreserved predecessor.
 //! The command owner still owes full effects, authority and physical coverage.
 use super::super::super::{
-    accounting::LaunchCharges, exact, first_report_codec::input::history::RetiredTask,
-    ledger::sequence, number, prepared::replace, proof::insertion, report_coverage::Proposal,
+    accounting::LaunchCharges,
+    exact,
+    first_report_codec::input::{advance_run, history::RetiredTask},
+    ledger::sequence,
+    number,
+    prepared::{advance, replace},
+    proof::insertion,
+    report_coverage::Proposal,
 };
 use super::super::LocalChanges;
 use super::{Budget, History, ResearchPreparation, Value};
@@ -40,16 +46,16 @@ impl Proposal<'_> {
         )
     }
 
-    fn inserts(&self) -> Option<Vec<Value>> {
+    fn inserts(&self, seq: u64, charges: &mut LaunchCharges) -> Option<Vec<Value>> {
         let source = self.source;
         let task = &self.expectation["key"];
         let pending = control(json!({"schemaVersion":1,"task":task,"taskVersion":1,
             "status":"pending","reservation":null,"coordinationResult":null}));
         Some(vec![
             insertion(source.table, &source.key, source.committed.clone())?,
-            insertion(PLAN, &self.control.key, self.proposed())?,
-            insertion(TASK, task, pending)?,
-            insertion(EXPECTATION, task, self.initial_expectation())?,
+            charges.insert(seq, PLAN, &self.control.key, self.proposed())?,
+            charges.insert(seq, TASK, task, pending)?,
+            charges.insert(seq, EXPECTATION, task, self.initial_expectation())?,
         ])
     }
 
@@ -134,14 +140,14 @@ pub(super) fn required(
         {
             return None;
         }
-        let mut effects = item.inserts()?;
+        let mut effects = item.inserts(seq, charges)?;
         let new = control(json!({"schemaVersion":1, "workspaceId":run["workspaceId"],
             "runId":run["runId"],"active":true,"task":task,"collectionVersion":i+1}));
         let retarget = if let Some(old) = collection.replace(new.clone()) {
             local.proposals[i - 1].retire(origin, &mut effects)?;
             replace(COLLECTION, run, old, new)?
         } else {
-            insertion(COLLECTION, run, new)?
+            charges.insert(seq, COLLECTION, run, new)?
         };
         effects.push(retarget);
         expected.insert(seq, effects);
@@ -184,80 +190,82 @@ pub(super) fn required(
     Some(expected)
 }
 
-// The original approval activates the proposed plan and the run that
-// made the reservation. It cannot confer a live grant.
+// Derive both run transitions from admission, the original runtime and
+// input 2. Neither the later reservation nor two matching digests can
+// establish the state on which the parent made its first proposal.
 pub(super) fn activation(
     p: &ResearchPreparation,
     current: &Proposal<'_>,
+    history: &History,
+    started: Value,
     changes: &mut BTreeMap<u64, Vec<Value>>,
     charges: &mut LaunchCharges,
     budget: &mut Budget,
 ) -> Option<()> {
     budget.json(&p.history.run_before)?;
     let active = &p.approved.activated;
-    let run = &p.history.run_before[0];
     let plan = &current.control.key;
+    let input = history
+        .inputs
+        .iter()
+        .flat_map(|page| &page.entries)
+        .find(|row| row["value"]["lastCommit"] == p.approved.plan_commit)?;
+    let key = json!({"workspaceId":p.workspace_id, "runId":p.frozen["runId"]});
+    let parent = &started["body"]["parentRuntime"];
     if active["planVersion"] != 2
         || !active["replaces"].is_null()
-        || run["currentPlan"] != *plan
-        || !run["pendingPlan"].is_null()
-        || run["state"] != "researching"
-        || run["parentRuntime"] != p.authorization["body"]["intent"]["authority"]["parentRuntime"]
+        || current.revision()? != 2
+        || input["value"]["producer"] != *parent
+        || *parent != p.authorization["body"]["intent"]["authority"]["parentRuntime"]
     {
         return None;
     }
-    let mut proposed = run.clone();
-    proposed["runVersion"] = json!(number(&run["runVersion"], 2, i32::MAX as u64).ok()? - 1);
+    let mut proposed = advance_run(&started["body"], &input["key"], &input["value"])?;
     proposed["state"] = json!("awaiting_research_approval");
+    proposed["planReferences"] = json!([plan]);
     proposed["pendingPlan"] = plan.clone();
-    proposed["currentPlan"] = Value::Null;
-    let key = json!({"workspaceId":p.workspace_id, "runId":p.frozen["runId"]});
-    let seq = sequence(&p.approved.approval["lastCommit"])?;
+    let mut approved = proposed.clone();
+    approved["runVersion"] = advance(&proposed["runVersion"])?;
+    approved["state"] = json!("researching");
+    approved["currentPlan"] = plan.clone();
+    approved["pendingPlan"] = Value::Null;
+    if approved != p.history.run_before[0] {
+        return None;
+    }
     budget.json(plan)?;
     budget.json(&key)?;
-    let activation = charges.replace(
-        seq,
-        "research_run_controls",
-        &key,
-        control(proposed),
-        control(run.clone()),
-    )?;
+    budget.json(&proposed)?;
+    let pending = sequence(&p.approved.plan_commit)?;
+    let mut assessment = input["value"].clone();
+    assessment.as_object_mut()?.remove("lastCommit")?;
+    let proposal = control(proposed);
+    changes.get_mut(&pending)?.extend([
+        charges.insert(
+            pending,
+            "research_control_inputs",
+            &input["key"],
+            assessment,
+        )?,
+        charges.replace(
+            pending,
+            "research_run_controls",
+            &key,
+            started,
+            proposal.clone(),
+        )?,
+    ]);
+    let seq = sequence(&p.approved.approval["lastCommit"])?;
     changes.entry(seq).or_default().extend([
         charges.replace(seq, PLAN, plan, current.proposed(), control(active.clone()))?,
-        activation,
+        charges.replace(
+            seq,
+            "research_run_controls",
+            &key,
+            proposal,
+            control(approved),
+        )?,
     ]);
     Some(())
-}
-
-// The proposal must have advanced the run and both control balances to
-// the exact states independently derived for approval. A proof gap may
-// obscure the prior values but cannot turn these updates into insertions.
-pub(super) fn check_pending<'a>(
-    p: &ResearchPreparation,
-    seq: u64,
-    changes: &'a [Value],
-    required: &BTreeMap<u64, Vec<Value>>,
-) -> Option<Vec<&'a Value>> {
-    if seq != sequence(&p.approved.plan_commit)? {
-        return Some(Vec::new());
-    }
-    let activation = required.get(&sequence(&p.approved.approval["lastCommit"])?)?;
-    let mut matched = Vec::new();
-    for effect in activation {
-        if effect["table"] == "research_run_controls"
-            || (effect["table"] == "quota_usage"
-                && effect["key"]["resource"] == "child-control-retained-bytes")
-        {
-            let change = changes.iter().find(|c| {
-                c["table"] == effect["table"]
-                    && c["key"] == effect["key"]
-                    && !c["beforeDigest"].is_null()
-                    && c["afterDigest"] == effect["beforeDigest"]
-            })?;
-            matched.push(change);
-        }
-    }
-    (matched.len() == 3).then_some(matched)
 }
 
 // A second occurrence of these keys cannot repair a missing change.

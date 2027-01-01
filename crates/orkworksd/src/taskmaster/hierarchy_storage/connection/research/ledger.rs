@@ -596,6 +596,18 @@ pub(super) fn add_link<'a>(
     Some(seq)
 }
 
+// These labels already belong to other operations. Ruling them out does
+// not select an executable label for the offline research examples.
+pub(super) fn reserved_kind(kind: &str) -> bool {
+    kind.starts_with("child-source-")
+        || kind.starts_with("root-draft-")
+        || kind.starts_with("evaluation-")
+        || matches!(
+            kind,
+            "research-source-attach" | "subject-preparation" | "hierarchy-storage-journal"
+        )
+}
+
 // Resolve only the direct proofs. An unreferenced earlier proof may be gone.
 // The owning command verifier remains responsible for the kind, claim and
 // complete expected effect set. This join cannot qualify a command.

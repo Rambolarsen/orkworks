@@ -7,7 +7,9 @@ use super::super::super::{
     prepared::{self, replace, SummaryUsage},
     proof::ASSIGNMENT_RESOURCES as SUBJECT,
 };
-use super::{insertion, BTreeMap, Budget, CustodyRow, ResearchPreparation, Selection, Value};
+use super::{
+    insertion, parent::Initial, BTreeMap, Budget, CustodyRow, ResearchPreparation, Selection, Value,
+};
 use crate::taskmaster::root_bootstrap::wire::{exact, id, number};
 use serde_json::json;
 
@@ -69,7 +71,7 @@ impl<'a> Admissions<'a> {
         snapshots: &BTreeMap<u64, Before>,
         expected: &mut BTreeMap<u64, Vec<Value>>,
         budget: &mut Budget,
-    ) -> Option<()> {
+    ) -> Option<Initial> {
         let root = selection.before.root;
         let at = *self.seeds.get(root["runId"].as_str()?)?;
         if snapshots.len() != self.seeds.len()
@@ -88,6 +90,7 @@ impl<'a> Admissions<'a> {
                 return None;
             }
         }
+        let mut initial = None;
         for source in &self.sources {
             let seq = sequence(&source.origin)?;
             let before = snapshots.get(&seq)?;
@@ -100,12 +103,15 @@ impl<'a> Admissions<'a> {
             {
                 return None;
             }
-            let changes = before.effects(source, budget)?;
+            let (changes, admitted) = before.effects(source, budget)?;
+            if seq == at {
+                initial = Some(admitted);
+            }
             if expected.insert(seq, changes).is_some() {
                 return None;
             }
         }
-        Some(())
+        initial
     }
 
     // Each original object has exactly one direct insertion through H.
@@ -272,7 +278,7 @@ pub(super) fn initialize(
 }
 
 impl Before {
-    fn effects(&self, source: &CustodyRow, budget: &mut Budget) -> Option<Vec<Value>> {
+    fn effects(&self, source: &CustodyRow, budget: &mut Budget) -> Option<(Vec<Value>, Initial)> {
         let root = &source.committed["runDefinition"];
         let key = &source.key;
         let run = initial_control(root, budget)?;
@@ -288,7 +294,7 @@ impl Before {
         let mut charge = Charge::default();
         let mut effects = Vec::new();
         for (table, body) in [
-            ("research_run_controls", run),
+            ("research_run_controls", run.clone()),
             ("research_lifecycle_state", selector),
         ] {
             charge.record(key, None, &body)?;
@@ -304,13 +310,18 @@ impl Before {
         }
         effects.push(fresh(&owner, SOURCE, 0)?);
         effects.push(fresh(&owner, REPORT, 0)?);
-        effects.push(fresh(&owner, CONTROL, charge.apply(0, 8 * 1024 * 1024)?)?);
+        let initial = Initial {
+            run,
+            used: charge.apply(0, 8 * 1024 * 1024)?,
+            workspace: charge.apply(self.workspace_control, 64 * 1024 * 1024)?,
+        };
+        effects.push(fresh(&owner, CONTROL, initial.used)?);
         let workspace = json!({"kind":"workspace","workspaceId":key["workspaceId"]});
         effects.push(replace(
             "quota_usage",
             &json!({"owner":workspace,"resource":CONTROL}),
             counters(self.workspace_control),
-            counters(charge.apply(self.workspace_control, 64 * 1024 * 1024)?),
+            counters(initial.workspace),
         )?);
         let bootstrap = &source.committed["bootstrap"];
         budget.json(&bootstrap["assignment"]["criteria"])?;
@@ -324,6 +335,6 @@ impl Before {
         for effect in &effects {
             budget.json(effect)?;
         }
-        Some(effects)
+        Some((effects, initial))
     }
 }

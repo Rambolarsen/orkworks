@@ -110,7 +110,7 @@ fn pointer(key: &Value, value: &Value) -> Value {
     pointer
 }
 
-pub(super) fn advance_run(run: &Value, key: &Value, value: &Value) -> Option<Value> {
+pub(in super::super) fn advance_run(run: &Value, key: &Value, value: &Value) -> Option<Value> {
     let mut advanced = run.clone();
     advanced["currentInput"] = pointer(key, value);
     advanced["runVersion"] = prepared::advance(&run["runVersion"])?;

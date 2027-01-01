@@ -262,21 +262,22 @@ pub(super) fn source_charges(
         .then_some(())
 }
 
-// The publisher's four transitions from pending plan to allocation have
-// known before and after bodies. Earlier peer costs stay in the workspace
-// balance only. An intervening charge needs its own independent evidence.
+// Undo the proposal through allocation from the paired retained inventory.
+// The run must land on the total independently derived at parent start.
+// Peers can change the workspace total between those two commands.
 pub(super) fn control_charges(
     p: &ResearchPreparation,
     charges: LaunchCharges,
+    started: u64,
     changes: &mut BTreeMap<u64, Vec<Value>>,
     budget: &mut Budget,
 ) -> Option<()> {
     let usage = &p.retained_usage.as_ref()?.control;
     let run = json!({"kind":"run","workspaceId":p.workspace_id,"runId":p.frozen["runId"]});
     let workspace = json!({"kind":"workspace","workspaceId":p.workspace_id});
-    for (owner, mut after, cap) in [
-        (run, usage.run, 8 * 1024 * 1024),
-        (workspace, usage.workspace, 64 * 1024 * 1024),
+    for (owner, mut after, cap, expected) in [
+        (run, usage.run, 8 * 1024 * 1024, Some(started)),
+        (workspace, usage.workspace, 64 * 1024 * 1024, None),
     ] {
         for (&seq, undo) in charges.undo.iter().rev() {
             let before = undo.apply(after, cap)?;
@@ -291,6 +292,9 @@ pub(super) fn control_charges(
                 changes.entry(seq).or_default().push(change);
             }
             after = before;
+        }
+        if expected.is_some_and(|used| after != used) {
+            return None;
         }
     }
     Some(())

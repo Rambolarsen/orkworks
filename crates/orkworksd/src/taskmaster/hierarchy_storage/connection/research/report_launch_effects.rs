@@ -1,8 +1,8 @@
-//! Close the seven original launch proofs around the separately checked
+//! Close the eight original launch proofs around the separately checked
 //! attachment. Each operation has its own direct link. Unrelated sequence
 //! numbers remain outside this check, even between two required steps.
-use super::super::super::ledger::sequence;
-use super::{BTreeMap, CustodyRow, History, ResearchPreparation, Value};
+use super::super::super::ledger::{reserved_kind, sequence};
+use super::{BTreeMap, CustodyRow, ResearchPreparation, Value};
 
 pub(super) struct Command<'a> {
     local: usize,
@@ -13,16 +13,11 @@ pub(super) struct Command<'a> {
 
 pub(super) fn commands<'a>(
     p: &'a ResearchPreparation,
-    history: &'a History,
+    parent: &'a CustodyRow,
     pending: u64,
     started: &'a CustodyRow,
     local: &BTreeMap<u64, Vec<Value>>,
 ) -> Option<BTreeMap<u64, Command<'a>>> {
-    let input = history
-        .inputs
-        .iter()
-        .flat_map(|page| &page.entries)
-        .find(|row| row["value"]["lastCommit"] == p.approved.plan_commit)?;
     let controls = &p.authorization["body"]["intent"]["controls"];
     let transition = [
         ("research_run_controls", &controls["run"]["key"]),
@@ -31,12 +26,17 @@ pub(super) fn commands<'a>(
     ];
     let mut allocation = transition.to_vec();
     allocation.push(("research_allocations", &p.allocation_key));
-    let mut steps = BTreeMap::new();
+    // Root replay supplies the attachment, the run and both pairs of
+    // charges. The immutable history independently owns the runtime.
+    let mut steps = BTreeMap::from([(
+        sequence(&parent.origin)?,
+        Command {
+            local: 6,
+            other: vec![(parent.table, &parent.key)],
+        },
+    )]);
     for (at, other) in [
-        (
-            sequence(&p.approved.plan_commit)?,
-            vec![("research_control_inputs", &input["key"])],
-        ),
+        (sequence(&p.approved.plan_commit)?, vec![]),
         (
             sequence(&p.approved.approval["lastCommit"])?,
             vec![("research_plan_approvals", &p.approved.key)],
@@ -62,21 +62,18 @@ pub(super) fn commands<'a>(
 }
 
 impl Command<'_> {
-    pub(super) fn check(
-        mut self,
-        local: &[Value],
-        pending: &[&Value],
-        changes: &[Value],
-    ) -> Option<()> {
+    pub(super) fn check(mut self, local: &[Value], manifest: &Value) -> Option<()> {
+        let kind = manifest["commandKind"].as_str()?;
+        if kind == "report-publication" || reserved_kind(kind) {
+            return None;
+        }
+        let changes = manifest["changes"].as_array()?;
         // Every local commitment must still match in the main proof pass.
-        // The pending run and both balances were matched against approval.
-        if local.len() != self.local
-            || changes.len() != local.len() + pending.len() + self.other.len()
-        {
+        if local.len() != self.local || changes.len() != local.len() + self.other.len() {
             return None;
         }
         for change in changes {
-            if local.contains(change) || pending.contains(&change) {
+            if local.contains(change) {
                 continue;
             }
             let i = self
