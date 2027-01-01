@@ -60,9 +60,51 @@ fn assignment(row: &Row) -> Option<&Value> {
     Some(assignment)
 }
 
+// The stream replay pairs this immutable proposal with one result and
+// compares the shared fields. Hash the proposal itself, even for an
+// empty output contract.
+pub(super) fn candidate(row: &Row) -> Option<()> {
+    exact(&row.key, "kind identity").ok()?;
+    exact(&row.committed, "body digest").ok()?;
+    let body = &row.committed["body"];
+    exact(
+        body,
+        "schemaVersion assignmentIdentity predecessor authorityGeneration outputs",
+    )
+    .ok()?;
+    let owner = assignment(row)?;
+    let hash = domain("orkworks.assignment-result-candidate.v1", body).ok()?;
+    let id = &row.key["identity"];
+    exact(id, "assignmentIdentity candidateDigest").ok()?;
+    (&id["assignmentIdentity"] == owner
+        && id["candidateDigest"] == hash
+        && row.committed["digest"] == hash)
+        .then_some(())
+}
+
+fn check_outputs(outputs: &Value, declarations: &[Value]) -> Option<()> {
+    // The bootstrap codec checks declaration IDs, kinds and order. Even
+    // a zero-byte present output requires a retained payload row.
+    let entries = list(outputs, 32, declarations.len()).ok()?;
+    if entries.len() != declarations.len() {
+        return None;
+    }
+    for (entry, declaration) in entries.iter().zip(declarations) {
+        exact(entry, "declarationId declarationKind state").ok()?;
+        if entry["declarationId"] != declaration["id"]
+            || entry["declarationKind"] != declaration["kind"]
+            || entry["state"] != "missing"
+        {
+            return None;
+        }
+    }
+    Some(())
+}
+
 // Bind the result stream and immutable bytes. Candidate disposition,
 // payloads and reporting authority still belong to the result producer.
-pub(super) fn result(row: &Row) -> Option<()> {
+pub(super) fn result(row: &Row, declarations: &[Value]) -> Option<()> {
+    exact(&row.key, "kind identity").ok()?;
     exact(&row.committed, "body digest").ok()?;
     let body = &row.committed["body"];
     exact(body, "schemaVersion assignmentIdentity predecessor authorityGeneration outputs resultRevision candidateDigest timeCostEvidence").ok()?;
@@ -81,16 +123,7 @@ pub(super) fn result(row: &Row) -> Option<()> {
     }
     digest(&generation["sidecarGeneration"]).ok()?;
     digest(&generation["generation"]).ok()?;
-    // This projection proves an empty payload table. Even zero bytes
-    // would need their own immutable row for a present declaration.
-    let outputs = list(&body["outputs"], 32, 0).ok()?;
-    sorted(outputs, Some("declarationId")).ok()?;
-    for entry in outputs {
-        exact(entry, "declarationId declarationKind state").ok()?;
-        id(&entry["declarationId"]).ok()?;
-        id(&entry["declarationKind"]).ok()?;
-        (entry["state"] == "missing").then_some(())?;
-    }
+    check_outputs(&body["outputs"], declarations)?;
     // Only elapsed evidence has a generation binding in this profile.
     // There is no approved cost source.
     for metric in list(&body["timeCostEvidence"], 1, 0).ok()? {
@@ -205,10 +238,11 @@ fn impact(finding: &Value, failures: &HashSet<(&str, &str)>) -> Option<()> {
 
 pub(super) fn source_keys<'a>(
     row: &'a Row,
-    (approved, rubric): (&Value, &Value),
+    subject: super::owners::Subject<'_>,
     budget: &mut Budget,
 ) -> Option<HashSet<&'a str>> {
     let body = check_reference(row)?;
+    let (approved, rubric) = (subject.criteria, subject.rubric);
     budget.json(approved)?;
     budget.json(rubric)?;
     let (criteria_digest, rubric_digest) = snapshot_digests(approved, rubric)?;
@@ -250,4 +284,29 @@ pub(super) fn source_keys<'a>(
         keys.insert(digest(&finding["evidenceReference"]).ok()?);
     }
     Some(keys)
+}
+
+#[test]
+fn missing_outputs_must_cover_the_original_declarations_in_order() {
+    let declarations = [
+        json!({"id":"a","kind":"notes","maxBytes":10,"source":{"kind":"server-artifact"}}),
+        json!({"id":"b","kind":"data","maxBytes":10,"source":{"kind":"server-artifact"}}),
+    ];
+    let a = json!({"declarationId":"a","declarationKind":"notes","state":"missing"});
+    let b = json!({"declarationId":"b","declarationKind":"data","state":"missing"});
+    assert!(check_outputs(&json!([a, b]), &declarations).is_some());
+    for outputs in [
+        json!([a]),
+        json!([a, a]),
+        json!([b, a]),
+        json!([a, b, b]),
+        json!([a, {"declarationId":"b","declarationKind":"notes","state":"missing"}]),
+        json!([a, {"declarationId":"b","declarationKind":"data","state":"present"}]),
+        json!([a, {"declarationId":"b","declarationKind":"data","state":"missing","sizeBytes":0}]),
+    ] {
+        assert!(
+            check_outputs(&outputs, &declarations).is_none(),
+            "{outputs}"
+        );
+    }
 }

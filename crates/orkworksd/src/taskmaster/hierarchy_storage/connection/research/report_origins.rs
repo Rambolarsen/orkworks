@@ -121,8 +121,8 @@ impl Origins {
             .filter(|r| matches!(r.table, "objects" | "report_heads" | "report_receipts"))
             .count();
         // The earlier quota inventory records immutable assignment objects.
-        // Their head advances are derived from those versions, and have no
-        // separate head range at preparation.
+        // Only results and evaluations advance heads. Preparation has
+        // no separate head range.
         let mut unmatched_proofs = self
             .rows
             .iter()
@@ -148,7 +148,7 @@ impl Origins {
             };
             if !matches!(
                 entry.key["kind"].as_str()?,
-                "assignment-result" | "assignment-evaluation"
+                "assignment-result-candidate" | "assignment-result" | "assignment-evaluation"
             ) || owner != &body["assignmentIdentity"]
             {
                 return None;

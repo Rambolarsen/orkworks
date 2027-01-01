@@ -124,7 +124,7 @@ impl<'a> Admissions<'a> {
                 }
                 identity
             }
-            "assignment-evaluation" | "assignment-result" => {
+            "assignment-evaluation" | "assignment-result" | "assignment-result-candidate" => {
                 let assignment = &identity["assignmentIdentity"];
                 // Custody admits only the one frozen child in this prefix.
                 if assignment["kind"] == "child" && attached >= at {

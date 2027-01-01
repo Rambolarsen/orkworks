@@ -437,7 +437,7 @@ can still resolve after result 2 becomes the head. Substituting result 2
 for the missing original fails, even if the review and its evidence
 links agree with each other.
 
-Each immutable insertion must advance the matching generic head in
+Each result or evaluation insertion must advance the matching generic head in
 that same proof, using the preceding target's commitment. The current
 head must match the final target, owner run and original commit link.
 For example, a stored head pointing to revision 2 cannot cover an
@@ -445,17 +445,20 @@ omitted head write for revision 1. A generic report head has no owner
 in this projection. Research reports use the compact head table.
 
 At preparation, both assignment object lookups must agree with the
-result and evaluation insertions proven by that checkpoint. A result
-first inserted after preparation cannot appear in that earlier index.
+candidate, result and evaluation insertions proven by that checkpoint.
+If the proposal preceded preparation and the result followed it, only
+the proposal belongs in the earlier index.
+
 At H the physical objects and heads must match the retained rows and
 their index. Only report rows count toward report usage. The reader
-rejects objects and heads without a supported owner. A result may
-declare missing outputs. A present output would require a payload row,
-even at zero bytes, and this projection requires that table to be empty.
+rejects objects and heads without a supported owner. A result must
+cover every original output declaration by ID and kind in order. Even
+an empty present output requires a payload row. This projection
+requires the payload table to be empty.
 An elapsed observation must name the result's generation. No cost source
 is approved in the [evaluation contract](../superpowers/specs/2026-10-04-assignment-evaluation-design.md).
 
-Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- publication::custody::citations publication::custody::owners publication::physical::evidence`.
+Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- publication::custody:: publication::physical::evidence`.
 The [revision tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_citation_tests.rs)
 rebuild commitments after changing predecessor data. The
 [subject tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_subject_tests.rs)
@@ -464,8 +467,30 @@ vary the result insertion order and change one review at a time. The
 check results from another run, a child result before attachment, missing
 proofs, the original receipt after a later assessment and a replaced head
 link. The reader can establish which stored result a review names.
-Candidate finalization, output provenance, reviewer authority, eligibility
-and disposition still need their own evidence.
+Reviewer authority, eligibility and disposition still need independent
+evidence.
+
+### Original result candidates
+
+For each retained result, the reader requires an independent
+`assignment-result-candidate` object. It checks the exact key, body and
+[candidate digest](../superpowers/specs/2026-10-04-assignment-evaluation-design.md#candidate-result-and-evidence-sources).
+The candidate has no head. Its original proof must follow run admission,
+child attachment when applicable and the preceding result. It must
+precede this result. Each assignment can use a generation only once.
+The reader checks all revisions, even when no review cites them.
+
+The [candidate tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_candidate_tests.rs)
+change the proposal, then update the result's reference and recalculate
+the commitments. A different assignment, generation, predecessor or
+output still fails. The snapshot tests remove each insertion proof in
+turn from the supplied history and from SQLite.
+
+This comparison covers only proposals with matching results and unchanged
+outputs. A proposal without a result needs separate evidence of pending
+work, rejection, supersession or abandonment. A change from present to
+missing needs proof that the sidecar confirmed the absence. Both cases
+remain unavailable here.
 
 ## Physical evidence and dependencies at H
 

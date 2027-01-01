@@ -12,6 +12,12 @@ mod artifacts;
 
 pub(super) struct Seeds<'a>(HashMap<&'a Value, &'a Value>);
 
+pub(super) struct Subject<'a> {
+    pub(super) criteria: &'a Value,
+    pub(super) rubric: &'a Value,
+    pub(super) declarations: &'a [Value],
+}
+
 impl<'a> Seeds<'a> {
     // The retained rows have already been paired with their indexes. Require
     // exactly these physical occurrences, even for another producer or an
@@ -111,19 +117,29 @@ impl<'a> Seeds<'a> {
         &'b self,
         row: &Row,
         local: &'b ControlInputs<'_>,
-    ) -> Option<(&'b Value, &'b Value)> {
+    ) -> Option<Subject<'b>> {
         let source = *self.0.get(&row.run)?;
         let root = &source["receipt"]["rootAssignmentIdentity"];
         let assignment = &row.committed["body"]["assignmentIdentity"];
         if assignment == root {
             let bootstrap = &source["bootstrap"];
-            return Some((&bootstrap["assignment"]["criteria"], &bootstrap["rubric"]));
+            return Some(Subject {
+                criteria: &bootstrap["assignment"]["criteria"],
+                rubric: &bootstrap["rubric"],
+                declarations: bootstrap["outputContract"]["declarations"].as_array()?,
+            });
         }
         let child = local.preparation;
         if assignment != &child.frozen || assignment["parentSessionId"] != root["parentSessionId"] {
             return None;
         }
-        Some((&child.source["criteria"], &child.source["rubric"]))
+        // The frozen research profile declares no #744 outputs. Matching
+        // its configuration cannot grant the child a result capability.
+        Some(Subject {
+            criteria: &child.source["criteria"],
+            rubric: &child.source["rubric"],
+            declarations: &[],
+        })
     }
 }
 

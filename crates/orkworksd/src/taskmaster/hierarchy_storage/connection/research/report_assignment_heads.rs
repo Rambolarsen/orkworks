@@ -3,7 +3,9 @@
 use super::{super::CustodyRow, sequence, BTreeMap, Budget, Origins, Value};
 use crate::taskmaster::root_bootstrap::wire::text;
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+
+type Candidates<'a> = HashMap<(&'a Value, &'a Value), &'a CustodyRow>;
 
 fn subject(id: &Value) -> (&Value, &Value, &Value) {
     (
@@ -24,6 +26,7 @@ pub(super) fn record(
         .map(|r| (&r.key, r))
         .collect();
     let mut streams = HashMap::<Value, BTreeMap<u64, &CustodyRow>>::new();
+    let mut candidates = Candidates::new();
     // The physical scan is in key order. Resolve against all immutable
     // versions, including those displaced from the head by a later result.
     let mut results = HashMap::new();
@@ -43,6 +46,14 @@ pub(super) fn record(
         let id = &row.key["identity"];
         let key = match row.key["kind"].as_str()? {
             "assignment-evidence-source" => continue,
+            "assignment-result-candidate" => {
+                // Proposals are immutable objects without a head.
+                let reference = (&id["assignmentIdentity"], &id["candidateDigest"]);
+                if candidates.insert(reference, row).is_some() {
+                    return None;
+                }
+                continue;
+            }
             "assignment-result" => {
                 json!({"kind":"assignment-result","identity":id["assignmentIdentity"]})
             }
@@ -66,15 +77,23 @@ pub(super) fn record(
         }
     }
     for (key, versions) in streams {
-        replay(origins, heads.remove(&key)?, versions, budget)?;
+        replay(
+            origins,
+            heads.remove(&key)?,
+            versions,
+            &mut candidates,
+            budget,
+        )?;
     }
-    heads.is_empty().then_some(())
+    // Open or rejected candidates need a separate disposition owner.
+    (heads.is_empty() && candidates.is_empty()).then_some(())
 }
 
-fn replay(
+fn replay<'a>(
     origins: &mut Origins,
     head: &CustodyRow,
-    versions: BTreeMap<u64, &CustodyRow>,
+    versions: BTreeMap<u64, &'a CustodyRow>,
+    candidates: &mut Candidates<'a>,
     budget: &mut Budget,
 ) -> Option<()> {
     let evaluation = head.key["kind"] == "assignment-evaluation";
@@ -84,6 +103,8 @@ fn replay(
         ("resultRevision", "resultDigest")
     };
     let mut prior = json!({"kind":"no-head"});
+    let mut previous_result = 0;
+    let mut generations = HashSet::new();
     let count = versions.len();
     for (i, (at, row)) in versions.into_iter().enumerate() {
         let body = &row.committed["body"];
@@ -97,6 +118,23 @@ fn replay(
             } else {
                 text(&body["correctionReason"], 2048, 1).ok()?;
             }
+        } else {
+            let reference = (&body["assignmentIdentity"], &body["candidateDigest"]);
+            let candidate = candidates.remove(&reference)?;
+            let proposed = sequence(&candidate.origin)?;
+            let original = &candidate.committed["body"];
+            // The candidate and result codecs bind both keys to their own
+            // bytes. There is no proof of a present-to-missing change here.
+            if proposed <= previous_result
+                || proposed >= at
+                || original["predecessor"] != prior
+                || original["authorityGeneration"] != body["authorityGeneration"]
+                || original["outputs"] != body["outputs"]
+                || !generations.insert(&body["authorityGeneration"])
+            {
+                return None;
+            }
+            previous_result = at;
         }
         let target = json!({"target":{"key":row.key,"digest":hash}});
         budget.json(&target)?;

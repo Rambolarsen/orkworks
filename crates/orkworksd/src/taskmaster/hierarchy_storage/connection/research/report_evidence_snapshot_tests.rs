@@ -7,6 +7,21 @@ fn two_revisions() -> Example {
 }
 
 #[test]
+fn a_result_digest_cannot_supply_a_missing_original_candidate() {
+    let (rows, changes) = peer_rows(|_| {});
+    let e = with_proofs(rows, |seq, m| {
+        if seq == H {
+            m["changes"]
+                .as_array_mut()
+                .unwrap()
+                .extend_from_slice(&changes);
+        }
+    });
+    assert!(e.local.verify().is_some());
+    assert!(!accepted(&e, &mut snapshot(&e)));
+}
+
+#[test]
 fn a_complete_evaluation_history_requires_its_current_head() {
     let e = two_revisions();
     let mut db = snapshot(&e);
@@ -72,10 +87,15 @@ fn an_unobserved_shared_record_cannot_appear_only_in_a_direct_proof() {
     let mut writes: Vec<_> = e.retained.rows[0]
         .entries
         .iter()
-        .filter(|r| r.key["kind"] == "assignment-result")
+        .filter(|r| {
+            matches!(
+                r.key["kind"].as_str(),
+                Some("assignment-result" | "assignment-result-candidate")
+            )
+        })
         .map(effect)
         .collect();
-    assert_eq!(writes.len(), 2);
+    assert_eq!(writes.len(), 3);
     let reference = &writes.iter().find(|r| r["table"] == "heads").unwrap()["key"];
     let link = json!({"key":reference,"digest":"3".repeat(64)});
     writes.push(insertion_of(&json!({"table":"dependencies","key":{
@@ -91,15 +111,18 @@ fn an_unobserved_shared_record_cannot_appear_only_in_a_direct_proof() {
 fn a_non_report_key_cannot_cover_substituted_object_bytes() {
     let e = peer_result();
     assert!(accepted(&e, &mut snapshot(&e)));
-    for row in e.retained.rows[0]
-        .entries
-        .iter()
-        .filter(|r| r.key["kind"] == "assignment-result")
-    {
+    for row in e.retained.rows[0].entries.iter().filter(|r| {
+        matches!(
+            r.key["kind"].as_str(),
+            Some("assignment-result" | "assignment-result-candidate")
+        )
+    }) {
         let mut db = snapshot(&e);
         replace(&db, row.table, &row.key, |v| {
             if row.table == "heads" {
                 v["target"]["digest"] = json!("d".repeat(64));
+            } else if row.key["kind"] == "assignment-result-candidate" {
+                v["body"]["authorityGeneration"]["generation"] = json!("d".repeat(64));
             } else {
                 v["body"]["candidateDigest"] = json!("d".repeat(64));
             }
@@ -113,63 +136,81 @@ fn preparation_and_the_result_proof_must_agree_on_existence_owner_and_bytes() {
     use crate::taskmaster::hierarchy_storage::connection::research::{
         recount::Source, recount_tests,
     };
-    for case in [
-        "later",
-        "gone",
-        "valid",
-        "omitted",
-        "owner",
-        "bytes",
-        "before-attachment",
+    let candidate = "assignment-result-candidate";
+    let result = "assignment-result";
+    for (case, kind) in [
+        ("later", candidate),
+        ("later", result),
+        ("gone", result),
+        ("valid", result),
+        ("valid", candidate),
+        ("omitted", candidate),
+        ("omitted", result),
+        ("owner", candidate),
+        ("owner", result),
+        ("bytes", candidate),
+        ("bytes", result),
+        ("before-attachment", candidate),
+        ("before-attachment", result),
     ] {
-        let (rows, changes) = if case == "before-attachment" {
+        let only_candidate =
+            kind == candidate && matches!(case, "valid" | "later" | "before-attachment");
+        let (mut rows, changes) = if case == "before-attachment" {
             let (prefix, _) = vectors();
             with_prior_result(&prefix["chain"]["assignment"]["assignmentIdentity"], |_| {})
         } else {
             peer_rows(|_| {})
         };
-        let result = rows
+        let first = add_candidate(&mut rows);
+        let mut prepared = rows
             .iter()
-            .find(|r| r.table == "objects" && r.key["kind"] == "assignment-result")
-            .unwrap();
-        let key = result.key.clone();
-        let mut body = result.committed["body"].clone();
-        let digest = result.committed["digest"].clone();
+            .filter(|row| row.table == "objects" && row.key["kind"] != "research-report")
+            .map(|row| (row.key.clone(), row.committed.clone()))
+            .collect::<Vec<_>>();
+        let runs = initial_runs(&rows);
         let mut e = match case {
             "later" => peer_result(),
             "gone" => example(origins::other_run(), |_| {}),
             _ => {
-                let mut e = origins::earlier_report(rows, changes, |_| {});
-                for row in origins::other_run() {
-                    origins::add_prepared(&mut e, row);
-                }
-                e
+                let at = if only_candidate { H } else { EARLY + 1 };
+                custody::with_writes(
+                    rows,
+                    runs,
+                    BTreeMap::from([(EARLY, vec![first]), (at, changes)]),
+                )
             }
         };
         let mut db = snapshot(&e);
-        if e.roots.contains_key(&EARLY) {
-            for row in e.retained.rows[0]
-                .entries
-                .iter()
-                .filter(|r| r.key["kind"] == "assignment-result")
-            {
-                replace(&db, row.table, &row.key, |v| {
-                    v["lastCommit"] = e.proof_link(EARLY)
-                });
+        // Only the proposal can be visible if the result came later.
+        if only_candidate {
+            prepared.retain(|(key, _)| key["kind"] == candidate);
+        }
+        let inventory = e.local.p.inventory.as_mut().unwrap();
+        for (key, mut value) in prepared {
+            let target = key["kind"] == kind;
+            if target && case == "omitted" {
+                continue;
+            }
+            if target && case == "bytes" {
+                value["body"]["authorityGeneration"]["generation"] = json!("c".repeat(64));
+            }
+            recount_tests::add(
+                inventory,
+                key,
+                Source::Object {
+                    body: value["body"].take(),
+                    digest: value["digest"].take(),
+                },
+            );
+            if target && case == "owner" {
+                inventory.ranges.get_mut("objects").unwrap().owners[0]
+                    .entries
+                    .last_mut()
+                    .unwrap()
+                    .owner["runId"] = json!("other");
             }
         }
-        if case != "omitted" {
-            if case == "bytes" {
-                body["candidateDigest"] = json!("c".repeat(64));
-            }
-            let inventory = e.local.p.inventory.as_mut().unwrap();
-            recount_tests::add(inventory, key, Source::Object { body, digest });
-            if case == "owner" {
-                inventory.ranges.get_mut("objects").unwrap().owners[0].entries[0].owner["runId"] =
-                    json!("other");
-            }
-        }
-        assert_eq!(accepted(&e, &mut db), case == "valid", "{case}");
+        assert_eq!(accepted(&e, &mut db), case == "valid", "{case} {kind}");
     }
 }
 
@@ -341,24 +382,23 @@ fn even_an_uncited_output_source_needs_its_backing_payload() {
 
 #[test]
 fn an_independent_result_requires_its_own_direct_proof_in_both_places() {
-    let mut e = two_revisions();
-    let manifest: Value = serde_json::from_slice(&e.roots[&SUBJECT_RESULT]).unwrap();
-    assert_eq!(manifest["predecessor"], e.proof_link(EARLY_START));
-    let mut db = snapshot(&e);
-    assert!(accepted(&e, &mut db));
-    let proof = e.roots.remove(&SUBJECT_RESULT).unwrap();
-    assert!(!accepted(&e, &mut db));
-    e.roots.insert(SUBJECT_RESULT, proof);
-    assert!(accepted(&e, &mut db));
-    assert_eq!(
-        db.execute(
-            "DELETE FROM commit_proof WHERE sequence=?1",
-            [SUBJECT_RESULT as i64]
-        )
-        .unwrap(),
-        1
-    );
-    assert!(!accepted(&e, &mut db));
+    for seq in [SUBJECT_CANDIDATE, SUBJECT_RESULT] {
+        let mut e = two_revisions();
+        let manifest: Value = serde_json::from_slice(&e.roots[&seq]).unwrap();
+        assert_eq!(manifest["predecessor"], e.proof_link(seq - 1));
+        let mut db = snapshot(&e);
+        assert!(accepted(&e, &mut db));
+        let proof = e.roots.remove(&seq).unwrap();
+        assert!(!accepted(&e, &mut db));
+        e.roots.insert(seq, proof);
+        assert!(accepted(&e, &mut db));
+        assert_eq!(
+            db.execute("DELETE FROM commit_proof WHERE sequence=?1", [seq as i64])
+                .unwrap(),
+            1
+        );
+        assert!(!accepted(&e, &mut db));
+    }
 }
 
 #[test]

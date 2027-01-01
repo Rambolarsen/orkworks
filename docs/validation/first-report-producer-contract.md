@@ -563,6 +563,24 @@ sources or their links at C. The reader checks the stored user identity
 and reporter fields. It still needs independent evidence of authorization,
 candidate finalization, output provenance, disposition and eligibility.
 
+### Original proposal for a retained result
+
+The [candidate comparison](first-report-outcome-inventory.md#original-result-candidates)
+checks what was proposed for each stored assignment result. It uses the
+root bootstrap's output declarations or the frozen research child's empty
+output contract. It cannot establish that a producer held a result grant.
+The [research role](../superpowers/specs/2026-11-12-research-source-codecs-design.md)
+permits report actions only. Synthetic assignment histories exercise the
+record checks and confer no authority on that child.
+
+To establish [finalization](../superpowers/specs/2026-10-25-hierarchy-candidate-command-manifests-design.md#exact-state-lookup-and-index-contract),
+the owner still needs the original admission and outcome receipts, claim
+and retry lookup, candidate work, reserved credits and related accounting
+changes. The offline reader requires empty `candidate_work`,
+`receipt_slots`, `claim_proofs` and `mutation_lookup` tables.
+Neither the result revision nor a matching proposal identifies a receipt
+slot or proves acceptance. Keep production publication and recovery closed.
+
 ### Retained report and assignment runs
 
 The [owner check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/owners.rs)
