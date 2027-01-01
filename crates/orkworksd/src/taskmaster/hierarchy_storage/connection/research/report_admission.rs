@@ -115,7 +115,7 @@ impl<'a> Admissions<'a> {
     }
 
     // Each original object has exactly one direct insertion through H.
-    pub(super) fn precedes(&self, object: &Value, at: u64) -> Option<()> {
+    pub(super) fn precedes(&self, object: &Value, at: u64, attached: u64) -> Option<()> {
         let identity = &object["identity"];
         let owner = match object["kind"].as_str()? {
             "research-report" => {
@@ -124,7 +124,14 @@ impl<'a> Admissions<'a> {
                 }
                 identity
             }
-            "assignment-evaluation" | "assignment-result" => &identity["assignmentIdentity"],
+            "assignment-evaluation" | "assignment-result" => {
+                let assignment = &identity["assignmentIdentity"];
+                // Custody admits only the one frozen child in this prefix.
+                if assignment["kind"] == "child" && attached >= at {
+                    return None;
+                }
+                assignment
+            }
             _ => return Some(()),
         };
         (*self.seeds.get(owner["runId"].as_str()?)? < at).then_some(())

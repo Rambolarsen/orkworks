@@ -272,13 +272,22 @@ impl SummaryUsage {
     }
 }
 
-fn initial_material(identity: &Value, source: &Value, rubric: &Value) -> Option<Value> {
+// Admission and retained reviews bind the same immutable snapshots.
+pub(super) fn snapshot_digests(source: &Value, rubric: &Value) -> Option<(String, String)> {
     validate_rubric(rubric).ok()?;
     let mut snapshot = source.clone();
     criteria(&snapshot, false).ok()?;
     snapshot
         .as_array_mut()?
         .sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+    Some((
+        domain("orkworks.criteria-snapshot.v1", &snapshot).ok()?,
+        domain("orkworks.rubric-snapshot.v1", rubric).ok()?,
+    ))
+}
+
+fn initial_material(identity: &Value, source: &Value, rubric: &Value) -> Option<Value> {
+    let (criteria_digest, rubric_digest) = snapshot_digests(source, rubric)?;
     let mut outcomes = BTreeMap::new();
     let mut add = |target: Value| {
         outcomes.insert(
@@ -287,7 +296,7 @@ fn initial_material(identity: &Value, source: &Value, rubric: &Value) -> Option<
         );
         Some(())
     };
-    for c in snapshot.as_array()? {
+    for c in source.as_array()? {
         if c["requirement"] == "required" {
             add(json!({"kind":"criterion","id":c["id"]}))?;
         }
@@ -298,8 +307,8 @@ fn initial_material(identity: &Value, source: &Value, rubric: &Value) -> Option<
     add(json!({"kind":"rating"}))?;
     Some(json!({
         "schemaVersion":1,"assignmentIdentity":identity,"accepted":{"kind":"none"},
-        "criteriaSnapshotDigest":domain("orkworks.criteria-snapshot.v1",&snapshot).ok()?,
-        "rubricSnapshotDigest":domain("orkworks.rubric-snapshot.v1",rubric).ok()?,
+        "criteriaSnapshotDigest":criteria_digest,
+        "rubricSnapshotDigest":rubric_digest,
         "overall":"unassessed","requiredOutcomes":outcomes.into_values().collect::<Vec<_>>(),"requiredFindings":[]
     }))
 }

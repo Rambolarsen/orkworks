@@ -73,7 +73,7 @@ fn with_effects(
         runs.push(subject);
     }
     let mut effects = BTreeMap::<u64, Vec<Value>>::new();
-    let mut head = None;
+    let mut heads = Vec::<(Row, Value)>::new();
     for r in rows
         .iter()
         .filter(|r| r.table == "objects" && r.key["kind"] != "research-report")
@@ -88,22 +88,24 @@ fn with_effects(
                 &json!({"table":"dependencies","key":edge,"value":{}}),
             ));
         }
-        if r.key["kind"] == "assignment-evaluation" {
+        if matches!(
+            r.key["kind"].as_str(),
+            Some("assignment-result" | "assignment-evaluation")
+        ) {
             let mut key = r.key.clone();
-            key["identity"]
-                .as_object_mut()
-                .unwrap()
-                .remove("evaluationRevision");
-            key["identity"]
-                .as_object_mut()
-                .unwrap()
-                .remove("evaluationDigest");
+            if key["kind"] == "assignment-result" {
+                key["identity"] = r.key["identity"]["assignmentIdentity"].clone();
+            } else {
+                let id = key["identity"].as_object_mut().unwrap();
+                id.remove("evaluationRevision");
+                id.remove("evaluationDigest");
+            }
             let value = json!({"target":{"key":r.key,"digest":r.committed["digest"]}});
             let mut change = insert(&json!({"table":"heads","key":key,"value":value}));
-            if let Some((_, previous)) = head.take() {
-                change["beforeDigest"] = previous;
+            if let Some(index) = heads.iter().position(|(h, _)| h.key == key) {
+                change["beforeDigest"] = heads.remove(index).1;
             }
-            head = Some((
+            heads.push((
                 Row {
                     table: "heads",
                     key,
@@ -115,15 +117,20 @@ fn with_effects(
             changes.push(change);
         }
     }
-    if let Some((row, _)) = head {
-        rows.push(row);
-    }
+    rows.extend(heads.into_iter().map(|(head, _)| head));
     amend(&mut rows, &mut effects);
     let mut e = with_runs(rows, runs, |seq, m| {
         if let Some(at) = effects.get(&seq) {
             m["changes"].as_array_mut().unwrap().extend_from_slice(at);
         }
     });
+    for (at, changes) in effects {
+        for change in changes {
+            if matches!(change["table"].as_str(), Some("objects" | "heads")) {
+                e.custody_origins.insert(change["key"].clone(), at);
+            }
+        }
+    }
     let view = &e.retained.rows[0].view;
     e.custody = Custody {
         profiles: capture(view, vec![(identity, profile)]),
@@ -133,17 +140,18 @@ fn with_effects(
     e
 }
 
-pub(super) fn source_origin(key: &Value, rows: &[Row]) -> u64 {
-    if key["kind"] == "assignment-evaluation" && key["identity"]["evaluationRevision"] == 1 {
-        PRIOR
-    } else if key["kind"] == "assignment-evidence-source"
-        && rows
-            .iter()
-            .any(|row| row.table == "objects" && row.key["kind"] == "assignment-evaluation")
-    {
-        PRIOR - 1
-    } else {
-        H
+fn source_origin(key: &Value, rows: &[Row]) -> u64 {
+    match key["kind"].as_str().unwrap() {
+        "assignment-result" if key["identity"]["resultRevision"] == 1 => SUBJECT_RESULT,
+        "assignment-evaluation" if key["identity"]["evaluationRevision"] == 1 => PRIOR,
+        "assignment-evidence-source"
+            if rows
+                .iter()
+                .any(|r| r.key["kind"] == "assignment-evaluation") =>
+        {
+            PRIOR - 1
+        }
+        _ => H,
     }
 }
 

@@ -217,7 +217,7 @@ fn snapshot(e: &Example) -> Connection {
         );
     }
     let source_link = |key: &Value| {
-        let at = custody::source_origin(key, &e.retained.rows[0].entries);
+        let at = e.custody_origins.get(key).copied().unwrap_or(H);
         if at == H {
             h.clone()
         } else {

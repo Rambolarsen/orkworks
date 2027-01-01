@@ -85,14 +85,10 @@ impl Custody {
             {
                 return None;
             }
-            match source["sourceKind"].as_str()? {
-                "research-report" => (),
-                // The assignment output owner verifies this distinct variant.
-                "assignment-result-output" => {
-                    exact(source,"schemaVersion sourceKind assignmentIdentity resultRevision resultDigest declarationId declarationKind source sizeBytes contentDigest").ok()?;
-                    continue;
-                }
-                _ => return None,
+            // This projection requires an empty payload table. Even an
+            // uncited or zero-byte output needs its own retained payload.
+            if source["sourceKind"] != "research-report" {
+                return None;
             }
             let identity = &source["reportIdentity"];
             let target = targets.get(identity)?;
@@ -114,8 +110,7 @@ impl Custody {
             .clone()
             .filter(|row| row.key["kind"] == "assignment-evaluation")
         {
-            let keys = citations::source_keys(row)?;
-            owners.check_assignment(row)?;
+            let keys = citations::source_keys(row, owners.context(row, local)?, budget)?;
             for key in keys {
                 let source = sources.get(key)?;
                 let edge = json!({"consumer":{"key":row.key,"digest":row.committed["digest"]},
@@ -155,7 +150,7 @@ impl Custody {
                 }
                 "objects" if row.key["kind"] == "assignment-result" => {
                     citations::result(row)?;
-                    owners.check_assignment(row)?;
+                    owners.context(row, local)?;
                 }
                 "objects" if row.key["kind"] != "research-report" => (),
                 _ => continue,

@@ -51,8 +51,8 @@ const AT: Timeline = Timeline {
     parent: START,
     plan: PLAN,
     // Independent proofs allow gaps before intent and before PRIOR.
-    child: 21,
-    header: 21,
+    child: 22,
+    header: 22,
 };
 const RESERVE: u64 = AT.reservation();
 const APPROVE: u64 = PLAN + 1;
@@ -61,6 +61,7 @@ const ALLOCATE: u64 = RESERVE + 2;
 const ATTACH: u64 = RESERVE + 3;
 const SPAWN_INTENT: u64 = ATTACH + 2;
 const EARLY_START: u64 = SPAWN_INTENT + 1;
+const SUBJECT_RESULT: u64 = EARLY_START + 1;
 const H: u64 = AT.header();
 const PRIOR: u64 = H - 1;
 const PUBLISH: u64 = AT.report();
@@ -75,6 +76,7 @@ fn prior_predecessor() -> Value {
 
 struct Example {
     custody: Custody,
+    custody_origins: std::collections::HashMap<Value, u64>,
     run_links: Vec<(Value, Value)>,
     runtime_links: Vec<(Value, Value)>,
     drafts: drafts::History,
@@ -192,8 +194,8 @@ fn with_start(
           "summaryVersion":0,"completedResearchPlan":null,"currentSummary":null,
           "pendingStageContinue":null,"finishDisposition":null}}});
     let mut admissions = admitted::History::new(&runs, &roots, &selector, &mut rows);
-    // Leave one commit for the report, another for the first evaluation
-    // and H for the correction. Each version advances its own head.
+    // A reviewed result has its own commit before the cited report,
+    // the initial evaluation and its correction.
     let evaluated = rows
         .iter()
         .any(|r| r.table == "objects" && r.key["kind"] == "assignment-evaluation");
@@ -210,6 +212,10 @@ fn with_start(
                 .then_some(EARLY),
         )
         .chain([APPROVE, INTENT, ALLOCATE, SPAWN_INTENT])
+        .chain(
+            (evaluated && rows.iter().any(|r| r.key["kind"] == "assignment-result"))
+                .then_some(SUBJECT_RESULT),
+        )
         .chain(
             evaluated
                 .then_some([PRIOR - 1, PRIOR])
@@ -446,6 +452,7 @@ fn with_start(
                 "questionIds":request["report"]["questionIds"],"captures":[]}))
         }).collect();
     Example {
+        custody_origins: Default::default(),
         run_links,
         runtime_links,
         drafts,
@@ -677,27 +684,53 @@ fn the_run_owners_and_the_retained_keys_must_agree_in_both_directions() {
     }
 }
 
-// An independently committed result in the older report's run. Its bytes
-// must survive publication without being added to the report charge.
-fn peer_rows(alter: impl FnOnce(&mut Value)) -> (Vec<Row>, Vec<Value>) {
-    let mut rows = origins::other_run();
-    let assignment = &roots::source(custody::owners::PEER)["receipt"]["rootAssignmentIdentity"];
+fn result_row(assignment: &Value, previous: Option<&Row>, alter: impl FnOnce(&mut Value)) -> Row {
+    let kind = if assignment["kind"] == "root" {
+        "parent-runtime"
+    } else {
+        "child-launch"
+    };
+    let (revision, predecessor) = match previous {
+        Some(row) => (
+            2,
+            json!({"kind":"revision","resultRevision":1,
+            "resultDigest":row.committed["digest"]}),
+        ),
+        None => (1, json!({"kind":"no-head"})),
+    };
     let mut body = json!({"schemaVersion":1,"assignmentIdentity":assignment,
-        "authorityGeneration":{"kind":"parent-runtime","generation":"2".repeat(64),"sidecarGeneration":"1".repeat(64)},
-        "predecessor":{"kind":"no-head"},"outputs":[]});
+        "authorityGeneration":{"kind":kind,"generation":"2".repeat(64),"sidecarGeneration":"1".repeat(64)},
+        "predecessor":predecessor,"outputs":[]});
     body["candidateDigest"] =
         json!(domain("orkworks.assignment-result-candidate.v1", &body).unwrap());
     body["timeCostEvidence"] = json!([]);
-    body["resultRevision"] = json!(1);
+    body["resultRevision"] = json!(revision);
     alter(&mut body);
     let digest = domain("orkworks.assignment-result.v1", &body).unwrap();
     let key = json!({"kind":"assignment-result","identity":{
-        "assignmentIdentity":assignment,"resultRevision":1,"resultDigest":digest}});
+        "assignmentIdentity":assignment,"resultRevision":revision,"resultDigest":digest}});
+    Row {
+        table: "objects",
+        key,
+        committed: json!({"body":body,"digest":digest}),
+        run: json!({"workspaceId":assignment["workspaceId"],"runId":assignment["runId"]}),
+    }
+}
+
+// The older report's run owns this result. It consumes no report bytes.
+fn peer_rows(alter: impl FnOnce(&mut Value)) -> (Vec<Row>, Vec<Value>) {
+    let assignment = &roots::source(custody::owners::PEER)["receipt"]["rootAssignmentIdentity"];
+    with_prior_result(assignment, alter)
+}
+
+fn with_prior_result(assignment: &Value, alter: impl FnOnce(&mut Value)) -> (Vec<Row>, Vec<Value>) {
+    let mut rows = origins::other_run();
+    let result = result_row(assignment, None, alter);
     let head = json!({"kind":"assignment-result","identity":assignment});
-    let target = json!({"target":{"key":key,"digest":digest}});
+    let target = json!({"target":{"key":result.key,"digest":result.committed["digest"]}});
     let mut changes = Vec::new();
     for (table, key, committed) in [
-        ("objects", key, json!({"body":body,"digest":digest})),
+        ("objects", result.key, result.committed),
         ("heads", head, target),
     ] {
         changes.push(insert(&json!({"table":table,"key":key,"value":committed})));
@@ -705,7 +738,7 @@ fn peer_rows(alter: impl FnOnce(&mut Value)) -> (Vec<Row>, Vec<Value>) {
             table,
             key,
             committed,
-            run: rows[0].run.clone(),
+            run: result.run.clone(),
         });
     }
     (rows, changes)

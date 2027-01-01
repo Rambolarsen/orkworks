@@ -453,7 +453,7 @@ impl Evidence<'_> {
                     return None;
                 }
                 if reports.is_some() && seq < publication && key.0 == "objects" {
-                    admissions.precedes(&change["key"], seq)?;
+                    admissions.precedes(&change["key"], seq, attached)?;
                 }
                 if let Some(&(origin, expected)) = controls.get(&key) {
                     if seq == origin {

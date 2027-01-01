@@ -14,13 +14,132 @@ pub(in super::super) fn output(body: &Value) -> Row {
 }
 
 #[test]
-fn rating_can_add_a_distinct_output_source() {
+fn a_rating_cannot_reference_an_output_without_its_payload() {
     let e = with_output(|body| {
         let row = output(body);
         body["rating"]["evidenceReferences"] = json!([row.committed["digest"]]);
         Some(row)
     });
-    assert!(e.read(&mut Budget::new()).is_some());
+    assert!(e.read(&mut Budget::new()).is_none());
+}
+
+#[path = "report_subject_tests.rs"]
+mod subjects;
+
+#[test]
+fn an_informational_finding_needs_evidence_but_no_failure() {
+    for case in ["ok", "duplicate", "order", "extra", "missing", "too-long"] {
+        let e = cited(|body| {
+            let reference = body["criterionOutcomes"][0]["evidenceReferences"].clone();
+            body["criterionOutcomes"][0]["outcome"] = json!("satisfied");
+            body["qualityDimensionOutcomes"][0]["outcome"] = json!("meets");
+            body["qualityDimensionOutcomes"][0]["evidenceReferences"] = reference.clone();
+            body["rating"]["rating"] = json!(3);
+            body["rating"]["evidenceReferences"] = reference;
+            let finding = &mut body["findings"][0];
+            finding["requiresRework"] = json!(false);
+            finding["requiredImpactTargets"] = json!([]);
+            finding["description"] = json!("é".repeat(1023));
+            finding["location"] = json!("ab");
+            let mut second = finding.clone();
+            second["id"] = json!("z");
+            body["findings"].as_array_mut().unwrap().push(second);
+            let findings = &mut body["findings"];
+            match case {
+                "duplicate" => findings[1]["id"] = findings[0]["id"].clone(),
+                "order" => findings.as_array_mut().unwrap().reverse(),
+                "extra" => findings[1]["other"] = Value::Null,
+                "missing" => findings[1]["evidenceReference"] = Value::Null,
+                "too-long" => findings[1]["location"] = json!("abc"),
+                _ => (),
+            }
+        });
+        assert_eq!(e.read(&mut Budget::new()).is_some(), case == "ok", "{case}");
+    }
+}
+
+#[test]
+fn a_finding_must_name_a_failing_required_target_in_its_own_review() {
+    for case in [
+        "valid",
+        "criterion",
+        "dimension",
+        "rating",
+        "passed",
+        "order",
+        "duplicate",
+        "extra",
+        "missing",
+        "informational",
+    ] {
+        let e = cited(|body| {
+            let evidence = &body["criterionOutcomes"][0]["evidenceReferences"][0].clone();
+            body["qualityDimensionOutcomes"][0]["outcome"] = json!("below-standard");
+            body["qualityDimensionOutcomes"][0]["evidenceReferences"] = json!([evidence]);
+            body["rating"]["rating"] = json!(2);
+            body["rating"]["evidenceReferences"] = json!([evidence]);
+            let targets = &mut body["findings"][0]["requiredImpactTargets"];
+            *targets = json!([{"kind":"criterion","id":"C1"},{"kind":"quality-dimension","id":"correctness"},{"kind":"rating"}]);
+            match case {
+                "criterion" => targets[0]["id"] = json!("other"),
+                "dimension" => targets[1]["id"] = json!("other"),
+                "rating" => body["rating"]["rating"] = json!(3),
+                "passed" => body["criterionOutcomes"][0]["outcome"] = json!("satisfied"),
+                "order" => targets.as_array_mut().unwrap().reverse(),
+                "duplicate" => targets[1] = targets[0].clone(),
+                "extra" => targets[2]["id"] = json!("unexpected"),
+                "missing" => *targets = json!([]),
+                "informational" => body["findings"][0]["requiresRework"] = json!(false),
+                _ => (),
+            }
+        });
+        assert_eq!(
+            e.read(&mut Budget::new()).is_some(),
+            case == "valid",
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn citing_a_known_source_cannot_supply_a_missing_disputed_review() {
+    let e = cited(|body| {
+        let key = &body["findings"][0]["evidenceReference"];
+        body["findingDisputes"] = json!([{"target":{"reviewerIdentity":{"kind":"user","userReviewId":"absent"},
+            "evaluationRevision":1,"findingId":"f-c1"},"evidenceReference":key}]);
+    });
+    assert!(e.read(&mut Budget::new()).is_none());
+}
+
+#[test]
+fn a_sealed_outcome_must_be_a_declared_rating_criterion_or_dimension() {
+    for case in [
+        "rating",
+        "criterion",
+        "dimension",
+        "rationale",
+        "finding",
+        "field",
+    ] {
+        let e = cited(|body| match case {
+            "rating" => {
+                body["rating"]["rating"] = json!(4);
+                body["rating"]["evidenceReferences"] =
+                    body["criterionOutcomes"][0]["evidenceReferences"].clone();
+            }
+            "criterion" => body["criterionOutcomes"][0]["outcome"] = json!("unknown"),
+            "dimension" => {
+                body["qualityDimensionOutcomes"][0]["outcome"] = json!("satisfied");
+                body["qualityDimensionOutcomes"][0]["evidenceReferences"] =
+                    body["criterionOutcomes"][0]["evidenceReferences"].clone();
+            }
+            "rationale" => body["rating"]["rationale"] = json!(""),
+            "finding" => body["findings"][0]["description"] = json!("é".repeat(1024)),
+            "field" => body["criterionOutcomes"][0]["extra"] = Value::Null,
+            _ => unreachable!(),
+        });
+        assert!(e.read(&mut Budget::new()).is_none(), "{case}");
+    }
 }
 
 fn without_report_citations(output_only: bool, change: impl FnOnce(&mut Value)) -> Example {
@@ -51,13 +170,16 @@ fn without_report_citations(output_only: bool, change: impl FnOnce(&mut Value)) 
 }
 
 #[test]
-fn an_output_only_evaluation_must_name_the_admitted_parent() {
-    let valid = without_report_citations(true, |_| {});
+fn a_review_without_report_citations_still_needs_the_parent_and_any_referenced_output() {
+    let valid = without_report_citations(false, |_| {});
     assert!(valid.read(&mut Budget::new()).is_some());
-    let changed = without_report_citations(true, |id| {
+    let changed = without_report_citations(false, |id| {
         id["parentSessionId"] = json!("wrong-parent");
     });
     assert!(changed.read(&mut Budget::new()).is_none());
+    assert!(without_report_citations(true, |_| {})
+        .read(&mut Budget::new())
+        .is_none());
 }
 
 #[test]
@@ -135,7 +257,7 @@ fn revisions(
     rows: &mut Vec<Row>,
     edges: &mut Vec<Value>,
     alter: impl FnOnce(&mut Value) -> Option<Row>,
-    correct: impl Fn(&mut Value),
+    amend: impl Fn(&mut Value),
 ) -> Row {
     let source = edges[0]["consumer"].clone();
     let vectors: Value = serde_json::from_str(include_str!(concat!(
@@ -151,6 +273,21 @@ fn revisions(
     // Use the original subject run, separate from both report producers.
     let subject = roots::source(roots::SUBJECT);
     body["assignmentIdentity"] = subject["receipt"]["rootAssignmentIdentity"].clone();
+    let summary = roots::example_row("target-admitted", "summary_state", roots::SUBJECT);
+    let approved = &summary["checkpoint"]["material"];
+    for field in ["criteriaSnapshotDigest", "rubricSnapshotDigest"] {
+        body[field] = approved[field].clone();
+    }
+    body["criterionOutcomes"]
+        .as_array_mut()
+        .unwrap()
+        .truncate(1);
+    body["criterionOutcomes"][0]["criterionId"] = json!("C1");
+    body["qualityDimensionOutcomes"][0]["dimensionId"] = json!("correctness");
+    body["findings"].as_array_mut().unwrap().truncate(1);
+    body["findings"][0]["requiredImpactTargets"][0]["id"] = json!("C1");
+    let mut result = result_row(&body["assignmentIdentity"], None, |_| {});
+    body["resultDigest"] = result.committed["digest"].clone();
     let root = &subject["runDefinition"];
     for outcome in body["criterionOutcomes"].as_array_mut().unwrap() {
         outcome["evidenceReferences"] = json!([source["digest"]]);
@@ -159,28 +296,42 @@ fn revisions(
         finding["evidenceReference"] = source["digest"].clone();
     }
     let output = alter(&mut body);
-    identity["assignmentIdentity"] = body["assignmentIdentity"].clone();
+    // Owner tests vary the whole assignment. Keep its result self-consistent
+    // so those tests still exercise the independent run and bootstrap checks.
+    if result.key["identity"]["assignmentIdentity"] != body["assignmentIdentity"] {
+        result = result_row(&body["assignmentIdentity"], None, |_| {});
+        body["resultDigest"] = result.committed["digest"].clone();
+    }
+    rows.push(result);
+    let mut next = body;
     for revision in 1..=2 {
+        let mut body = next.clone();
         body["evaluationRevision"] = json!(revision);
-        if revision == 2 {
-            correct(&mut body);
+        amend(&mut body);
+        for field in [
+            "assignmentIdentity",
+            "resultRevision",
+            "resultDigest",
+            "reviewerIdentity",
+            "evaluationRevision",
+        ] {
+            identity[field] = body[field].clone();
         }
-        identity["evaluationRevision"] = json!(revision);
         let digest = domain("orkworks.assignment-evaluation.v1", &body).unwrap();
         identity["evaluationDigest"] = json!(digest);
         let mut row = prior(
             "objects",
             json!({"kind":"assignment-evaluation","identity":identity}),
         );
-        row.run["runId"] = root["runId"].clone();
+        row.run["runId"] = body["assignmentIdentity"]["runId"].clone();
         row.committed = json!({"body":body,"digest":digest});
         let edge = json!({"consumer":{"key":row.key,"digest":digest},"target":source,"purpose":"evaluation-evidence"});
         rows.push(row);
         edges.push(edge);
-        body["predecessor"] =
+        next["predecessor"] =
             json!({"kind":"revision","evaluationRevision":revision,"evaluationDigest":digest});
-        body["correctionReason"] = json!("Clarify rationale");
-        body["rating"]["rationale"] = json!("No quality assessment yet.");
+        next["correctionReason"] = json!("Clarify rationale");
+        next["rating"]["rationale"] = json!("No quality assessment yet.");
     }
     if let Some(row) = output {
         for i in [1, 2] {
@@ -214,20 +365,27 @@ fn evaluation_heads_need_each_original_transition_even_if_the_final_copies_agree
                     .find(|r| r.key["identity"]["evaluationRevision"] == 1)
                     .unwrap();
                 let earlier = json!({"key":old.key,"digest":old.committed["digest"]});
-                let head = rows.iter_mut().find(|r| r.table == "heads").unwrap();
+                let review_head = |table: &str, key: &Value| {
+                    table == "heads" && key["kind"] == "assignment-evaluation"
+                };
+                let head = rows
+                    .iter_mut()
+                    .find(|r| review_head(r.table, &r.key))
+                    .unwrap();
                 let at = if matches!(case, "omitted" | "rewritten") {
                     PRIOR
                 } else {
                     H
                 };
                 let writes = effects.get_mut(&at).unwrap();
-                let index = writes.iter().position(|c| c["table"] == "heads").unwrap();
+                let index = writes.iter().position(|c| c["key"] == head.key).unwrap();
                 match case {
                     "valid" => (),
                     "absent" => {
-                        rows.retain(|r| r.table != "heads");
+                        rows.retain(|r| !review_head(r.table, &r.key));
                         for changes in effects.values_mut() {
-                            changes.retain(|c| c["table"] != "heads");
+                            changes
+                                .retain(|c| !review_head(c["table"].as_str().unwrap(), &c["key"]));
                         }
                     }
                     "wrong-owner" => head.run["runId"] = json!(owners::PEER),
@@ -281,6 +439,7 @@ fn resealed_evaluations_require_the_exact_predecessor_and_correction_reason() {
                         None
                     },
                     |body| match case {
+                        _ if body["evaluationRevision"] != 2 => (),
                         "no-prior" => body["predecessor"] = json!({"kind":"no-head"}),
                         "wrong-digest" => {
                             body["predecessor"]["evaluationDigest"] = json!("d".repeat(64))
@@ -328,7 +487,6 @@ fn resealed_citations_must_resolve_in_every_location() {
         "qualityDimensionOutcomes",
         "rating",
         "findings",
-        "findingDisputes",
         "duplicate",
     ] {
         let e = cited(|body| {
@@ -336,9 +494,6 @@ fn resealed_citations_must_resolve_in_every_location() {
             match location {
                 "rating" => body["rating"]["evidenceReferences"] = json!([unknown]),
                 "findings" => body["findings"][0]["evidenceReference"] = unknown,
-                "findingDisputes" => {
-                    body["findingDisputes"] = json!([{"target":{"reviewerIdentity":body["reviewerIdentity"],"evaluationRevision":1,"findingId":"f-c1"},"evidenceReference":unknown}])
-                }
                 "duplicate" => {
                     let refs = &mut body["criterionOutcomes"][0]["evidenceReferences"];
                     *refs = json!([refs[0], refs[0]]);
