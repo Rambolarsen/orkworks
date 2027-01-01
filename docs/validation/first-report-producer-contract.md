@@ -536,11 +536,21 @@ require invalidation.
 
 At H the [citation check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/citations.rs)
 reads every supplied retained evaluation, including earlier revisions.
-It binds the evaluation reference to the body and owner run. Each distinct
-source key cited by criteria, quality dimensions, the rating or findings
-must resolve to the exact retained evidence object. A dispute can reuse
-only a source already cited by that revision. Repeating a citation across
-locations creates one dependency per revision and source.
+It binds the evaluation reference to the body, owner run and exact
+[earlier result](first-report-outcome-inventory.md#assignment-objects-and-heads-at-h).
+It recomputes the approved criteria and rubric digests and checks all
+outcome IDs, including optional criteria. A rework finding must point to
+one or more failures in that revision. Only required criteria, quality
+dimensions and the rating qualify. An informational finding has no targets.
+
+Each distinct source key cited by an outcome or finding must resolve to
+the exact retained evidence object. Repeating a citation across locations
+creates one dependency per revision and source. The [physical reader](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/physical_owners.rs)
+requires empty payload and evaluation artifact tables. That rules out
+output sources, even uncited ones, child reviews and performance reviews.
+Each result can have one user review and one correction. A replacement
+stream requires a separate invalidation record. A dispute requires another
+eligible review of the same result. This snapshot supports neither.
 
 Both dependency lookups must contain the full set of evaluation-to-source
 and source-to-report keys. The same keys must exist in storage, with a
@@ -549,9 +559,9 @@ The [assignment history check](first-report-outcome-inventory.md#assignment-obje
 requires each evaluation and result revision to advance its own head in
 the insertion proof. The reader compares the stored target and commit
 link with that history. First publication cannot change these records,
-sources or their links at C. Resolving each evaluation to its accepted
-subject result, validating output provenance and proving reviewer
-authority, disposition and eligibility remain open.
+sources or their links at C. The reader checks the stored user identity
+and reporter fields. It still needs independent evidence of authorization,
+candidate finalization, output provenance, disposition and eligibility.
 
 ### Retained report and assignment runs
 
@@ -561,8 +571,9 @@ against its workspace, run, initial input and input digest. Every retained
 report, assignment result and evaluation needs a run admitted before its insertion.
 The report producer and evaluation subject can belong to different runs.
 The assignment must name its run's parent. A root assignment must match
-the full identity in that run's preparation receipt. These checks apply even when
-the evaluation cites only assignment output or has no citations.
+the full identity in that run's preparation receipt. A child assignment
+must match the single frozen child in the supplied preparation. These
+checks also apply to an unassessed review with no citations.
 First publication cannot change these seeds.
 
 The [physical check](first-report-outcome-inventory.md#original-run-records-at-h)

@@ -5,6 +5,14 @@ use crate::taskmaster::root_bootstrap::wire::text;
 use serde_json::json;
 use std::collections::HashMap;
 
+fn subject(id: &Value) -> (&Value, &Value, &Value) {
+    (
+        &id["assignmentIdentity"],
+        &id["resultRevision"],
+        &id["resultDigest"],
+    )
+}
+
 pub(super) fn record(
     origins: &mut Origins,
     rows: &[CustodyRow],
@@ -16,7 +24,18 @@ pub(super) fn record(
         .map(|r| (&r.key, r))
         .collect();
     let mut streams = HashMap::<Value, BTreeMap<u64, &CustodyRow>>::new();
-    let mut counts = HashMap::new();
+    // The physical scan is in key order. Resolve against all immutable
+    // versions, including those displaced from the head by a later result.
+    let mut results = HashMap::new();
+    for row in rows
+        .iter()
+        .filter(|r| r.table == "objects" && r.key["kind"] == "assignment-result")
+    {
+        let id = subject(&row.key["identity"]);
+        if results.insert(id, (sequence(&row.origin)?, None)).is_some() {
+            return None;
+        }
+    }
     for row in rows.iter().filter(|r| r.table == "objects") {
         let at = sequence(&row.origin)?;
         budget.json(&row.committed)?;
@@ -28,16 +47,12 @@ pub(super) fn record(
                 json!({"kind":"assignment-result","identity":id["assignmentIdentity"]})
             }
             "assignment-evaluation" => {
-                let result = (
-                    &id["assignmentIdentity"],
-                    &id["resultRevision"],
-                    &id["resultDigest"],
-                );
-                let (children, users) = counts.entry(result).or_insert((0, 0));
-                match id["reviewerIdentity"]["kind"].as_str()? {
-                    "child" if *children < 12 => *children += 1,
-                    "user" if *users < 4 && id["evaluationRevision"].as_u64()? <= 2 => *users += 1,
-                    _ => return None,
+                let (inserted, user) = results.get_mut(&subject(id))?;
+                // An additional user stream requires the first one's
+                // invalidation. No disposition object is admitted here.
+                let reviewer = &id["reviewerIdentity"];
+                if *inserted >= at || *user.get_or_insert(reviewer) != reviewer {
+                    return None;
                 }
                 json!({"kind":"assignment-evaluation","identity":{
                     "assignmentIdentity":id["assignmentIdentity"],"resultRevision":id["resultRevision"],

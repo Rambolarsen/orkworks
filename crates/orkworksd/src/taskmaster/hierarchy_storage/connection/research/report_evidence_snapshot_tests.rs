@@ -11,7 +11,19 @@ fn a_complete_evaluation_history_requires_its_current_head() {
     let e = two_revisions();
     let mut db = snapshot(&e);
     assert!(accepted(&e, &mut db));
-    assert_eq!(db.execute("DELETE FROM heads", []).unwrap(), 1);
+    let head = e.retained.rows[0]
+        .entries
+        .iter()
+        .find(|r| r.table == "heads" && r.key["kind"] == "assignment-evaluation")
+        .unwrap();
+    assert_eq!(
+        db.execute(
+            "DELETE FROM heads WHERE key=?1",
+            [canonical(&head.key).unwrap()]
+        )
+        .unwrap(),
+        1
+    );
     assert!(!accepted(&e, &mut db));
 }
 
@@ -21,7 +33,7 @@ fn the_last_evaluation_owns_the_head_link_through_a_later_assessment() {
     let key = e.retained.rows[0]
         .entries
         .iter()
-        .find(|r| r.table == "heads")
+        .find(|r| r.table == "heads" && r.key["kind"] == "assignment-evaluation")
         .unwrap()
         .key
         .clone();
@@ -101,8 +113,21 @@ fn preparation_and_the_result_proof_must_agree_on_existence_owner_and_bytes() {
     use crate::taskmaster::hierarchy_storage::connection::research::{
         recount::Source, recount_tests,
     };
-    for case in ["later", "gone", "valid", "omitted", "owner", "bytes"] {
-        let (rows, changes) = peer_rows(|_| {});
+    for case in [
+        "later",
+        "gone",
+        "valid",
+        "omitted",
+        "owner",
+        "bytes",
+        "before-attachment",
+    ] {
+        let (rows, changes) = if case == "before-attachment" {
+            let (prefix, _) = vectors();
+            with_prior_result(&prefix["chain"]["assignment"]["assignmentIdentity"], |_| {})
+        } else {
+            peer_rows(|_| {})
+        };
         let result = rows
             .iter()
             .find(|r| r.table == "objects" && r.key["kind"] == "assignment-result")
@@ -304,21 +329,33 @@ fn effect(row: &Row) -> Value {
 }
 
 #[test]
-fn an_independent_source_requires_its_own_direct_proof_in_both_places() {
+fn even_an_uncited_output_source_needs_its_backing_payload() {
     let row = output_source();
     let key = row.key.clone();
     let change = effect(&row);
-    let (mut e, link) = before_h(vec![row], &[change], &[]);
+    let (e, link) = before_h(vec![row], &[change], &[]);
     let mut db = snapshot(&e);
     replace(&db, "objects", &key, |v| v["lastCommit"] = link);
-    assert!(accepted(&e, &mut db));
-    let proof = e.local.proofs.remove(&PRIOR).unwrap();
     assert!(!accepted(&e, &mut db));
-    e.local.proofs.insert(PRIOR, proof);
+}
+
+#[test]
+fn an_independent_result_requires_its_own_direct_proof_in_both_places() {
+    let mut e = two_revisions();
+    let manifest: Value = serde_json::from_slice(&e.roots[&SUBJECT_RESULT]).unwrap();
+    assert_eq!(manifest["predecessor"], e.proof_link(EARLY_START));
+    let mut db = snapshot(&e);
+    assert!(accepted(&e, &mut db));
+    let proof = e.roots.remove(&SUBJECT_RESULT).unwrap();
+    assert!(!accepted(&e, &mut db));
+    e.roots.insert(SUBJECT_RESULT, proof);
     assert!(accepted(&e, &mut db));
     assert_eq!(
-        db.execute("DELETE FROM commit_proof WHERE sequence=?1", [PRIOR as i64])
-            .unwrap(),
+        db.execute(
+            "DELETE FROM commit_proof WHERE sequence=?1",
+            [SUBJECT_RESULT as i64]
+        )
+        .unwrap(),
         1
     );
     assert!(!accepted(&e, &mut db));

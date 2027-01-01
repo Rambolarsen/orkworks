@@ -90,20 +90,52 @@ fn remove_last<T>(pages: &mut [Page<T>]) {
 
 #[test]
 fn child_uses_the_run_parent_but_its_own_configuration() {
-    for same_parent in [true, false] {
+    for case in [
+        "valid",
+        "parent",
+        "task",
+        "configuration",
+        "optional",
+        "optional-impact",
+        "order",
+        "root-rubric",
+    ] {
         let e = cited(|body| {
-            let root = &body["assignmentIdentity"];
-            let parent = if same_parent {
-                root["parentSessionId"].clone()
-            } else {
-                json!("other-parent")
-            };
-            body["assignmentIdentity"] = json!({"kind":"child","workspaceId":root["workspaceId"],
-                "runId":root["runId"],"planId":"plan","planRevision":1,"taskId":"task",
-                "taskVersion":1,"reservationId":"reservation","parentSessionId":parent,
-                "childSessionId":"child","configurationId":"config","configurationDigest":"f".repeat(64)});
+            let (prefix, _) = vectors();
+            body["assignmentIdentity"] =
+                prefix["chain"]["assignment"]["assignmentIdentity"].clone();
+            // These independently published digests and outcomes differ from the root.
+            body["criteriaSnapshotDigest"] =
+                json!("63aac4ac7db337c6b11fc8e93160eebbc84f93397e2bcfedf06a22e75aa49ad7");
+            if case != "root-rubric" {
+                body["rubricSnapshotDigest"] =
+                    json!("558e8a4028f0f03077426949895a71b7cdfb4d38b32227d790fa9f4b6ba1ff59");
+            }
+            if case != "optional" {
+                body["criterionOutcomes"].as_array_mut().unwrap().push(json!({
+                    "criterionId":"C2","outcome":"unassessed","rationale":"Unknown.","evidenceReferences":[]}));
+            }
+            match case {
+                "parent" => body["assignmentIdentity"]["parentSessionId"] = json!("other-parent"),
+                "task" => body["assignmentIdentity"]["taskId"] = json!("other-task"),
+                "configuration" => {
+                    body["assignmentIdentity"]["configurationDigest"] = json!("f".repeat(64))
+                }
+                "order" => body["criterionOutcomes"].as_array_mut().unwrap().reverse(),
+                "optional-impact" => {
+                    body["criterionOutcomes"][1]["outcome"] = json!("unsatisfied");
+                    body["criterionOutcomes"][1]["evidenceReferences"] =
+                        body["criterionOutcomes"][0]["evidenceReferences"].clone();
+                    body["findings"][0]["requiredImpactTargets"][0]["id"] = json!("C2");
+                }
+                _ => (),
+            }
         });
-        assert_eq!(e.read(&mut Budget::new()).is_some(), same_parent);
+        assert_eq!(
+            e.read(&mut Budget::new()).is_some(),
+            case == "valid",
+            "{case}"
+        );
     }
 }
 

@@ -429,6 +429,14 @@ no predecessor. Each later revision must name the exact preceding
 revision and digest. An evaluation starts without a correction reason.
 Corrections require a nonempty reason of at most 2 KiB.
 
+For every evaluation, the reader looks up the full assignment identity,
+result revision and result digest among the retained result insertions.
+The insertion must precede the evaluation. A result for the publishing
+child must also follow its attachment. For example, a review of result 1
+can still resolve after result 2 becomes the head. Substituting result 2
+for the missing original fails, even if the review and its evidence
+links agree with each other.
+
 Each immutable insertion must advance the matching generic head in
 that same proof, using the preceding target's commitment. The current
 head must match the final target, owner run and original commit link.
@@ -447,15 +455,17 @@ even at zero bytes, and this projection requires that table to be empty.
 An elapsed observation must name the result's generation. No cost source
 is approved in the [evaluation contract](../superpowers/specs/2026-10-04-assignment-evaluation-design.md).
 
-Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- publication::custody::citations publication::physical::evidence`.
+Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- publication::custody::citations publication::custody::owners publication::physical::evidence`.
 The [revision tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_citation_tests.rs)
 rebuild commitments after changing predecessor data. The
+[subject tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_subject_tests.rs)
+vary the result insertion order and change one review at a time. The
 [snapshot tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_evidence_snapshot_tests.rs)
-check a result from a different run, the original receipt after a later
-assessment and a replaced head link. This verifies record history only.
-Candidate finalization, output provenance, the evaluation's subject
-result, reviewer authority, eligibility and disposition still need their
-own evidence.
+check results from another run, a child result before attachment, missing
+proofs, the original receipt after a later assessment and a replaced head
+link. The reader can establish which stored result a review names.
+Candidate finalization, output provenance, reviewer authority, eligibility
+and disposition still need their own evidence.
 
 ## Physical evidence and dependencies at H
 
@@ -488,8 +498,9 @@ The shared budget includes the physical keys, the saved object keys,
 each repeated lookup, the proof reads and the end of each scan.
 Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- publication::physical::evidence`.
 The [in-memory tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_evidence_snapshot_tests.rs)
-also exercise a source whose proof no other lookup requires. Synthetic
-insertion proofs cannot establish a producer's authority or disposition.
+also remove the result insertion proof from the supplied history and
+from SQLite in turn. Either omission fails. Synthetic insertion proofs
+cannot establish a producer's authority or disposition.
 Other dependency owners still owe complete membership and source checks.
 
 ## Original run records at H

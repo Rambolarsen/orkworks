@@ -69,7 +69,7 @@ impl<'a> Seeds<'a> {
             return None;
         }
         let mut parents = HashSet::new();
-        let mut assignments = HashMap::new();
+        let mut roots = HashMap::new();
         for (row, origin) in seeds {
             let key = &row.key;
             let (source, admission) = sources.remove(key)?;
@@ -97,20 +97,33 @@ impl<'a> Seeds<'a> {
             {
                 return None;
             }
-            assignments.insert(key, assignment);
+            roots.insert(key, &source.committed);
         }
-        if !sources.is_empty() || !assignments.contains_key(&local.selection.before.run["key"]) {
+        if !sources.is_empty() || !roots.contains_key(&local.selection.before.run["key"]) {
             return None;
         }
-        Some(Self(assignments))
+        Some(Self(roots))
     }
 
-    pub(super) fn check_assignment(&self, evaluation: &Row) -> Option<()> {
-        let root = *self.0.get(&evaluation.run)?;
-        let assignment = &evaluation.committed["body"]["assignmentIdentity"];
-        (assignment["parentSessionId"] == root["parentSessionId"]
-            && (assignment["kind"] != "root" || assignment == root))
-            .then_some(())
+    // This prefix has one verified child preparation. A matching run
+    // and parent alone cannot supply a different child's approved inputs.
+    pub(super) fn context<'b>(
+        &'b self,
+        row: &Row,
+        local: &'b ControlInputs<'_>,
+    ) -> Option<(&'b Value, &'b Value)> {
+        let source = *self.0.get(&row.run)?;
+        let root = &source["receipt"]["rootAssignmentIdentity"];
+        let assignment = &row.committed["body"]["assignmentIdentity"];
+        if assignment == root {
+            let bootstrap = &source["bootstrap"];
+            return Some((&bootstrap["assignment"]["criteria"], &bootstrap["rubric"]));
+        }
+        let child = local.preparation;
+        if assignment != &child.frozen || assignment["parentSessionId"] != root["parentSessionId"] {
+            return None;
+        }
+        Some((&child.source["criteria"], &child.source["rubric"]))
     }
 }
 
