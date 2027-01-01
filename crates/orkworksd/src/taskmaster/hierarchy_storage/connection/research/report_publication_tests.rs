@@ -51,8 +51,8 @@ const AT: Timeline = Timeline {
     parent: START,
     plan: PLAN,
     // Independent proofs allow gaps before intent and before PRIOR.
-    child: 22,
-    header: 22,
+    child: 24,
+    header: 24,
 };
 const RESERVE: u64 = AT.reservation();
 const APPROVE: u64 = PLAN + 1;
@@ -61,7 +61,9 @@ const ALLOCATE: u64 = RESERVE + 2;
 const ATTACH: u64 = RESERVE + 3;
 const SPAWN_INTENT: u64 = ATTACH + 2;
 const EARLY_START: u64 = SPAWN_INTENT + 1;
-const SUBJECT_RESULT: u64 = EARLY_START + 1;
+const SUBJECT_CANDIDATE: u64 = EARLY_START + 1;
+const SUBJECT_RESULT: u64 = SUBJECT_CANDIDATE + 1;
+const NEXT_CANDIDATE: u64 = SUBJECT_RESULT + 1;
 const H: u64 = AT.header();
 const PRIOR: u64 = H - 1;
 const PUBLISH: u64 = AT.report();
@@ -149,9 +151,20 @@ fn with_sources(
 }
 
 fn with_start(
+    rows: Vec<Row>,
+    runs: Vec<(u64, Row)>,
+    child: u64,
+    alter: impl Fn(&Row, &mut roots::Root),
+    mutate: impl Fn(u64, &mut Value),
+) -> Example {
+    with_steps(rows, runs, child, &[], alter, mutate)
+}
+
+fn with_steps(
     mut rows: Vec<Row>,
     runs: Vec<(u64, Row)>,
     child: u64,
+    writes: &[u64],
     alter: impl Fn(&Row, &mut roots::Root),
     mutate: impl Fn(u64, &mut Value),
 ) -> Example {
@@ -194,8 +207,7 @@ fn with_start(
           "summaryVersion":0,"completedResearchPlan":null,"currentSummary":null,
           "pendingStageContinue":null,"finishDisposition":null}}});
     let mut admissions = admitted::History::new(&runs, &roots, &selector, &mut rows);
-    // A reviewed result has its own commit before the cited report,
-    // the initial evaluation and its correction.
+    // Leave room for the cited report before the first evaluation.
     let evaluated = rows
         .iter()
         .any(|r| r.table == "objects" && r.key["kind"] == "assignment-evaluation");
@@ -212,16 +224,8 @@ fn with_start(
                 .then_some(EARLY),
         )
         .chain([APPROVE, INTENT, ALLOCATE, SPAWN_INTENT])
-        .chain(
-            (evaluated && rows.iter().any(|r| r.key["kind"] == "assignment-result"))
-                .then_some(SUBJECT_RESULT),
-        )
-        .chain(
-            evaluated
-                .then_some([PRIOR - 1, PRIOR])
-                .into_iter()
-                .flatten(),
-        )
+        .chain(writes.iter().copied())
+        .chain(evaluated.then_some(PRIOR - 1))
         .collect::<Vec<_>>();
     let launch_steps = launch::steps(&prefix, admissions.prior_peer_controls);
     // A later peer can change the workspace total without rewriting
@@ -684,6 +688,22 @@ fn the_run_owners_and_the_retained_keys_must_agree_in_both_directions() {
     }
 }
 
+fn candidate_row(result: &Value) -> Row {
+    let mut body = result.clone();
+    for field in ["resultRevision", "candidateDigest", "timeCostEvidence"] {
+        body.as_object_mut().unwrap().remove(field);
+    }
+    let assignment = &body["assignmentIdentity"];
+    let digest = domain("orkworks.assignment-result-candidate.v1", &body).unwrap();
+    Row {
+        table: "objects",
+        key: json!({"kind":"assignment-result-candidate","identity":{
+            "assignmentIdentity":assignment,"candidateDigest":digest}}),
+        committed: json!({"body":body,"digest":digest}),
+        run: json!({"workspaceId":assignment["workspaceId"],"runId":assignment["runId"]}),
+    }
+}
+
 fn result_row(assignment: &Value, previous: Option<&Row>, alter: impl FnOnce(&mut Value)) -> Row {
     let kind = if assignment["kind"] == "root" {
         "parent-runtime"
@@ -698,14 +718,12 @@ fn result_row(assignment: &Value, previous: Option<&Row>, alter: impl FnOnce(&mu
         ),
         None => (1, json!({"kind":"no-head"})),
     };
+    let generation = if previous.is_some() { "3" } else { "2" };
     let mut body = json!({"schemaVersion":1,"assignmentIdentity":assignment,
-        "authorityGeneration":{"kind":kind,"generation":"2".repeat(64),"sidecarGeneration":"1".repeat(64)},
-        "predecessor":predecessor,"outputs":[]});
-    body["candidateDigest"] =
-        json!(domain("orkworks.assignment-result-candidate.v1", &body).unwrap());
-    body["timeCostEvidence"] = json!([]);
-    body["resultRevision"] = json!(revision);
+        "authorityGeneration":{"kind":kind,"generation":generation.repeat(64),"sidecarGeneration":"1".repeat(64)},
+        "predecessor":predecessor,"outputs":[],"timeCostEvidence":[],"resultRevision":revision});
     alter(&mut body);
+    body["candidateDigest"] = candidate_row(&body).committed["digest"].take();
     let digest = domain("orkworks.assignment-result.v1", &body).unwrap();
     let key = json!({"kind":"assignment-result","identity":{
         "assignmentIdentity":assignment,"resultRevision":revision,"resultDigest":digest}});
@@ -749,15 +767,26 @@ fn peer_result() -> Example {
 }
 
 fn with_peer_result(alter: impl FnOnce(&mut Value)) -> Example {
-    let (rows, changes) = peer_rows(alter);
-    with_proofs(rows, |seq, m| {
-        if seq == H {
-            m["changes"]
-                .as_array_mut()
-                .unwrap()
-                .extend_from_slice(&changes);
-        }
-    })
+    let (mut rows, changes) = peer_rows(alter);
+    let first = add_candidate(&mut rows);
+    let runs = initial_runs(&rows);
+    custody::with_writes(
+        rows,
+        runs,
+        BTreeMap::from([(PRIOR, vec![first]), (H, changes)]),
+    )
+}
+
+fn add_candidate(rows: &mut Vec<Row>) -> Value {
+    let result = rows
+        .iter()
+        .find(|r| r.table == "objects" && r.key["kind"] == "assignment-result")
+        .unwrap();
+    let candidate = candidate_row(&result.committed["body"]);
+    let effect =
+        insert(&json!({"table":"objects","key":candidate.key,"value":candidate.committed}));
+    rows.push(candidate);
+    effect
 }
 
 #[test]
@@ -791,7 +820,7 @@ fn a_resealed_result_needs_a_matching_generation_and_cannot_imply_missing_payloa
         });
         assert_eq!(
             e.read(&mut Budget::new()).is_some(),
-            matches!(case, "missing" | "elapsed"),
+            case == "elapsed",
             "{case}"
         );
     }

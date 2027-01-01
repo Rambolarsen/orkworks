@@ -8,7 +8,12 @@ fn matching_evaluation_and_dependency_proofs_cannot_replace_the_subject_result()
         |_| {},
         |rows, edges| {
             let run = add_revisions(rows, edges, |_| None);
-            rows.retain(|row| row.key["kind"] != "assignment-result");
+            rows.retain(|row| {
+                !matches!(
+                    row.key["kind"].as_str(),
+                    Some("assignment-result" | "assignment-result-candidate")
+                )
+            });
             Some((SUBJECT_ADMIT, run))
         },
     );
@@ -49,6 +54,7 @@ fn a_correction_keeps_its_exact_subject_even_when_the_result_head_moves() {
                         }
                         None
                     });
+                    rows.push(candidate_row(&next.committed["body"]));
                     rows.push(next);
                     Some((SUBJECT_ADMIT, run))
                 },

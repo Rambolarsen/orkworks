@@ -302,6 +302,7 @@ fn revisions(
         result = result_row(&body["assignmentIdentity"], None, |_| {});
         body["resultDigest"] = result.committed["digest"].clone();
     }
+    rows.push(candidate_row(&result.committed["body"]));
     rows.push(result);
     let mut next = body;
     for revision in 1..=2 {

@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "report_candidate_tests.rs"]
+mod candidates;
+
 #[path = "report_citation_tests.rs"]
 pub(super) mod citations;
 
@@ -119,18 +122,7 @@ fn with_effects(
     }
     rows.extend(heads.into_iter().map(|(head, _)| head));
     amend(&mut rows, &mut effects);
-    let mut e = with_runs(rows, runs, |seq, m| {
-        if let Some(at) = effects.get(&seq) {
-            m["changes"].as_array_mut().unwrap().extend_from_slice(at);
-        }
-    });
-    for (at, changes) in effects {
-        for change in changes {
-            if matches!(change["table"].as_str(), Some("objects" | "heads")) {
-                e.custody_origins.insert(change["key"].clone(), at);
-            }
-        }
-    }
+    let mut e = with_writes(rows, runs, effects);
     let view = &e.retained.rows[0].view;
     e.custody = Custody {
         profiles: capture(view, vec![(identity, profile)]),
@@ -140,8 +132,48 @@ fn with_effects(
     e
 }
 
+pub(super) fn with_writes(
+    rows: Vec<Row>,
+    runs: Vec<(u64, Row)>,
+    effects: BTreeMap<u64, Vec<Value>>,
+) -> Example {
+    let steps = effects.keys().copied().collect::<Vec<_>>();
+    let mut e = with_steps(
+        rows,
+        runs,
+        EARLY_START,
+        &steps,
+        |_, _| {},
+        |seq, m| {
+            if let Some(at) = effects.get(&seq) {
+                m["changes"].as_array_mut().unwrap().extend_from_slice(at);
+            }
+        },
+    );
+    for (at, changes) in effects {
+        for change in changes {
+            if matches!(change["table"].as_str(), Some("objects" | "heads")) {
+                e.custody_origins.insert(change["key"].clone(), at);
+            }
+        }
+    }
+    e
+}
+
 fn source_origin(key: &Value, rows: &[Row]) -> u64 {
     match key["kind"].as_str().unwrap() {
+        "assignment-result-candidate" => {
+            if rows.iter().any(|row| {
+                row.key["kind"] == "assignment-result"
+                    && row.committed["body"]["resultRevision"] == 2
+                    && row.committed["body"]["candidateDigest"]
+                        == key["identity"]["candidateDigest"]
+            }) {
+                NEXT_CANDIDATE
+            } else {
+                SUBJECT_CANDIDATE
+            }
+        }
         "assignment-result" if key["identity"]["resultRevision"] == 1 => SUBJECT_RESULT,
         "assignment-evaluation" if key["identity"]["evaluationRevision"] == 1 => PRIOR,
         "assignment-evidence-source"
@@ -164,6 +196,9 @@ fn publication_cannot_create_or_remove_report_evidence() {
         "target":{"key":{"kind":"research-report","identity":source["reportIdentity"]},
         "digest":source["contentDigest"]},"purpose":"evaluation-evidence"});
     let evaluation = citations::evaluation_ref();
+    let assignment = &evaluation["key"]["identity"]["assignmentIdentity"];
+    let result = result_row(assignment, None, |_| {});
+    let candidate = candidate_row(&result.committed["body"]);
     let mut head = evaluation["key"].clone();
     let stream = head["identity"].as_object_mut().unwrap();
     stream.remove("evaluationDigest");
@@ -174,6 +209,7 @@ fn publication_cannot_create_or_remove_report_evidence() {
         ("objects", owner.key),
         ("objects", output_edge["target"]["key"].clone()),
         ("dependencies", edge),
+        ("objects", candidate.key),
         ("objects", evaluation["key"].clone()),
         ("heads", head),
         ("run_states", prior("objects", Value::Null).run),

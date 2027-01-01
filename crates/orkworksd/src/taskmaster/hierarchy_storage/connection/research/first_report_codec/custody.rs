@@ -148,9 +148,11 @@ impl Custody {
                         return None;
                     }
                 }
+                "objects" if row.key["kind"] == "assignment-result-candidate" => {
+                    citations::candidate(row)?;
+                }
                 "objects" if row.key["kind"] == "assignment-result" => {
-                    citations::result(row)?;
-                    owners.context(row, local)?;
+                    citations::result(row, owners.context(row, local)?.declarations)?;
                 }
                 "objects" if row.key["kind"] != "research-report" => (),
                 _ => continue,
