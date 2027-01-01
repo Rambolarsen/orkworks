@@ -130,9 +130,10 @@ pub(super) fn selected_plan(
     meta: &SessionMetadata,
     root: &PathBuf,
     path: &str,
+    home: Option<&Path>,
 ) -> std::io::Result<PlanReference> {
     let refused = |reason| Error::new(ErrorKind::PermissionDenied, reason);
-    let (worktree_root, relative_path) = resolve_printed_plan_path(root, path)
+    let (worktree_root, relative_path) = resolve_printed_plan_path_with_home(root, path, home)
         .map_err(|_| refused("plan path resolution failed"))?;
     if meta.worktree_binding.is_some() && &worktree_root != root {
         return Err(refused("document is outside the bound worktree"));

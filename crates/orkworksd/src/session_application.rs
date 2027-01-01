@@ -28,7 +28,7 @@ use crate::metadata::lifecycle_mutations::{TerminalStatus, TransitionStatus};
 use crate::metadata::session_storage::SessionStorage;
 use crate::metadata::session_transactions::{SessionTransactionError, WriteScope};
 use crate::plan_handoff::{
-    normalize_reported_plan_path, resolve_openable_plan_reference, resolve_printed_plan_path,
+    normalize_reported_plan_path, resolve_openable_plan_reference,
     resolve_printed_plan_path_with_home,
 };
 use crate::runtime::observed_status::apply_live_attention_fields;
@@ -5179,60 +5179,91 @@ impl SessionApplication {
         let state = self.state.clone();
         let id = id.to_string();
         tokio::task::spawn_blocking(move || {
-            let application = Self::new(state.clone());
-            if let Some(writes) = application.sql_writes() {
-                return application.select_plan_sql(writes, &id, printed_path);
-            }
-            let (expected_store, expected_meta) = {
-                let workspace = state.workspace.lock().unwrap();
-                let workspace = workspace.as_ref().ok_or(SessionError::Conflict)?;
-                (
-                    workspace.metadata.branch_documents.clone(),
-                    workspace
-                        .metadata
-                        .read_session(&id)
-                        .ok_or(SessionError::NotFound)?,
-                )
-            };
-            let location = PlanLocation::capture(&state, &expected_meta)
-                .map_err(|_| SessionError::Conflict)?;
-            let workspace = state.workspace.lock().unwrap();
-            let workspace = workspace.as_ref().ok_or(SessionError::Conflict)?;
-            if !Arc::ptr_eq(&expected_store, &workspace.metadata.branch_documents) {
-                return Err(SessionError::Conflict);
-            }
-            let record = workspace
-                .metadata
-                .mutate_session(&id, WriteScope::NONE, |meta| {
-                    if meta.cwd != expected_meta.cwd
-                        || meta.worktree_binding != expected_meta.worktree_binding
-                        || !location.matches(&state, meta)
-                    {
-                        return Err(std::io::Error::new(
-                            std::io::ErrorKind::PermissionDenied,
-                            "session location changed",
-                        ));
-                    }
-                    let reference =
-                        plan_paths::selected_plan(meta, &location.directory, &printed_path)?;
-                    if !location.matches(&state, meta) {
-                        return Err(std::io::Error::new(
-                            std::io::ErrorKind::PermissionDenied,
-                            "session location changed",
-                        ));
-                    }
-                    meta.plan_path = Some(reference);
-                    Ok(())
-                })
-                .map_err(metadata_transaction_error)?;
-            let documents = &workspace.metadata.branch_documents;
-            let selected = plan_paths::publish_selected_plan(documents, &record.metadata)?;
-            let event = plan_paths::selected_event(&record.metadata);
-            workspace.metadata.append_event(&id, &event);
-            Ok(selected)
+            let home = dirs::home_dir();
+            Self::select_plan_blocking(state, id, printed_path, home)
         })
         .await
         .map_err(|_| SessionError::Internal("application operation failed"))?
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn select_plan_with_home(
+        &self,
+        id: &str,
+        selection: PlanSelection,
+        home: Option<PathBuf>,
+    ) -> Result<PlanSelectionResult, SessionError> {
+        let PlanSelection { printed_path } = selection;
+        let state = self.state.clone();
+        let id = id.to_string();
+        tokio::task::spawn_blocking(move || {
+            Self::select_plan_blocking(state, id, printed_path, home)
+        })
+        .await
+        .map_err(|_| SessionError::Internal("application operation failed"))?
+    }
+
+    fn select_plan_blocking(
+        state: Arc<AppState>,
+        id: String,
+        printed_path: String,
+        home: Option<PathBuf>,
+    ) -> Result<PlanSelectionResult, SessionError> {
+        let application = Self::new(state.clone());
+        if let Some(writes) = application.sql_writes() {
+            return application.select_plan_sql(writes, &id, printed_path, home);
+        }
+        let (expected_store, expected_meta) = {
+            let workspace = state.workspace.lock().unwrap();
+            let workspace = workspace.as_ref().ok_or(SessionError::Conflict)?;
+            (
+                workspace.metadata.branch_documents.clone(),
+                workspace
+                    .metadata
+                    .read_session(&id)
+                    .ok_or(SessionError::NotFound)?,
+            )
+        };
+        let location =
+            PlanLocation::capture(&state, &expected_meta).map_err(|_| SessionError::Conflict)?;
+        let workspace = state.workspace.lock().unwrap();
+        let workspace = workspace.as_ref().ok_or(SessionError::Conflict)?;
+        if !Arc::ptr_eq(&expected_store, &workspace.metadata.branch_documents) {
+            return Err(SessionError::Conflict);
+        }
+        let record = workspace
+            .metadata
+            .mutate_session(&id, WriteScope::NONE, |meta| {
+                if meta.cwd != expected_meta.cwd
+                    || meta.worktree_binding != expected_meta.worktree_binding
+                    || !location.matches(&state, meta)
+                {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "session location changed",
+                    ));
+                }
+                let reference = plan_paths::selected_plan(
+                    meta,
+                    &location.directory,
+                    &printed_path,
+                    home.as_deref(),
+                )?;
+                if !location.matches(&state, meta) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "session location changed",
+                    ));
+                }
+                meta.plan_path = Some(reference);
+                Ok(())
+            })
+            .map_err(metadata_transaction_error)?;
+        let documents = &workspace.metadata.branch_documents;
+        let selected = plan_paths::publish_selected_plan(documents, &record.metadata)?;
+        let event = plan_paths::selected_event(&record.metadata);
+        workspace.metadata.append_event(&id, &event);
+        Ok(selected)
     }
 
     pub(crate) fn set_active_session(&self, session_id: &str) -> Result<(), SessionError> {
@@ -13946,9 +13977,26 @@ mod tests {
         );
     }
 
-    #[test]
-    fn printed_plan_fallback_persists_valid_path_and_preserves_existing_plan() {
-        let root = tempfile::tempdir().unwrap();
+    async fn isolated_session_plan_home(test: &str) -> Option<PathBuf> {
+        let exact = format!("session_application::tests::{test}");
+        crate::test_support::isolated_git_fixture::home(
+            &exact,
+            "orkworks-session-plan-",
+            "session_application.rs",
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn printed_plan_fallback_persists_valid_path_and_preserves_existing_plan() {
+        let Some(home) = isolated_session_plan_home(
+            "printed_plan_fallback_persists_valid_path_and_preserves_existing_plan",
+        )
+        .await
+        else {
+            return;
+        };
+        let root = tempfile::tempdir_in(&home).unwrap();
         git2::Repository::init(root.path()).unwrap();
         let plan = root.path().join("docs/superpowers/plans/fallback.md");
         std::fs::create_dir_all(plan.parent().unwrap()).unwrap();
@@ -13976,7 +14024,11 @@ mod tests {
             .metadata
             .write_session(&session);
 
-        assert!(application.persist_printed_plan_fallback(id, "docs/superpowers/plans/fallback.md"));
+        assert!(application.persist_printed_plan_fallback_with_home(
+            id,
+            "docs/superpowers/plans/fallback.md",
+            Some(&home),
+        ));
         let stored = state
             .workspace
             .lock()
@@ -13996,15 +14048,23 @@ mod tests {
             Some(root.path().canonicalize().unwrap().display().to_string())
         );
         assert_eq!(reference.source, metadata::PlanSource::TerminalFallback);
-        assert!(
-            !application.persist_printed_plan_fallback(id, "docs/superpowers/plans/fallback.md")
-        );
+        assert!(!application.persist_printed_plan_fallback_with_home(
+            id,
+            "docs/superpowers/plans/fallback.md",
+            Some(&home),
+        ));
     }
 
-    #[test]
-    fn printed_plan_fallback_persists_shell_home_path_from_its_worktree() {
-        let home = tempfile::tempdir().unwrap();
-        let root = home.path().join("workspace/repo");
+    #[tokio::test]
+    async fn printed_plan_fallback_persists_shell_home_path_from_its_worktree() {
+        let Some(home) = isolated_session_plan_home(
+            "printed_plan_fallback_persists_shell_home_path_from_its_worktree",
+        )
+        .await
+        else {
+            return;
+        };
+        let root = home.join("workspace/repo");
         std::fs::create_dir_all(root.join("docs/superpowers/specs")).unwrap();
         git2::Repository::init(&root).unwrap();
         let plan = root.join("docs/superpowers/specs/fallback.md");
@@ -14035,7 +14095,7 @@ mod tests {
         assert!(application.persist_printed_plan_fallback_with_home(
             id,
             "~/workspace/repo/docs/superpowers/specs/fallback.md",
-            Some(home.path()),
+            Some(&home),
         ));
         let reference = state
             .workspace
@@ -14059,9 +14119,16 @@ mod tests {
         assert_eq!(reference.source, metadata::PlanSource::TerminalFallback);
     }
 
-    #[test]
-    fn printed_plan_fallback_resolves_relative_path_from_session_cwd() {
-        let base = tempfile::tempdir().unwrap();
+    #[tokio::test]
+    async fn printed_plan_fallback_resolves_relative_path_from_session_cwd() {
+        let Some(home) = isolated_session_plan_home(
+            "printed_plan_fallback_resolves_relative_path_from_session_cwd",
+        )
+        .await
+        else {
+            return;
+        };
+        let base = tempfile::tempdir_in(&home).unwrap();
         let main = base.path().join("main");
         let linked = base.path().join("linked");
         std::fs::create_dir_all(&main).unwrap();
@@ -14138,16 +14205,24 @@ mod tests {
         );
     }
 
-    #[test]
-    fn printed_plan_fallback_protects_explicit_clear_and_ignores_invalid_state() {
-        let root = tempfile::tempdir().unwrap();
+    #[tokio::test]
+    async fn printed_plan_fallback_protects_explicit_clear_and_ignores_invalid_state() {
+        let Some(home) = isolated_session_plan_home(
+            "printed_plan_fallback_protects_explicit_clear_and_ignores_invalid_state",
+        )
+        .await
+        else {
+            return;
+        };
+        let root = tempfile::tempdir_in(&home).unwrap();
         git2::Repository::init(root.path()).unwrap();
         let plan = root.path().join("specs/fallback.md");
         std::fs::create_dir_all(plan.parent().unwrap()).unwrap();
         std::fs::write(&plan, "# fallback\n").unwrap();
-        let outside = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir_in(&home).unwrap();
         let outside_plan = outside.path().join("outside.md");
         std::fs::write(&outside_plan, "# outside\n").unwrap();
+        std::fs::write(home.join("outside-shell.md"), "# outside\n").unwrap();
         let state = crate::test_support::test_app_state_with_workspace(root.path());
         let application = SessionApplication::new(state.clone());
         let id = "printed-clear";
@@ -14170,8 +14245,21 @@ mod tests {
             .metadata
             .write_session(&session);
 
-        assert!(!application.persist_printed_plan_fallback(id, "specs/missing.md"));
-        assert!(!application.persist_printed_plan_fallback(id, outside_plan.to_str().unwrap()));
+        assert!(!application.persist_printed_plan_fallback_with_home(
+            id,
+            "specs/missing.md",
+            Some(&home),
+        ));
+        assert!(!application.persist_printed_plan_fallback_with_home(
+            id,
+            outside_plan.to_str().unwrap(),
+            Some(&home),
+        ));
+        assert!(!application.persist_printed_plan_fallback_with_home(
+            id,
+            "~/outside-shell.md",
+            Some(&home),
+        ));
         let result = state
             .workspace
             .lock()
@@ -14190,10 +14278,18 @@ mod tests {
                 false,
             );
         assert_eq!(result, metadata::AttentionMergeResult::Accepted);
-        assert!(!application.persist_printed_plan_fallback(id, "specs/fallback.md"));
+        assert!(!application.persist_printed_plan_fallback_with_home(
+            id,
+            "specs/fallback.md",
+            Some(&home),
+        ));
 
         *state.workspace.lock().unwrap() = None;
-        assert!(!application.persist_printed_plan_fallback(id, "specs/fallback.md"));
+        assert!(!application.persist_printed_plan_fallback_with_home(
+            id,
+            "specs/fallback.md",
+            Some(&home),
+        ));
     }
 
     #[test]
@@ -17606,8 +17702,15 @@ os.read(0,1)",
 
     #[tokio::test]
     async fn select_plan_application_seam_rejects_unresolvable_path() {
-        let root = tempfile::tempdir().unwrap();
+        let Some(home) =
+            isolated_session_plan_home("select_plan_application_seam_rejects_unresolvable_path")
+                .await
+        else {
+            return;
+        };
+        let root = tempfile::tempdir_in(&home).unwrap();
         git2::Repository::init(root.path()).unwrap();
+        std::fs::write(home.join("outside-plan.md"), "# outside\n").unwrap();
         let state = crate::test_support::test_app_state_with_workspace(root.path());
         let id = "plan-rejected-application";
         let mut meta = crate::test_support::test_session_metadata(
@@ -17628,16 +17731,22 @@ os.read(0,1)",
             .metadata
             .write_session(&meta);
 
-        let result = SessionApplication::new(state.clone())
-            .select_plan(
-                id,
-                PlanSelection {
-                    printed_path: "../outside-plan.md".into(),
-                },
-            )
-            .await;
+        for printed_path in ["../outside-plan.md", "~/outside-plan.md"] {
+            let result = SessionApplication::new(state.clone())
+                .select_plan_with_home(
+                    id,
+                    PlanSelection {
+                        printed_path: printed_path.into(),
+                    },
+                    Some(home.clone()),
+                )
+                .await;
 
-        assert!(matches!(result, Err(SessionError::Conflict)));
+            assert!(
+                matches!(result, Err(SessionError::Conflict)),
+                "{printed_path}"
+            );
+        }
 
         let stored = state
             .workspace
@@ -17664,7 +17773,14 @@ os.read(0,1)",
     #[cfg(windows)]
     #[tokio::test]
     async fn select_plan_rejects_malformed_windows_aliases_without_mutation() {
-        let root = tempfile::tempdir().unwrap();
+        let Some(home) = isolated_session_plan_home(
+            "select_plan_rejects_malformed_windows_aliases_without_mutation",
+        )
+        .await
+        else {
+            return;
+        };
+        let root = tempfile::tempdir_in(&home).unwrap();
         git2::Repository::init(root.path()).unwrap();
         let state = crate::test_support::test_app_state_with_workspace(root.path());
         let id = "malformed-windows-plan-alias";
@@ -17717,11 +17833,12 @@ os.read(0,1)",
             .unwrap();
 
             let result = SessionApplication::new(state.clone())
-                .select_plan(
+                .select_plan_with_home(
                     id,
                     PlanSelection {
                         printed_path: printed_path.into(),
                     },
+                    Some(home.clone()),
                 )
                 .await;
 
@@ -17759,21 +17876,30 @@ os.read(0,1)",
 
     #[tokio::test]
     async fn select_plan_application_seam_persists_user_selected_reference_and_event() {
-        let root = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(root.path().join("docs/superpowers/plans")).unwrap();
-        std::fs::write(root.path().join("docs/superpowers/plans/task.md"), "# task").unwrap();
-        git2::Repository::init(root.path()).unwrap();
-        let state = crate::test_support::test_app_state_with_workspace(root.path());
+        let Some(home) = isolated_session_plan_home(
+            "select_plan_application_seam_persists_user_selected_reference_and_event",
+        )
+        .await
+        else {
+            return;
+        };
+        let root = home.join("workspace/repo");
+        std::fs::create_dir_all(root.join("docs/superpowers/plans")).unwrap();
+        std::fs::create_dir_all(root.join("docs/superpowers/specs")).unwrap();
+        std::fs::write(root.join("docs/superpowers/plans/task.md"), "# task").unwrap();
+        std::fs::write(root.join("docs/superpowers/specs/selected.md"), "# spec").unwrap();
+        git2::Repository::init(&root).unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(&root);
         let id = "plan-application";
         let mut meta = crate::test_support::test_session_metadata(
             id,
             "Plan",
-            root.path().display().to_string(),
+            root.display().to_string(),
             "running",
             "before",
             "before",
         );
-        meta.cwd = root.path().display().to_string();
+        meta.cwd = root.display().to_string();
         state
             .workspace
             .lock()
@@ -17784,11 +17910,12 @@ os.read(0,1)",
             .write_session(&meta);
 
         SessionApplication::new(state.clone())
-            .select_plan(
+            .select_plan_with_home(
                 id,
                 PlanSelection {
                     printed_path: "docs/superpowers/plans/task.md".into(),
                 },
+                Some(home.clone()),
             )
             .await
             .unwrap();
@@ -17816,6 +17943,37 @@ os.read(0,1)",
             .read_events(id)
             .iter()
             .any(|event| event.event_type == "session.plan_selected_by_user"));
+
+        SessionApplication::new(state.clone())
+            .select_plan_with_home(
+                id,
+                PlanSelection {
+                    printed_path: "~/workspace/repo/docs/superpowers/specs/selected.md".into(),
+                },
+                Some(home),
+            )
+            .await
+            .unwrap();
+
+        let stored = state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .read_session(id)
+            .unwrap();
+        let reference = stored.plan_path.as_ref().unwrap();
+        assert_eq!(reference.source, metadata::PlanSource::UserSelected);
+        assert_eq!(
+            Path::new(&reference.relative_path),
+            Path::new("docs/superpowers/specs/selected.md")
+        );
+        assert_eq!(
+            reference.worktree_root,
+            Some(root.canonicalize().unwrap().display().to_string())
+        );
     }
 
     #[tokio::test]
