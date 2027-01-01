@@ -34,14 +34,6 @@ pub(crate) fn is_supported_plan_path(relative: &Path) -> bool {
         || relative.starts_with("specs")
 }
 
-pub(crate) fn resolve_printed_plan_path(
-    launch_root: &Path,
-    printed_path: &str,
-) -> Result<(PathBuf, String), String> {
-    let home_dir = dirs::home_dir();
-    resolve_printed_plan_path_with_home(launch_root, printed_path, home_dir.as_deref())
-}
-
 fn normalize_windows_drive_alias(path: &str) -> String {
     #[cfg(windows)]
     {
