@@ -137,27 +137,7 @@ pub(super) fn with_writes(
     runs: Vec<(u64, Row)>,
     effects: BTreeMap<u64, Vec<Value>>,
 ) -> Example {
-    let steps = effects.keys().copied().collect::<Vec<_>>();
-    let mut e = with_steps(
-        rows,
-        runs,
-        EARLY_START,
-        &steps,
-        |_, _| {},
-        |seq, m| {
-            if let Some(at) = effects.get(&seq) {
-                m["changes"].as_array_mut().unwrap().extend_from_slice(at);
-            }
-        },
-    );
-    for (at, changes) in effects {
-        for change in changes {
-            if matches!(change["table"].as_str(), Some("objects" | "heads")) {
-                e.custody_origins.insert(change["key"].clone(), at);
-            }
-        }
-    }
-    e
+    with_steps(rows, runs, EARLY_START, &effects, |_, _| {}, |_, _| {})
 }
 
 fn source_origin(key: &Value, rows: &[Row]) -> u64 {

@@ -94,7 +94,9 @@ impl History {
                 resource,
                 CONTROL | REPORT | "preparation-retained-bytes" | "preparation-run-count"
             ) {
-                h.steps.entry(1).or_default().push(insert(row));
+                let mut body = row["value"].clone();
+                body.as_object_mut().unwrap().remove("lastCommit");
+                h.store(1, "quota_usage", key, body);
             }
         }
         let mut ordered: Vec<_> = runs.iter().zip(roots).collect();
@@ -194,6 +196,30 @@ impl History {
             h.store(*at, "summary_state", identity, body);
         }
         h.child_summary();
+        // A later collection or parent attachment also grows the peer's
+        // control balance. The workspace fixture separately measures both runs.
+        let key = json!({"owner":{"kind":"run","workspaceId":"workspace-1","runId":custody::owners::PEER},
+            "resource":CONTROL});
+        if let Some((_, body)) = h.stored.get(&("quota_usage", key.clone())) {
+            let old = body["used"].as_str().unwrap().parse::<u64>().unwrap();
+            let total = rows
+                .iter()
+                .filter(|row| {
+                    row.run["runId"] == custody::owners::PEER
+                        && matches!(
+                            row.table,
+                            "research_run_controls"
+                                | "research_lifecycle_state"
+                                | "research_runtime_attachments"
+                                | "research_collections"
+                        )
+                })
+                .map(retained_tests::size)
+                .sum::<u64>();
+            if old != total {
+                h.replace_usage(H, key, old, total);
+            }
+        }
         h
     }
 
@@ -269,7 +295,7 @@ impl History {
         self.replace_usage(at, key, old, next);
     }
 
-    fn replace_usage(&mut self, at: u64, key: Value, old: u64, next: u64) {
+    pub(super) fn replace_usage(&mut self, at: u64, key: Value, old: u64, next: u64) {
         let body = |n: u64| json!({"used":n.to_string(),"reserved":"0"});
         let effect = |n| insert(&json!({"table":"quota_usage","key":key,"value":body(n)}));
         let mut change = effect(next);
@@ -277,6 +303,48 @@ impl History {
         self.steps.entry(at).or_default().push(change);
         if key["resource"] != CONTROL || key["owner"]["kind"] == "run" {
             self.stored.insert(("quota_usage", key), (at, body(next)));
+        }
+    }
+
+    // Use the object keys from the fixture's write schedule and measure only
+    // source bodies. Heads and provenance links have no record charge.
+    pub(super) fn record_charges(&mut self, rows: &[Row], writes: &BTreeMap<u64, Vec<Value>>) {
+        for (&seq, changes) in writes {
+            let mut deltas = HashMap::new();
+            for c in changes.iter().filter(|c| c["table"] == "objects") {
+                let key = &c["key"];
+                if !matches!(
+                    key["kind"].as_str(),
+                    Some(
+                        "assignment-result-candidate"
+                            | "assignment-result"
+                            | "assignment-evaluation"
+                    )
+                ) {
+                    continue;
+                }
+                // Some negative examples deliberately omit the body.
+                let Some(row) = rows.iter().find(|r| r.table == "objects" && r.key == *key) else {
+                    continue;
+                };
+                let subject = &key["identity"]["assignmentIdentity"];
+                let size = serde_json::to_vec(&row.committed["body"]).unwrap().len() as u64;
+                for owner in [
+                    json!({"kind":"assignment","assignmentIdentity":subject}),
+                    json!({"kind":"run","workspaceId":subject["workspaceId"],"runId":subject["runId"]}),
+                    json!({"kind":"workspace","workspaceId":subject["workspaceId"]}),
+                ] {
+                    *deltas.entry(owner).or_insert(0u64) += size;
+                }
+            }
+            for (owner, amount) in deltas {
+                let key = json!({"owner":owner,"resource":"assignment-record-bytes"});
+                let Some((_, body)) = self.stored.get(&("quota_usage", key.clone())) else {
+                    continue;
+                };
+                let before = body["used"].as_str().unwrap().parse::<u64>().unwrap();
+                self.replace_usage(seq, key, before, before + amount);
+            }
         }
     }
 

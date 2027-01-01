@@ -200,10 +200,7 @@ impl Occurrence {
                         .checked_add(len(&envelope)?)?;
                     ("evaluation-artifact-bytes", owner, size, 0)
                 } else {
-                    let size = len(body)?;
-                    if size > 512 * 1024 {
-                        return None;
-                    }
+                    let size = record_bytes(body)?;
                     if kind == "assignment-result" {
                         declared_payloads(body, outputs)?;
                     }
@@ -227,6 +224,11 @@ impl Occurrence {
 
 fn len(value: &Value) -> Option<u64> {
     u64::try_from(canonical(value).ok()?.len()).ok()
+}
+
+pub(super) fn record_bytes(body: &Value) -> Option<u64> {
+    let bytes = len(body)?;
+    (bytes <= 512 * 1024).then_some(bytes)
 }
 
 fn declared_payloads(body: &Value, outputs: &mut Payloads) -> Option<()> {

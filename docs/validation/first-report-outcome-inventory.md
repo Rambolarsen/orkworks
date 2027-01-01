@@ -299,16 +299,37 @@ They change the link and sequence independently while preserving the value.
 
 ## Quota rows and direct proofs at H
 
-The reader scans `main.quota_usage` in the same transaction. It requires
-the four original run and workspace balances for
-`report-retained-bytes` and `child-control-retained-bytes`, including
-zero balances. It also collects every [preparation counter](#draft-creation-and-capability-artifacts-at-h),
-the [root admission balances](#original-research-admissions),
-the [child and source balances](#original-child-attachment-at-h) and the three
-workspace counters used to decide summary capacity.
-The canonical value, separate commit link and sequence
-must agree with the [recount and origin checks](#control-charges-at-publication).
-An unrelated ledger cannot stand in for a missing one.
+The reader scans `main.quota_usage` in the same transaction. It pairs the
+publisher's four report and control balances with their supplied values.
+Every other key must belong to the [initializer](#original-workspace-registration),
+[draft history](#draft-creation-and-capability-artifacts-at-h),
+[root admissions](#original-research-admissions) or
+[child attachment](#original-child-attachment-at-h). The
+[resource catalog](../superpowers/specs/2026-11-13-research-initialization-catalog-design.md#exact-fresh-owner-resource-recipe-proposed)
+requires fourteen workspace counters, nine per admitted run and five per
+assignment. A pending draft has only its preparation byte counter at run
+scope. Even a zero balance needs its original row. This projection requires
+an empty `pending_material` table and a zero pending count.
+
+The [balance check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_balances.rs)
+compares the value, last write and sequence. It rejects a missing or
+unrecognized owner even when both snapshots agree. Every visible quota
+change through publication must have a corresponding row at H.
+
+The [history check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_origins.rs)
+combines each ledger's changes at the same commit. It starts from the
+proven zero and checks both commitments at each original write, including
+across gaps in unrelated proofs.
+
+| Retained data | Charge |
+| --- | --- |
+| Earlier report versions | Charge the original run and workspace for each object and receipt. Include the key and committed value. Replace the previous head's charge once. |
+| Result candidates, accepted results and evaluations | Charge the [canonical body](../superpowers/specs/2026-10-29-assignment-aggregate-budgets-design.md) to the subject assignment, its run and the workspace. Earlier revisions still count. |
+| Receipt slots, payloads, evaluation artifacts and read debits | This example requires their storage ranges to be empty. A balance increase would have no supporting record. |
+
+For [controls](#physical-control-rows-at-h), the reader also compares each
+other run's retained bytes at H with its own ledger, including the runtime
+attachments. A matching workspace total cannot cover an unadmitted run.
 
 For each distinct [required proof](#direct-proofs-for-local-changes)
 through H, the reader compares the exact manifest bytes and format 7
@@ -320,9 +341,10 @@ proof bytes, digests and the end probe share the discovery budget.
 
 Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- ::publication::physical::`.
 The [ledger tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_ledger_snapshot_tests.rs)
-hold the logical evidence fixed while changing the database. They remove
-balances and proofs, replace a proof and its digest together, and put a
-future proof behind an unchanged header.
+remove all fourteen workspace balances one at a time and add identical
+unexpected keys at H and C. They also change the proof while holding the
+stored balances fixed. The [report tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_origin_tests.rs)
+recompute proofs after omitting or changing another run's debit.
 
 The comparison cannot establish the provenance or durability of H. The
 owner still needs a qualified full catalog, evidence of the original

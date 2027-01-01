@@ -1,12 +1,12 @@
-//! Link the publisher's balances, every fresh root and child ledger and the
-//! workspace summary counters at H to their own last direct writes.
+//! Link every workspace, run and assignment ledger at H to its last direct
+//! write. Draft replay accounts for the preparation counters separately.
 use super::super::super::{
     accounting::RetainedUsage,
     ledger::{add_link, sequence, RetainedBalance},
     prepared,
     proof::insertion,
 };
-use super::{admission_quota, BTreeMap, BTreeSet, Budget, CustodyRow, Value};
+use super::{preparation_quota, BTreeMap, BTreeSet, Budget, CustodyRow, Value};
 use crate::taskmaster::root_bootstrap::wire::canonical;
 use serde_json::json;
 
@@ -81,20 +81,27 @@ impl<'a> Balances<'a> {
     }
 
     // The physical scan has already paired the four publishing balances.
-    // Each additional row must be bound by a root admission or attachment.
+    // The exact initializer, admissions and attachment must bind the rest.
     pub(super) fn extend(&mut self, rows: &'a [CustodyRow], budget: &mut Budget) -> Option<()> {
         for row in rows
             .iter()
-            .filter(|r| r.table == "quota_usage" && admission_quota(&r.key))
+            .filter(|r| r.table == "quota_usage" && !preparation_quota(&r.key))
         {
             let key = &row.key;
             let body = &row.committed;
             budget.json(key)?;
             let used = body["used"].as_str()?.parse::<u64>().ok()?;
             let workspace = key["owner"]["kind"] == "workspace";
-            if workspace && key["resource"] != "child-source-retained-bytes" {
-                let cap = prepared::summary_cap(key["resource"].as_str()?)?;
-                if used > cap || *body != json!({"used":used.to_string(),"reserved":"0"}) {
+            let summary_cap = match key["resource"].as_str()? {
+                // This projection requires an empty pending_material table.
+                "summary-pending-count" => Some(0),
+                name => prepared::summary_cap(name),
+            };
+            if let Some(cap) = summary_cap {
+                if !workspace
+                    || used > cap
+                    || *body != json!({"used":used.to_string(),"reserved":"0"})
+                {
                     return None;
                 }
             } else {
@@ -214,10 +221,9 @@ impl<'a> Balances<'a> {
         consecutive_from: u64,
     ) -> Option<()> {
         let Some(row) = self.0.get_mut(key) else {
-            // Every assignment has a closed set of ledgers. An insertion
-            // seen in a direct proof cannot be missing from the H scan or
-            // newly appear as a side effect of the report itself.
-            return (seq > publication || change["key"]["owner"]["kind"] != "assignment")
+            // Draft replay matches each preparation change before publication.
+            // Every other visible quota write through C must have a row at H.
+            return (seq > publication || (seq < publication && preparation_quota(&change["key"])))
                 .then_some(());
         };
         let before = &change["beforeDigest"];
@@ -256,6 +262,8 @@ impl<'a> Balances<'a> {
                     return None;
                 }
             }
+            // Only the exact initializer can create a workspace ledger.
+            row.bound |= row.workspace;
             row.inserted = Some(seq);
         }
         if row

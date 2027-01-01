@@ -4,9 +4,7 @@
 use super::super::super::{
     ledger::sequence,
     proof::CHANGE_DOMAIN,
-    report_consumers::proofs::{
-        admission_quota, attachment, preparation_quota, CustodyRow, REGISTRATION,
-    },
+    report_consumers::proofs::{attachment, CustodyRow, REGISTRATION},
 };
 use super::{Budget, ControlInputs, RegistryProof};
 use crate::taskmaster::root_bootstrap::wire::{canonical, decode, exact};
@@ -136,7 +134,7 @@ pub(super) fn check(
         local.evidence.manifests,
         budget,
     )?;
-    controls::check(at, proof, local, budget)
+    controls::check(at, proof, local, &captured.custody, budget)
 }
 
 // One streaming page when nonempty, each occurrence, and a separate EOF
@@ -325,9 +323,9 @@ fn scan_keys(
     })
 }
 
-// The four report and control balances are exact before-images. Discover
-// preparation and admission counters independently, including other runs and
-// the pending draft. A point lookup can miss extra owners.
+// The four report and control balances are exact before-images. Keep every
+// other key for the initializer, preparation and admission checks. Filtering
+// by known resources here would silently drop unknown owners or resources.
 fn read_balances(
     at: &Transaction<'_>,
     h: &Value,
@@ -344,7 +342,7 @@ fn read_balances(
         let (key, mut committed) = read_pair(row, limit, h, b)?;
         if balances.iter().any(|(k, v)| *k == key && *v == committed) {
             remaining = remaining.checked_sub(1)?;
-        } else if preparation_quota(&key) || admission_quota(&key) {
+        } else {
             let origin = committed.as_object_mut()?.remove("lastCommit")?;
             rows.push(CustodyRow {
                 table: "quota_usage",

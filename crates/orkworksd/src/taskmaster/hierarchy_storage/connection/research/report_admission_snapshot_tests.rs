@@ -300,23 +300,87 @@ pub(super) fn assignment_charge(original: &Example) -> (Value, Value, Value) {
 }
 
 pub(super) fn with_later_charge(extra: impl Fn(&mut Value)) -> (Example, Value) {
-    let (key, body, charge) = assignment_charge(&example(vec![], |_| {}));
-    let mut e = with_start(
-        vec![],
+    let original = example(vec![], |_| {});
+    let assignment = summary_key(&original, ADMIT);
+    let key = json!({"owner":{"kind":"assignment","assignmentIdentity":assignment},"resource":"assignment-record-bytes"});
+    let (mut rows, changes) = with_prior_result(assignment, |_| {});
+    rows.retain(|row| row.key["kind"] == "assignment-result");
+    let candidate = add_candidate(&mut rows);
+    let e = with_steps(
+        rows,
         initial_runs(&[]),
         EARLY_START,
+        &BTreeMap::from([(PRIOR, vec![candidate]), (H, changes)]),
         |_, _| {},
         |seq, m| {
             if seq == H {
-                m["changes"].as_array_mut().unwrap().push(charge.clone());
                 extra(m);
             }
         },
     );
-    let stored = ("quota_usage", key.clone());
-    let old = e.admissions.stored.insert(stored, (H, body)).unwrap();
-    assert_eq!(old, (ADMIT, json!({"used":"0","reserved":"0"})));
+    assert_eq!(e.admissions.stored[&("quota_usage", key.clone())].0, H);
     (e, key)
+}
+
+#[test]
+fn an_assignment_debit_needs_a_retained_artifact_read() {
+    let clean = example(vec![], |_| {});
+    let (key, body, charge) = assignment_charge(&clean);
+    let (mut e, _) = with_later_charge(|m| {
+        m["changes"].as_array_mut().unwrap().push(charge.clone());
+    });
+    let previous = e.admissions.stored.insert(("quota_usage", key), (H, body));
+    assert_eq!(previous, Some((ADMIT, json!({"used":"0","reserved":"0"}))));
+    assert!(e.local.verify().is_some());
+    assert!(e.read(&mut Budget::new()).is_none());
+}
+
+#[test]
+fn the_result_and_candidate_must_charge_their_actual_body_lengths_at_all_three_scopes() {
+    let (clean, _) = with_later_charge(|_| {});
+    assert!(clean.read(&mut Budget::new()).is_some());
+    let bytes: u64 = clean
+        .retained
+        .rows
+        .iter()
+        .flat_map(|p| &p.entries)
+        .filter(|row| row.table == "objects")
+        .map(|row| canonical(&row.committed["body"]).unwrap().len() as u64)
+        .sum();
+    for owner in ["assignment", "run", "workspace"] {
+        let body = json!({"used":(bytes - 1).to_string(),"reserved":"0"});
+        let (mut e, _) = with_later_charge(|m| {
+            let change = m["changes"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|c| {
+                    c["key"]["owner"]["kind"] == owner
+                        && c["key"]["resource"] == "assignment-record-bytes"
+                })
+                .unwrap();
+            change["afterDigest"] =
+                insertion_of(&json!({"table":"quota_usage","key":change["key"],"value":body}))
+                    ["afterDigest"]
+                    .take();
+        });
+        let (_, (at, value)) = e
+            .admissions
+            .stored
+            .iter_mut()
+            .find(|((table, key), (at, _))| {
+                *table == "quota_usage"
+                    && *at == H
+                    && key["resource"] == "assignment-record-bytes"
+                    && key["owner"]["kind"] == owner
+            })
+            .unwrap();
+        assert_eq!(*at, H);
+        assert_eq!(*value, json!({"used":bytes.to_string(),"reserved":"0"}));
+        *value = body;
+        assert!(e.local.verify().is_some());
+        assert!(e.read(&mut Budget::new()).is_none(), "undercharged {owner}");
+    }
 }
 
 #[test]

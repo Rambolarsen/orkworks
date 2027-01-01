@@ -247,10 +247,11 @@ pub(super) fn with_rows(
                         0
                     },
                 ));
-                origin["beforeDigest"] = json!("d".repeat(64));
                 if resource == "report-retained-bytes" {
+                    origin["beforeDigest"] = change(0)["afterDigest"].take();
                     report_origin
                 } else {
+                    origin["beforeDigest"] = json!("d".repeat(64));
                     at.header()
                 }
             } else if owner["kind"] == "run" {

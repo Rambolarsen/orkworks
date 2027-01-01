@@ -504,9 +504,11 @@ alter each of eleven effects and recompute the manifest digest. These
 effects cover three registry inserts, four local controls and four
 balance changes. After a later parent assessment the tests read the same
 request, receipt and source twice. The in-memory SQLite fixture checks
-the original report, run, control and evidence rows, the four publication
-balances, the preparation counters and
-each required direct proof through H against the supplied records. The reader
+the original report, run, control and evidence rows, every
+[quota owner](first-report-outcome-inventory.md#quota-rows-and-direct-proofs-at-h)
+and each required direct proof through H against the supplied records.
+It reconstructs the earlier report and assignment record charges at their
+original commits and checks each run's control balance at H. The reader
 still owes the provenance of that snapshot, coverage of the remaining
 families, live ordinary-session evidence and shared custody. Durable
 acceptance and crash recovery remain open.

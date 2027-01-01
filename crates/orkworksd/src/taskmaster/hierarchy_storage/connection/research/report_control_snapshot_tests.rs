@@ -137,11 +137,15 @@ fn neither_the_publication_nor_a_later_assessment_belongs_in_the_snapshot() {
 }
 
 fn peer_collection() -> (Row, Value) {
+    collection_for(custody::owners::PEER)
+}
+
+fn collection_for(run: &str) -> (Row, Value) {
     let seed = example(vec![], |_| {});
     let mut peer = originals(&seed)[0].clone();
-    peer["key"]["runId"] = json!("peer");
-    peer["value"]["body"]["runId"] = json!("peer");
-    peer["value"]["body"]["task"]["runId"] = json!("peer");
+    peer["key"]["runId"] = json!(run);
+    peer["value"]["body"]["runId"] = json!(run);
+    peer["value"]["body"]["task"]["runId"] = json!(run);
     (peer_row("research_collections", &peer), peer)
 }
 
@@ -154,6 +158,44 @@ fn peer_row(table: &'static str, peer: &Value) -> Row {
         run: json!({"workspaceId":peer["key"]["workspaceId"], "runId":peer["key"]["runId"]}),
         committed,
     }
+}
+
+#[test]
+fn a_workspace_control_total_cannot_cover_an_unadmitted_run() {
+    let (row, mut peer) = collection_for("peer");
+    let e = with_peer_change(vec![row], insertion_of(&peer));
+    peer["value"]["lastCommit"] = e.before.predecessor.clone();
+    let mut db = snapshot(&e);
+    put(&db, &peer);
+    assert!(e.local.verify().is_some());
+    assert!(!accepted(&e, &mut db));
+}
+
+#[test]
+fn an_admitted_peer_must_pay_for_its_own_collection() {
+    let key = json!({"owner":{"kind":"run","workspaceId":"workspace-1","runId":custody::owners::PEER},
+        "resource":"child-control-retained-bytes"});
+    let (row, mut peer) = peer_collection();
+    let extra = retained_tests::size(&row);
+    let mut e = with_proofs(vec![row], |seq, m| {
+        if seq == H {
+            let changes = m["changes"].as_array_mut().unwrap();
+            let count = changes.len();
+            changes.retain(|c| c["key"] != key);
+            assert_eq!(changes.len() + 1, count);
+            changes.push(insertion_of(&peer));
+        }
+    });
+    let (at, body) = e.admissions.stored.get_mut(&("quota_usage", key)).unwrap();
+    assert_eq!(*at, H);
+    *at = PEER_START;
+    let charged = body["used"].as_str().unwrap().parse::<u64>().unwrap();
+    body["used"] = json!((charged - extra).to_string());
+    peer["value"]["lastCommit"] = e.before.predecessor.clone();
+    let mut db = snapshot(&e);
+    put(&db, &peer);
+    assert!(e.local.verify().is_some());
+    assert!(!accepted(&e, &mut db));
 }
 
 #[test]

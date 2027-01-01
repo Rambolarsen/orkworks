@@ -90,7 +90,7 @@ fn insert(db: &Connection, table: &str, key: &[u8], value: &[u8], fallback: &Val
     .unwrap();
 }
 
-fn snapshot(e: &Example) -> Connection {
+pub(super) fn snapshot(e: &Example) -> Connection {
     let db = Connection::open_in_memory().unwrap();
     // Exercise the existing header, objects and heads tables directly.
     crate::taskmaster::hierarchy_storage::mechanics::schema::create_catalog(&db).unwrap();
