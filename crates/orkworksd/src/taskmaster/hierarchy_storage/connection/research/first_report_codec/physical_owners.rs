@@ -27,12 +27,15 @@ pub(super) const LINKED: [&str; 16] = [
 // Only tables with an active reader can contribute data. In particular,
 // the header and commit proof must never appear in their own effect set.
 pub(super) fn supports(table: &str) -> bool {
-    matches!(table, "objects" | "dependencies" | "quota_usage")
-        || super::TABLES.contains(&table)
-        || LINKED.contains(&table)
-        || super::controls::FAMILIES
-            .iter()
-            .any(|&(name, _)| name == table)
+    active().any(|name| name == table)
+}
+
+pub(super) fn active() -> impl Iterator<Item = &'static str> {
+    ["objects", "dependencies", "quota_usage"]
+        .into_iter()
+        .chain(super::TABLES)
+        .chain(LINKED)
+        .chain(super::controls::FAMILIES.into_iter().map(|(name, _)| name))
 }
 
 // Balances, summary checkpoints and dependency edges have their own
@@ -98,11 +101,7 @@ const EMPTY: [&str; 30] = [
     "research_execution_reservations",
 ];
 
-pub(super) fn check(
-    at: &Transaction<'_>,
-    local: &ControlInputs<'_>,
-    budget: &mut Budget,
-) -> Option<()> {
+pub(super) fn check_catalog(at: &Transaction<'_>, budget: &mut Budget) -> Option<()> {
     check_names(at, budget)?;
     for table in EMPTY {
         table_shape(at, table, LINKED_COLUMNS, budget)?;
@@ -117,6 +116,15 @@ pub(super) fn check(
         }
     }
 
+    Some(())
+}
+
+pub(super) fn check(
+    at: &Transaction<'_>,
+    local: &ControlInputs<'_>,
+    budget: &mut Budget,
+) -> Option<()> {
+    check_catalog(at, budget)?;
     let earlier = local.preparation.inventory.as_ref()?;
     // The original attachment used both directions of these quota ranges.
     // An end probe at H cannot substitute for one at its predecessor.

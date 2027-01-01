@@ -19,6 +19,8 @@ mod controls;
 mod evidence;
 #[path = "physical_owners.rs"]
 mod owners;
+#[path = "physical_stored.rs"]
+pub(super) mod stored;
 
 const TABLES: [&str; 3] = ["heads", "report_heads", "report_receipts"];
 const LINKED_COLUMNS: &[(&str, &str)] = &[
@@ -45,10 +47,10 @@ pub(super) fn capture<'a>(
     if at.is_autocommit() {
         return None;
     }
-    header(at, proof, &local.preparation.workspace_id, budget)?;
+    let h = &proof.before.predecessor;
+    header(at, h, &local.preparation.workspace_id, budget)?;
     owners::check(at, local, budget)?;
     let reports = linked_lookup(at, "objects", budget)?;
-    let h = &proof.before.predecessor;
     let (object_keys, mut custody) = evidence::read(at, h, budget)?;
     // Parent replacements require their original runtime insertions. Capture
     // those links before selecting the set of direct proofs.
@@ -204,12 +206,7 @@ fn table_shape(
     remaining.next().is_none().then_some(())
 }
 
-fn header(
-    at: &Transaction<'_>,
-    proof: &RegistryProof<'_>,
-    workspace: &str,
-    budget: &mut Budget,
-) -> Option<()> {
+fn header(at: &Transaction<'_>, h: &Value, workspace: &str, budget: &mut Budget) -> Option<()> {
     table_shape(
         at,
         "store_header",
@@ -222,7 +219,6 @@ fn header(
         ],
         budget,
     )?;
-    let h = &proof.before.predecessor;
     let epoch = h["storageEpoch"].as_str()?;
     budget.json(h)?;
     let latest = canonical(h).ok()?;

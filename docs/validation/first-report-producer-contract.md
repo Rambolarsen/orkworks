@@ -595,6 +595,12 @@ must account for the entire effect set. A missing table, an undisclosed
 consumer in one of those tables or a separate write in the same proof
 makes this example unavailable.
 
+Given a second snapshot at the original publication, the
+[stored change check](first-report-outcome-inventory.md#stored-changes-from-h-to-c)
+also compares each physical effect with the proposal. It requires the
+original receipt, the retained proofs and the exact run and workspace
+balances. The comparison grants no retry or delivery authority.
+
 Profile selection, predecessor provenance, fresh
 ownership and command dispositions still require independent evidence.
 The seed cannot establish live tracking or a visible change. The

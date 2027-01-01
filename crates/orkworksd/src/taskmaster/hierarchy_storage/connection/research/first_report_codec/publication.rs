@@ -28,6 +28,20 @@ pub(in super::super) struct Publication<'a> {
 }
 
 impl Publication<'_> {
+    // Require the original pair. Neither a later current view nor a
+    // successful comparison establishes the writer's durable disposition.
+    pub(in super::super) fn verify_stored(
+        &self,
+        before: &rusqlite::Transaction<'_>,
+        after: &rusqlite::Transaction<'_>,
+        local: &ControlInputs<'_>,
+        budget: &mut Budget,
+    ) -> Option<Binding> {
+        let binding = self.verify(before, local, budget)?;
+        physical::stored::check(before, after, &self.registry, local, budget)?;
+        Some(binding)
+    }
+
     pub(in super::super) fn verify(
         &self,
         snapshot: &rusqlite::Transaction<'_>,

@@ -25,6 +25,8 @@ mod roots;
 mod runs;
 #[path = "report_spawn_snapshot_tests.rs"]
 mod spawn;
+#[path = "report_stored_tests.rs"]
+mod stored;
 
 const TABLES: [&str; 4] = ["objects", "heads", "report_heads", "report_receipts"];
 
