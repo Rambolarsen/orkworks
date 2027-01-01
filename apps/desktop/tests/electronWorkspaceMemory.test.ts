@@ -40,12 +40,33 @@ const EMPTY_MEMORY = {
   diagnostic: null,
 } as const;
 
-function withTemporaryUserData(run: (directory: string) => void | Promise<void>): Promise<void> {
+async function withTemporaryUserData(run: (directory: string) => void | Promise<void>): Promise<void> {
   const directory = mkdtempSync(join(tmpdir(), "orkworks-memory-"));
-  return Promise.resolve(run(directory)).finally(() => {
+  try {
+    await run(directory);
+  } finally {
     rmSync(directory, { recursive: true, force: true });
-  });
+  }
 }
+
+test("temporary workspace data is removed after synchronous and asynchronous failures", async () => {
+  for (const asynchronous of [false, true]) {
+    let path = "";
+    const failure = new Error("fixture failure");
+    try {
+      await assert.rejects(async () => withTemporaryUserData((directory) => {
+        path = directory;
+        writeFileSync(join(directory, "fixture.json"), "{}");
+        if (asynchronous) return Promise.reject(failure);
+        throw failure;
+      }), failure);
+      assert.ok(path);
+      assert.equal(existsSync(path), false);
+    } finally {
+      if (path) rmSync(path, { recursive: true, force: true });
+    }
+  }
+});
 
 test("workspace memory round-trips the version and increasing revision", () =>
   withTemporaryUserData((directory) => {
