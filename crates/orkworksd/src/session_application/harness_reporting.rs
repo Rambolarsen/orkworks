@@ -462,11 +462,13 @@ pub(crate) async fn report_harness_session(
             metadata::HarnessSessionMergeResult::Accepted
                 | metadata::HarnessSessionMergeResult::IgnoredUnchanged
         )
-        && auth_token
-            .as_deref()
-            .is_some_and(|token| verify_workflow_report_token(&id, token))
     {
-        store_authenticated_reported_cwd(&state, &id, reported_cwd.as_deref());
+        store_authenticated_reported_cwd_for_token(
+            &state,
+            &id,
+            auth_token.as_deref(),
+            reported_cwd.as_deref(),
+        );
     }
 
     // Schedule the independently owned label follow-up before the new file
@@ -576,6 +578,24 @@ fn store_authenticated_reported_cwd(state: &AppState, id: &str, cwd: Option<&str
             .unwrap()
             .insert(id.to_string(), cwd.to_string());
     }
+}
+
+fn store_authenticated_reported_cwd_for_token(
+    state: &AppState,
+    id: &str,
+    token: Option<&str>,
+    cwd: Option<&str>,
+) {
+    let Some(token) = token else {
+        return;
+    };
+    let Some(cwd) = cwd.filter(|cwd| !cwd.trim().is_empty()) else {
+        return;
+    };
+    let mut cwds = state.peon.reported_cwd.write().unwrap();
+    crate::runtime::terminal_runtime::with_report_generation(id, Some(token), |_| {
+        cwds.insert(id.to_string(), cwd.to_string());
+    });
 }
 
 fn schedule_codex_label_refresh(
