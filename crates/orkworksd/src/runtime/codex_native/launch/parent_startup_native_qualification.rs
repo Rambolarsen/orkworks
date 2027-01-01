@@ -817,7 +817,9 @@ async fn native_parent_initialize_unavailable_records_fixed_discriminant_receipt
     let pid = owner.child.as_ref().unwrap().id().to_string();
     let transport = OwnedParentStartupTransport::take(&mut owner).unwrap();
     fs::remove_file(&gate).unwrap();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    // Starting python3 and every `ps` spawn are slow on a loaded hosted runner, and this
+    // is only a precondition. A wide deadline costs nothing when the peer exits at once.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     let mut exited = false;
     while tokio::time::Instant::now() < deadline {
         let out = Command::new("ps")
@@ -829,7 +831,7 @@ async fn native_parent_initialize_unavailable_records_fixed_discriminant_receipt
             exited = true;
             break;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        tokio::time::sleep(Duration::from_millis(25)).await;
     }
     assert!(exited, "peer must exit before initialize send");
     let transaction =

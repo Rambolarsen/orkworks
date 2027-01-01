@@ -5880,12 +5880,14 @@ mod tests {
         let closed_stdin = dir.path().join("stdin-closed");
         let release_child = dir.path().join("release-child");
         let script = dir.path().join("provider-closes-stdin-then-exits");
+        // The wait loop uses only shell builtins. An external `sleep` per pass costs a
+        // process spawn, which a loaded hosted runner can stretch past the 250 ms grace.
         std::fs::write(
             &script,
             r#"#!/bin/sh
 exec 0<&-
 printf ready > "$1/stdin-closed"
-while [ ! -e "$1/release-child" ]; do sleep 0.01; done
+while [ ! -e "$1/release-child" ]; do :; done
 exit 17
 "#,
         )
