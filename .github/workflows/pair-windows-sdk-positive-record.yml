@@ -18,7 +18,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 3
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: One approved positive-only observation
@@ -33,7 +33,7 @@ jobs:
           exit $LASTEXITCODE
       - name: Retain bounded SDK evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: pair-windows-sdk-positive-record
           retention-days: 14
