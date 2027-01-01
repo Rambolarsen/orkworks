@@ -414,10 +414,17 @@ project `.claude/settings.json` or user
 and `ORKWORKS_PROMPT_HOOK_GENERATION` stripped and an
 `ORKWORKS_STATUSLINE_CHAINING=1` recursion guard). A custom `statusLine`
 configured directly in `.claude/settings.local.json` is still preserved
-untouched. The sidecar retains the latest validated snapshot in memory only,
-scoped to the active workspace identity, and surfaces it through
-`POST /harnesses/usage/refresh`. No prompts, transcripts, account identifiers,
-or raw payloads are retained.
+untouched. The sidecar accepts enabled built-in `claude-code` configured with
+either `"claude"` or an absolute executable path override, retains the latest
+validated snapshot in memory and in private workspace metadata
+(`<workspace_metadata_root>/claude-quota.json`, written atomically through
+`HeldDir` with `0600` owner-only mode on Unix and a 4 KiB read cap), bound to
+the active workspace and a SHA-256 digest of the configured launch command
+(never the raw path). On `POST /harnesses/usage/refresh`, the sidecar reloads
+a matching persisted snapshot on cold start, filters out expired windows
+(`resetsAt <= now`, or elapsed >= window duration when `resetsAt` is absent),
+and removes the file once all windows expire. No prompts, transcripts, account
+identifiers, or raw payloads are retained.
 
 ### OpenCode server isolation
 

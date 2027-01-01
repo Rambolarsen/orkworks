@@ -79,8 +79,8 @@
       "removal": "Close the Usage panel to discard the display. Check temporary directory cleanup after failures and follow up separately with the tool or service for independent copies"
     },
     "quota-snapshot": {
-      "duration": "One latest accepted snapshot in sidecar memory until replaced or the sidecar exits. A workspace change prevents display of a mismatched snapshot but does not guarantee erasure",
-      "removal": "Stop the reporter to prevent new reports. Close the panel to discard displayed data and restart the sidecar to clear the snapshot"
+      "duration": "One latest accepted snapshot per workspace in sidecar memory and private workspace metadata (claude-quota.json), bound to the workspace and a SHA-256 digest of the configured Claude Code launch command, until replaced, removed on refresh after all reported windows expire (at reset time or after the window duration when no reset time is reported), or deleted from disk. A workspace or command change prevents display of a mismatched snapshot but does not guarantee erasure",
+      "removal": "Stop the reporter to prevent new reports. Close the panel to discard displayed data, remove ~/.orkworks/workspaces/<hash>/claude-quota.json (or run Refresh after all reported windows expire), and restart the sidecar to clear in-memory copies"
     },
     "discovery-cache": {
       "duration": "Raw version output is temporary. Reuse the parsed version or an unparseable result for 30 seconds after a completed probe, or an absent result for 5 seconds. Up to 64 entries can remain in sidecar memory until pruning, eviction or exit",
@@ -421,9 +421,9 @@
     "claude-quota": {
       "purpose": "Show Claude Code usage from the most recent local status report",
       "people": "Operators using the Claude Code status line",
-      "fields": "Status-line input filtered locally to five-hour and seven-day usage percentages and optional reset values. Session ID and report credential for local delivery, workspace identity and observation time for the snapshot",
-      "trigger": "Installed OrkWorks status line reports during active Claude turns independently of Settings. Refresh reads the matching enabled workspace snapshot",
-      "route": "Claude Code to local reporter to authenticated sidecar rate-limits endpoint, then Settings. No additional Claude account query on refresh",
+      "fields": "Status-line input filtered locally to five-hour and seven-day usage percentages and optional reset values. Session ID and report credential for local delivery, workspace identity, SHA-256 digest of the configured Claude Code launch command, and observation time for the snapshot",
+      "trigger": "Installed OrkWorks status line reports during active Claude turns independently of Settings. Refresh reads the matching enabled workspace snapshot (for built-in claude or an absolute executable path override) from memory or private workspace metadata and filters expired windows",
+      "route": "Claude Code to local reporter to authenticated sidecar rate-limits endpoint, persisted privately in workspace metadata (claude-quota.json), then Settings on refresh. No additional Claude account query on refresh",
       "access": "Local reporter, sidecar and authorized Settings client",
       "recipient": "local",
       "retention": "quota-snapshot",

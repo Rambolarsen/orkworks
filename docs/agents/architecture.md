@@ -1966,7 +1966,8 @@ escape limits are in the [harness contract](harness-integration-contracts.md#sho
 
 The renderer requests `POST /harnesses/usage/refresh` through the authenticated
 sidecar client. The sidecar checks enabled coding tools whose launch command
-matches their supported CLI (`codex`, `agy`, `copilot`, or `claude`) and
+matches their supported CLI (`codex`, `agy`, `copilot`, or built-in `claude` /
+an absolute `claude-code` executable path override) and
 captures the workspace adoption identity, enabled-tools revision, and harness
 document revision. It rechecks those bindings before publishing the result.
 
@@ -1985,8 +1986,11 @@ a suspended child assigned to an invocation-owned Job before resume. For Claude
 Code, the owned `statusLine` command in `.claude/settings.local.json`
 (installed whenever `.claude/settings.local.json` itself has no foreign
 `statusLine`) passively forwards validated `rate_limits` (`five_hour` /
-`seven_day`) to `POST /sessions/:id/rate-limits`, held in memory for the
-active workspace identity and returned by `/harnesses/usage/refresh`, and
+`seven_day`) to `POST /sessions/:id/rate-limits`, held in memory and persisted
+privately in workspace metadata (`claude-quota.json`) bound to the workspace
+and a SHA-256 digest of the configured launch command, returned by
+`/harnesses/usage/refresh` with expired windows filtered out (removing the file
+once all windows expire), and
 chains the original stdin payload to any custom `statusLine` in project
 `.claude/settings.json` or user `${CLAUDE_CONFIG_DIR:-~/.claude}/settings.json`
 with OrkWorks auth tokens stripped. Enabled probes run concurrently. The response exposes only validated quota windows and

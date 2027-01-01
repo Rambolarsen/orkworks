@@ -1,5 +1,6 @@
-use crate::harness::definition::LaunchCapability;
+use crate::harness::definition::{DefinitionOrigin, LaunchCapability};
 use crate::harness::store::{HarnessDocumentRevision, HarnessSnapshot};
+use crate::held_dir::{self, HeldDir};
 use crate::metadata::WorkspaceMemory;
 use crate::runtime::quota::{parse_claude_rate_limits, QuotaWindow};
 use crate::session_application::saved_record::{record_in, ReadFailure, SavedRecord};
@@ -10,16 +11,53 @@ use axum::{
     http::StatusCode,
     Json,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::io::{self, Read, Write};
+use std::path::{Path as FsPath, PathBuf};
 use std::sync::{Arc, Mutex};
 
 pub(crate) const MAX_RATE_LIMITS_BODY_BYTES: usize = 4 * 1024;
+const CLAUDE_QUOTA_FILENAME: &str = "claude-quota.json";
+const CLAUDE_QUOTA_SCHEMA_VERSION: u32 = 1;
+const CLAUDE_FIVE_HOUR_MINUTES: u64 = 5 * 60;
+const CLAUDE_SEVEN_DAY_MINUTES: u64 = 7 * 24 * 60;
+const MAX_CLOCK_SKEW_SECS: i64 = 5 * 60;
 
 #[derive(Clone)]
 struct ClaudeQuotaSnapshot {
     workspace: Arc<WorkspaceIdentity>,
+    command_digest: String,
     observed_at: String,
     windows: Vec<QuotaWindow>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PersistedClaudeQuota {
+    schema_version: u32,
+    command_digest: String,
+    observed_at: String,
+    windows: Vec<PersistedClaudeQuotaWindow>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PersistedClaudeQuotaWindow {
+    bucket: String,
+    remaining_percent: f64,
+    minutes: u64,
+    resets_at: Option<i64>,
+}
+
+enum PersistedRead {
+    Live {
+        observed_at: String,
+        windows: Vec<QuotaWindow>,
+    },
+    Expired,
+    MissingOrInvalid,
 }
 
 static REFRESH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -43,14 +81,334 @@ fn tool_enabled_with_command(
     )
 }
 
+fn is_supported_claude_command(command: &str) -> bool {
+    if command == "claude" {
+        return true;
+    }
+    let path = FsPath::new(command);
+    path.is_absolute() && path.file_name().is_some()
+}
+
+fn claude_configured_command(store: &HarnessSnapshot) -> Option<&str> {
+    let tool = store.registry.get("claude-code")?;
+    if !matches!(
+        tool.origin,
+        DefinitionOrigin::Builtin | DefinitionOrigin::Override
+    ) {
+        return None;
+    }
+    match &tool.definition.launch {
+        LaunchCapability::CommandTemplate { command, .. }
+            if is_supported_claude_command(command) =>
+        {
+            Some(command.as_str())
+        }
+        _ => None,
+    }
+}
+
+fn claude_enabled_command<'a>(
+    store: &'a HarnessSnapshot,
+    memory: &WorkspaceMemory,
+) -> Option<&'a str> {
+    if !memory
+        .active_harness_ids
+        .iter()
+        .any(|active| active == "claude-code")
+    {
+        return None;
+    }
+    claude_configured_command(store)
+}
+
+fn command_digest(command: &str) -> String {
+    hex::encode(Sha256::digest(command.as_bytes()))
+}
+
+fn parse_observed_timestamp(observed_at: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(observed_at)
+        .ok()
+        .map(|dt| dt.timestamp())
+}
+
+fn filter_live_claude_windows(
+    windows: &[QuotaWindow],
+    observed_at_secs: i64,
+    now_secs: i64,
+) -> Vec<QuotaWindow> {
+    windows
+        .iter()
+        .filter(|window| {
+            if let Some(resets_at) = window.resets_at {
+                return resets_at > now_secs;
+            }
+            let Some(minutes) = window.minutes else {
+                return false;
+            };
+            if observed_at_secs > now_secs.saturating_add(MAX_CLOCK_SKEW_SECS) {
+                return false;
+            }
+            let max_age_secs = i64::try_from(minutes.saturating_mul(60)).unwrap_or(i64::MAX);
+            now_secs.saturating_sub(observed_at_secs) < max_age_secs
+        })
+        .cloned()
+        .collect()
+}
+
+struct StagedQuotaFile<'a> {
+    dir: &'a HeldDir,
+    name: String,
+    file: std::fs::File,
+    renamed: bool,
+}
+
+impl<'a> StagedQuotaFile<'a> {
+    fn create(dir: &'a HeldDir) -> io::Result<Self> {
+        let mut random = [0u8; 16];
+        getrandom::fill(&mut random)
+            .map_err(|_| io::Error::other("quota temporary name unavailable"))?;
+        let name = format!(".claude-quota-{}.tmp", hex::encode(random));
+        let file = dir.create(&name)?;
+        Ok(Self {
+            dir,
+            name,
+            file,
+            renamed: false,
+        })
+    }
+}
+
+impl Drop for StagedQuotaFile<'_> {
+    fn drop(&mut self) {
+        if !self.renamed {
+            let _ = self.dir.discard(&self.file, &self.name);
+        }
+    }
+}
+
+fn persist_claude_quota(
+    metadata_root: &FsPath,
+    command_digest: &str,
+    observed_at: &str,
+    windows: &[QuotaWindow],
+) -> io::Result<()> {
+    let persisted_windows: Vec<PersistedClaudeQuotaWindow> = windows
+        .iter()
+        .filter_map(|window| {
+            Some(PersistedClaudeQuotaWindow {
+                bucket: window.bucket.clone(),
+                remaining_percent: window.remaining_percent,
+                minutes: window.minutes?,
+                resets_at: window.resets_at,
+            })
+        })
+        .collect();
+    if persisted_windows.is_empty() {
+        return Ok(());
+    }
+    let payload = PersistedClaudeQuota {
+        schema_version: CLAUDE_QUOTA_SCHEMA_VERSION,
+        command_digest: command_digest.to_string(),
+        observed_at: observed_at.to_string(),
+        windows: persisted_windows,
+    };
+    let bytes = serde_json::to_vec(&payload).map_err(io::Error::other)?;
+    if bytes.len() > MAX_RATE_LIMITS_BODY_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "persisted Claude quota exceeds byte limit",
+        ));
+    }
+    let dir = match HeldDir::open(metadata_root) {
+        Ok(dir) => dir,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            std::fs::create_dir_all(metadata_root)?;
+            HeldDir::open(metadata_root)?
+        }
+        Err(error) => return Err(error),
+    };
+    let mut staged = StagedQuotaFile::create(&dir)?;
+    staged.file.write_all(&bytes)?;
+    staged.file.sync_all()?;
+    if dir.entry(&staged.name)? != Some(held_dir::identity(&staged.file)?) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "staged Claude quota entry was replaced before publish",
+        ));
+    }
+    dir.replace(&staged.file, &staged.name, CLAUDE_QUOTA_FILENAME)?;
+    staged.renamed = true;
+    dir.file().sync_all()
+}
+
+fn read_persisted_claude_quota(
+    metadata_root: &FsPath,
+    expected_command_digest: &str,
+    now_secs: i64,
+) -> PersistedRead {
+    let Ok(dir) = HeldDir::open(metadata_root) else {
+        return PersistedRead::MissingOrInvalid;
+    };
+    let Ok(Some(file)) = dir.open_file(CLAUDE_QUOTA_FILENAME) else {
+        return PersistedRead::MissingOrInvalid;
+    };
+    let Ok(meta) = file.metadata() else {
+        return PersistedRead::MissingOrInvalid;
+    };
+    if meta.len() > MAX_RATE_LIMITS_BODY_BYTES as u64 {
+        return PersistedRead::MissingOrInvalid;
+    }
+    let mut bytes = Vec::new();
+    if (&file)
+        .take((MAX_RATE_LIMITS_BODY_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return PersistedRead::MissingOrInvalid;
+    }
+    let Ok(parsed) =
+        super::parse_bounded_json::<PersistedClaudeQuota>(&bytes, MAX_RATE_LIMITS_BODY_BYTES)
+    else {
+        return PersistedRead::MissingOrInvalid;
+    };
+    if parsed.schema_version != CLAUDE_QUOTA_SCHEMA_VERSION
+        || parsed.command_digest != expected_command_digest
+        || parsed.windows.is_empty()
+        || parsed.windows.len() > 2
+    {
+        return PersistedRead::MissingOrInvalid;
+    }
+    let Some(observed_secs) = parse_observed_timestamp(&parsed.observed_at) else {
+        return PersistedRead::MissingOrInvalid;
+    };
+    let mut seen_five_hour = false;
+    let mut seen_seven_day = false;
+    let mut validated = Vec::with_capacity(parsed.windows.len());
+    for window in parsed.windows {
+        if window.bucket != "claude-code"
+            || !window.remaining_percent.is_finite()
+            || !(0.0..=100.0).contains(&window.remaining_percent)
+        {
+            return PersistedRead::MissingOrInvalid;
+        }
+        match window.minutes {
+            CLAUDE_FIVE_HOUR_MINUTES if !seen_five_hour => seen_five_hour = true,
+            CLAUDE_SEVEN_DAY_MINUTES if !seen_seven_day => seen_seven_day = true,
+            _ => return PersistedRead::MissingOrInvalid,
+        }
+        if let Some(ts) = window.resets_at {
+            if ts <= 0 || chrono::DateTime::from_timestamp(ts, 0).is_none() {
+                return PersistedRead::MissingOrInvalid;
+            }
+        }
+        validated.push(QuotaWindow {
+            bucket: window.bucket,
+            remaining_percent: window.remaining_percent,
+            minutes: Some(window.minutes),
+            resets_at: window.resets_at,
+            unlimited: None,
+        });
+    }
+    let live = filter_live_claude_windows(&validated, observed_secs, now_secs);
+    if live.is_empty() {
+        return PersistedRead::Expired;
+    }
+    PersistedRead::Live {
+        observed_at: parsed.observed_at,
+        windows: live,
+    }
+}
+
+fn remove_persisted_claude_quota(metadata_root: &FsPath) {
+    if let Ok(dir) = HeldDir::open(metadata_root) {
+        let _ = dir.remove(CLAUDE_QUOTA_FILENAME);
+    }
+}
+
+fn resolve_claude_reading(
+    slot: &Mutex<Option<ClaudeQuotaSnapshot>>,
+    workspace: &Arc<WorkspaceIdentity>,
+    metadata_root: &FsPath,
+    expected_command_digest: &str,
+    now_secs: i64,
+) -> Option<Value> {
+    enum MemoryState {
+        Live(Value),
+        Expired,
+        Miss,
+    }
+    let memory_state = slot.lock().ok().map_or(MemoryState::Miss, |mut guard| {
+        let Some(snapshot) = guard.as_ref() else {
+            return MemoryState::Miss;
+        };
+        if !Arc::ptr_eq(&snapshot.workspace, workspace)
+            || snapshot.command_digest != expected_command_digest
+        {
+            return MemoryState::Miss;
+        }
+        let Some(observed_secs) = parse_observed_timestamp(&snapshot.observed_at) else {
+            *guard = None;
+            return MemoryState::Miss;
+        };
+        let live = filter_live_claude_windows(&snapshot.windows, observed_secs, now_secs);
+        if live.is_empty() {
+            *guard = None;
+            return MemoryState::Expired;
+        }
+        MemoryState::Live(json!({
+            "observedAt": snapshot.observed_at,
+            "windows": live,
+        }))
+    });
+    match memory_state {
+        MemoryState::Live(reading) => return Some(reading),
+        MemoryState::Expired => {
+            remove_persisted_claude_quota(metadata_root);
+            return None;
+        }
+        MemoryState::Miss => {}
+    }
+    match read_persisted_claude_quota(metadata_root, expected_command_digest, now_secs) {
+        PersistedRead::Live {
+            observed_at,
+            windows,
+        } => {
+            if let Ok(mut guard) = slot.lock() {
+                let should_cache = guard.as_ref().is_none_or(|existing| {
+                    !Arc::ptr_eq(&existing.workspace, workspace)
+                        || existing.command_digest != expected_command_digest
+                });
+                if should_cache {
+                    *guard = Some(ClaudeQuotaSnapshot {
+                        workspace: workspace.clone(),
+                        command_digest: expected_command_digest.to_string(),
+                        observed_at: observed_at.clone(),
+                        windows: windows.clone(),
+                    });
+                }
+            }
+            Some(json!({
+                "observedAt": observed_at,
+                "windows": windows,
+            }))
+        }
+        PersistedRead::Expired => {
+            remove_persisted_claude_quota(metadata_root);
+            None
+        }
+        PersistedRead::MissingOrInvalid => None,
+    }
+}
+
 struct Scope {
     workspace: Arc<WorkspaceIdentity>,
+    metadata_root: PathBuf,
     active_revision: u64,
     config_revision: Option<HarnessDocumentRevision>,
     codex_enabled: bool,
     antigravity_enabled: bool,
     copilot_enabled: bool,
-    claude_enabled: bool,
+    claude_command_digest: Option<String>,
 }
 
 impl Scope {
@@ -62,29 +420,35 @@ impl Scope {
         let codex_enabled = tool_enabled_with_command(&store, &memory, "codex", "codex");
         let antigravity_enabled = tool_enabled_with_command(&store, &memory, "antigravity", "agy");
         let copilot_enabled = tool_enabled_with_command(&store, &memory, "copilot", "copilot");
-        let claude_enabled = tool_enabled_with_command(&store, &memory, "claude-code", "claude");
-        if !codex_enabled && !antigravity_enabled && !copilot_enabled && !claude_enabled {
+        let claude_command_digest = claude_enabled_command(&store, &memory).map(command_digest);
+        if !codex_enabled
+            && !antigravity_enabled
+            && !copilot_enabled
+            && claude_command_digest.is_none()
+        {
             return None;
         }
         Some(Self {
             workspace: workspace.adopted_identity.clone()?,
+            metadata_root: workspace.metadata.root_path(),
             active_revision: memory.active_harness_revision,
             config_revision: store.document_revision,
             codex_enabled,
             antigravity_enabled,
             copilot_enabled,
-            claude_enabled,
+            claude_command_digest,
         })
     }
 
     fn matches(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.workspace, &other.workspace)
+            && self.metadata_root == other.metadata_root
             && self.active_revision == other.active_revision
             && self.config_revision == other.config_revision
             && self.codex_enabled == other.codex_enabled
             && self.antigravity_enabled == other.antigravity_enabled
             && self.copilot_enabled == other.copilot_enabled
-            && self.claude_enabled == other.claude_enabled
+            && self.claude_command_digest == other.claude_command_digest
     }
 }
 
@@ -108,7 +472,7 @@ fn report_claude_rate_limits_with(
     payload: &Value,
     saved: Option<&SavedRecord>,
 ) -> StatusCode {
-    let adopted_identity = {
+    let (adopted_identity, metadata_root) = {
         let Ok(guard) = state.workspace.lock() else {
             return StatusCode::INTERNAL_SERVER_ERROR;
         };
@@ -124,14 +488,25 @@ fn report_claude_rate_limits_with(
         if session.harness != "claude-code" {
             return StatusCode::BAD_REQUEST;
         }
-        identity
+        (identity, workspace.metadata.root_path())
     };
     let Some(windows) = parse_claude_rate_limits(payload) else {
         return StatusCode::BAD_REQUEST;
     };
+    let Ok(store) = state.harness_store.snapshot() else {
+        return StatusCode::INTERNAL_SERVER_ERROR;
+    };
+    let Some(digest) = claude_configured_command(&store).map(command_digest) else {
+        return StatusCode::NO_CONTENT;
+    };
+    let observed_at = chrono::Utc::now().to_rfc3339();
+    if let Err(error) = persist_claude_quota(&metadata_root, &digest, &observed_at, &windows) {
+        tracing::warn!("Failed to persist Claude quota snapshot: {error}");
+    }
     let snapshot = ClaudeQuotaSnapshot {
         workspace: adopted_identity,
-        observed_at: chrono::Utc::now().to_rfc3339(),
+        command_digest: digest,
+        observed_at,
         windows,
     };
     let Ok(mut guard) = slot.lock() else {
@@ -203,21 +578,17 @@ where
     if !Scope::current(state).is_some_and(|current| scope.matches(&current)) {
         return Err(StatusCode::CONFLICT);
     }
-    let claude_reading = if scope.claude_enabled {
-        claude_slot.lock().ok().and_then(|guard| {
-            guard.as_ref().and_then(|snapshot| {
-                Arc::ptr_eq(&snapshot.workspace, &scope.workspace).then(|| {
-                    json!({
-                        "observedAt": snapshot.observed_at,
-                        "windows": snapshot.windows,
-                    })
-                })
-            })
-        })
-    } else {
-        None
-    };
-    let observed_at = chrono::Utc::now().to_rfc3339();
+    let now = chrono::Utc::now();
+    let claude_reading = scope.claude_command_digest.as_deref().and_then(|digest| {
+        resolve_claude_reading(
+            claude_slot,
+            &scope.workspace,
+            &scope.metadata_root,
+            digest,
+            now.timestamp(),
+        )
+    });
+    let observed_at = now.to_rfc3339();
     Ok(Json(json!({
         "codex": codex_windows.map(|windows| json!({"observedAt": observed_at, "windows": windows})),
         "antigravity": antigravity_windows.map(|windows| json!({"observedAt": observed_at, "windows": windows})),
@@ -231,23 +602,26 @@ where
 fn allowance_scope_rejects_replacement_workspace_and_changed_revisions() {
     let dir = tempfile::tempdir().unwrap();
     let workspace = Arc::new(WorkspaceIdentity::resolve(dir.path()).unwrap());
+    let digest = Some(command_digest("claude"));
     let initial = Scope {
         workspace: workspace.clone(),
+        metadata_root: dir.path().to_path_buf(),
         active_revision: 1,
         config_revision: None,
         codex_enabled: true,
         antigravity_enabled: true,
         copilot_enabled: true,
-        claude_enabled: true,
+        claude_command_digest: digest.clone(),
     };
     let mut current = Scope {
         workspace,
+        metadata_root: dir.path().to_path_buf(),
         active_revision: 1,
         config_revision: None,
         codex_enabled: true,
         antigravity_enabled: true,
         copilot_enabled: true,
-        claude_enabled: true,
+        claude_command_digest: digest.clone(),
     };
     assert!(initial.matches(&current));
     current.active_revision += 1;
@@ -270,11 +644,53 @@ fn allowance_scope_rejects_replacement_workspace_and_changed_revisions() {
     current.copilot_enabled = false;
     assert!(!initial.matches(&current));
     current.copilot_enabled = true;
-    current.claude_enabled = false;
+    current.claude_command_digest = None;
     assert!(!initial.matches(&current));
-    current.claude_enabled = true;
+    current.claude_command_digest = Some(command_digest("/opt/homebrew/bin/claude"));
+    assert!(!initial.matches(&current));
+    current.claude_command_digest = digest;
     current.workspace = Arc::new(WorkspaceIdentity::resolve(dir.path()).unwrap());
     assert!(!initial.matches(&current));
+}
+
+#[cfg(test)]
+#[test]
+fn filter_live_claude_windows_handles_reset_boundaries_and_missing_resets() {
+    let observed = 1_700_000_000;
+    let windows = vec![
+        QuotaWindow {
+            bucket: "claude-code".into(),
+            remaining_percent: 60.0,
+            minutes: Some(CLAUDE_FIVE_HOUR_MINUTES),
+            resets_at: Some(observed + 3_600),
+            unlimited: None,
+        },
+        QuotaWindow {
+            bucket: "claude-code".into(),
+            remaining_percent: 80.0,
+            minutes: Some(CLAUDE_SEVEN_DAY_MINUTES),
+            resets_at: None,
+            unlimited: None,
+        },
+    ];
+    // Before 5h reset, both windows stay live.
+    assert_eq!(
+        filter_live_claude_windows(&windows, observed, observed + 3_599).len(),
+        2
+    );
+    // At exact 5h reset boundary, 5h drops while 7d without resets_at stays live.
+    let at_reset = filter_live_claude_windows(&windows, observed, observed + 3_600);
+    assert_eq!(at_reset.len(), 1);
+    assert_eq!(at_reset[0].minutes, Some(CLAUDE_SEVEN_DAY_MINUTES));
+    // Once 7 days elapse from observed_at, 7d without resets_at also expires.
+    assert!(filter_live_claude_windows(&windows, observed, observed + 7 * 24 * 3_600).is_empty());
+    // A far-future observed_at (> 5 min clock skew) without resets_at is rejected.
+    assert!(filter_live_claude_windows(
+        &windows[1..],
+        observed + MAX_CLOCK_SKEW_SECS + 1,
+        observed
+    )
+    .is_empty());
 }
 
 #[cfg(test)]
@@ -549,13 +965,14 @@ mod route_tests {
             .metadata
             .write_session(&session);
 
+        let future_reset = chrono::Utc::now().timestamp() + 3600;
         let claude_slot = Arc::new(Mutex::new(None));
         let status = report_claude_rate_limits_with(
             &state,
             &claude_slot,
             "claude-session",
             &json!({
-                "fiveHour": { "usedPercentage": 12.5, "resetsAt": 1_800_000_000 },
+                "fiveHour": { "usedPercentage": 12.5, "resetsAt": future_reset },
                 "sevenDay": { "usedPercentage": 24.0 }
             }),
             None,
@@ -602,14 +1019,8 @@ mod route_tests {
         assert_eq!(body["claude-code"]["windows"][1]["remainingPercent"], 76.0);
         assert_eq!(body["claude-code"]["windows"][1]["minutes"], 10080);
 
-        // Replacing workspace identity hides the previous workspace's passive reading.
-        state
-            .workspace
-            .lock()
-            .unwrap()
-            .as_mut()
-            .unwrap()
-            .adopted_identity = Some(Arc::new(WorkspaceIdentity::resolve(dir.path()).unwrap()));
+        // A different workspace hides the previous workspace's passive reading.
+        let (_other_dir, other_state) = adopted_state(&["claude-code"]);
         let lock2 = Arc::new(tokio::sync::Mutex::new(()));
         let router2 = Router::new()
             .route(
@@ -630,7 +1041,7 @@ mod route_tests {
                     }
                 }),
             )
-            .with_state(state);
+            .with_state(other_state);
         let (status, body) = post_refresh(router2).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["claude-code"], Value::Null);
@@ -756,5 +1167,301 @@ mod route_tests {
             StatusCode::BAD_REQUEST
         );
         assert!(claude_slot.lock().unwrap().is_none());
+    }
+
+    fn write_claude_session(state: &AppState, dir: &std::path::Path, id: &str) {
+        let mut session = crate::test_support::test_session_metadata(
+            id,
+            "Claude session",
+            dir.display().to_string(),
+            "running",
+            "now",
+            "now",
+        );
+        session.harness = "claude-code".into();
+        state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .write_session(&session);
+    }
+
+    fn set_claude_command_override(state: &AppState, command: &str) {
+        state
+            .harness_store
+            .mutate(&state.harness_catalog, |document| {
+                document.overrides.insert(
+                    "claude-code".into(),
+                    serde_json::from_value(json!({
+                        "launch": { "command": command }
+                    }))
+                    .unwrap(),
+                );
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    fn refresh_router(
+        state: Arc<AppState>,
+        claude_slot: Arc<Mutex<Option<ClaudeQuotaSnapshot>>>,
+    ) -> Router {
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        Router::new()
+            .route(
+                "/harnesses/usage/refresh",
+                post(move |State(st): State<Arc<AppState>>| {
+                    let lock = lock.clone();
+                    let slot = claude_slot.clone();
+                    async move {
+                        refresh_with(
+                            &st,
+                            &lock,
+                            &slot,
+                            || async { None },
+                            || async { None },
+                            || async { None },
+                        )
+                        .await
+                    }
+                }),
+            )
+            .with_state(state)
+    }
+
+    #[tokio::test]
+    async fn claude_custom_absolute_path_override_enables_quota_refresh_and_rejects_relative() {
+        let (dir, state) = adopted_state(&["claude-code"]);
+        write_claude_session(&state, dir.path(), "claude-session");
+
+        let custom_claude = dir.path().join("bin").join("claude");
+        set_claude_command_override(&state, &custom_claude.to_string_lossy());
+
+        let future_reset = chrono::Utc::now().timestamp() + 3600;
+        let claude_slot = Arc::new(Mutex::new(None));
+        assert_eq!(
+            report_claude_rate_limits_with(
+                &state,
+                &claude_slot,
+                "claude-session",
+                &json!({
+                    "fiveHour": { "usedPercentage": 20.0, "resetsAt": future_reset },
+                    "sevenDay": { "usedPercentage": 10.0 }
+                }),
+                None,
+            ),
+            StatusCode::NO_CONTENT
+        );
+
+        let (status, body) = post_refresh(refresh_router(state.clone(), claude_slot.clone())).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["claude-code"]["windows"][0]["remainingPercent"], 80.0);
+        assert_eq!(body["claude-code"]["windows"][1]["remainingPercent"], 90.0);
+
+        // Persisted snapshot stores only the command digest (never the raw path) with private permissions.
+        let metadata_root = state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .root_path();
+        let quota_file = metadata_root.join(CLAUDE_QUOTA_FILENAME);
+        let persisted_raw = std::fs::read_to_string(&quota_file).unwrap();
+        assert!(!persisted_raw.contains(&*custom_claude.to_string_lossy()));
+        assert!(persisted_raw.contains(&command_digest(&custom_claude.to_string_lossy())));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&quota_file).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        // Changing the override to a relative non-"claude" command excludes Claude usage.
+        set_claude_command_override(&state, "bin/claude");
+        let (status, body) = post_refresh(refresh_router(state, claude_slot)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["claude-code"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn claude_rate_limits_persist_across_cold_start_and_stay_scoped_to_workspace_and_command()
+    {
+        let (dir_a, state_a) = adopted_state(&["claude-code"]);
+        write_claude_session(&state_a, dir_a.path(), "claude-session");
+
+        let future_reset = chrono::Utc::now().timestamp() + 3600;
+        let first_slot = Arc::new(Mutex::new(None));
+        assert_eq!(
+            report_claude_rate_limits_with(
+                &state_a,
+                &first_slot,
+                "claude-session",
+                &json!({
+                    "fiveHour": { "usedPercentage": 15.0, "resetsAt": future_reset },
+                    "sevenDay": { "usedPercentage": 30.0 }
+                }),
+                None,
+            ),
+            StatusCode::NO_CONTENT
+        );
+        let original_observed_at = first_slot
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .observed_at
+            .clone();
+
+        // A fresh empty in-memory slot (sidecar restart) loads the persisted workspace snapshot.
+        let restarted_slot = Arc::new(Mutex::new(None));
+        let (status, body) =
+            post_refresh(refresh_router(state_a.clone(), restarted_slot.clone())).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["claude-code"]["observedAt"], original_observed_at);
+        assert_eq!(body["claude-code"]["windows"][0]["remainingPercent"], 85.0);
+        assert_eq!(body["claude-code"]["windows"][1]["remainingPercent"], 70.0);
+
+        // Changing the configured claude-code command invalidates the persisted reading.
+        let custom_claude = dir_a.path().join("other-claude");
+        set_claude_command_override(&state_a, &custom_claude.to_string_lossy());
+        let after_override_slot = Arc::new(Mutex::new(None));
+        let (status, body) =
+            post_refresh(refresh_router(state_a.clone(), after_override_slot)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["claude-code"], Value::Null);
+
+        // A different workspace never sees workspace A's persisted or in-memory snapshot.
+        let (_dir_b, state_b) = adopted_state(&["claude-code"]);
+        let (status, body) = post_refresh(refresh_router(state_b, restarted_slot)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["claude-code"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn claude_persisted_quota_filters_expired_windows_and_removes_fully_expired_file() {
+        let (dir, state) = adopted_state(&["claude-code"]);
+        write_claude_session(&state, dir.path(), "claude-session");
+        let metadata_root = state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .root_path();
+        let quota_file = metadata_root.join("claude-quota.json");
+
+        let past_reset = chrono::Utc::now().timestamp() - 60;
+        let future_reset = chrono::Utc::now().timestamp() + 7200;
+        let slot = Arc::new(Mutex::new(None));
+        assert_eq!(
+            report_claude_rate_limits_with(
+                &state,
+                &slot,
+                "claude-session",
+                &json!({
+                    "fiveHour": { "usedPercentage": 90.0, "resetsAt": past_reset },
+                    "sevenDay": { "usedPercentage": 25.0, "resetsAt": future_reset }
+                }),
+                None,
+            ),
+            StatusCode::NO_CONTENT
+        );
+        assert!(quota_file.is_file());
+
+        // Cold-start refresh drops the expired 5h window and keeps the live 7d window.
+        let cold_slot = Arc::new(Mutex::new(None));
+        let (status, body) = post_refresh(refresh_router(state.clone(), cold_slot)).await;
+        assert_eq!(status, StatusCode::OK);
+        let windows = body["claude-code"]["windows"].as_array().unwrap();
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0]["minutes"], 10080);
+        assert_eq!(windows[0]["remainingPercent"], 75.0);
+
+        // When all reported windows have passed reset, refresh returns null and removes the file.
+        assert_eq!(
+            report_claude_rate_limits_with(
+                &state,
+                &slot,
+                "claude-session",
+                &json!({
+                    "fiveHour": { "usedPercentage": 95.0, "resetsAt": past_reset }
+                }),
+                None,
+            ),
+            StatusCode::NO_CONTENT
+        );
+        assert!(quota_file.is_file());
+        let cold_slot_2 = Arc::new(Mutex::new(None));
+        let (status, body) = post_refresh(refresh_router(state, cold_slot_2)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["claude-code"], Value::Null);
+        assert!(!quota_file.exists());
+    }
+
+    #[tokio::test]
+    async fn claude_persisted_quota_rejects_symlink_oversized_and_malformed_files() {
+        let (_dir, state) = adopted_state(&["claude-code"]);
+        let metadata_root = state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .root_path();
+        let quota_file = metadata_root.join("claude-quota.json");
+
+        // Malformed JSON
+        std::fs::write(&quota_file, "{not valid json").unwrap();
+        let (status, body) =
+            post_refresh(refresh_router(state.clone(), Arc::new(Mutex::new(None)))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["claude-code"], Value::Null);
+
+        // Oversized payload (> MAX_RATE_LIMITS_BODY_BYTES)
+        let huge = format!(
+            r#"{{"padding":"{}"}}"#,
+            "a".repeat(MAX_RATE_LIMITS_BODY_BYTES + 128)
+        );
+        std::fs::write(&quota_file, huge).unwrap();
+        let (status, body) =
+            post_refresh(refresh_router(state.clone(), Arc::new(Mutex::new(None)))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["claude-code"], Value::Null);
+
+        // Symlinked file on Unix must never be followed
+        #[cfg(unix)]
+        {
+            let outside = tempfile::NamedTempFile::new().unwrap();
+            let future_reset = chrono::Utc::now().timestamp() + 3600;
+            std::fs::write(
+                outside.path(),
+                serde_json::to_vec(&json!({
+                    "schemaVersion": 1,
+                    "commandDigest": hex::encode(<sha2::Sha256 as sha2::Digest>::digest(b"claude")),
+                    "observedAt": chrono::Utc::now().to_rfc3339(),
+                    "windows": [{
+                        "bucket": "claude-code",
+                        "remainingPercent": 50.0,
+                        "minutes": 300,
+                        "resetsAt": future_reset
+                    }]
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            std::fs::remove_file(&quota_file).unwrap();
+            std::os::unix::fs::symlink(outside.path(), &quota_file).unwrap();
+            let (status, body) =
+                post_refresh(refresh_router(state, Arc::new(Mutex::new(None)))).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body["claude-code"], Value::Null);
+        }
     }
 }

@@ -80,6 +80,7 @@ unrelated workspaces.
 | `~/.orkworks/workspaces/<hash>/branch-documents/` | Branch-scoped selected plan/spec review document records | JSON; in-app **Review** view; authenticated sidecar `GET /sessions/:id/plan-content` |
 | `~/.orkworks/workspaces/<hash>/session-images/<session-id>/` | Accepted image attachments and `owner.json` ownership manifest for the session | Image files + JSON manifest; removed with the owning session on Forget |
 | `~/.orkworks/workspaces/<hash>/workspace.json` | Workspace-level metadata and settings | JSON |
+| `~/.orkworks/workspaces/<hash>/claude-quota.json` | Latest workspace-scoped Claude Code usage snapshot (percentages, window durations, optional reset times, observation time, and SHA-256 digest of configured launch command; auto-removed on refresh once all windows expire) | JSON; in-app **Settings → Coding tools → Usage**; authenticated sidecar `POST /harnesses/usage/refresh` |
 | `~/.orkworks/worktrees/<hash>/<worktree-id>/` | Opt-in managed Git worktrees created by OrkWorks | Filesystem directory; clean worktrees are removed on Archive/Delete, while dirty/failed worktrees and Git branches remain preserved |
 | `~/.orkworks/hook-scripts/` | Legacy account-wide Codex trace, lock and possible temporary files | [Local JSON inventory](#legacy-codex-account-inventory) of aggregate metadata only. |
 | `~/.orkworks/taskmaster/` | Global Taskmaster settings, verified signed-knowledge activation metadata, and inference-trust records | JSON; in-app **Settings → Recommendations** |
