@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 
 type Key = [u8; 32];
 
+#[derive(PartialEq, Eq)]
 pub(in crate::taskmaster) struct StartupIdentity {
     pub run: Key,
     pub workspace: Key,
@@ -46,6 +47,21 @@ fn reference(value: &Value) -> Option<Key> {
 
 impl ResearchPreparation {
     pub(super) fn into_verified(self) -> Option<VerifiedAssignment> {
+        let startup = self.startup_identity()?;
+        Some(VerifiedAssignment {
+            member: self.member,
+            startup,
+        })
+    }
+
+    // Compare the original member as well as every projected launch key.
+    // Reconstructing these keys from history cannot authorize a new start.
+    pub(super) fn matches_startup(&self, observed: &VerifiedAssignment) -> bool {
+        self.member == observed.member
+            && self.startup_identity().as_ref() == Some(&observed.startup)
+    }
+
+    fn startup_identity(&self) -> Option<StartupIdentity> {
         let assignment = &self.frozen;
         let plan = &self.approved.plan;
         let parent = &plan["parentPlanBinding"];
@@ -55,7 +71,7 @@ impl ResearchPreparation {
         if runtime["sidecarGeneration"] != approval["sidecarGeneration"] {
             return None;
         }
-        let startup = StartupIdentity {
+        Some(StartupIdentity {
             run: key(&assignment["runId"])?,
             workspace: key(&assignment["workspaceId"])?,
             sidecar: reference(&runtime["sidecarGeneration"])?,
@@ -77,10 +93,6 @@ impl ResearchPreparation {
             frozen_task: assignment["taskVersion"].as_u64()?.try_into().ok()?,
             allocation: reference(&self.allocation["allocationDigest"])?,
             attachment: decode(&raw(&self.member).ok()?)?,
-        };
-        Some(VerifiedAssignment {
-            member: self.member,
-            startup,
         })
     }
 }

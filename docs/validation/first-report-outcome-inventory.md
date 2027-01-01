@@ -115,6 +115,38 @@ and [control charges](#control-charges-at-publication). It compares the
 whole set of local publication changes, including changes outside the
 registry that an isolated registry lookup would ignore.
 
+## First submission from the ordinary child
+
+A consistent proposal can name the wrong launch. The private
+[`verify_submission` check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/publication.rs)
+takes an ordinary startup assignment and launch generation from the
+caller, alongside the complete submitted bytes. It checks the proposal
+against H and requires its history to end at the proposed successor C.
+An assessment after C belongs to the
+[retained acceptance check](#retained-acceptance-at-a-later-header).
+
+The [startup comparison](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/startup.rs)
+requires the whole ordinary member, including its preparation commit.
+It also checks every startup field derived from the original preparation,
+including the parent and sidecar generations, approved plan and task,
+review context, worktree group, allocation and child attachment.
+The child's launch generation must equal the one in the proven runtime
+reference and report. The same discovery budget covers the ordinary
+member, generation and submitted request. The request must match the
+canonical bytes reconstructed from the report and receipt.
+
+Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- publication::physical::attempt::`.
+The [tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_attempt_tests.rs)
+use separate synthetic preparations and an in-memory predecessor. The
+same run, reservation and child can occur in two examples with different
+preparation commitments. Only the matching example passes. The frozen
+assignment uses task version 2 while the submission must name version 7.
+
+The comparison cannot establish who supplied those values, whether the
+ordinary child can still report or whether any write took place. The
+[owner trace](first-report-producer-contract.md#ordinary-child-and-report-candidate-on-2027-01-01)
+identifies the missing production evidence.
+
 ## Stored changes from H to C
 
 A correct proposal can still be missing its stored receipt. The private

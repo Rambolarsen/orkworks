@@ -7,6 +7,8 @@ use rusqlite::Connection;
 mod admissions;
 #[path = "report_attachment_snapshot_tests.rs"]
 mod attachment;
+#[path = "report_attempt_tests.rs"]
+mod attempt;
 #[path = "report_control_snapshot_tests.rs"]
 mod controls;
 #[path = "report_draft_snapshot_tests.rs"]
@@ -33,6 +35,24 @@ mod spawn;
 mod stored;
 
 const TABLES: [&str; 4] = ["objects", "heads", "report_heads", "report_receipts"];
+
+fn changed_submissions(request: &Value) -> [Vec<u8>; 5] {
+    let submitted = canonical(request).unwrap();
+    let mut task = request.clone();
+    task["expectedTaskVersion"] = json!(request["expectedTaskVersion"].as_u64().unwrap() + 1);
+    let mut other = request.clone();
+    let report = &mut other["report"];
+    report["limitations"] = json!(["A different limitation."]);
+    report.as_object_mut().unwrap().remove("contentDigest");
+    report["contentDigest"] = json!(domain("orkworks.research-report.v1", report).unwrap());
+    [
+        canonical(&task).unwrap(),
+        canonical(&other).unwrap(),
+        [submitted.as_slice(), b" "].concat(),
+        vec![],
+        vec![b'x'; 32769],
+    ]
+}
 
 fn insert(db: &Connection, table: &str, key: &[u8], value: &[u8], fallback: &Value) {
     assert!(
