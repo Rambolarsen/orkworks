@@ -272,6 +272,7 @@ impl SessionApplication {
         writes: Arc<SessionWrites>,
         id: &str,
         printed_path: String,
+        home: Option<PathBuf>,
     ) -> Result<PlanSelectionResult, SessionError> {
         let state = self.state.clone();
         let (keep, saved) = mpsc::channel();
@@ -283,8 +284,9 @@ impl SessionApplication {
                     let meta = &record.metadata;
                     let location = PlanLocation::capture(&state, meta)
                         .map_err(|_| Err(SessionError::Conflict))?;
-                    let reference = selected_plan(meta, &location.directory, &printed_path)
-                        .map_err(|error| Err(metadata_transaction_error(error.into())))?;
+                    let reference =
+                        selected_plan(meta, &location.directory, &printed_path, home.as_deref())
+                            .map_err(|error| Err(metadata_transaction_error(error.into())))?;
                     if !location.matches(&state, meta) {
                         return Err(Err(SessionError::Conflict));
                     }
