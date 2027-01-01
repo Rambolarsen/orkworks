@@ -127,14 +127,16 @@ pub(crate) enum ImageDelivery {
     NativeWindowsCodex(WindowsExecutable),
     #[cfg(all(windows, target_arch = "x86_64"))]
     NativeWindowsAntigravity(WindowsExecutable),
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    NativeWindowsClaudeCode(WindowsExecutable),
 }
 #[cfg(all(windows, target_arch = "x86_64"))]
 impl ImageDelivery {
     pub(crate) fn program(&self) -> &str {
         match self {
-            Self::NativeWindowsCodex(executable) | Self::NativeWindowsAntigravity(executable) => {
-                &executable.program
-            }
+            Self::NativeWindowsCodex(executable)
+            | Self::NativeWindowsAntigravity(executable)
+            | Self::NativeWindowsClaudeCode(executable) => &executable.program,
         }
     }
 }
@@ -236,6 +238,7 @@ async fn delivery(
         match harness {
             "codex" => windows_codex_delivery(command, metadata_root?).await,
             "antigravity" => windows_antigravity_delivery(command, metadata_root?).await,
+            "claude-code" => windows_claude_code_delivery(command, metadata_root?).await,
             _ => None,
         }
     }
@@ -376,14 +379,35 @@ async fn windows_antigravity_delivery(
         .then_some(ImageDelivery::NativeWindowsAntigravity(qualified))
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+async fn windows_claude_code_delivery(
+    command: &str,
+    metadata_root: &Path,
+) -> Option<ImageDelivery> {
+    use crate::harness::detect::probe_image_output;
+
+    if !storage::supports_windows_images(metadata_root) {
+        return None;
+    }
+    let (executable, qualified) = pin_windows_executable(command)?;
+    let version = probe_image_output(&executable, "--version").await?;
+    if !is_qualified_claude_code_version(image_version_banner(&version)?) {
+        return None;
+    }
+    let help = probe_image_output(&executable, "--help").await?;
+    image_help_matches(&help, has_claude_code_prompt_usage)
+        .then_some(ImageDelivery::NativeWindowsClaudeCode(qualified))
+}
+
 #[cfg(any(test, all(windows, target_arch = "x86_64")))]
 const WINDOWS_ANTIGRAVITY_MIN_VERSION: (u64, u64, u64) = (1, 5, 20);
 
 #[cfg(any(test, not(all(windows, target_arch = "x86_64"))))]
 const MACOS_ANTIGRAVITY_MIN_VERSION: (u64, u64, u64) = (1, 5, 25);
 
-#[cfg(any(test, not(all(windows, target_arch = "x86_64"))))]
-const MACOS_CLAUDE_CODE_MIN_VERSION: (u64, u64, u64) = (2, 1, 332);
+// Shared across macOS and Windows: the same CLI build, version banner format,
+// and `--help` usage line exist on both platforms.
+const CLAUDE_CODE_MIN_VERSION: (u64, u64, u64) = (2, 1, 332);
 
 #[cfg(any(test, not(all(windows, target_arch = "x86_64"))))]
 const MACOS_OPENCODE_MIN_VERSION: (u64, u64, u64) = (2, 4, 5);
@@ -431,12 +455,11 @@ fn is_qualified_antigravity_version(raw: &str) -> bool {
     is_qualified_antigravity_version_at_least(raw, WINDOWS_ANTIGRAVITY_MIN_VERSION)
 }
 
-#[cfg(any(test, not(all(windows, target_arch = "x86_64"))))]
 fn is_qualified_claude_code_version(raw: &str) -> bool {
     raw.trim()
         .strip_suffix(" (Claude Code)")
         .and_then(stable_image_version)
-        .is_some_and(|version| version >= MACOS_CLAUDE_CODE_MIN_VERSION)
+        .is_some_and(|version| version >= CLAUDE_CODE_MIN_VERSION)
 }
 
 #[cfg(any(test, not(all(windows, target_arch = "x86_64"))))]
@@ -477,7 +500,6 @@ fn has_antigravity_prompt_interactive_option(help: &str) -> bool {
     })
 }
 
-#[cfg(any(test, not(all(windows, target_arch = "x86_64"))))]
 fn has_claude_code_prompt_usage(help: &str) -> bool {
     help.lines().any(|line| {
         let mut words = line.split_whitespace();
@@ -628,8 +650,9 @@ fn effective_image_prompt(prompt: &str) -> &str {
 }
 
 #[cfg(any(test, all(windows, target_arch = "x86_64")))]
-fn check_windows_antigravity_command_line(
+fn check_windows_command_line_limit(
     command: &crate::harness::CommandSpec,
+    oversized_error: &'static str,
 ) -> Result<(), &'static str> {
     // Count a conservative upper bound for ConPTY's UTF-16 command line.
     // Escaping can double quotes and backslashes. Three units per argument
@@ -647,10 +670,13 @@ fn check_windows_antigravity_command_line(
         })
         .sum();
     if command_line_upper_bound > WINDOWS_COMMAND_LINE_LIMIT {
-        return Err("Windows Antigravity image startup exceeds the command-line limit. Shorten the prompt or remove attachments.");
+        return Err(oversized_error);
     }
     Ok(())
 }
+
+const WINDOWS_ANTIGRAVITY_COMMAND_LINE_ERROR: &str = "Windows Antigravity image startup exceeds the command-line limit. Shorten the prompt or remove attachments.";
+const WINDOWS_CLAUDE_CODE_COMMAND_LINE_ERROR: &str = "Windows Claude Code image startup exceeds the command-line limit. Shorten the prompt or remove attachments.";
 
 fn apply_antigravity_delivery(
     command: &mut crate::harness::CommandSpec,
@@ -672,16 +698,15 @@ fn apply_antigravity_delivery(
         .args
         .push(format!("--prompt-interactive={delivered}"));
     #[cfg(all(windows, target_arch = "x86_64"))]
-    check_windows_antigravity_command_line(command)?;
+    check_windows_command_line_limit(command, WINDOWS_ANTIGRAVITY_COMMAND_LINE_ERROR)?;
     Ok(user_prompt.to_owned())
 }
 
-#[cfg(not(all(windows, target_arch = "x86_64")))]
 fn apply_claude_code_delivery(
     command: &mut crate::harness::CommandSpec,
     prompt: &str,
     paths: &[PathBuf],
-) -> String {
+) -> Result<String, &'static str> {
     use std::fmt::Write as _;
 
     let user_prompt = effective_image_prompt(prompt);
@@ -695,7 +720,9 @@ fn apply_claude_code_delivery(
     delivered.push_str(user_prompt);
     command.args.push("--".into());
     command.args.push(delivered);
-    user_prompt.to_owned()
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    check_windows_command_line_limit(command, WINDOWS_CLAUDE_CODE_COMMAND_LINE_ERROR)?;
+    Ok(user_prompt.to_owned())
 }
 
 #[cfg(not(all(windows, target_arch = "x86_64")))]
@@ -731,7 +758,7 @@ pub(crate) fn apply_delivery(
         #[cfg(not(all(windows, target_arch = "x86_64")))]
         ImageDelivery::NativeAntigravity => apply_antigravity_delivery(command, prompt, paths),
         #[cfg(not(all(windows, target_arch = "x86_64")))]
-        ImageDelivery::NativeClaudeCode => Ok(apply_claude_code_delivery(command, prompt, paths)),
+        ImageDelivery::NativeClaudeCode => apply_claude_code_delivery(command, prompt, paths),
         #[cfg(not(all(windows, target_arch = "x86_64")))]
         ImageDelivery::NativeOpenCode => Ok(apply_opencode_delivery(command, prompt, paths)),
         #[cfg(all(windows, target_arch = "x86_64"))]
@@ -739,6 +766,10 @@ pub(crate) fn apply_delivery(
         #[cfg(all(windows, target_arch = "x86_64"))]
         ImageDelivery::NativeWindowsAntigravity(_) => {
             apply_antigravity_delivery(command, prompt, paths)
+        }
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        ImageDelivery::NativeWindowsClaudeCode(_) => {
+            apply_claude_code_delivery(command, prompt, paths)
         }
     }
 }
@@ -1444,6 +1475,75 @@ mod tests {
         assert!(image_only_command.args[1].ends_with("Describe the attached images."));
     }
 
+    #[test]
+    fn claude_code_image_delivery_builds_positional_prompt_with_windows_paths() {
+        let paths = vec![
+            PathBuf::from(r"C:\Users\alice\image qualification é\session-images\id\0.png"),
+            PathBuf::from(r"C:\Users\alice\image qualification é\session-images\id\1.jpg"),
+        ];
+        let mut command = crate::harness::CommandSpec {
+            program: "claude.exe".into(),
+            args: vec!["--model".into(), "sonnet".into()],
+            cwd: r"C:\repo".into(),
+        };
+        let label_prompt =
+            apply_claude_code_delivery(&mut command, "Compare these two screenshots.", &paths)
+                .unwrap();
+        assert_eq!(label_prompt, "Compare these two screenshots.");
+        assert_eq!(command.args.len(), 4);
+        assert_eq!(command.args[0], "--model");
+        assert_eq!(command.args[1], "sonnet");
+        assert_eq!(command.args[2], "--");
+        let delivered = &command.args[3];
+        let first = delivered
+            .find(r"C:\Users\alice\image qualification é\session-images\id\0.png")
+            .expect("first image path present verbatim");
+        let second = delivered
+            .find(r"C:\Users\alice\image qualification é\session-images\id\1.jpg")
+            .expect("second image path present verbatim");
+        assert!(first < second, "image paths must remain in order");
+        assert!(delivered.contains("Read"));
+        assert!(delivered.ends_with("Compare these two screenshots."));
+
+        let mut image_only_command = crate::harness::CommandSpec {
+            program: "claude.exe".into(),
+            args: vec![],
+            cwd: r"C:\repo".into(),
+        };
+        let image_only_label =
+            apply_claude_code_delivery(&mut image_only_command, "   ", &paths[..1]).unwrap();
+        assert_eq!(image_only_label, "Describe the attached images.");
+        assert_eq!(image_only_command.args[0], "--");
+        assert!(image_only_command.args[1].ends_with("Describe the attached images."));
+    }
+
+    #[test]
+    fn claude_code_image_delivery_rejects_windows_argv_that_cannot_fit() {
+        let paths = [PathBuf::from(r"C:\private images\0.png")];
+        for prompt in [
+            "a".repeat(32_768),
+            "😀".repeat(16_384),
+            r#"\""#.repeat(9_000),
+        ] {
+            let mut command = crate::harness::CommandSpec {
+                program: r"C:\Users\alice\.local\bin\claude.exe".into(),
+                args: vec!["--model".into(), "sonnet".into()],
+                cwd: r"C:\repo".into(),
+            };
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            assert!(apply_claude_code_delivery(&mut command, &prompt, &paths).is_err());
+            #[cfg(not(all(windows, target_arch = "x86_64")))]
+            {
+                apply_claude_code_delivery(&mut command, &prompt, &paths).unwrap();
+                assert!(check_windows_command_line_limit(
+                    &command,
+                    WINDOWS_CLAUDE_CODE_COMMAND_LINE_ERROR
+                )
+                .is_err());
+            }
+        }
+    }
+
     #[tokio::test]
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     async fn macos_claude_code_discovery_and_start_recheck_stock_args_and_eligibility() {
@@ -1882,7 +1982,11 @@ mod tests {
             #[cfg(not(all(windows, target_arch = "x86_64")))]
             {
                 apply_antigravity_delivery(&mut command, &prompt, &paths).unwrap();
-                assert!(check_windows_antigravity_command_line(&command).is_err());
+                assert!(check_windows_command_line_limit(
+                    &command,
+                    WINDOWS_ANTIGRAVITY_COMMAND_LINE_ERROR
+                )
+                .is_err());
             }
         }
     }
@@ -1939,6 +2043,7 @@ mod tests {
         for (harness, executable, banner) in [
             ("codex", "codex", "codex-cli 0.174.0"),
             ("antigravity", "agy", "1.5.23"),
+            ("claude-code", "claude", "2.1.358 (Claude Code)"),
         ] {
             let shim = root.path().join(format!("{executable}.cmd"));
             std::fs::write(&shim, format!("@echo {banner}\r\n")).unwrap();
@@ -2450,7 +2555,42 @@ mod tests {
 
     #[cfg(all(windows, target_arch = "x86_64"))]
     #[tokio::test]
-    #[ignore = "requires installed native Codex and Antigravity version/help probes"]
+    #[ignore = "requires the installed qualified native Claude Code executable"]
+    async fn qualify_windows_claude_code_production_delivery_resolves_the_native_executable() {
+        let root = tempfile::tempdir().unwrap();
+        let executable = PathBuf::from(
+            std::env::var_os("ORKWORKS_IMAGE_FIXTURE_CLAUDE_CODE")
+                .expect("set ORKWORKS_IMAGE_FIXTURE_CLAUDE_CODE"),
+        );
+        let command = executable.to_str().unwrap();
+        let canonical = std::fs::canonicalize(&executable).unwrap();
+        let expected = windows_launch_program_path(canonical.to_str().unwrap());
+        let route = delivery("claude-code", command, Some(root.path())).await;
+        assert!(matches!(
+            route,
+            Some(ImageDelivery::NativeWindowsClaudeCode(qualified))
+                if qualified.program == expected
+                    && std::fs::canonicalize(&qualified.program).unwrap() == canonical
+        ));
+        assert!(delivery("claude-code", command, None).await.is_none());
+        assert!(
+            delivery("claude-code", command, Some(&root.path().join("absent")))
+                .await
+                .is_none()
+        );
+        let shim = root.path().join("claude.cmd");
+        std::fs::write(&shim, b"@echo 2.1.358 (Claude Code)").unwrap();
+        assert!(
+            delivery("claude-code", shim.to_str().unwrap(), Some(root.path()))
+                .await
+                .is_none()
+        );
+        assert!(!root.path().join("session-images").exists());
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[tokio::test]
+    #[ignore = "requires installed native Codex, Antigravity, and Claude Code version/help probes"]
     async fn qualify_windows_image_admission_rechecks_replaced_executable_at_start() {
         use crate::session_application::{CreateSessionCommand, SessionApplication, SessionError};
         for (harness, env, filename) in [
@@ -2459,6 +2599,11 @@ mod tests {
                 "antigravity",
                 "ORKWORKS_IMAGE_FIXTURE_ANTIGRAVITY",
                 "agy.exe",
+            ),
+            (
+                "claude-code",
+                "ORKWORKS_IMAGE_FIXTURE_CLAUDE_CODE",
+                "claude.exe",
             ),
         ] {
             let root = tempfile::tempdir().unwrap();

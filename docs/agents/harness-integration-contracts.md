@@ -1106,6 +1106,28 @@ session labels and Peon hints bound to the clean user prompt. This is source
 delivery compatibility evidence, not qualification of all later releases or a
 claim about published installers.
 
+On 2027-01-01, the Windows x64 source route gained a native Claude Code
+(`claude.exe`) delivery path reusing the existing fixed local NTFS private
+bundle store and executable pinning built for Codex/Antigravity
+([#4364](https://github.com/Rambolarsen/orkworks/issues/4364)); no new
+storage/ACL/retention design was required. Admission reuses the same
+`is_qualified_claude_code_version`/`has_claude_code_prompt_usage` predicates
+as macOS arm64 — a complete single-stream stable version banner
+`MAJOR.MINOR.PATCH (Claude Code)` at or above `2.1.332` and `Usage: claude ...
+[prompt]` in a single `--help` stream on the pinned `.exe` — confirmed against
+the installed `claude.exe 2.1.358` on this Windows x64 machine. OrkWorks
+passes explicit local image paths inside `-- <prompt>`, disabling queued PTY
+prompt submission. Live Windows x64 OrkWorks PTY qualification against
+installed `claude.exe 2.1.358` (Opus 5.6, medium effort) ran in this trusted
+worktree with separate private metadata storage containing spaces and `é`.
+Claude Code read the attached PNGs directly through its `Read` tool without
+widening permissions or prompting for approval, returned `Red, green, blue,
+orange` in order for the two-image prompt, described the red circle and green
+square in a single turn for the image-only prompt, and failed before launch
+with `ImageAttachmentUnavailable` and no spawned PID when an attachment was
+exclusively locked — matching the macOS arm64 evidence above. This is source
+delivery qualification evidence, not a claim about published installers.
+
 OpenCode 2 (`opencode v2.4.5`, GLM-5.3-Flash) was also qualified on 2026-12-06
 on macOS arm64 using the existing private Unix (`0700`/`0600`) bundle store
 ([#3065](https://github.com/Rambolarsen/orkworks/issues/3065)). The opt-in
