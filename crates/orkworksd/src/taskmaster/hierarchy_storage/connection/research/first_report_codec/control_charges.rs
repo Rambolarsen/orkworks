@@ -16,7 +16,7 @@ pub(super) struct Controls {
     pub(super) pending: Pending,
 }
 
-fn body(row: &Value) -> Option<Value> {
+pub(super) fn body(row: &Value) -> Option<Value> {
     let mut value = row["value"].clone();
     value.as_object_mut()?.remove("lastCommit")?;
     Some(value)

@@ -16,6 +16,7 @@ pub(in super::super) fn check(
     after: &Transaction<'_>,
     proof: &RegistryProof<'_>,
     local: &ControlInputs<'_>,
+    through: &Value,
     budget: &mut Budget,
 ) -> Option<()> {
     if after.is_autocommit() {
@@ -23,14 +24,21 @@ pub(in super::super) fn check(
     }
     let h = &proof.before.predecessor;
     let c = &proof.after.predecessor;
-    header(after, c, &local.preparation.workspace_id, budget)?;
+    header(after, through, &local.preparation.workspace_id, budget)?;
     owners::check_catalog(after, budget)?;
-    direct_proofs(after, sequence(c)?, local.evidence.manifests, budget)?;
+    direct_proofs(after, sequence(through)?, local.evidence.manifests, budget)?;
 
     budget.observe()?;
     budget.charge(proof.manifest.len())?;
     let mut manifest = decode(proof.manifest, ROW_LIMIT).ok()?;
-    let changes = manifest["changes"].as_array_mut()?;
+    let mut changes: Vec<_> = manifest["changes"]
+        .as_array_mut()?
+        .drain(..)
+        .map(|change| (c, change))
+        .collect();
+    if through != c {
+        proof.extend_reassessments(local, &mut changes, budget)?;
+    }
     for table in owners::active() {
         // Read one family at a time. Both full scans check the primary key
         // shape, canonical blobs, outer link, sequence and end probe.
@@ -43,23 +51,24 @@ pub(in super::super) fn check(
         let limit = control.map_or(ROW_LIMIT, |(_, limit)| *limit);
         scan_linked(after, table, limit, budget, |row, b| {
             let (key, value) = match control {
-                Some((_, limit)) => controls::read(row, *limit, c, b)?,
-                None => read_pair(row, ROW_LIMIT, c, b)?,
+                Some((_, limit)) => controls::read(row, *limit, through, b)?,
+                None => read_pair(row, ROW_LIMIT, through, b)?,
             };
             let old = originals.remove(&key);
             if old.as_ref() == Some(&value) {
                 return Some(());
             }
-            // Exactly the local inserts and replacements can change.
-            // Only their outer lastCommit is excluded from the row digest.
-            if value["lastCommit"] != *c {
-                return None;
-            }
+            // Mutable rows may have advanced. Immutable rows keep their
+            // own original link, which the row digest does not cover.
             let i = changes
                 .iter()
-                .position(|change| change["table"] == table && change["key"] == key)?;
+                .position(|(_, change)| change["table"] == table && change["key"] == key)?;
+            let (origin, expected) = changes.swap_remove(i);
+            if value["lastCommit"] != *origin {
+                return None;
+            }
             let actual = effect(table, &key, old, value, b)?;
-            (changes.swap_remove(i) == actual).then_some(())
+            (expected == actual).then_some(())
         })?;
         if !originals.is_empty() {
             return None;

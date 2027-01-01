@@ -2,7 +2,7 @@
 //! still owns physical coverage at H, the original quota ledger reads,
 //! and the other effects contributing to the shared run limit.
 use super::super::{
-    accounting::{Charge, RetainedUsage},
+    accounting::{Charge, Pool, RetainedUsage},
     discovery::{Budget, View},
     ledger::{add_link, check_manifest},
     prepared::replace,
@@ -172,30 +172,12 @@ impl RegistryProof<'_> {
         charge: Charge,
         expected: &mut Vec<Value>,
     ) -> Option<()> {
-        let (before, after, run_cap, workspace_cap) = match resource {
-            REPORT => (&self.before.report, &self.after.report, 32, 256),
-            CONTROL => (&self.before.control, &self.after.control, 8, 64),
+        let (before, after) = match resource {
+            REPORT => (&self.before.report, &self.after.report),
+            CONTROL => (&self.before.control, &self.after.control),
             _ => return None,
         };
-        let run = json!({"kind":"run","workspaceId":stream["workspaceId"],"runId":stream["runId"]});
-        let workspace = json!({"kind":"workspace","workspaceId":stream["workspaceId"]});
-        for (owner, old, new, cap) in [
-            (run, before.run, after.run, run_cap * MIB),
-            (
-                workspace,
-                before.workspace,
-                after.workspace,
-                workspace_cap * MIB,
-            ),
-        ] {
-            if charge.apply(old, cap)? != new {
-                return None;
-            }
-            let key = json!({"owner":owner,"resource":resource});
-            let counters = |n: u64| json!({"used":n.to_string(),"reserved":"0"});
-            expected.push(replace("quota_usage", &key, counters(old), counters(new))?);
-        }
-        Some(())
+        (charged_pool(stream, resource, before, charge, expected)? == *after).then_some(())
     }
 
     fn check_publication(
@@ -212,11 +194,9 @@ impl RegistryProof<'_> {
         let seq = add_link(&mut links, origin, origin)?;
         add_link(&mut links, origin, &self.before.predecessor)?;
         check_manifest(&m, workspace, seq, origin, &links)?;
+        check_step(&m, &self.before.predecessor)?;
         let changes = m["changes"].as_array()?;
-        if changes.len() > 4096
-            || !m["claim"].is_null()
-            || m["predecessor"] != self.before.predecessor
-        {
+        if changes.len() > 4096 {
             return None;
         }
         let mut previous = None;
@@ -250,13 +230,67 @@ impl RegistryProof<'_> {
 
 #[path = "control_charges.rs"]
 mod control_charges;
+#[path = "reassessment.rs"]
+mod reassessment;
+
+// Reject claims and labels reserved for other operations. This checks
+// effects only. It does not select an executable command kind.
+fn check_step(manifest: &Value, previous: &Value) -> Option<()> {
+    let kind = manifest["commandKind"].as_str()?;
+    if manifest["predecessor"] != *previous
+        || !manifest["claim"].is_null()
+        || kind.starts_with("child-source-")
+        || kind.starts_with("root-draft-")
+        || kind.starts_with("evaluation-")
+        || matches!(
+            kind,
+            "research-source-attach" | "subject-preparation" | "hierarchy-storage-journal"
+        )
+    {
+        return None;
+    }
+    Some(())
+}
+
+fn charged_pool(
+    stream: &Value,
+    resource: &str,
+    before: &Pool,
+    charge: Charge,
+    expected: &mut Vec<Value>,
+) -> Option<Pool> {
+    let (run_cap, workspace_cap) = match resource {
+        REPORT => (32, 256),
+        CONTROL => (8, 64),
+        _ => return None,
+    };
+    let after = Pool {
+        run: charge.apply(before.run, run_cap * MIB)?,
+        workspace: charge.apply(before.workspace, workspace_cap * MIB)?,
+    };
+    let run = json!({"kind":"run","workspaceId":stream["workspaceId"],"runId":stream["runId"]});
+    let workspace = json!({"kind":"workspace","workspaceId":stream["workspaceId"]});
+    for (owner, old, new) in [
+        (run, before.run, after.run),
+        (workspace, before.workspace, after.workspace),
+    ] {
+        let key = json!({"owner":owner,"resource":resource});
+        let counters = |n: u64| json!({"used":n.to_string(),"reserved":"0"});
+        expected.push(replace("quota_usage", &key, counters(old), counters(new))?);
+    }
+    Some(after)
+}
 
 pub(super) fn check_limits(usage: &RetainedUsage) -> Option<()> {
+    check_with_control(usage, &usage.control)
+}
+
+fn check_with_control(usage: &RetainedUsage, control: &Pool) -> Option<()> {
     let mut total = 0u64;
     for (pool, run, workspace) in [
         (&usage.preparation, 8, 128),
         (&usage.source, 8, 64),
-        (&usage.control, 8, 64),
+        (control, 8, 64),
         (&usage.report, 32, 256),
     ] {
         if pool.workspace < pool.run || pool.run > run * MIB || pool.workspace > workspace * MIB {

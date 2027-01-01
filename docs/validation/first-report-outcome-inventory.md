@@ -146,6 +146,35 @@ cannot prove rollback. The [recovery check](../superpowers/specs/2026-12-30-firs
 still needs the writer's disposition and independent validation of current
 state after reopening the store.
 
+## Retained acceptance at a later header
+
+The private [`verify_retained` check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/publication.rs)
+compares the complete submitted request with the canonical request from
+the original report and receipt. The caller supplies H and a current
+read transaction. Its header must match the supplied history. At C the
+same eleven changes apply. At a later header D the check still needs
+the direct proof at C, but it needs no separate database snapshot at C.
+
+The [later input check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/reassessment.rs)
+accepts only consecutive parent reassessments that preserve the report
+selection, scope and parent runtime. Each proof must insert one immutable
+input, advance the run version and pointer once, and replace both control
+balances. The reader counts the input and the change in run size. It
+checks each intermediate charge even when a later change would restore
+the expected total. Original rows keep their own commit links. The run
+and control balances must name their latest write.
+
+Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- publication::physical::retained::`.
+The [in-memory tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_retention_tests.rs)
+read the original response twice while the later input stays current.
+They also check the shared discovery budget and changes in encoded size
+when the revision reaches 10.
+
+A gap, another command's effects or a label reserved for a different
+operation makes the result unavailable. The check leaves snapshot
+provenance and command dispositions open. It cannot authorize a retry,
+select an executable command tag, restore a grant or publish a result.
+
 ## Original report proofs at H
 
 The [history check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_history.rs)
