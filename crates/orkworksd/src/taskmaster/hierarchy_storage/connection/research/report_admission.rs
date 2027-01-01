@@ -124,7 +124,7 @@ impl<'a> Admissions<'a> {
                 }
                 identity
             }
-            "assignment-evaluation" => &identity["assignmentIdentity"],
+            "assignment-evaluation" | "assignment-result" => &identity["assignmentIdentity"],
             _ => return Some(()),
         };
         (*self.seeds.get(owner["runId"].as_str()?)? < at).then_some(())

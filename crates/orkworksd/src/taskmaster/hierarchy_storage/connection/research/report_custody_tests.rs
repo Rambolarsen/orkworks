@@ -23,12 +23,21 @@ fn with_target(alter: impl FnOnce(&mut Value), alter_report: impl FnOnce(&mut Va
     with_sources(alter, alter_report, |_, _| None)
 }
 
-// The synthetic proof at H includes the exact immutable effects. It does
-// not qualify the producer command or its disposition.
+// Each synthetic proof includes the immutable objects and their outgoing
+// edges. The proof does not qualify the producer command or its disposition.
 fn with_sources(
     alter: impl FnOnce(&mut Value),
     alter_report: impl FnOnce(&mut Value),
     extend: impl FnOnce(&mut Vec<Row>, &mut Vec<Value>) -> Option<(u64, Row)>,
+) -> Example {
+    with_effects(alter, alter_report, extend, |_, _| {})
+}
+
+fn with_effects(
+    alter: impl FnOnce(&mut Value),
+    alter_report: impl FnOnce(&mut Value),
+    extend: impl FnOnce(&mut Vec<Row>, &mut Vec<Value>) -> Option<(u64, Row)>,
+    amend: impl FnOnce(&mut Vec<Row>, &mut BTreeMap<u64, Vec<Value>>),
 ) -> Example {
     let (prefix, registry) = vectors();
     let mut source = prefix["reportAssumption"]["source"].clone();
@@ -63,23 +72,56 @@ fn with_sources(
     if let Some(subject) = extend(&mut rows, &mut edges) {
         runs.push(subject);
     }
-    let objects = rows
+    let mut effects = BTreeMap::<u64, Vec<Value>>::new();
+    let mut head = None;
+    for r in rows
         .iter()
-        .filter(|r| r.table == "objects" && r.key["kind"] != "research-report");
-    let effects: Vec<_> = objects
-        .map(|r| insert(&json!({"table":"objects","key":r.key,"value":r.committed})))
-        .chain(
-            edges
-                .iter()
-                .map(|key| insert(&json!({"table":"dependencies","key":key,"value":{}}))),
-        )
-        .collect();
-    let mut e = with_runs(rows, runs, |seq, m| {
-        if seq == H {
-            m["changes"]
-                .as_array_mut()
+        .filter(|r| r.table == "objects" && r.key["kind"] != "research-report")
+    {
+        let at = source_origin(&r.key, &rows);
+        let changes = effects.entry(at).or_default();
+        changes.push(insert(
+            &json!({"table":"objects","key":r.key,"value":r.committed}),
+        ));
+        for edge in edges.iter().filter(|edge| edge["consumer"]["key"] == r.key) {
+            changes.push(insert(
+                &json!({"table":"dependencies","key":edge,"value":{}}),
+            ));
+        }
+        if r.key["kind"] == "assignment-evaluation" {
+            let mut key = r.key.clone();
+            key["identity"]
+                .as_object_mut()
                 .unwrap()
-                .extend_from_slice(&effects);
+                .remove("evaluationRevision");
+            key["identity"]
+                .as_object_mut()
+                .unwrap()
+                .remove("evaluationDigest");
+            let value = json!({"target":{"key":r.key,"digest":r.committed["digest"]}});
+            let mut change = insert(&json!({"table":"heads","key":key,"value":value}));
+            if let Some((_, previous)) = head.take() {
+                change["beforeDigest"] = previous;
+            }
+            head = Some((
+                Row {
+                    table: "heads",
+                    key,
+                    run: r.run.clone(),
+                    committed: value,
+                },
+                change["afterDigest"].clone(),
+            ));
+            changes.push(change);
+        }
+    }
+    if let Some((row, _)) = head {
+        rows.push(row);
+    }
+    amend(&mut rows, &mut effects);
+    let mut e = with_runs(rows, runs, |seq, m| {
+        if let Some(at) = effects.get(&seq) {
+            m["changes"].as_array_mut().unwrap().extend_from_slice(at);
         }
     });
     let view = &e.retained.rows[0].view;
@@ -89,6 +131,20 @@ fn with_sources(
         reverse: capture(view, edges),
     };
     e
+}
+
+pub(super) fn source_origin(key: &Value, rows: &[Row]) -> u64 {
+    if key["kind"] == "assignment-evaluation" && key["identity"]["evaluationRevision"] == 1 {
+        PRIOR
+    } else if key["kind"] == "assignment-evidence-source"
+        && rows
+            .iter()
+            .any(|row| row.table == "objects" && row.key["kind"] == "assignment-evaluation")
+    {
+        PRIOR - 1
+    } else {
+        H
+    }
 }
 
 #[test]

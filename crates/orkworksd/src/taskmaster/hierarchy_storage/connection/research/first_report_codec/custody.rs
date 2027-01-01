@@ -3,7 +3,7 @@
 //! including uncited evidence. No current head is used to select a version.
 use super::super::super::{
     discovery::{traverse, Budget, Page, View},
-    report_consumers::proofs::{custody_key, preparation_quota, CustodyRow, REGISTRATION},
+    report_consumers::proofs::{preparation_quota, CustodyRow, REGISTRATION},
 };
 use super::super::{domain, json, reports};
 use super::{ControlInputs, RegistryProof, Value};
@@ -46,7 +46,7 @@ impl Custody {
         // their independent owner index. Include even uncited sources.
         let rows = proof.retained.rows.iter().flat_map(|p| &p.entries);
         let owners = owners::Seeds::check(rows.clone(), stored, local, budget)?;
-        let objects = rows.filter(|row| row.table == "objects");
+        let objects = rows.clone().filter(|row| row.table == "objects");
         let mut targets = HashMap::new();
         for row in objects
             .clone()
@@ -137,10 +137,31 @@ impl Custody {
             }
         }
         // Neither logical lookup can stand in for the physical rows.
-        let mut bodies: HashMap<_, _> = objects
-            .filter(|r| custody_key(r.table, &r.key))
-            .map(|r| (&r.key, &r.committed))
-            .collect();
+        let mut bodies = HashMap::new();
+        for row in rows {
+            match row.table {
+                "heads" => {
+                    let id = &row.key["identity"];
+                    let owner = if row.key["kind"] == "assignment-result" {
+                        id
+                    } else {
+                        &id["assignmentIdentity"]
+                    };
+                    if owner["workspaceId"] != row.run["workspaceId"]
+                        || owner["runId"] != row.run["runId"]
+                    {
+                        return None;
+                    }
+                }
+                "objects" if row.key["kind"] == "assignment-result" => {
+                    citations::result(row)?;
+                    owners.check_assignment(row)?;
+                }
+                "objects" if row.key["kind"] != "research-report" => (),
+                _ => continue,
+            }
+            bodies.insert((row.table, &row.key), &row.committed);
+        }
         for row in stored {
             match row.table {
                 REGISTRATION => (), // Workspace initialization owns this row.
@@ -159,7 +180,9 @@ impl Custody {
                 | "research_objects"
                 | "parent_attachments"
                 | "research_runtime_attachments" => (), // Paired with owners or replayed charges.
-                "objects" if bodies.remove(&row.key)? == &row.committed => (),
+                "objects" | "heads" if bodies.remove(&(row.table, &row.key))? == &row.committed => {
+                    ()
+                }
                 "dependencies" if expected.remove(&row.key) => (),
                 _ => return None,
             }
@@ -171,24 +194,17 @@ impl Custody {
 // Accepting the first report neither creates an evaluation nor changes
 // custody of a retained report. A different operation must own those writes.
 pub(in super::super::super) fn changes_custody(table: &str, key: &Value) -> bool {
-    let evidence = |k: &Value| {
-        k["kind"] == "assignment-evidence-source"
-            && k["identity"]["sourceKind"] == "research-report"
-    };
     match table {
         "root_drafts"
         | "root_preparations"
         | "run_states"
         | "parent_attachments"
-        | "preparation_artifacts" => true,
+        | "preparation_artifacts"
+        | "summary_state"
+        | "heads"
+        | "dependencies" => true,
         "quota_usage" => preparation_quota(key),
-        "objects" | "summary_state" => custody_key(table, key),
-        "heads" => key["kind"] == "assignment-evaluation",
-        "dependencies" if key["purpose"] == "evaluation-evidence" => true,
-        "dependencies" => ["consumer", "target"].iter().any(|end| {
-            let k = &key[*end]["key"];
-            k["kind"] == "research-report" || evidence(k)
-        }),
+        "objects" => key["kind"] != "research-report",
         _ => false,
     }
 }

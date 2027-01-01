@@ -146,7 +146,7 @@ impl Publication<'_> {
 
     // Reuse the charged, validated pages at H. The retained scan covers
     // the whole workspace, while the owner ranges cover the producer run.
-    fn check_keys(&self, run: &Value, evidence: &Evidence<'_>) -> Option<()> {
+    pub(in super::super) fn check_keys(&self, run: &Value, evidence: &Evidence<'_>) -> Option<()> {
         let mut keys = HashSet::new();
         for (&table, range) in evidence.prior {
             for key in range.owners.iter().flat_map(|page| &page.entries) {

@@ -545,17 +545,20 @@ locations creates one dependency per revision and source.
 Both dependency lookups must contain the full set of evaluation-to-source
 and source-to-report keys. The same keys must exist in storage, with a
 direct insertion proof for every link and each immutable endpoint.
-First publication cannot change evaluations, sources or their links at C.
-The reader still owes complete owner ranges and validated records,
-including assignment output provenance. Subject, result, reviewer
-authority, disposition and eligibility checks remain open.
+The [assignment history check](first-report-outcome-inventory.md#assignment-objects-and-heads-at-h)
+requires each evaluation and result revision to advance its own head in
+the insertion proof. The reader compares the stored target and commit
+link with that history. First publication cannot change these records,
+sources or their links at C. Resolving each evaluation to its accepted
+subject result, validating output provenance and proving reviewer
+authority, disposition and eligibility remain open.
 
 ### Retained report and assignment runs
 
 The [owner check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/owners.rs)
 checks each [historical seed](../superpowers/specs/2026-10-28-root-preparation-effects-design.md)
 against its workspace, run, initial input and input digest. Every retained
-report and assignment evaluation needs a run admitted before its insertion.
+report, assignment result and evaluation needs a run admitted before its insertion.
 The report producer and evaluation subject can belong to different runs.
 The assignment must name its run's parent. A root assignment must match
 the full identity in that run's preparation receipt. These checks apply even when

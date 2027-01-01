@@ -128,6 +128,15 @@ fn add_revisions(
     edges: &mut Vec<Value>,
     alter: impl FnOnce(&mut Value) -> Option<Row>,
 ) -> Row {
+    revisions(rows, edges, alter, |_| {})
+}
+
+fn revisions(
+    rows: &mut Vec<Row>,
+    edges: &mut Vec<Value>,
+    alter: impl FnOnce(&mut Value) -> Option<Row>,
+    correct: impl Fn(&mut Value),
+) -> Row {
     let source = edges[0]["consumer"].clone();
     let vectors: Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -153,6 +162,9 @@ fn add_revisions(
     identity["assignmentIdentity"] = body["assignmentIdentity"].clone();
     for revision in 1..=2 {
         body["evaluationRevision"] = json!(revision);
+        if revision == 2 {
+            correct(&mut body);
+        }
         identity["evaluationRevision"] = json!(revision);
         let digest = domain("orkworks.assignment-evaluation.v1", &body).unwrap();
         identity["evaluationDigest"] = json!(digest);
@@ -179,6 +191,110 @@ fn add_revisions(
         rows.push(row);
     }
     owners::seed(root)
+}
+
+#[test]
+fn evaluation_heads_need_each_original_transition_even_if_the_final_copies_agree() {
+    for case in [
+        "valid",
+        "absent",
+        "wrong-owner",
+        "stale",
+        "omitted",
+        "rewritten",
+        "wrong-prior",
+    ] {
+        let e = with_effects(
+            |_| {},
+            |_| {},
+            |rows, edges| Some((SUBJECT_ADMIT, add_revisions(rows, edges, |_| None))),
+            |rows, effects| {
+                let old = rows
+                    .iter()
+                    .find(|r| r.key["identity"]["evaluationRevision"] == 1)
+                    .unwrap();
+                let earlier = json!({"key":old.key,"digest":old.committed["digest"]});
+                let head = rows.iter_mut().find(|r| r.table == "heads").unwrap();
+                let at = if matches!(case, "omitted" | "rewritten") {
+                    PRIOR
+                } else {
+                    H
+                };
+                let writes = effects.get_mut(&at).unwrap();
+                let index = writes.iter().position(|c| c["table"] == "heads").unwrap();
+                match case {
+                    "valid" => (),
+                    "absent" => {
+                        rows.retain(|r| r.table != "heads");
+                        for changes in effects.values_mut() {
+                            changes.retain(|c| c["table"] != "heads");
+                        }
+                    }
+                    "wrong-owner" => head.run["runId"] = json!(owners::PEER),
+                    "stale" => {
+                        head.committed["target"] = earlier;
+                        let change =
+                            insert(&json!({"table":"heads","key":head.key,"value":head.committed}));
+                        writes[index]["afterDigest"] = change["afterDigest"].clone();
+                    }
+                    "omitted" => {
+                        writes.remove(index);
+                    }
+                    "rewritten" => writes[index]["afterDigest"] = json!("f".repeat(64)),
+                    "wrong-prior" => writes[index]["beforeDigest"] = json!("f".repeat(64)),
+                    _ => unreachable!(),
+                }
+            },
+        );
+        assert_eq!(
+            e.read(&mut Budget::new()).is_some(),
+            case == "valid",
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn resealed_evaluations_require_the_exact_predecessor_and_correction_reason() {
+    for case in [
+        "no-prior",
+        "wrong-digest",
+        "empty",
+        "over-limit",
+        "initial-reason",
+        "initial-prior",
+    ] {
+        let e = with_sources(
+            |_| {},
+            |_| {},
+            |rows, edges| {
+                let subject = revisions(
+                    rows,
+                    edges,
+                    |body| {
+                        if case == "initial-reason" {
+                            body["correctionReason"] = json!("Unexpected");
+                        }
+                        if case == "initial-prior" {
+                            body["predecessor"] = Value::Null;
+                        }
+                        None
+                    },
+                    |body| match case {
+                        "no-prior" => body["predecessor"] = json!({"kind":"no-head"}),
+                        "wrong-digest" => {
+                            body["predecessor"]["evaluationDigest"] = json!("d".repeat(64))
+                        }
+                        "empty" => body["correctionReason"] = json!(""),
+                        "over-limit" => body["correctionReason"] = json!("é".repeat(1025)),
+                        _ => (),
+                    },
+                );
+                Some((SUBJECT_ADMIT, subject))
+            },
+        );
+        assert!(e.read(&mut Budget::new()).is_none(), "{case}");
+    }
 }
 
 #[test]

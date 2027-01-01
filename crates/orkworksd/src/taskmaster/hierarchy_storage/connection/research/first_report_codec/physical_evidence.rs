@@ -3,7 +3,6 @@
 use super::{
     read_pair, scan_keys, table_shape, Budget, CustodyRow, Transaction, Value, LINKED_COLUMNS,
 };
-use crate::taskmaster::hierarchy_storage::connection::research::report_consumers::proofs::custody_key;
 use crate::taskmaster::root_bootstrap::wire::{decode, digest, exact};
 use std::collections::HashSet;
 
@@ -36,11 +35,12 @@ pub(super) fn read(
                 if !objects.insert(bytes.to_vec()) {
                     return None;
                 }
+                // Only the compact report reader has its own value lookup.
+                if key["kind"] == "research-report" {
+                    return Some(());
+                }
             } else {
                 dependency(&key)?;
-            }
-            if !custody_key(table, &key) {
-                return Some(());
             }
             b.observe()?;
             let mut found = lookup.query((bytes, i64::try_from(ROW_LIMIT).ok()?)).ok()?;

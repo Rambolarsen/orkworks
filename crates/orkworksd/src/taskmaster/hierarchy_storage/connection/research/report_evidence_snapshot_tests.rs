@@ -6,6 +6,148 @@ fn two_revisions() -> Example {
     custody::citations::cited(|_| {})
 }
 
+#[test]
+fn a_complete_evaluation_history_requires_its_current_head() {
+    let e = two_revisions();
+    let mut db = snapshot(&e);
+    assert!(accepted(&e, &mut db));
+    assert_eq!(db.execute("DELETE FROM heads", []).unwrap(), 1);
+    assert!(!accepted(&e, &mut db));
+}
+
+#[test]
+fn the_last_evaluation_owns_the_head_link_through_a_later_assessment() {
+    let mut e = two_revisions();
+    let key = e.retained.rows[0]
+        .entries
+        .iter()
+        .find(|r| r.table == "heads")
+        .unwrap()
+        .key
+        .clone();
+    let older = e.proof_link(PRIOR);
+    let mut before = snapshot(&e);
+    let h = before.transaction().unwrap();
+    let mut db = stored::published(&e);
+    let receipt = {
+        let c = db.transaction().unwrap();
+        stored::check(&e, &h, &c, &mut Budget::new())
+            .unwrap()
+            .response
+    };
+    retained::assess(&mut e, &db, |_| {});
+    {
+        let later = db.transaction().unwrap();
+        assert_eq!(
+            retained::read(&e, &h, &later, &mut Budget::new())
+                .unwrap()
+                .response,
+            receipt
+        );
+    }
+    // The digest excludes lastCommit. Replace all three physical copies.
+    replace(&db, "heads", &key, |v| v["lastCommit"] = older.clone());
+    let later = db.transaction().unwrap();
+    assert!(retained::read(&e, &h, &later, &mut Budget::new()).is_none());
+    let mut changed = snapshot(&e);
+    replace(&changed, "heads", &key, |v| v["lastCommit"] = older);
+    assert!(!accepted(&e, &mut changed));
+}
+
+#[test]
+fn an_unobserved_shared_record_cannot_appear_only_in_a_direct_proof() {
+    let e = peer_result();
+    let mut writes: Vec<_> = e.retained.rows[0]
+        .entries
+        .iter()
+        .filter(|r| r.key["kind"] == "assignment-result")
+        .map(effect)
+        .collect();
+    assert_eq!(writes.len(), 2);
+    let reference = &writes.iter().find(|r| r["table"] == "heads").unwrap()["key"];
+    let link = json!({"key":reference,"digest":"3".repeat(64)});
+    writes.push(insertion_of(&json!({"table":"dependencies","key":{
+        "consumer":link,"target":link,"purpose":"review-input"},"value":{}})));
+    for write in writes {
+        let e = after_start(|m| m["changes"].as_array_mut().unwrap().push(write.clone()));
+        assert!(e.local.verify().is_some());
+        assert!(!accepted(&e, &mut snapshot(&e)), "{}", write["table"]);
+    }
+}
+
+#[test]
+fn a_non_report_key_cannot_cover_substituted_object_bytes() {
+    let e = peer_result();
+    assert!(accepted(&e, &mut snapshot(&e)));
+    for row in e.retained.rows[0]
+        .entries
+        .iter()
+        .filter(|r| r.key["kind"] == "assignment-result")
+    {
+        let mut db = snapshot(&e);
+        replace(&db, row.table, &row.key, |v| {
+            if row.table == "heads" {
+                v["target"]["digest"] = json!("d".repeat(64));
+            } else {
+                v["body"]["candidateDigest"] = json!("d".repeat(64));
+            }
+        });
+        assert!(!accepted(&e, &mut db), "{}", row.table);
+    }
+}
+
+#[test]
+fn preparation_and_the_result_proof_must_agree_on_existence_owner_and_bytes() {
+    use crate::taskmaster::hierarchy_storage::connection::research::{
+        recount::Source, recount_tests,
+    };
+    for case in ["later", "gone", "valid", "omitted", "owner", "bytes"] {
+        let (rows, changes) = peer_rows(|_| {});
+        let result = rows
+            .iter()
+            .find(|r| r.table == "objects" && r.key["kind"] == "assignment-result")
+            .unwrap();
+        let key = result.key.clone();
+        let mut body = result.committed["body"].clone();
+        let digest = result.committed["digest"].clone();
+        let mut e = match case {
+            "later" => peer_result(),
+            "gone" => example(origins::other_run(), |_| {}),
+            _ => {
+                let mut e = origins::earlier_report(rows, changes, |_| {});
+                for row in origins::other_run() {
+                    origins::add_prepared(&mut e, row);
+                }
+                e
+            }
+        };
+        let mut db = snapshot(&e);
+        if e.roots.contains_key(&EARLY) {
+            for row in e.retained.rows[0]
+                .entries
+                .iter()
+                .filter(|r| r.key["kind"] == "assignment-result")
+            {
+                replace(&db, row.table, &row.key, |v| {
+                    v["lastCommit"] = e.proof_link(EARLY)
+                });
+            }
+        }
+        if case != "omitted" {
+            if case == "bytes" {
+                body["candidateDigest"] = json!("c".repeat(64));
+            }
+            let inventory = e.local.p.inventory.as_mut().unwrap();
+            recount_tests::add(inventory, key, Source::Object { body, digest });
+            if case == "owner" {
+                inventory.ranges.get_mut("objects").unwrap().owners[0].entries[0].owner["runId"] =
+                    json!("other");
+            }
+        }
+        assert_eq!(accepted(&e, &mut db), case == "valid", "{case}");
+    }
+}
+
 pub(super) fn replace(db: &Connection, table: &str, key: &Value, alter: impl FnOnce(&mut Value)) {
     let key = canonical(key).unwrap();
     let select = format!("SELECT value FROM {table} WHERE key = ?1");
@@ -318,6 +460,7 @@ fn another_dependency_purpose_cannot_disguise_a_report_consumer() {
             &canonical(&json!({"lastCommit":h})).unwrap(),
             h,
         );
-        assert_eq!(accepted(&e, &mut db), change == "unrelated", "{change}");
+        // Even a recognized purpose needs real endpoints and an insertion proof.
+        assert!(!accepted(&e, &mut db), "{change}");
     }
 }

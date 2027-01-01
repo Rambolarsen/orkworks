@@ -287,6 +287,9 @@ impl Retained {
             match row.table {
                 "objects" if row.key["kind"].as_str()? == "research-report" => (),
                 "report_heads" | "report_receipts" => (),
+                // Shared records need their own commitments. Only reports
+                // contribute to the report byte balance.
+                "objects" | "heads" => return inspect(row, key, digest),
                 _ => return Some(()),
             }
             row.check_registry_owner()?;

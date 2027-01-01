@@ -1,10 +1,12 @@
-//! Every retained version has a direct insertion proof for its immutable
-//! object and receipt. Those same proofs must advance the one compact head.
+//! Every retained object needs its original insertion proof. That proof
+//! must also cover any report receipt and the matching stream's head.
 //! Later observations can disprove this history but cannot supply it.
-use super::super::super::discovery::Inventory;
+use super::super::super::{discovery::Inventory, recount::Source};
 use super::super::{canonical, sequence, traverse, Page};
 use super::{insertion, stream::report_identity, BTreeMap, Budget, Value, View};
 
+#[path = "report_assignment_heads.rs"]
+mod assignment_heads;
 #[path = "report_history.rs"]
 mod history;
 
@@ -14,7 +16,7 @@ pub(in super::super::super) type Pending = BTreeMap<(String, Vec<u8>), Value>;
 
 #[derive(Default)]
 struct Row {
-    // One insertion, followed only for heads by up to seven replacements.
+    // Only heads have more than one write, bounded by their source stream.
     versions: Vec<(u64, Value)>,
     observed: usize,
     later: Option<(u64, Value)>,
@@ -23,11 +25,6 @@ struct Row {
 pub(super) struct Origins {
     rows: BTreeMap<&'static str, BTreeMap<Vec<u8>, Row>>,
     publication: u64,
-}
-
-fn report(table: &str, key: &Value) -> bool {
-    matches!(table, "report_heads" | "report_receipts")
-        || (table == "objects" && key["kind"] == "research-report")
 }
 
 impl Origins {
@@ -47,7 +44,12 @@ impl Origins {
 
     // Every evaluation-evidence edge is installed with its immutable
     // consumer. Its target must already exist or be inserted atomically.
-    pub(super) fn custody(&self, rows: &[super::CustodyRow], budget: &mut Budget) -> Option<()> {
+    pub(super) fn custody(
+        &mut self,
+        rows: &[super::CustodyRow],
+        budget: &mut Budget,
+    ) -> Option<()> {
+        assignment_heads::record(self, rows, budget)?;
         let objects: std::collections::HashMap<_, _> = rows
             .iter()
             .filter(|r| r.table == "objects")
@@ -81,6 +83,17 @@ impl Origins {
         budget: &mut Budget,
     ) -> Option<()> {
         value.as_object_mut()?.remove("lastCommit")?;
+        self.record_body(table, key, value, seq, budget)
+    }
+
+    fn record_body(
+        &mut self,
+        table: &'static str,
+        key: &Value,
+        value: Value,
+        seq: u64,
+        budget: &mut Budget,
+    ) -> Option<()> {
         budget.json(key)?;
         let row = self
             .rows
@@ -88,7 +101,7 @@ impl Origins {
             .or_default()
             .entry(canonical(key).ok()?)
             .or_default();
-        if !row.versions.is_empty() && table != "report_heads" {
+        if !row.versions.is_empty() && !matches!(table, "report_heads" | "heads") {
             return None;
         }
         let digest = insertion(table, key, value)?["afterDigest"].take();
@@ -99,18 +112,22 @@ impl Origins {
 
     // Cross the already paired preparation index once, between proofs. All
     // versions through this checkpoint have to match, even across gaps.
-    pub(super) fn prepared(&self, inventory: &Inventory) -> Option<()> {
+    pub(super) fn prepared(&self, inventory: &Inventory, budget: &mut Budget) -> Option<()> {
         let retained = &inventory.retained;
         let mut unmatched_keys = retained
             .rows
             .iter()
             .flat_map(|page| &page.entries)
-            .filter(|r| report(r.table, &r.key))
+            .filter(|r| matches!(r.table, "objects" | "report_heads" | "report_receipts"))
             .count();
+        // The earlier quota inventory records immutable assignment objects.
+        // Their head advances are derived from those versions, and have no
+        // separate head range at preparation.
         let mut unmatched_proofs = self
             .rows
-            .values()
-            .flat_map(|r| r.values())
+            .iter()
+            .filter(|(table, _)| **table != "heads")
+            .flat_map(|(_, r)| r.values())
             .filter(|row| row.observed > 0)
             .count();
         for entry in retained.index.iter().flat_map(|page| &page.entries) {
@@ -122,6 +139,31 @@ impl Origins {
             if row.versions.get(row.observed.checked_sub(1)?)?.1 != entry.digest {
                 return None;
             }
+        }
+        // Require both original lookups and their end probes for all five
+        // families. Payloads, receipt slots, streams and debits must be empty.
+        for (entry, owner) in inventory.paired(budget)? {
+            let Source::Object { body, digest } = &entry.source else {
+                return None;
+            };
+            if !matches!(
+                entry.key["kind"].as_str()?,
+                "assignment-result" | "assignment-evaluation"
+            ) || owner != &body["assignmentIdentity"]
+            {
+                return None;
+            }
+            budget.json(&entry.key)?;
+            let row = self
+                .rows
+                .get("objects")?
+                .get(&canonical(&entry.key).ok()?)?;
+            let value = serde_json::json!({"body":body,"digest":digest});
+            let effect = insertion("objects", &entry.key, value)?;
+            if row.observed != 1 || row.versions.first()?.1 != effect["afterDigest"] {
+                return None;
+            }
+            unmatched_proofs = unmatched_proofs.checked_sub(1)?;
         }
         (unmatched_keys == 0 && unmatched_proofs == 0).then_some(())
     }
@@ -138,7 +180,7 @@ impl Origins {
         let table = match table {
             // A proof may expose a competing head missing from the captured
             // rows. The stream key was validated by stream::disjoint.
-            "heads" if change["key"]["kind"] == "research-report" => {
+            "heads" if seq >= self.publication && change["key"]["kind"] == "research-report" => {
                 let identity = &change["key"]["identity"];
                 budget.json(identity)?;
                 let stream = canonical(identity).ok()?;
@@ -148,7 +190,8 @@ impl Origins {
                     .is_some_and(|heads| heads.contains_key(&stream)))
                 .then_some(());
             }
-            "objects" if change["key"]["kind"] == "research-report" => "objects",
+            "objects" => "objects",
+            "heads" => "heads",
             "report_heads" => "report_heads",
             "report_receipts" => "report_receipts",
             _ => return Some(()),
@@ -171,7 +214,7 @@ impl Origins {
 
         // Beyond H only some proofs may be available. A gap can hide a
         // replacement, never a deletion or a second insertion.
-        if after.is_null() || (table != "report_heads" && !before.is_null()) {
+        if after.is_null() || (!matches!(table, "report_heads" | "heads") && !before.is_null()) {
             return None;
         }
         if !rows.contains_key(key) {

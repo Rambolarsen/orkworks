@@ -52,7 +52,7 @@ fn receipts(h: &mut Inventory) -> &mut Ranges {
     h.ranges.get_mut("receipt_slots").unwrap()
 }
 
-fn add(inventory: &mut Inventory, key: Value, source: Source) {
+pub(super) fn add(inventory: &mut Inventory, key: Value, source: Source) {
     let owner = match &source {
         Source::Object { .. } if key["kind"] == "assignment-evaluation-artifact" => {
             &key["identity"]["producerAssignment"]
