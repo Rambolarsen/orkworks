@@ -339,6 +339,17 @@ pub(crate) fn apply_harness_report(
             disposition = HarnessSessionMergeResult::IgnoredIdentityChange;
             return Ok(false);
         }
+        if meta.harness == "antigravity"
+            && existing_id.is_some()
+            && ((meta.harness_session_id_source.as_deref() == Some("antigravity_hook")
+                && (existing_id != Some(report.harness_session_id.as_str())
+                    || report.source != "antigravity_hook"))
+                || (existing_id != Some(report.harness_session_id.as_str())
+                    && report.confidence <= existing_confidence))
+        {
+            disposition = HarnessSessionMergeResult::IgnoredIdentityChange;
+            return Ok(false);
+        }
         if existing_id == Some(report.harness_session_id.as_str())
             && meta.harness_session_id_source.as_deref() == Some(report.source.as_str())
             && meta.harness_session_id_confidence == Some(report.confidence)

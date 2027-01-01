@@ -574,3 +574,86 @@ async fn lifecycle_rules_leave_the_same_record_in_both_stores() {
     assert!(accepted.iter().all(|count| *count > 0), "{accepted:?}");
     sql.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn antigravity_hook_identity_retention_matches_across_stores() {
+    use crate::metadata::{HarnessSessionMergeResult, HarnessSessionReport};
+
+    let dir = tempfile::tempdir().unwrap();
+    let sql = SessionStore::initialize(dir.path().join("sql"), "/workspace".into())
+        .await
+        .unwrap();
+    let files = MetadataStore::new(&dir.path().join("files"));
+
+    let id = "antigravity-parity-session";
+    let mut start = record(id, "process", "idle");
+    start["harnessId"] = json!("antigravity");
+    files
+        .try_write_session(&serde_json::from_value(start.clone()).unwrap())
+        .unwrap();
+    sql.create(start).await.unwrap();
+
+    let reports = [
+        (
+            HarnessSessionReport {
+                harness_session_id: "agy-root-1".into(),
+                source: "antigravity_hook".into(),
+                confidence: 0.98,
+            },
+            CREATED,
+            HarnessSessionMergeResult::Accepted,
+        ),
+        (
+            HarnessSessionReport {
+                harness_session_id: "agy-child-2".into(),
+                source: "antigravity_hook".into(),
+                confidence: 0.98,
+            },
+            ALERT_AT,
+            HarnessSessionMergeResult::IgnoredIdentityChange,
+        ),
+        (
+            HarnessSessionReport {
+                harness_session_id: "agy-root-1".into(),
+                source: "antigravity_hook".into(),
+                confidence: 0.98,
+            },
+            "2026-01-03T00:00:00Z",
+            HarnessSessionMergeResult::IgnoredUnchanged,
+        ),
+    ];
+
+    for (report, timestamp, expected) in reports {
+        let json_outcome = files.merge_harness_session_identity(id, &report, timestamp, false);
+        let sql_outcome = sql
+            .mutate_internal(
+                id.into(),
+                CREATED.into(),
+                None,
+                InternalMutation::HarnessReport {
+                    report: report.clone(),
+                    timestamp: timestamp.into(),
+                    allow_codex_identity_replacement: false,
+                },
+            )
+            .await
+            .unwrap();
+        let Disposition::HarnessReport(sql_result) = sql_outcome.decision.disposition else {
+            panic!("wrong disposition for Antigravity harness report");
+        };
+        assert_eq!(json_outcome.result, expected);
+        assert_eq!(sql_result, expected);
+
+        let mut json_doc: Value = serde_json::from_slice(
+            &std::fs::read(files.sessions_dir().join(format!("{id}.json"))).unwrap(),
+        )
+        .unwrap();
+        let mut sql_doc = sql.get(id.into()).await.unwrap().unwrap();
+        for doc in [&mut json_doc, &mut sql_doc] {
+            doc.as_object_mut().unwrap().remove("metadataRevision");
+        }
+        assert_eq!(without_clocks(sql_doc), without_clocks(json_doc));
+    }
+
+    sql.close().await.unwrap();
+}

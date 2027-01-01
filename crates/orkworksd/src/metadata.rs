@@ -5426,6 +5426,175 @@ mod tests {
     }
 
     #[test]
+    fn antigravity_hook_identity_cannot_be_replaced_by_differing_equal_confidence_report() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = MetadataStore::new(dir.path());
+        let mut meta = test_metadata("antigravity-id-stability");
+        meta.harness = "antigravity".into();
+        store.write_session(&meta);
+
+        let initial = store.merge_harness_session_report(
+            "antigravity-id-stability",
+            &HarnessSessionReport {
+                harness_session_id: "root-conv-1".into(),
+                source: "antigravity_hook".into(),
+                confidence: 0.98,
+            },
+            "2027-01-01T15:00:00Z",
+        );
+        assert_eq!(initial, HarnessSessionMergeResult::Accepted);
+
+        let events_after_initial = store.read_events("antigravity-id-stability").len();
+
+        let replacement = store.merge_harness_session_report(
+            "antigravity-id-stability",
+            &HarnessSessionReport {
+                harness_session_id: "child-conv-2".into(),
+                source: "antigravity_hook".into(),
+                confidence: 0.98,
+            },
+            "2027-01-01T15:01:00Z",
+        );
+        assert_eq!(
+            replacement,
+            HarnessSessionMergeResult::IgnoredIdentityChange
+        );
+
+        let higher_conf_replacement = store.merge_harness_session_report(
+            "antigravity-id-stability",
+            &HarnessSessionReport {
+                harness_session_id: "other-conv-3".into(),
+                source: "antigravity_hook".into(),
+                confidence: 1.0,
+            },
+            "2027-01-01T15:02:00Z",
+        );
+        assert_eq!(
+            higher_conf_replacement,
+            HarnessSessionMergeResult::IgnoredIdentityChange
+        );
+
+        // A same-ID report from a foreign source must not overwrite harness_session_id_source
+        // to unlock a subsequent identity replacement.
+        let foreign_same_id = store.merge_harness_session_report(
+            "antigravity-id-stability",
+            &HarnessSessionReport {
+                harness_session_id: "root-conv-1".into(),
+                source: "other".into(),
+                confidence: 0.98,
+            },
+            "2027-01-01T15:03:00Z",
+        );
+        assert_eq!(
+            foreign_same_id,
+            HarnessSessionMergeResult::IgnoredIdentityChange
+        );
+        let foreign_hijack = store.merge_harness_session_report(
+            "antigravity-id-stability",
+            &HarnessSessionReport {
+                harness_session_id: "hijacked-conv-4".into(),
+                source: "other".into(),
+                confidence: 0.99,
+            },
+            "2027-01-01T15:04:00Z",
+        );
+        assert_eq!(
+            foreign_hijack,
+            HarnessSessionMergeResult::IgnoredIdentityChange
+        );
+
+        let updated = store.read_session("antigravity-id-stability").unwrap();
+        assert_eq!(
+            updated
+                .resume
+                .as_ref()
+                .and_then(|resume| resume.harness_session_id.as_deref()),
+            Some("root-conv-1")
+        );
+        assert_eq!(
+            updated.harness_session_id_source.as_deref(),
+            Some("antigravity_hook")
+        );
+        assert_eq!(updated.harness_session_id_confidence, Some(0.98));
+        assert_eq!(
+            updated.harness_session_id_captured_at.as_deref(),
+            Some("2027-01-01T15:00:00Z")
+        );
+        assert_eq!(
+            store.read_events("antigravity-id-stability").len(),
+            events_after_initial,
+            "ignored Antigravity identity replacement must not append a capture event"
+        );
+    }
+
+    #[test]
+    fn antigravity_hook_can_upgrade_lower_confidence_peon_capture_once_then_locks() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = MetadataStore::new(dir.path());
+        let mut meta = test_metadata("antigravity-peon-upgrade");
+        meta.harness = "antigravity".into();
+        meta.resume = Some(ResumeMemory {
+            state: ResumeState::Available,
+            preferred_strategy: ResumeStrategy::Exact,
+            harness_session_id: Some("peon-guess".into()),
+            latest_fallback: true,
+            last_seen_at: Some("2027-01-01T15:00:00Z".into()),
+        });
+        meta.harness_session_id_source = Some("peon".into());
+        meta.harness_session_id_confidence = Some(0.50);
+        store.write_session(&meta);
+
+        let upgraded = store.merge_harness_session_report(
+            "antigravity-peon-upgrade",
+            &HarnessSessionReport {
+                harness_session_id: "root-conv-1".into(),
+                source: "antigravity_hook".into(),
+                confidence: 0.98,
+            },
+            "2027-01-01T15:01:00Z",
+        );
+        assert_eq!(upgraded, HarnessSessionMergeResult::Accepted);
+
+        let repeated = store.merge_harness_session_report(
+            "antigravity-peon-upgrade",
+            &HarnessSessionReport {
+                harness_session_id: "root-conv-1".into(),
+                source: "antigravity_hook".into(),
+                confidence: 0.98,
+            },
+            "2027-01-01T15:02:00Z",
+        );
+        assert_eq!(repeated, HarnessSessionMergeResult::IgnoredUnchanged);
+
+        let blocked = store.merge_harness_session_report(
+            "antigravity-peon-upgrade",
+            &HarnessSessionReport {
+                harness_session_id: "child-conv-2".into(),
+                source: "antigravity_hook".into(),
+                confidence: 0.98,
+            },
+            "2027-01-01T15:03:00Z",
+        );
+        assert_eq!(blocked, HarnessSessionMergeResult::IgnoredIdentityChange);
+
+        let updated = store.read_session("antigravity-peon-upgrade").unwrap();
+        assert_eq!(
+            updated
+                .resume
+                .as_ref()
+                .and_then(|resume| resume.harness_session_id.as_deref()),
+            Some("root-conv-1")
+        );
+        assert_eq!(
+            updated
+                .resume
+                .as_ref()
+                .and_then(|resume| resume.last_seen_at.as_deref()),
+            Some("2027-01-01T15:02:00Z")
+        );
+    }
+
+    #[test]
     fn equal_confidence_harness_session_report_can_refresh_same_value() {
         let dir = tempfile::tempdir().unwrap();
         let store = MetadataStore::new(dir.path());

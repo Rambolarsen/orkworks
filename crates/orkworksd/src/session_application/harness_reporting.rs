@@ -112,6 +112,24 @@ pub(crate) async fn report_harness_session(
             *capture = Err(session_application::SessionError::Conflict);
         }
     }
+    let is_antigravity_hook = req.source == "antigravity_hook";
+    if target_harness.as_deref() == Some("antigravity") {
+        if !is_antigravity_hook
+            || !auth_token
+                .as_deref()
+                .is_some_and(|token| verify_workflow_report_token(&id, token))
+        {
+            return HarnessReportOutcome::BadRequest;
+        }
+    } else if is_antigravity_hook {
+        if target_harness.is_some() {
+            return HarnessReportOutcome::BadRequest;
+        }
+        if state.workspace.lock().unwrap().is_none() {
+            return HarnessReportOutcome::Conflict;
+        }
+        return HarnessReportOutcome::NotFound;
+    }
     let prompt_harness = match target_harness.as_deref() {
         Some("claude-code") => Some("claude-code"),
         Some("copilot") => Some("copilot"),
@@ -438,6 +456,21 @@ pub(crate) async fn report_harness_session(
 
     let result = completion.result;
 
+    if is_antigravity_hook
+        && matches!(
+            result,
+            metadata::HarnessSessionMergeResult::Accepted
+                | metadata::HarnessSessionMergeResult::IgnoredUnchanged
+        )
+    {
+        store_authenticated_reported_cwd_for_token(
+            &state,
+            &id,
+            auth_token.as_deref(),
+            reported_cwd.as_deref(),
+        );
+    }
+
     // Schedule the independently owned label follow-up before the new file
     // await. An observation stall must not adopt a replacement runtime later.
     if private_lookup_authorized
@@ -545,6 +578,24 @@ fn store_authenticated_reported_cwd(state: &AppState, id: &str, cwd: Option<&str
             .unwrap()
             .insert(id.to_string(), cwd.to_string());
     }
+}
+
+fn store_authenticated_reported_cwd_for_token(
+    state: &AppState,
+    id: &str,
+    token: Option<&str>,
+    cwd: Option<&str>,
+) {
+    let Some(token) = token else {
+        return;
+    };
+    let Some(cwd) = cwd.filter(|cwd| !cwd.trim().is_empty()) else {
+        return;
+    };
+    let mut cwds = state.peon.reported_cwd.write().unwrap();
+    crate::runtime::terminal_runtime::with_report_generation(id, Some(token), |_| {
+        cwds.insert(id.to_string(), cwd.to_string());
+    });
 }
 
 fn schedule_codex_label_refresh(
@@ -688,5 +739,242 @@ mod tests {
         assert_eq!(std::fs::read_to_string(err.path()).unwrap(),
             "observed Claude delegated work active=true idle_conflict=true evidence=UnmatchedStop\nobserved Claude delegated work active=false idle_conflict=false evidence=RepeatedStop\n");
         assert_eq!(std::fs::read_to_string(out.path()).unwrap(), "unrelated\n");
+    }
+
+    #[tokio::test]
+    async fn antigravity_harness_session_report_validates_token_harness_and_preserves_bound_identity(
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        let agy_id = "antigravity-identity-session";
+        let codex_id = "codex-other-session";
+
+        for (session_id, harness) in [(agy_id, "antigravity"), (codex_id, "codex")] {
+            let mut meta = crate::test_support::test_session_metadata(
+                session_id,
+                "Identity test",
+                dir.path().display().to_string(),
+                "running",
+                "2027-01-01T15:00:00Z",
+                "2027-01-01T15:00:00Z",
+            );
+            meta.harness = harness.into();
+            state
+                .workspace
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .metadata
+                .write_session(&meta);
+        }
+        struct ClearTokens<'a>(&'a [&'a str]);
+        impl Drop for ClearTokens<'_> {
+            fn drop(&mut self) {
+                for id in self.0 {
+                    crate::runtime::terminal_runtime::clear_workflow_report_token(id);
+                }
+            }
+        }
+        let _clear_tokens = ClearTokens(&[agy_id, codex_id]);
+        crate::runtime::terminal_runtime::set_workflow_report_token(
+            agy_id,
+            "agy-session-token".into(),
+        );
+        crate::runtime::terminal_runtime::set_workflow_report_token(
+            codex_id,
+            "codex-session-token".into(),
+        );
+
+        let make_cmd = |session_id: &str,
+                        source: &str,
+                        token: Option<&str>,
+                        native_id: &str,
+                        cwd: Option<&str>| HarnessSessionReportCommand {
+            claude_jobs: None,
+            id: session_id.into(),
+            auth_token: token.map(str::to_owned),
+            req: HarnessSessionReportRequest {
+                harness_session_id: native_id.into(),
+                source: source.into(),
+                confidence: 0.98,
+                hook_fingerprint: None,
+                session_start_source: None,
+                session_start_event: None,
+                prompt_hook_generation: None,
+                session_start_observed_at: None,
+            },
+            reported_cwd: cwd.map(str::to_owned),
+            observation_stamp: None,
+        };
+
+        // Missing, wrong, other-session token, cross-harness target, or foreign source on
+        // an Antigravity session must be rejected without mutating metadata or reported_cwd.
+        for (session_id, source, token) in [
+            (agy_id, "antigravity_hook", None),
+            (agy_id, "antigravity_hook", Some("wrong-token")),
+            (agy_id, "antigravity_hook", Some("codex-session-token")),
+            (agy_id, "peon", None),
+            (agy_id, "opencode_hook", Some("agy-session-token")),
+            (agy_id, "codex_hook", Some("agy-session-token")),
+            (codex_id, "antigravity_hook", Some("codex-session-token")),
+        ] {
+            let outcome = report_harness_session(
+                state.clone(),
+                make_cmd(session_id, source, token, "unauth-conv", Some("/tmp/bad")),
+            )
+            .await;
+            assert_eq!(outcome, HarnessReportOutcome::BadRequest);
+        }
+        assert!(state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .read_session(agy_id)
+            .unwrap()
+            .resume
+            .and_then(|r| r.harness_session_id)
+            .is_none());
+        assert!(state
+            .peon
+            .reported_cwd
+            .read()
+            .unwrap()
+            .get(agy_id)
+            .is_none());
+
+        // Missing session still reports NotFound.
+        let missing = report_harness_session(
+            state.clone(),
+            make_cmd(
+                "nonexistent-session",
+                "antigravity_hook",
+                Some("agy-session-token"),
+                "conv-0",
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(missing, HarnessReportOutcome::NotFound);
+
+        // Authenticated first report binds native ID and records reported_cwd.
+        let bound = report_harness_session(
+            state.clone(),
+            make_cmd(
+                agy_id,
+                "antigravity_hook",
+                Some("agy-session-token"),
+                "root-conv-1",
+                Some("/repo/root"),
+            ),
+        )
+        .await;
+        assert_eq!(bound, HarnessReportOutcome::Ok);
+        assert_eq!(
+            state
+                .workspace
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .metadata
+                .read_session(agy_id)
+                .unwrap()
+                .resume
+                .and_then(|r| r.harness_session_id)
+                .as_deref(),
+            Some("root-conv-1")
+        );
+        assert_eq!(
+            state
+                .peon
+                .reported_cwd
+                .read()
+                .unwrap()
+                .get(agy_id)
+                .map(String::as_str),
+            Some("/repo/root")
+        );
+
+        // A differing equal-confidence conversation ID is ignored without overwriting ID or cwd.
+        let child = report_harness_session(
+            state.clone(),
+            make_cmd(
+                agy_id,
+                "antigravity_hook",
+                Some("agy-session-token"),
+                "child-conv-2",
+                Some("/repo/child"),
+            ),
+        )
+        .await;
+        assert_eq!(child, HarnessReportOutcome::Ok);
+        assert_eq!(
+            state
+                .workspace
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .metadata
+                .read_session(agy_id)
+                .unwrap()
+                .resume
+                .and_then(|r| r.harness_session_id)
+                .as_deref(),
+            Some("root-conv-1")
+        );
+        assert_eq!(
+            state
+                .peon
+                .reported_cwd
+                .read()
+                .unwrap()
+                .get(agy_id)
+                .map(String::as_str),
+            Some("/repo/root")
+        );
+
+        // Repeating the bound conversation ID is accepted and may refresh reported_cwd.
+        let same = report_harness_session(
+            state.clone(),
+            make_cmd(
+                agy_id,
+                "antigravity_hook",
+                Some("agy-session-token"),
+                "root-conv-1",
+                Some("/repo/root/sub"),
+            ),
+        )
+        .await;
+        assert_eq!(same, HarnessReportOutcome::Ok);
+        assert_eq!(
+            state
+                .peon
+                .reported_cwd
+                .read()
+                .unwrap()
+                .get(agy_id)
+                .map(String::as_str),
+            Some("/repo/root/sub")
+        );
+
+        // Unselected workspace reports Conflict rather than NotFound.
+        *state.workspace.lock().unwrap() = None;
+        let conflict = report_harness_session(
+            state.clone(),
+            make_cmd(
+                agy_id,
+                "antigravity_hook",
+                Some("agy-session-token"),
+                "root-conv-1",
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(conflict, HarnessReportOutcome::Conflict);
     }
 }
