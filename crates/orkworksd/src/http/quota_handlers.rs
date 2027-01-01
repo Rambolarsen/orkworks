@@ -497,21 +497,31 @@ impl Scope {
 pub(crate) async fn report_claude_rate_limits(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
+    headers: axum::http::HeaderMap,
     Json(payload): Json<Value>,
 ) -> StatusCode {
+    let report_token = super::api_auth::bearer_token(&headers).map(str::to_owned);
     let saved = match SavedRecord::find(&state, &id).await {
         Ok(saved) => saved,
         Err(ReadFailure::Missing) => return StatusCode::NOT_FOUND,
         Err(ReadFailure::Unavailable) => return StatusCode::SERVICE_UNAVAILABLE,
     };
-    report_claude_rate_limits_with(&state, CLAUDE_QUOTA.clone(), &id, &payload, saved.as_ref())
-        .await
+    report_claude_rate_limits_with(
+        &state,
+        CLAUDE_QUOTA.clone(),
+        &id,
+        report_token.as_deref(),
+        &payload,
+        saved.as_ref(),
+    )
+    .await
 }
 
 async fn report_claude_rate_limits_with(
     state: &AppState,
     slot: Arc<Mutex<Option<ClaudeQuotaSnapshot>>>,
     session_id: &str,
+    report_token: Option<&str>,
     payload: &Value,
     saved: Option<&SavedRecord>,
 ) -> StatusCode {
@@ -534,10 +544,17 @@ async fn report_claude_rate_limits_with(
         let Ok(sessions) = state.sessions.lock() else {
             return StatusCode::INTERNAL_SERVER_ERROR;
         };
-        let launched_digest = sessions
-            .get(session_id)
-            .filter(|handle| handle.info.has_live_runtime())
-            .and_then(|handle| handle.runtime.claude_command_digest.clone());
+        let token_matches = report_token.is_none_or(|token| {
+            crate::runtime::terminal_runtime::verify_workflow_report_token(session_id, token)
+        });
+        let launched_digest = if token_matches {
+            sessions
+                .get(session_id)
+                .filter(|handle| handle.info.has_live_runtime())
+                .and_then(|handle| handle.runtime.claude_command_digest.clone())
+        } else {
+            None
+        };
         (
             identity,
             workspace.metadata.root_path(),
@@ -562,10 +579,20 @@ async fn report_claude_rate_limits_with(
     }
     let observed_at = chrono::Utc::now().to_rfc3339();
     let harness_store = state.harness_store.clone();
+    let session_id_owned = session_id.to_string();
+    let report_token_owned = report_token.map(str::to_owned);
     match tokio::task::spawn_blocking(move || {
         let Ok(mut guard) = slot.lock() else {
             return StatusCode::INTERNAL_SERVER_ERROR;
         };
+        if report_token_owned.as_deref().is_some_and(|token| {
+            !crate::runtime::terminal_runtime::verify_workflow_report_token(
+                &session_id_owned,
+                token,
+            )
+        }) {
+            return StatusCode::CONFLICT;
+        }
         let Ok(store) = harness_store.snapshot() else {
             return StatusCode::INTERNAL_SERVER_ERROR;
         };
@@ -1087,6 +1114,7 @@ mod route_tests {
             &state,
             claude_slot.clone(),
             "claude-session",
+            None,
             &json!({
                 "fiveHour": { "usedPercentage": 12.5, "resetsAt": future_reset },
                 "sevenDay": { "usedPercentage": 24.0 }
@@ -1100,6 +1128,7 @@ mod route_tests {
             &state,
             claude_slot.clone(),
             "missing-session",
+            None,
             &json!({}),
             None,
         )
@@ -1198,7 +1227,8 @@ mod route_tests {
                           Json(payload): Json<Value>| {
                         let slot = claude_slot.clone();
                         async move {
-                            report_claude_rate_limits_with(&st, slot, &id, &payload, None).await
+                            report_claude_rate_limits_with(&st, slot, &id, None, &payload, None)
+                                .await
                         }
                     },
                 ),
@@ -1258,6 +1288,7 @@ mod route_tests {
                 &state,
                 claude_slot.clone(),
                 "codex-session",
+                None,
                 &json!({"fiveHour": {"usedPercentage": 25.0}}),
                 None,
             )
@@ -1269,6 +1300,7 @@ mod route_tests {
                 &state,
                 claude_slot.clone(),
                 "claude-session",
+                None,
                 &json!({"fiveHour": {"usedPercentage": 101.0}}),
                 None,
             )
@@ -1280,6 +1312,7 @@ mod route_tests {
                 &state,
                 claude_slot.clone(),
                 "claude-session",
+                None,
                 &json!({}),
                 None
             )
@@ -1374,6 +1407,7 @@ mod route_tests {
                 &state,
                 claude_slot.clone(),
                 "claude-session",
+                None,
                 &json!({
                     "fiveHour": { "usedPercentage": 20.0, "resetsAt": future_reset },
                     "sevenDay": { "usedPercentage": 10.0 }
@@ -1435,6 +1469,7 @@ mod route_tests {
                 &state_a,
                 first_slot.clone(),
                 "claude-session",
+                None,
                 &json!({
                     "fiveHour": { "usedPercentage": 15.0, "resetsAt": future_reset },
                     "sevenDay": { "usedPercentage": 30.0 }
@@ -1508,6 +1543,7 @@ mod route_tests {
                 &state,
                 slot.clone(),
                 "claude-session",
+                None,
                 &json!({
                     "fiveHour": { "usedPercentage": 90.0, "resetsAt": past_reset },
                     "sevenDay": { "usedPercentage": 25.0, "resetsAt": future_reset }
@@ -1536,6 +1572,7 @@ mod route_tests {
                 &state,
                 slot.clone(),
                 "claude-session",
+                None,
                 &json!({
                     "fiveHour": { "usedPercentage": 95.0, "resetsAt": past_reset }
                 }),
@@ -1634,6 +1671,7 @@ mod route_tests {
                 &state,
                 write_slot,
                 "claude-session",
+                None,
                 &json!({
                     "fiveHour": { "usedPercentage": 20.0, "resetsAt": future_reset }
                 }),
@@ -1735,6 +1773,7 @@ mod route_tests {
                 &state,
                 slot.clone(),
                 "claude-launched-a",
+                None,
                 &payload,
                 None
             )
@@ -1753,8 +1792,15 @@ mod route_tests {
         write_claude_session(&state, dir.path(), "claude-unbound");
         insert_live_claude_handle(&state, dir.path(), "claude-unbound", None);
         assert_eq!(
-            report_claude_rate_limits_with(&state, slot.clone(), "claude-unbound", &payload, None)
-                .await,
+            report_claude_rate_limits_with(
+                &state,
+                slot.clone(),
+                "claude-unbound",
+                None,
+                &payload,
+                None
+            )
+            .await,
             StatusCode::CONFLICT
         );
         assert!(slot.lock().unwrap().is_none());
@@ -1763,8 +1809,15 @@ mod route_tests {
         // A closed/saved-only Claude session with no live SessionHandle is also rejected.
         write_claude_session(&state, dir.path(), "claude-closed");
         assert_eq!(
-            report_claude_rate_limits_with(&state, slot.clone(), "claude-closed", &payload, None)
-                .await,
+            report_claude_rate_limits_with(
+                &state,
+                slot.clone(),
+                "claude-closed",
+                None,
+                &payload,
+                None
+            )
+            .await,
             StatusCode::CONFLICT
         );
         assert!(slot.lock().unwrap().is_none());
@@ -1789,6 +1842,7 @@ mod route_tests {
                 &state,
                 slot.clone(),
                 "claude-ended-handle",
+                None,
                 &payload,
                 None
             )
@@ -1797,5 +1851,53 @@ mod route_tests {
         );
         assert!(slot.lock().unwrap().is_none());
         assert!(!quota_file.exists());
+
+        // A stale bearer token from an earlier runtime is rejected with 409 even if
+        // the session has since resumed with a new command matching the current override.
+        let resumed_id = format!("claude-resumed-{}", uuid::Uuid::new_v4());
+        let override_c = dir.path().join("bin").join("claude-c");
+        let override_c_str = override_c.to_string_lossy().to_string();
+        set_claude_command_override(&state, &override_c_str);
+        write_claude_session(&state, dir.path(), &resumed_id);
+        insert_live_claude_handle(
+            &state,
+            dir.path(),
+            &resumed_id,
+            Some(command_digest(&override_c_str)),
+        );
+        crate::runtime::terminal_runtime::set_workflow_report_token(
+            &resumed_id,
+            "resumed-runtime-token".into(),
+        );
+        assert_eq!(
+            report_claude_rate_limits_with(
+                &state,
+                slot.clone(),
+                &resumed_id,
+                Some("old-runtime-token"),
+                &payload,
+                None
+            )
+            .await,
+            StatusCode::CONFLICT
+        );
+        assert!(slot.lock().unwrap().is_none());
+        assert!(!quota_file.exists());
+
+        // The current runtime's token is accepted and persisted.
+        assert_eq!(
+            report_claude_rate_limits_with(
+                &state,
+                slot.clone(),
+                &resumed_id,
+                Some("resumed-runtime-token"),
+                &payload,
+                None
+            )
+            .await,
+            StatusCode::NO_CONTENT
+        );
+        assert!(slot.lock().unwrap().is_some());
+        crate::runtime::terminal_runtime::clear_workflow_report_token(&resumed_id);
     }
 }
