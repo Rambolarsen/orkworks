@@ -340,9 +340,12 @@ pub(crate) fn apply_harness_report(
             return Ok(false);
         }
         if meta.harness == "antigravity"
-            && existing_id.is_some_and(|existing| existing != report.harness_session_id)
-            && (meta.harness_session_id_source.as_deref() == Some("antigravity_hook")
-                || report.confidence <= existing_confidence)
+            && existing_id.is_some()
+            && ((meta.harness_session_id_source.as_deref() == Some("antigravity_hook")
+                && (existing_id != Some(report.harness_session_id.as_str())
+                    || report.source != "antigravity_hook"))
+                || (existing_id != Some(report.harness_session_id.as_str())
+                    && report.confidence <= existing_confidence))
         {
             disposition = HarnessSessionMergeResult::IgnoredIdentityChange;
             return Ok(false);

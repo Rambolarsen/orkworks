@@ -113,19 +113,22 @@ pub(crate) async fn report_harness_session(
         }
     }
     let is_antigravity_hook = req.source == "antigravity_hook";
-    if is_antigravity_hook {
-        match target_harness.as_deref() {
-            None => return HarnessReportOutcome::NotFound,
-            Some("antigravity") => {
-                if !auth_token
-                    .as_deref()
-                    .is_some_and(|token| verify_workflow_report_token(&id, token))
-                {
-                    return HarnessReportOutcome::BadRequest;
-                }
-            }
-            Some(_) => return HarnessReportOutcome::BadRequest,
+    if target_harness.as_deref() == Some("antigravity") {
+        if !is_antigravity_hook
+            || !auth_token
+                .as_deref()
+                .is_some_and(|token| verify_workflow_report_token(&id, token))
+        {
+            return HarnessReportOutcome::BadRequest;
         }
+    } else if is_antigravity_hook {
+        if target_harness.is_some() {
+            return HarnessReportOutcome::BadRequest;
+        }
+        if state.workspace.lock().unwrap().is_none() {
+            return HarnessReportOutcome::Conflict;
+        }
+        return HarnessReportOutcome::NotFound;
     }
     let prompt_harness = match target_harness.as_deref() {
         Some("claude-code") => Some("claude-code"),
@@ -459,6 +462,9 @@ pub(crate) async fn report_harness_session(
             metadata::HarnessSessionMergeResult::Accepted
                 | metadata::HarnessSessionMergeResult::IgnoredUnchanged
         )
+        && auth_token
+            .as_deref()
+            .is_some_and(|token| verify_workflow_report_token(&id, token))
     {
         store_authenticated_reported_cwd(&state, &id, reported_cwd.as_deref());
     }
@@ -742,6 +748,15 @@ mod tests {
                 .metadata
                 .write_session(&meta);
         }
+        struct ClearTokens<'a>(&'a [&'a str]);
+        impl Drop for ClearTokens<'_> {
+            fn drop(&mut self) {
+                for id in self.0 {
+                    crate::runtime::terminal_runtime::clear_workflow_report_token(id);
+                }
+            }
+        }
+        let _clear_tokens = ClearTokens(&[agy_id, codex_id]);
         crate::runtime::terminal_runtime::set_workflow_report_token(
             agy_id,
             "agy-session-token".into(),
@@ -752,6 +767,7 @@ mod tests {
         );
 
         let make_cmd = |session_id: &str,
+                        source: &str,
                         token: Option<&str>,
                         native_id: &str,
                         cwd: Option<&str>| HarnessSessionReportCommand {
@@ -760,7 +776,7 @@ mod tests {
             auth_token: token.map(str::to_owned),
             req: HarnessSessionReportRequest {
                 harness_session_id: native_id.into(),
-                source: "antigravity_hook".into(),
+                source: source.into(),
                 confidence: 0.98,
                 hook_fingerprint: None,
                 session_start_source: None,
@@ -772,16 +788,20 @@ mod tests {
             observation_stamp: None,
         };
 
-        // Missing, wrong, other-session token, or cross-harness target must be rejected.
-        for (session_id, token) in [
-            (agy_id, None),
-            (agy_id, Some("wrong-token")),
-            (agy_id, Some("codex-session-token")),
-            (codex_id, Some("codex-session-token")),
+        // Missing, wrong, other-session token, cross-harness target, or foreign source on
+        // an Antigravity session must be rejected without mutating metadata or reported_cwd.
+        for (session_id, source, token) in [
+            (agy_id, "antigravity_hook", None),
+            (agy_id, "antigravity_hook", Some("wrong-token")),
+            (agy_id, "antigravity_hook", Some("codex-session-token")),
+            (agy_id, "peon", None),
+            (agy_id, "opencode_hook", Some("agy-session-token")),
+            (agy_id, "codex_hook", Some("agy-session-token")),
+            (codex_id, "antigravity_hook", Some("codex-session-token")),
         ] {
             let outcome = report_harness_session(
                 state.clone(),
-                make_cmd(session_id, token, "unauth-conv", Some("/tmp/bad")),
+                make_cmd(session_id, source, token, "unauth-conv", Some("/tmp/bad")),
             )
             .await;
             assert_eq!(outcome, HarnessReportOutcome::BadRequest);
@@ -811,6 +831,7 @@ mod tests {
             state.clone(),
             make_cmd(
                 "nonexistent-session",
+                "antigravity_hook",
                 Some("agy-session-token"),
                 "conv-0",
                 None,
@@ -824,6 +845,7 @@ mod tests {
             state.clone(),
             make_cmd(
                 agy_id,
+                "antigravity_hook",
                 Some("agy-session-token"),
                 "root-conv-1",
                 Some("/repo/root"),
@@ -862,6 +884,7 @@ mod tests {
             state.clone(),
             make_cmd(
                 agy_id,
+                "antigravity_hook",
                 Some("agy-session-token"),
                 "child-conv-2",
                 Some("/repo/child"),
@@ -900,6 +923,7 @@ mod tests {
             state.clone(),
             make_cmd(
                 agy_id,
+                "antigravity_hook",
                 Some("agy-session-token"),
                 "root-conv-1",
                 Some("/repo/root/sub"),
@@ -917,5 +941,20 @@ mod tests {
                 .map(String::as_str),
             Some("/repo/root/sub")
         );
+
+        // Unselected workspace reports Conflict rather than NotFound.
+        *state.workspace.lock().unwrap() = None;
+        let conflict = report_harness_session(
+            state.clone(),
+            make_cmd(
+                agy_id,
+                "antigravity_hook",
+                Some("agy-session-token"),
+                "root-conv-1",
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(conflict, HarnessReportOutcome::Conflict);
     }
 }

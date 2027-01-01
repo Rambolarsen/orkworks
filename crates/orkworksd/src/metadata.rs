@@ -5474,6 +5474,35 @@ mod tests {
             HarnessSessionMergeResult::IgnoredIdentityChange
         );
 
+        // A same-ID report from a foreign source must not overwrite harness_session_id_source
+        // to unlock a subsequent identity replacement.
+        let foreign_same_id = store.merge_harness_session_report(
+            "antigravity-id-stability",
+            &HarnessSessionReport {
+                harness_session_id: "root-conv-1".into(),
+                source: "other".into(),
+                confidence: 0.98,
+            },
+            "2027-01-01T15:03:00Z",
+        );
+        assert_eq!(
+            foreign_same_id,
+            HarnessSessionMergeResult::IgnoredIdentityChange
+        );
+        let foreign_hijack = store.merge_harness_session_report(
+            "antigravity-id-stability",
+            &HarnessSessionReport {
+                harness_session_id: "hijacked-conv-4".into(),
+                source: "other".into(),
+                confidence: 0.99,
+            },
+            "2027-01-01T15:04:00Z",
+        );
+        assert_eq!(
+            foreign_hijack,
+            HarnessSessionMergeResult::IgnoredIdentityChange
+        );
+
         let updated = store.read_session("antigravity-id-stability").unwrap();
         assert_eq!(
             updated
