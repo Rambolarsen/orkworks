@@ -60,10 +60,14 @@ Remove the integration to stop future hook checks.
 
 In current source builds, the OrkWorks status line for Claude Code can
 report usage percentages and reset times locally during a turn, even with
-Settings closed. The sidecar keeps the latest reading in memory until
-another replaces it or the sidecar exits. Refresh shows it only for the
-matching workspace. Closing the panel clears the display. Restart the
-sidecar to clear the stored reading.
+Settings closed. The sidecar keeps the latest workspace-scoped reading in
+memory and in private workspace metadata (`claude-quota.json`) together with
+a hash of the configured Claude Code launch command (not the raw path) until
+another reading replaces it, all reported windows expire and are pruned on
+refresh, or the file is removed. Refresh shows unexpired windows only for the
+matching workspace and configured command. Closing the panel clears the
+display. Remove `~/.orkworks/workspaces/<hash>/claude-quota.json` and restart
+the sidecar to clear the stored reading immediately.
 
 In **Settings → Session retention**, the source defaults archive inactive
 sessions after seven days and delete eligible sessions after 30 days in the

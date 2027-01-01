@@ -26,6 +26,7 @@ use super::org_parity_staging::{
 };
 use super::StoreError;
 use crate::durable_file;
+use crate::http::quota_handlers::{is_claude_quota_staging_filename, CLAUDE_QUOTA_FILENAME};
 use crate::session_archive::{decode_organization_record_bytes, is_valid_session_id};
 use crate::taskmaster::brain_analysis_store::BRAIN_ANALYSIS_FILENAME;
 use crate::workspace_runtime::{ensure_single_link_regular_file, WorkspaceLease};
@@ -434,6 +435,7 @@ fn is_workspace_owned_file(name: &str) -> bool {
             | CODEX_HOOK_OBSERVATION_FILE
             | ORIGIN_FILE
             | BRAIN_ANALYSIS_FILENAME
+            | CLAUDE_QUOTA_FILENAME
     )
 }
 
@@ -472,6 +474,9 @@ fn classify_excluded_name(name: &str, inside_durable_dir: bool) -> Option<Exclus
     }
     if lower.contains("action-grant") || lower.contains("action_grant") {
         return Some(ExclusionReason::ActionGrant);
+    }
+    if !inside_durable_dir && is_claude_quota_staging_filename(name) {
+        return Some(ExclusionReason::TransientRelay);
     }
     if lower.contains("relay") || lower.contains("mailbox") {
         return Some(ExclusionReason::TransientRelay);
@@ -2499,6 +2504,8 @@ where
         let dst = dest_dir.join(&entry.relative_path);
         let private_root = if entry.relative_path.starts_with("session-images/") {
             Some(private_images_root.as_path())
+        } else if entry.relative_path == CLAUDE_QUOTA_FILENAME {
+            Some(dst.as_path())
         } else {
             None
         };
@@ -3478,6 +3485,52 @@ mod tests {
             std::fs::read(restored.join("brain-analysis.json")).unwrap(),
             b"{\"runs\":[]}"
         );
+    }
+
+    #[test]
+    fn a_saved_claude_quota_snapshot_is_backed_up_and_restored_with_the_workspace() {
+        let work = tempfile::tempdir().unwrap();
+        let backups = tempfile::tempdir().unwrap();
+        let restores = tempfile::tempdir().unwrap();
+        seed_format1_workspace(work.path(), false);
+        let payload = br#"{"schemaVersion":1,"commandDigest":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","observedAt":"2027-01-01T00:00:00Z","windows":[{"bucket":"claude-code","remainingPercent":80.0,"minutes":300,"resetsAt":null}]}"#;
+        std::fs::write(work.path().join(CLAUDE_QUOTA_FILENAME), payload).unwrap();
+        let orphan_tmp = ".claude-quota-0123456789abcdef0123456789abcdef.tmp";
+        std::fs::write(work.path().join(orphan_tmp), b"incomplete staged write").unwrap();
+        let lease = WorkspaceLease::acquire(work.path()).unwrap();
+
+        let captured = capture_workspace_backup(
+            work.path(),
+            WORKSPACE,
+            &lease,
+            backups.path(),
+            BackupPurpose::RecoverableWorkspace,
+            BACKUP_AT,
+        )
+        .unwrap();
+        assert!(captured
+            .manifest
+            .exclusions
+            .iter()
+            .any(|e| e.relative_path == orphan_tmp && e.reason == ExclusionReason::TransientRelay));
+        let restored = restores.path().join("restored");
+        restore_workspace_backup_isolated(&captured.bundle_dir, WORKSPACE, &restored).unwrap();
+
+        assert_eq!(
+            std::fs::read(restored.join(CLAUDE_QUOTA_FILENAME)).unwrap(),
+            payload
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(restored.join(CLAUDE_QUOTA_FILENAME))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        assert!(!restored.join(orphan_tmp).exists());
     }
 
     #[test]

@@ -228,7 +228,8 @@ Close Settings to return to your draft with your choices and prompt intact.
 
 In current source builds, usage reads support enabled Codex (`codex` on
 macOS/Linux/Windows), Antigravity CLI (`agy`), GitHub Copilot CLI
-(`copilot` on macOS/Linux/Windows), and Claude Code (`claude`). Codex confirms that
+(`copilot` on macOS/Linux/Windows), and Claude Code (`claude` or a custom
+absolute executable path override). Codex confirms that
 the usage belongs to the signed-in ChatGPT billing workspace, Antigravity reads its
 account quota through `agy usage --json`, Copilot reads its account quota
 through headless `copilot` JSON-RPC, and Claude Code passively captures rate
@@ -236,6 +237,9 @@ limits from active turns when its OrkWorks `statusLine` integration is active
 (custom `statusLine` commands in project `.claude/settings.json` or user
 `~/.claude/settings.json` are chained so their output still renders; a custom
 `statusLine` in `.claude/settings.local.json` itself is preserved untouched).
+OrkWorks remembers the last unexpired Claude Code reading per workspace across
+restarts for the same configured command until a newer turn updates it or its
+reported windows expire.
 Signed-in accounts stay managed by each tool. A reset time describes the reported window.
 Select **Refresh** again to check the allowance after reset.
 

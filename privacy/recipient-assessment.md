@@ -200,10 +200,16 @@ and macOS still need tracing.
 During active turns an installed OrkWorks status line filters the input
 locally. The session route and report credential accompany the five-hour
 and seven-day percentages and optional reset values. The sidecar validates
-the report and keeps one workspace-scoped snapshot in process memory until
-replacement or exit. Changing workspaces limits visibility. Refresh reads
-this snapshot without a new call to Claude. The coding tool's own account
-processing remains under `native-tools`.
+the report and keeps one workspace-scoped snapshot in process memory and
+privately on disk (`~/.orkworks/workspaces/<hash>/claude-quota.json`) bound
+to a SHA-256 digest of the configured Claude Code launch command (without
+storing the raw path, account identifiers, prompts, or session IDs). Refresh
+reads unexpired windows from this snapshot for the matching workspace and
+configured command (built-in `claude` or an absolute executable path
+override) without a new call to Claude, and removes the persisted file once
+all reported windows have expired. Changing workspaces or the configured
+command limits visibility. The coding tool's own account processing remains
+under `native-tools`.
 
 ## Act on vendor notices immediately
 
