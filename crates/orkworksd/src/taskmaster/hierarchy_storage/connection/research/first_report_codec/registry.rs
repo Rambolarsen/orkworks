@@ -11,7 +11,7 @@ use super::super::{
         proofs::{origins::ReportRows, CustodyRow, Evidence},
         Consumers, Selection,
     },
-    retained::{control_table, Retained},
+    retained::Retained,
     ResearchPreparation,
 };
 use super::{canonical, decode, json, Binding, StoredReport, Value};
@@ -229,16 +229,16 @@ impl RegistryProof<'_> {
             if previous.as_ref().is_some_and(|last| last >= &key) {
                 return None;
             }
-            let owned = match key.0 {
+            // Only the isolated registry projection tolerates effects from
+            // other owners. The local publication must match the complete
+            // derived set, including all four coalesced balance changes.
+            let registry = match key.0 {
                 "objects" | "heads" => change["key"]["kind"] == "research-report",
                 "report_heads" | "report_receipts" => true,
-                "quota_usage" => {
-                    change["key"]["resource"] == REPORT
-                        || (controls && change["key"]["resource"] == CONTROL)
-                }
-                table => controls && control_table(table),
+                "quota_usage" => change["key"]["resource"] == REPORT,
+                _ => false,
             };
-            if owned {
+            if controls || registry {
                 let index = expected.iter().position(|effect| effect == change)?;
                 expected.swap_remove(index);
             }

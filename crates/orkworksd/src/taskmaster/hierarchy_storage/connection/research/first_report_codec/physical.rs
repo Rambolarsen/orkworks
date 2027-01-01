@@ -17,6 +17,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 mod controls;
 #[path = "physical_evidence.rs"]
 mod evidence;
+#[path = "physical_owners.rs"]
+mod owners;
 
 const TABLES: [&str; 3] = ["heads", "report_heads", "report_receipts"];
 const LINKED_COLUMNS: &[(&str, &str)] = &[
@@ -44,29 +46,13 @@ pub(super) fn capture<'a>(
         return None;
     }
     header(at, proof, &local.preparation.workspace_id, budget)?;
+    owners::check(at, local, budget)?;
     let reports = linked_lookup(at, "objects", budget)?;
     let h = &proof.before.predecessor;
     let (object_keys, mut custody) = evidence::read(at, h, budget)?;
     // Parent replacements require their original runtime insertions. Capture
     // those links before selecting the set of direct proofs.
-    for table in [
-        "root_drafts",
-        "preparation_artifacts",
-        "run_states",
-        "root_preparations",
-        "summary_state",
-        "ordinary_child_lineage",
-        "research_plan_approvals",
-        "research_reservations",
-        "research_allocations",
-        "research_attachments",
-        "research_preparation_authorizations",
-        "research_objects",
-        "child_preparation_authorizations",
-        "child_attachments",
-        "parent_attachments",
-        "research_runtime_attachments",
-    ] {
+    for table in owners::LINKED {
         read_owner(at, h, table, &mut custody, budget)?;
     }
     read_balances(at, h, local.balances, &mut custody, budget)?;
@@ -84,7 +70,21 @@ pub(super) fn check(
     mut captured: Capture<'_>,
     budget: &mut Budget,
 ) -> Option<()> {
+    // Both retained indexes have already been paired with their rows
+    // and charged. Neither can contain an owner absent from this prefix.
+    let earlier = &local.preparation.inventory.as_ref()?.retained;
+    if earlier
+        .index
+        .iter()
+        .flat_map(|p| &p.entries)
+        .any(|entry| !owners::retained(entry.table))
+    {
+        return None;
+    }
     for entry in proof.retained.index.iter().flat_map(|p| &p.entries) {
+        if !owners::retained(entry.table) {
+            return None;
+        }
         if entry.table == "objects" && !captured.object_keys.remove(&entry.key) {
             return None;
         }

@@ -17,6 +17,8 @@ mod evidence;
 mod launch;
 #[path = "report_ledger_snapshot_tests.rs"]
 mod ledger;
+#[path = "report_owner_coverage_tests.rs"]
+mod owners;
 #[path = "report_root_snapshot_tests.rs"]
 mod roots;
 #[path = "report_run_snapshot_tests.rs"]
@@ -82,6 +84,7 @@ fn snapshot(e: &Example) -> Connection {
     .into_iter()
     .chain(controls::TABLES)
     .chain(attached::TABLES)
+    .chain(owners::ADDITIONAL)
     {
         db.execute_batch(&format!(
             "CREATE TABLE {table} (

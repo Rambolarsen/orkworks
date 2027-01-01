@@ -587,6 +587,14 @@ five assignment balances and source charges. The
 requires a separate intent and successful start. The physical task
 version must match the report receipt, and the session must match the
 reporting runtime. The stored links cannot establish live child authority.
+
+The [named owner check](first-report-outcome-inventory.md#named-owner-tables-at-h)
+requires the 30 unsupported tables to be present and empty. The
+[local publication](first-report-outcome-inventory.md#control-charges-at-publication)
+must account for the entire effect set. A missing table, an undisclosed
+consumer in one of those tables or a separate write in the same proof
+makes this example unavailable.
+
 Profile selection, predecessor provenance, fresh
 ownership and command dispositions still require independent evidence.
 The seed cannot establish live tracking or a visible change. The
