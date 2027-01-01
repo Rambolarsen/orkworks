@@ -7,7 +7,7 @@ use super::session_transactions::{
 use super::{
     canonical_attention, source_priority, MetadataStore, PlanReference, PlanSource, SessionMetadata,
 };
-use crate::plan_handoff::resolve_printed_plan_path;
+use crate::plan_handoff::resolve_printed_plan_path_with_home;
 use crate::workspace_runtime::iso_now;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::io;
@@ -465,7 +465,9 @@ impl AgentPatch {
             .transpose()
             .map_err(|_| semantic_error(PatchSemanticError::BadRequest))?
             .unwrap_or_else(|| Path::new(&meta.cwd).to_owned());
-        let (root, relative_path) = resolve_printed_plan_path(&launch, path)
+        // `AgentPatch::validate` already rejects `~`-prefixed and absolute plan paths,
+        // so home expansion never applies here.
+        let (root, relative_path) = resolve_printed_plan_path_with_home(&launch, path, None)
             .map_err(|_| semantic_error(PatchSemanticError::BadRequest))?;
         if binding.is_some() && root != launch {
             return Err(semantic_error(PatchSemanticError::BadRequest));
@@ -1514,15 +1516,33 @@ mod tests {
         assert!(matches!(map_error(error), AgentPatchError::Io(_)));
     }
 
-    #[test]
-    fn plan_path_resolves_inside_session_repository_with_sidecar_source() {
-        let dir = tempfile::tempdir().unwrap();
-        git2::Repository::init(dir.path()).unwrap();
-        std::fs::create_dir(dir.path().join("specs")).unwrap();
-        std::fs::write(dir.path().join("specs/plan.md"), "# Plan\n").unwrap();
-        let store = MetadataStore::new(&dir.path().join("metadata"));
+    async fn isolated_agent_patch_home(test: &str) -> Option<std::path::PathBuf> {
+        let exact = format!("metadata::agent_patch::tests::{test}");
+        crate::test_support::isolated_git_fixture::home(
+            &exact,
+            "orkworks-agent-patch-",
+            "agent_patch.rs",
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn plan_path_resolves_inside_session_repository_with_sidecar_source() {
+        let Some(home) = isolated_agent_patch_home(
+            "plan_path_resolves_inside_session_repository_with_sidecar_source",
+        )
+        .await
+        else {
+            return;
+        };
+        let root = home.join("workspace/repo");
+        std::fs::create_dir_all(root.join("specs")).unwrap();
+        git2::Repository::init(&root).unwrap();
+        std::fs::write(root.join("specs/plan.md"), "# Plan\n").unwrap();
+        std::fs::write(home.join("outside-shell.md"), "# Outside\n").unwrap();
+        let store = MetadataStore::new(&root.join("metadata"));
         let id = "agent-patch-plan-path";
-        store.write_session(&live_meta(id, &dir.path().display().to_string()));
+        store.write_session(&live_meta(id, &root.display().to_string()));
         let before = store.try_read_revisioned_session(id).unwrap().unwrap();
         let patch = parse(
             json!({"metadataRevision":"0","patch":{"agentMetadata":{"planPath":"specs/plan.md"}}}),
@@ -1537,13 +1557,50 @@ mod tests {
         assert_eq!(plan.source, PlanSource::AgentReported);
         assert_eq!(
             plan.worktree_root.as_deref(),
-            dir.path().canonicalize().unwrap().to_str()
+            root.canonicalize().unwrap().to_str()
+        );
+
+        for rejected in ["~/outside-shell.md", "~/workspace/repo/specs/plan.md"] {
+            assert!(
+                parse(json!({
+                    "metadataRevision": "0",
+                    "patch": {"agentMetadata": {"planPath": rejected}}
+                }))
+                .is_err(),
+                "{rejected}"
+            );
+        }
+        let escaped = parse(json!({
+            "metadataRevision": "0",
+            "patch": {"agentMetadata": {"planPath": "../../outside-shell.md"}}
+        }))
+        .unwrap()
+        .patch;
+        assert!(matches!(
+            store.apply_agent_patch(id, &after.revision, &escaped),
+            Err(AgentPatchError::BadRequest)
+        ));
+        assert_eq!(
+            store
+                .try_read_revisioned_session(id)
+                .unwrap()
+                .unwrap()
+                .metadata
+                .plan_path,
+            Some(plan)
         );
     }
 
-    #[test]
-    fn branch_document_publication_failure_does_not_reject_an_already_committed_patch() {
-        let dir = tempfile::tempdir().unwrap();
+    #[tokio::test]
+    async fn branch_document_publication_failure_does_not_reject_an_already_committed_patch() {
+        let Some(home) = isolated_agent_patch_home(
+            "branch_document_publication_failure_does_not_reject_an_already_committed_patch",
+        )
+        .await
+        else {
+            return;
+        };
+        let dir = tempfile::tempdir_in(&home).unwrap();
         git2::Repository::init(dir.path()).unwrap();
         std::fs::create_dir(dir.path().join("specs")).unwrap();
         std::fs::write(dir.path().join("specs/plan.md"), "# Plan\n").unwrap();
@@ -1585,9 +1642,16 @@ mod tests {
         assert_eq!(std::fs::read_to_string(record).unwrap(), "{");
     }
 
-    #[test]
-    fn branch_document_report_for_other_slot_preserves_a_legacy_user_pin() {
-        let dir = tempfile::tempdir().unwrap();
+    #[tokio::test]
+    async fn branch_document_report_for_other_slot_preserves_a_legacy_user_pin() {
+        let Some(home) = isolated_agent_patch_home(
+            "branch_document_report_for_other_slot_preserves_a_legacy_user_pin",
+        )
+        .await
+        else {
+            return;
+        };
+        let dir = tempfile::tempdir_in(&home).unwrap();
         git2::Repository::init(dir.path()).unwrap();
         std::fs::create_dir_all(dir.path().join("specs")).unwrap();
         std::fs::create_dir_all(dir.path().join("docs/superpowers/plans")).unwrap();
@@ -1626,10 +1690,17 @@ mod tests {
             .any(|doc| doc.kind == crate::branch_documents::DocumentKind::Implementation));
     }
 
-    #[test]
-    fn branch_document_reports_follow_current_pins_after_reset_or_branch_switch() {
+    #[tokio::test]
+    async fn branch_document_reports_follow_current_pins_after_reset_or_branch_switch() {
+        let Some(home) = isolated_agent_patch_home(
+            "branch_document_reports_follow_current_pins_after_reset_or_branch_switch",
+        )
+        .await
+        else {
+            return;
+        };
         for switch_branch in [false, true] {
-            let dir = tempfile::tempdir().unwrap();
+            let dir = tempfile::tempdir_in(&home).unwrap();
             let repo = git2::Repository::init(dir.path()).unwrap();
             std::fs::create_dir(dir.path().join("specs")).unwrap();
             std::fs::write(dir.path().join("specs/design.md"), "# Old pin\n").unwrap();
