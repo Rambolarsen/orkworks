@@ -4,7 +4,9 @@
 use super::super::super::{
     ledger::sequence,
     proof::CHANGE_DOMAIN,
-    report_consumers::proofs::{admission_quota, attachment, preparation_quota, CustodyRow},
+    report_consumers::proofs::{
+        admission_quota, attachment, preparation_quota, CustodyRow, REGISTRATION,
+    },
 };
 use super::{Budget, ControlInputs, RegistryProof};
 use crate::taskmaster::root_bootstrap::wire::{canonical, decode, exact};
@@ -372,7 +374,8 @@ fn read_owner(
 ) -> Option<()> {
     let limit = match table {
         "root_preparations" | "root_drafts" => 1_081_344,
-        "preparation_artifacts"
+        REGISTRATION
+        | "preparation_artifacts"
         | "summary_state"
         | "research_preparation_authorizations"
         | "child_preparation_authorizations"
@@ -386,6 +389,7 @@ fn read_owner(
         "run_states" | "parent_attachments" | "research_runtime_attachments" => 4096,
         _ => return None,
     };
+    let field = owners::link_field(table);
     scan_linked(at, table, limit, budget, |row, b| {
         let (key, mut committed) = if table == "research_runtime_attachments" {
             controls::read(row, limit, h, b)?
@@ -397,9 +401,12 @@ fn read_owner(
             } else {
                 2 * 1024 * 1024
             };
-            read_pair(row, total, h, b)?
+            read_linked_pair(row, total, h, field, b)?
         };
-        let origin = committed.as_object_mut()?.remove("lastCommit")?;
+        let origin = committed.as_object_mut()?.remove(field)?;
+        if table == REGISTRATION {
+            owners::registration(&key, &committed)?;
+        }
         if table == "research_objects" {
             exact(&key, "kind identity").ok()?;
             key["kind"].as_str()?;
@@ -464,6 +471,16 @@ fn read_pair(
     h: &Value,
     budget: &mut Budget,
 ) -> Option<(Value, Value)> {
+    read_linked_pair(row, limit, h, "lastCommit", budget)
+}
+
+fn read_linked_pair(
+    row: &Row<'_>,
+    limit: usize,
+    h: &Value,
+    field: &str,
+    budget: &mut Budget,
+) -> Option<(Value, Value)> {
     let key = row.get_ref(0).ok()?.as_blob().ok()?;
     let value = row.get_ref(1).ok()?.as_blob().ok()?;
     let link = row.get_ref(2).ok()?.as_blob().ok()?;
@@ -478,7 +495,7 @@ fn read_pair(
     }
     let key = decode(key, limit).ok()?;
     let value = decode(value, limit).ok()?;
-    let origin = &value["lastCommit"];
+    let origin = &value[field];
     let seq = sequence(origin)?;
     if seq != u64::try_from(stored).ok()?
         || origin["storageEpoch"] != h["storageEpoch"]

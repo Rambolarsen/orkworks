@@ -1,11 +1,15 @@
 //! The first local report has no effects from these owners. Until their
 //! own histories and consumers can be resolved, require evidence of absence
 //! in this prefix. This is not an initializer or a format admission check.
-use super::{table_shape, Budget, ControlInputs, Transaction, LINKED_COLUMNS};
+use super::{
+    exact, table_shape, Budget, ControlInputs, Transaction, Value, LINKED_COLUMNS, REGISTRATION,
+};
 use crate::taskmaster::hierarchy_storage::connection::research::discovery::{traverse, FAMILIES};
+use std::collections::HashSet;
 
 // These are the rows captured by read_owner before we select proofs.
-pub(super) const LINKED: [&str; 16] = [
+pub(super) const LINKED: [&str; 17] = [
+    REGISTRATION,
     "root_drafts",
     "preparation_artifacts",
     "run_states",
@@ -38,10 +42,60 @@ pub(super) fn active() -> impl Iterator<Item = &'static str> {
         .chain(super::controls::FAMILIES.into_iter().map(|(name, _)| name))
 }
 
-// Balances, summary checkpoints and dependency edges have their own
+// Registration, balances, summary checkpoints and dependency edges have their own
 // projections. No retained row can be reconciled by those readers.
 pub(super) fn retained(table: &str) -> bool {
-    supports(table) && !matches!(table, "quota_usage" | "summary_state" | "dependencies")
+    supports(table)
+        && !matches!(
+            table,
+            REGISTRATION | "quota_usage" | "summary_state" | "dependencies"
+        )
+}
+
+pub(super) fn link_field(table: &str) -> &'static str {
+    if table == REGISTRATION {
+        "admittedBy"
+    } else {
+        "lastCommit"
+    }
+}
+
+// The logical catalog names the object kinds, not their shared envelope.
+// Include every research metadata table, even those required to be empty.
+pub(super) fn registration(key: &Value, committed: &Value) -> Option<()> {
+    exact(key, "profile").ok()?;
+    exact(committed, "profile families").ok()?;
+    let families = committed["families"].as_array()?;
+    if key["profile"] != "retained-file-research-v1"
+        || committed["profile"] != key["profile"]
+        || families.len() != 36
+    {
+        return None;
+    }
+    let mut required = HashSet::from([
+        "research-source-capture",
+        "research-source-scope",
+        "research-source-configuration",
+        "research-source-plan",
+        "research-source-evidence",
+        "research-assignment-source",
+        "research-review-input",
+        "research-execution-plan",
+        "research-execution-assignment-source",
+        "report_heads",
+        "report_receipts",
+    ]);
+    required.extend(
+        active()
+            .chain(EMPTY)
+            .filter(|&name| name.starts_with("research_") && name != "research_objects"),
+    );
+    for name in families {
+        if !required.remove(name.as_str()?) {
+            return None;
+        }
+    }
+    required.is_empty().then_some(())
 }
 
 // Check the reverse direction too. Each required table has its own shape

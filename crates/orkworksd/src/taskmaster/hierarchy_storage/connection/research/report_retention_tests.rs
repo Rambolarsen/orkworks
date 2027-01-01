@@ -27,7 +27,7 @@ fn bytes(row: &Value) -> usize {
 
 // Populate the later state from the preceding physical rows and the
 // parent's next input. No production accounting or write helper participates.
-fn assess(e: &mut Example, db: &Connection, alter: impl FnOnce(&mut [Value])) {
+pub(super) fn assess(e: &mut Example, db: &Connection, alter: impl FnOnce(&mut [Value])) {
     install(e, db, alter, |_| {});
 }
 
@@ -99,7 +99,7 @@ fn install(
     assert!(e.local.proofs.insert(seq as u64, proof).is_none());
 }
 
-fn read(
+pub(super) fn read(
     e: &Example,
     before: &Transaction<'_>,
     current: &Transaction<'_>,

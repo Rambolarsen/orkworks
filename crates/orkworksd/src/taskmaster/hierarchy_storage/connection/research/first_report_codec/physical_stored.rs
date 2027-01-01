@@ -2,8 +2,8 @@
 //! local change list have been checked independently. Both transactions
 //! belong to the caller. This reader cannot select a store or decide recovery.
 use super::{
-    controls, decode, direct_proofs, header, owners, read_pair, scan_linked, sequence, Budget,
-    ControlInputs, HashMap, RegistryProof, Transaction, Value,
+    controls, decode, direct_proofs, header, owners, read_linked_pair, scan_linked, sequence,
+    Budget, ControlInputs, HashMap, RegistryProof, Transaction, Value, REGISTRATION,
 };
 use crate::taskmaster::hierarchy_storage::connection::research::{
     prepared::replace, proof::insertion,
@@ -43,8 +43,9 @@ pub(in super::super) fn check(
         // Read one family at a time. Both full scans check the primary key
         // shape, canonical blobs, outer link, sequence and end probe.
         let mut originals = HashMap::new();
+        let field = owners::link_field(table);
         scan_linked(before, table, ROW_LIMIT, budget, |row, b| {
-            let (key, value) = read_pair(row, ROW_LIMIT, h, b)?;
+            let (key, value) = read_linked_pair(row, ROW_LIMIT, h, field, b)?;
             originals.insert(key, value).is_none().then_some(())
         })?;
         let control = controls::FAMILIES.iter().find(|(name, _)| *name == table);
@@ -52,11 +53,14 @@ pub(in super::super) fn check(
         scan_linked(after, table, limit, budget, |row, b| {
             let (key, value) = match control {
                 Some((_, limit)) => controls::read(row, *limit, through, b)?,
-                None => read_pair(row, ROW_LIMIT, through, b)?,
+                None => read_linked_pair(row, ROW_LIMIT, through, field, b)?,
             };
             let old = originals.remove(&key);
             if old.as_ref() == Some(&value) {
                 return Some(());
+            }
+            if table == REGISTRATION {
+                return None;
             }
             // Mutable rows may have advanced. Immutable rows keep their
             // own original link, which the row digest does not cover.

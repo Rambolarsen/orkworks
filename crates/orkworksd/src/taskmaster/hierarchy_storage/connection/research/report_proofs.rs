@@ -31,6 +31,9 @@ mod spawn;
 #[path = "report_stream.rs"]
 pub(in super::super) mod stream;
 
+// This name and key belong only to the offline fresh-workspace projection.
+pub(in super::super) const REGISTRATION: &str = "profile_registrations";
+
 // Physical rows captured at H. Immutable bodies require direct insertions.
 // A parent attachment instead follows the run's ordered runtime history.
 pub(in super::super) struct CustodyRow {
@@ -179,6 +182,7 @@ impl Evidence<'_> {
             }
         }
         let mut admissions = admission::Admissions::default();
+        let mut registration = None;
         for row in custody {
             if row.table == "quota_usage" && admission_quota(&row.key) {
                 // Balance origins, including workspace initialization, are
@@ -186,6 +190,13 @@ impl Evidence<'_> {
                 continue;
             }
             let seq = add_link(&mut links, before.header, &row.origin)?;
+            if row.table == REGISTRATION {
+                if seq != 1 || registration.replace(row).is_some() {
+                    return None;
+                }
+                required.insert(seq);
+                continue;
+            }
             if seq == 1 {
                 return None;
             }
@@ -268,21 +279,15 @@ impl Evidence<'_> {
                 &mut membership,
                 budget,
             )?;
-            if self.manifests.contains_key(&1) {
-                admission::initialize(
-                    &self.view.workspace,
-                    membership.entry(1).or_default(),
-                    budget,
-                )?;
-            }
-            roots::require(
-                custody,
-                preparation,
-                selection,
-                &mut membership,
-                self.manifests.contains_key(&1),
-                budget,
-            )?;
+            // The excluded admittedBy link already joined the other
+            // origins above. Commit the original list in its supplied order.
+            let row = registration?;
+            let initial = membership.entry(1).or_default();
+            budget.json(&row.key)?;
+            budget.json(&row.committed)?;
+            initial.push(insertion(REGISTRATION, &row.key, row.committed.clone())?);
+            admission::initialize(&self.view.workspace, initial, budget)?;
+            roots::require(custody, preparation, selection, &mut membership, budget)?;
         }
         if !required.iter().eq(self.manifests.keys()) {
             return None;
@@ -383,6 +388,7 @@ impl Evidence<'_> {
                 }
                 if previous.as_ref().is_some_and(|last| last >= &key)
                     || (seq == 1 && !change["beforeDigest"].is_null())
+                    || (key.0 == REGISTRATION && seq != 1)
                 {
                     return None;
                 }

@@ -348,8 +348,9 @@ pub(super) fn with_rows(
     Publication {
         origins,
         report_rows,
-        // Only a zero workspace report balance still points to commit 1.
-        initializer: if totals.workspace == 0 {
+        // The complete prefix also has a registration at commit 1, even
+        // after a different report has changed the workspace balance.
+        initializer: if prefix.is_some() || totals.workspace == 0 {
             canonical(&init).unwrap()
         } else {
             vec![]

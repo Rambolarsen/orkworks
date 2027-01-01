@@ -158,7 +158,7 @@ proposal and H. It then checks the header, named tables and required
 direct proofs through C, including the original publication proof.
 
 The [comparison](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/physical_stored.rs)
-scans each of the 31 active data tables in both transactions. It pairs
+scans each of the 32 active data tables in both transactions. It pairs
 canonical rows by key, independent of scan order. Every changed row must
 name C in its value, link column and sequence. The stored before and after
 commitments must account for every expected change exactly once. A missing
@@ -324,9 +324,10 @@ Empty report lookups cannot show that the review table itself is empty.
 | [Research metadata](../superpowers/specs/2026-11-23-research-catalog-closure-design.md#metadata-families-24) | 24 |
 | [Execution reservations](../superpowers/specs/2026-11-29-research-execution-launch-chain-design.md#new-catalog-and-discovery-entries) | 1 |
 | Research objects, report heads and report receipts | 3 |
+| [Workspace profile registration](#original-workspace-registration) | 1 |
 
-The reader checks all 63 names in the same transaction. It reads the
-header, direct proofs and 31 data tables. The remaining 30 tables need
+The reader checks all 64 names in the same transaction. It reads the
+header, direct proofs and 32 data tables. The remaining 30 tables need
 their expected shape and an independent end-of-range probe. Any row in
 one of those tables requires a history this example cannot verify, even
 if every supplied lookup omits it. The reader also checks the reverse
@@ -334,8 +335,8 @@ direction. An unknown application table or view in `main` invalidates
 the projection. A temporary table cannot supply a missing owner.
 
 Both retained indexes and the direct proofs through H must use data
-tables with an active reader. Quota balances, summary checkpoints and
-dependency edges have separate projections. Neither retained index may
+tables with an active reader. Registration, quota balances, summary checkpoints
+and dependency edges have separate projections. Neither retained index may
 claim keys from those tables. The original preparation also needs both
 empty lookup directions for payloads, receipt slots, artifact streams
 and artifact read debits at its own predecessor. The catalog scan and
@@ -347,10 +348,32 @@ remove and populate each of the 30 tables independently. They also
 substitute a view, omit earlier probes and change retained and proof
 records without changing the physical snapshot.
 
-This count describes the disposable projection only. The separate
-[profile registration](../superpowers/specs/2026-11-24-research-physical-profile-design.md#profile-registration),
-its original admission and the complete physical catalog still require
-qualification. The reader neither creates a store nor admits a profile.
+## Original workspace registration
+
+The disposable projection covers a fresh workspace. Its
+[registration](../superpowers/specs/2026-11-24-research-physical-profile-design.md#profile-registration)
+for `retained-file-research-v1` must point to the original `initialize-store`
+proof at sequence one. That proof has a null predecessor and exactly 15
+insertions. It creates the registration and all fourteen workspace counters
+at zero. A later balance change cannot retire this proof.
+
+The [catalog](../superpowers/specs/2026-11-23-research-catalog-closure-design.md#enumerated-logical-catalog)
+and [execution additions](../superpowers/specs/2026-11-29-research-execution-launch-chain-design.md#initializer-commandproof-and-accounting-deltas)
+require 36 distinct names in the registration. They comprise nine object
+kinds, 25 metadata families and two shared report families. Empty families
+count. The shared object envelope and individual resource names do not.
+The reader checks membership and hashes the supplied list in its original
+order. It checks the excluded `admittedBy` link separately. The complete
+row must stay unchanged at publication and through later assessments.
+
+Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- publication::physical::registration::`.
+The [tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_registration_tests.rs)
+use `profile_registrations` keyed by `{"profile":"retained-file-research-v1"}`
+only in this projection. They change the physical row independently and
+also recompute proofs for invalid lists. These examples select no production
+storage layout or family order. They confer no authority to admit a profile.
+Adding research to an existing store and reading older formats still need
+separate qualification.
 
 ## Physical control rows at H
 
@@ -463,8 +486,8 @@ cannot substitute for that state.
 The [reader](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_admission.rs)
 requires a separate capture for each research root. It binds the run,
 workspace control usage and three summary counters to that admission's
-immediate predecessor. A supplied store initializer must insert all
-fourteen workspace counters at zero.
+immediate predecessor. The [original workspace registration](#original-workspace-registration)
+and the fourteen zero counters share the same initializer.
 
 The [resource recipe](../superpowers/specs/2026-11-13-research-initialization-catalog-design.md)
 and [lifecycle selector](../superpowers/specs/2026-11-23-research-initializer-manifest-design.md)

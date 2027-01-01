@@ -23,6 +23,8 @@ mod launch_outcomes;
 mod ledger;
 #[path = "report_owner_coverage_tests.rs"]
 mod owners;
+#[path = "report_registration_tests.rs"]
+pub(super) mod registration;
 #[path = "report_retention_tests.rs"]
 mod retained;
 #[path = "report_root_snapshot_tests.rs"]
@@ -62,6 +64,7 @@ fn insert(db: &Connection, table: &str, key: &[u8], value: &[u8], fallback: &Val
             || matches!(
                 table,
                 "quota_usage"
+                    | "profile_registrations"
                     | "child_attachments"
                     | "summary_state"
                     | "dependencies"
@@ -99,6 +102,7 @@ fn snapshot(e: &Example) -> Connection {
     )
     .unwrap();
     for table in [
+        "profile_registrations",
         "report_heads",
         "report_receipts",
         "run_states",
@@ -120,6 +124,7 @@ fn snapshot(e: &Example) -> Connection {
         ))
         .unwrap();
     }
+    registration::seed(&db, e);
     controls::seed(&db, e);
     for row in e
         .retained

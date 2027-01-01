@@ -3,7 +3,7 @@
 //! including uncited evidence. No current head is used to select a version.
 use super::super::super::{
     discovery::{traverse, Budget, Page, View},
-    report_consumers::proofs::{custody_key, preparation_quota, CustodyRow},
+    report_consumers::proofs::{custody_key, preparation_quota, CustodyRow, REGISTRATION},
 };
 use super::super::{domain, json, reports};
 use super::{ControlInputs, RegistryProof, Value};
@@ -143,6 +143,7 @@ impl Custody {
             .collect();
         for row in stored {
             match row.table {
+                REGISTRATION => (), // Workspace initialization owns this row.
                 "run_states"
                 | "root_preparations"
                 | "root_drafts"
