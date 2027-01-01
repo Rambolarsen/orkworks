@@ -38,6 +38,45 @@ pub(super) struct Charge {
     after: u64,
 }
 
+// The retained inventory is captured immediately before attachment.
+// Walk backwards from that measured balance, counting the very bodies
+// used to derive each forward transition. Multiple rows coalesce by commit.
+#[derive(Default)]
+pub(super) struct LaunchCharges {
+    pub(super) undo: std::collections::BTreeMap<u64, Charge>,
+}
+
+impl LaunchCharges {
+    pub(super) fn replace(
+        &mut self,
+        seq: u64,
+        table: &str,
+        key: &Value,
+        old: Value,
+        new: Value,
+    ) -> Option<Value> {
+        self.undo
+            .entry(seq)
+            .or_default()
+            .record(key, Some(&new), &old)?;
+        replace(table, key, old, new)
+    }
+
+    pub(super) fn insert(
+        &mut self,
+        seq: u64,
+        table: &str,
+        key: &Value,
+        new: Value,
+    ) -> Option<Value> {
+        self.undo
+            .entry(seq)
+            .or_default()
+            .remove_original(key, &new)?;
+        super::proof::insertion(table, key, new)
+    }
+}
+
 impl Charge {
     pub(super) fn remove_original(&mut self, key: &Value, body: &Value) -> Option<()> {
         let size =

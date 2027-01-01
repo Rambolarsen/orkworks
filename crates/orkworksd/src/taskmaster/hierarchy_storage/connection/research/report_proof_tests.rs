@@ -198,8 +198,10 @@ fn timeline(
     }
     let (h, c) = (&commits[&at.header()], &commits[&at.report()]);
     p.approved.plan_commit = commits[&at.plan].clone();
-    let approval = json!({"storageEpoch":h["storageEpoch"], "commitSequence":(at.plan+1).to_string(),
-        "changeDigest":format!("{:064x}",at.plan+1)});
+    let approval = commits.get(&(at.plan + 1)).cloned().unwrap_or_else(|| {
+        json!({"storageEpoch":h["storageEpoch"], "commitSequence":(at.plan+1).to_string(),
+            "changeDigest":format!("{:064x}",at.plan+1)})
+    });
     p.approved.approval["lastCommit"] = approval.clone();
     p.approved.approval["receipt"]["commit"] = approval;
     p.reservation_commit = commits[&at.reservation()].clone();

@@ -155,12 +155,13 @@ fn a_peer_collection_must_match_its_workspace_charge_and_snapshot() {
     assert!(e.before.control.workspace > e.before.control.run);
     let mut db = snapshot(&e);
     assert!(!accepted(&e, &mut db));
-    // Approval has no direct proof. Its digest is known from reservation.
-    let prior: Value = serde_json::from_slice(&e.local.proofs[&RESERVE]).unwrap();
+    // The intervening command is outside this projection. Its link is
+    // nevertheless known from the header proof at H.
+    let prior: Value = serde_json::from_slice(&e.local.proofs[&H]).unwrap();
     peer["value"]["lastCommit"] = prior["predecessor"].clone();
     assert_eq!(
         peer["value"]["lastCommit"]["commitSequence"],
-        (PLAN + 1).to_string()
+        PRIOR.to_string()
     );
     put(&db, &peer);
     assert!(accepted(&e, &mut db));

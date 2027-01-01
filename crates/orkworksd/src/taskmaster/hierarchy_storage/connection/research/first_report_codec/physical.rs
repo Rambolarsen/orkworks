@@ -56,6 +56,9 @@ pub(super) fn capture<'a>(
         "root_preparations",
         "summary_state",
         "ordinary_child_lineage",
+        "research_plan_approvals",
+        "research_reservations",
+        "research_allocations",
         "research_attachments",
         "research_preparation_authorizations",
         "research_objects",
@@ -379,7 +382,11 @@ fn read_owner(
         | "child_preparation_authorizations"
         | "research_objects"
         | "ordinary_child_lineage" => 2 * 1024 * 1024,
-        "research_attachments" | "child_attachments" => 16 * 1024,
+        "research_attachments"
+        | "child_attachments"
+        | "research_plan_approvals"
+        | "research_reservations"
+        | "research_allocations" => 16 * 1024,
         "run_states" | "parent_attachments" | "research_runtime_attachments" => 4096,
         _ => return None,
     };
@@ -387,7 +394,9 @@ fn read_owner(
         let (key, mut committed) = if table == "research_runtime_attachments" {
             controls::read(row, limit, h, b)?
         } else {
-            let total = if matches!(table, "research_attachments" | "child_attachments") {
+            let total = if matches!(table, "research_attachments" | "child_attachments")
+                || attachment::launch_source(table)
+            {
                 limit
             } else {
                 2 * 1024 * 1024
@@ -414,7 +423,7 @@ fn read_owner(
                 return None;
             }
         }
-        if table == "root_preparations" {
+        if matches!(table, "root_preparations" | "research_plan_approvals") {
             let receipt = committed.get_mut("receipt")?;
             if canonical(receipt).ok()?.len() > 4096
                 || receipt.as_object_mut()?.remove("commit")? != origin

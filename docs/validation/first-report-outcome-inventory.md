@@ -366,6 +366,53 @@ The caller still owes the original profile, authoritative predecessor
 captures, complete evidence of fresh ownership and the command disposition.
 Later root summary transitions require their own checks.
 
+## Original launch records at H
+
+The [report reader](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_proofs.rs)
+requires five ordered, unclaimed proofs for the publishing child. The
+proposal must leave the run waiting for the same plan the approval
+activates. The reservation must bind the task and the collecting
+expectation. A separate allocation intent must precede the recorded
+outcome. An allocated directory in the preparation record alone cannot
+establish that order.
+
+The [physical scan](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/physical.rs)
+reads `research_objects`, `research_plan_approvals`,
+`research_reservations` and `research_allocations` in the same snapshot.
+Each original source needs the same key, committed body and insertion
+proof as the retained inventory. The approval receipt’s excluded
+`commit` must match the outer `lastCommit`, stored link and sequence.
+The [control check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/ledger.rs)
+uses the captured run before reservation, intent and outcome. It compares
+the run, plan, task and launch controls with their own direct proofs.
+
+For one run with no peers, the [prefix](research-prefix-components.json)
+and [authorization](research-authorization-components.json) examples
+give these cumulative byte counts for both the run and the workspace.
+
+| Step | Source bytes | Control bytes |
+| --- | ---: | ---: |
+| Propose the plan | 2,016 | 9,056 |
+| Approve the plan | 3,416 | 9,395 |
+| Reserve the task | 4,784 | 11,700 |
+| Record allocation intent | 4,784 | 11,702 |
+| Record allocation | 6,726 | 12,518 |
+
+The [charge check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_attachment.rs)
+counts immutable source insertions in commit order. For the four control
+transitions after proposal it works back from the measured inventory
+before attachment. It accounts for each changed body once per owner.
+Existing peer costs stay in the workspace balance. An intervening change
+to these balances needs independent evidence.
+
+Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- publication::physical::launch::`.
+The [tests](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_launch_snapshot_tests.rs)
+remove individual proofs, effects and physical records. They also replace
+both sides of an intermediate balance and recompute the linked proofs.
+These synthetic histories cannot prove the UI decision, the actual
+filesystem allocation or a live grant. The command owner still has to
+establish the complete effects and original disposition of each command.
+
 ## Original child attachment at H
 
 The [attachment check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_attachment.rs)
@@ -410,9 +457,9 @@ leaving the logical evidence intact.
 
 This projection requires one prepared child. A second child, later
 summary transition or additional source change needs its own evidence.
-The storage owner still has to qualify the earlier source and control
-reads, the paired ordinary session, live authority and command
-dispositions. A retained permit cannot authorize a new launch.
+The storage owner still has to qualify the original reads, paired ordinary
+session, live authority and command dispositions. A retained permit cannot
+authorize a new launch.
 
 ## Root preparations and parent attachments at H
 

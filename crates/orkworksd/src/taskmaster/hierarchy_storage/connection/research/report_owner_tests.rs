@@ -36,7 +36,11 @@ pub(in super::super) fn prepare(p: &mut ResearchPreparation, seed: &Row) {
     let usage = p.retained_usage.as_mut().unwrap();
     let control = matches!(
         seed.table,
-        "research_runtime_attachments" | "research_run_controls" | "research_lifecycle_state"
+        "research_runtime_attachments"
+            | "research_run_controls"
+            | "research_lifecycle_state"
+            | "research_control_inputs"
+            | "research_collections"
     );
     let pool = if control {
         &mut usage.control

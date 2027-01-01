@@ -3,6 +3,7 @@
 //! independently resolved latest links and command-authorized direct proofs.
 //! Do not derive the retained map from these rows or accept caller totals.
 use super::{
+    accounting::LaunchCharges,
     commit, domain, exact,
     proof::{ASSIGNMENT_RESOURCES, CHANGE_DOMAIN, ROW_DOMAIN},
     ResearchPreparation,
@@ -60,7 +61,12 @@ impl ResearchPreparation {
         let mut expected = BTreeMap::new();
         self.check_approval()?;
         self.shared_balances(predecessor, &mut links, &mut expected)?;
-        self.control_snapshots(predecessor, &mut links, &mut expected)?;
+        self.control_snapshots(
+            predecessor,
+            &mut links,
+            &mut expected,
+            &mut LaunchCharges::default(),
+        )?;
         self.source_origins(predecessor, &mut links, &mut expected)?;
         self.history
             .check_proofs(&self.workspace_id, &links, &expected)
@@ -233,8 +239,10 @@ impl ResearchPreparation {
         predecessor: &Value,
         links: &mut BTreeMap<u64, &'a Value>,
         expected: &mut BTreeMap<RowKey, Commitment>,
+        charges: &mut LaunchCharges,
     ) -> Option<()> {
-        // prepared_changes already checks the exact table, key and value shape.
+        // Publication can visit these snapshots before prepared_changes
+        // validates the complete envelopes. Never edit a scalar as JSON.
         let controls = &self.authorization["body"]["intent"]["controls"];
         for name in ["run", "plan", "task", "launch"] {
             let snapshot = &controls[name];
@@ -243,7 +251,7 @@ impl ResearchPreparation {
             let id = (table.to_owned(), canonical(key).ok()?);
             let link = self.history.control_origins.get(&id)?;
             let value = &snapshot["value"];
-            if link != &value["lastCommit"] {
+            if link != &value["lastCommit"] || !value["body"].is_object() {
                 return None;
             }
             let seq = add_link(links, predecessor, link)?;
@@ -253,9 +261,9 @@ impl ResearchPreparation {
                 if link != &self.allocation_commit {
                     return None;
                 }
-                self.launch_origin(table, key, body)?
+                self.launch_origin(table, key, body, charges)?
             } else if name == "run" || name == "task" {
-                self.version_origin(name, table, key, body, seq)?
+                self.version_origin(name, table, key, body, seq, charges)?
             } else {
                 let approval = sequence(&self.approved.approval["lastCommit"])?;
                 let reservation = sequence(&self.reservation_commit)?;
@@ -300,8 +308,9 @@ impl ResearchPreparation {
         key: &Value,
         latest: Value,
         latest_seq: u64,
+        charges: &mut LaunchCharges,
     ) -> Option<Origin> {
-        use super::prepared::{advance, replace};
+        use super::prepared::advance;
         let steps = [
             sequence(&self.reservation_commit)?,
             sequence(&self.history.allocation_intent)?,
@@ -319,7 +328,10 @@ impl ResearchPreparation {
             for seq in steps {
                 let mut after = latest.clone();
                 after["body"]["taskVersion"] = advance(&before["body"]["taskVersion"])?;
-                changes.insert(seq, replace(table, key, before, after.clone())?);
+                changes.insert(
+                    seq,
+                    charges.replace(seq, table, key, before, after.clone())?,
+                );
                 before = after;
             }
             if before != latest {
@@ -358,7 +370,8 @@ impl ResearchPreparation {
                 }
                 changes.insert(
                     seq,
-                    replace(
+                    charges.replace(
+                        seq,
                         table,
                         key,
                         json!({"schemaVersion":1,"body":body}),
@@ -372,8 +385,13 @@ impl ResearchPreparation {
 
     // Reconstruct the pre-native launch states from the frozen admission.
     // The proof owner still establishes command authority and native custody.
-    fn launch_origin(&self, table: &str, key: &Value, allocated: Value) -> Option<Origin> {
-        use super::{prepared::replace, proof::insertion};
+    fn launch_origin(
+        &self,
+        table: &str,
+        key: &Value,
+        allocated: Value,
+        charges: &mut LaunchCharges,
+    ) -> Option<Origin> {
         let body = &allocated["body"];
         exact(
             &body["admission"],
@@ -395,20 +413,91 @@ impl ResearchPreparation {
         reserved["body"]["observedDirectories"] = json!([]);
         let mut intent = reserved.clone();
         intent["body"]["phase"] = json!("allocating");
+        let start = sequence(&self.reservation_commit)?;
+        let attempt = sequence(&self.history.allocation_intent)?;
+        let outcome = sequence(&self.allocation_commit)?;
         Some(Origin::Launch(BTreeMap::from([
+            (start, charges.insert(start, table, key, reserved.clone())?),
             (
-                sequence(&self.reservation_commit)?,
-                insertion(table, key, reserved.clone())?,
+                attempt,
+                charges.replace(attempt, table, key, reserved, intent.clone())?,
             ),
             (
-                sequence(&self.history.allocation_intent)?,
-                replace(table, key, reserved, intent.clone())?,
-            ),
-            (
-                sequence(&self.allocation_commit)?,
-                replace(table, key, intent, allocated)?,
+                outcome,
+                charges.replace(outcome, table, key, intent, allocated)?,
             ),
         ])))
+    }
+}
+
+// Reuse the preparation verifier's exact task, run and launch transitions.
+// Publication supplies one larger set of direct proofs, including commits
+// after preparation. Only compare this history up to its own predecessor.
+pub(super) struct LaunchOrigins {
+    through: u64,
+    steps: [u64; 5],
+    expected: BTreeMap<RowKey, Commitment>,
+    prior: BTreeMap<RowKey, Value>,
+}
+
+impl LaunchOrigins {
+    pub(super) fn require<'a>(
+        p: &'a ResearchPreparation,
+        predecessor: &Value,
+        charges: &mut LaunchCharges,
+        links: &mut BTreeMap<u64, &'a Value>,
+        required: &mut BTreeSet<u64>,
+        budget: &mut super::discovery::Budget,
+    ) -> Option<Self> {
+        if p.history.control_origins.len() != 4 {
+            return None;
+        }
+        for ((table, key), link) in &p.history.control_origins {
+            budget.charge(table.len())?;
+            budget.charge(key.len())?;
+            budget.json(link)?;
+        }
+        let mut expected = BTreeMap::new();
+        p.control_snapshots(predecessor, links, &mut expected, charges)?;
+        p.source_origins(predecessor, links, &mut expected)?;
+        let steps = [
+            sequence(&p.approved.plan_commit)?,
+            sequence(&p.approved.approval["lastCommit"])?,
+            sequence(&p.reservation_commit)?,
+            sequence(&p.history.allocation_intent)?,
+            sequence(&p.allocation_commit)?,
+        ];
+        required.extend(steps);
+        required.extend(expected.values().map(|row| row.seq));
+        Some(Self {
+            through: sequence(predecessor)?,
+            steps,
+            expected,
+            prior: BTreeMap::new(),
+        })
+    }
+
+    pub(super) fn check(
+        &mut self,
+        seq: u64,
+        consecutive_from: u64,
+        manifest: &Value,
+        budget: &mut super::discovery::Budget,
+    ) -> Option<()> {
+        if seq > self.through {
+            return Some(());
+        }
+        if self.steps.contains(&seq) && !manifest["claim"].is_null() {
+            return None;
+        }
+        if seq == consecutive_from {
+            self.prior.clear();
+        }
+        let changes = manifest["changes"].as_array()?;
+        for change in changes {
+            budget.json(&change["key"])?;
+        }
+        check_changes(&self.expected, seq, changes, &mut self.prior)
     }
 }
 

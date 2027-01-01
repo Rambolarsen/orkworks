@@ -127,7 +127,8 @@ fn a_report_cannot_create_its_own_run() {
 
 #[test]
 fn run_creation_must_precede_the_parent_and_create_both_ledgers() {
-    for seq in [ADMIT, PLAN] {
+    // Use a free slot after START. PLAN already replaces both balances.
+    for seq in [ADMIT, PEER_ADMIT] {
         let mut runs = initial_runs(&[]);
         runs[0].0 = seq;
         let e = with_runs(vec![], runs, |_, _| {});
@@ -307,14 +308,15 @@ fn a_proven_admission_cannot_be_relinked_to_an_unproven_selector() {
     let mut e = example(vec![], |_| {});
     let mut db = snapshot(&e);
     assert!(accepted(&e, &mut db));
-    let approval = &e.local.p.approved.approval["lastCommit"];
-    assert_eq!(approval["commitSequence"], (PLAN + 1).to_string());
-    assert!(!e.local.proofs.contains_key(&(PLAN + 1)));
+    let before_h: Value = serde_json::from_slice(&e.local.proofs[&H]).unwrap();
+    let prior = &before_h["predecessor"];
+    assert_eq!(prior["commitSequence"], PRIOR.to_string());
+    assert!(!e.local.proofs.contains_key(&PRIOR) && !e.roots.contains_key(&PRIOR));
     evidence::replace(&db, "research_lifecycle_state", &e.selector["key"], |v| {
-        v["lastCommit"] = approval.clone();
+        v["lastCommit"] = prior.clone();
     });
     assert!(!accepted(&e, &mut db));
-    e.selector["value"]["lastCommit"] = approval.clone();
+    e.selector["value"]["lastCommit"] = prior.clone();
     assert!(!accepted(&e, &mut db));
 }
 

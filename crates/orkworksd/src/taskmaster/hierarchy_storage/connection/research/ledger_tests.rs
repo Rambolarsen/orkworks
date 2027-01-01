@@ -83,7 +83,7 @@ pub(super) fn bind_balances(row: &mut ResearchPreparation) {
     bind_control_proofs(row, second);
 }
 
-fn relink_controls(row: &mut ResearchPreparation, names: &[&str], link: &Value) {
+pub(super) fn relink_controls(row: &mut ResearchPreparation, names: &[&str], link: &Value) {
     for name in names {
         let c = &mut row.authorization["body"]["intent"]["controls"][*name];
         c["value"]["lastCommit"] = link.clone();

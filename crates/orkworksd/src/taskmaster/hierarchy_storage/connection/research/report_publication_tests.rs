@@ -18,6 +18,8 @@ mod attached;
 mod custody;
 #[path = "report_draft_fixtures.rs"]
 mod drafts;
+#[path = "report_launch_fixtures.rs"]
+mod launch;
 #[path = "report_origin_tests.rs"]
 mod origins;
 #[path = "report_physical_tests.rs"]
@@ -48,6 +50,9 @@ const AT: Timeline = Timeline {
     header: 18,
 };
 const RESERVE: u64 = AT.reservation();
+const APPROVE: u64 = PLAN + 1;
+const INTENT: u64 = RESERVE + 1;
+const ALLOCATE: u64 = RESERVE + 2;
 const ATTACH: u64 = RESERVE + 3;
 const H: u64 = AT.header();
 const PRIOR: u64 = H - 1;
@@ -165,12 +170,14 @@ fn with_sources(
         .keys()
         .copied()
         .filter(|s| *s > 1)
+        .chain([APPROVE, INTENT, ALLOCATE])
         .collect::<Vec<_>>();
     let mut selector = json!({"table":"research_lifecycle_state","key":key,
         "value":{"schemaVersion":1,"body":{"schemaVersion":1,"run":key,
           "summaryVersion":0,"completedResearchPlan":null,"currentSummary":null,
           "pendingStageContinue":null,"finishDisposition":null}}});
     let mut admissions = admitted::History::new(&runs, &roots, &selector, &mut rows);
+    let launch_steps = launch::steps(&prefix, admissions.prior_peer_controls);
     // Independently measured key and committed value bytes of the prefix
     // vector and its version-zero lifecycle selector.
     let charges::Publication {
@@ -195,12 +202,19 @@ fn with_sources(
             }
             admissions.apply(seq, m);
             drafts.apply(seq, m);
+            if let Some(changes) = launch_steps.get(&seq) {
+                m["changes"]
+                    .as_array_mut()
+                    .unwrap()
+                    .extend_from_slice(changes);
+            }
             for (_, effect) in peer_starts.iter().filter(|(at, _)| *at == seq) {
                 m["changes"].as_array_mut().unwrap().push(effect.clone());
             }
             mutate(seq, m);
         },
     );
+    launch::bind(&mut local);
     admissions.bind(&local.proofs);
     let mut separate = BTreeMap::new();
     local.proofs.retain(|&seq, proof| {
@@ -225,6 +239,15 @@ fn with_sources(
     let through = sequence(&captured.view.predecessor).unwrap();
     add_retained(&mut captured.retained, lifecycle);
     selector["value"]["lastCommit"] = link(ADMIT);
+    for row in retained.rows[0].entries.iter().filter(|row| {
+        row.run == *key
+            && matches!(
+                row.table,
+                "research_control_inputs" | "research_collections"
+            )
+    }) {
+        custody::owners::prepare(&mut local.p, row);
+    }
     for row in retained.rows[0].entries.iter().filter(|row| {
         row.key != *key
             && matches!(
@@ -611,7 +634,10 @@ fn one_budget_covers_selection_accounting_and_custody() {
     // families, one plan object, two empty alternative families. The child
     // summary and five ledgers, workspace source counter and proof (three passes).
     let child = 8 * 2 + 4 * (7 + 2 + 1) + 1 + 2 * (7 + 1) + 1 + 5 + 1 + 3;
-    for _ in 0..4096 - (logical + registry + controls + preparation + admission + child) {
+    // Two retained pairs before attachment, three more source tables
+    // and three more direct proofs in each of the three passes.
+    let launch = 2 * 2 + 3 * (7 + 2 + 1) + 3 * 3;
+    for _ in 0..4096 - (logical + registry + controls + preparation + admission + child + launch) {
         exact.observe().unwrap();
     }
     let mut short = exact;
