@@ -8,6 +8,8 @@ Dated design records; these do not establish current product behavior.
 
 ## Documents
 
+- [Windows personal-dev trial for Claude native attention](2027-01-01-windows-claude-native-attention-design.md) — Proposed AppContainer-sandboxed inventory probe and win32-x64 trust catalog extending ADR 0164's macOS-only trial to a personal Windows dev build under #4363; owner approval pending.
+
 - [First research report transaction and recovery](2026-12-30-first-report-transaction-design.md) — Approved publication and restart decisions for one retained-file report under #610. Qualification remains open.
 
 - [SQLite schema v4 worktree transfer parity](2026-12-28-sqlite-worktree-transfer-v4-design.md) — Accepted schema v4 `transfer_fences` table, atomic SQLite transfer admission, dual-version backup/restore parity, and read-only sibling SQLite inspection design for #3879; implementation pending.
