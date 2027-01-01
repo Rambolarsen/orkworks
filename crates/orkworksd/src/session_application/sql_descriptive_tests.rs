@@ -27,7 +27,14 @@ pub(crate) const OTHER_PLAN: &str = r"docs\superpowers\plans\second.md";
 const SPEC: &str = r"specs\design.md";
 
 pub(crate) async fn in_repository(id: &'static str) -> Fixture {
-    let f = Fixture::new(id, "generic", None).await;
+    init_repository(Fixture::new(id, "generic", None).await)
+}
+
+async fn in_repository_in(id: &'static str, parent: &Path) -> Fixture {
+    init_repository(Fixture::new_in(id, "generic", None, parent).await)
+}
+
+fn init_repository(f: Fixture) -> Fixture {
     let root = f._dir.path();
     let repo = git2::Repository::init(root).unwrap();
     repo.set_head("refs/heads/main").unwrap();
@@ -70,7 +77,7 @@ impl Fixture {
 
     async fn print_plan(&self, path: &'static str) {
         let id = self.id;
-        self.blocking(move |app| app.persist_printed_plan_fallback(id, path))
+        self.blocking(move |app| app.persist_printed_plan_fallback_with_home(id, path, None))
             .await;
     }
 
@@ -78,7 +85,10 @@ impl Fixture {
         let selection = PlanSelection {
             printed_path: path.into(),
         };
-        let selected = self.application.select_plan(self.id, selection).await?;
+        let selected = self
+            .application
+            .select_plan_with_home(self.id, selection, None)
+            .await?;
         Ok(serde_json::to_value(selected).unwrap())
     }
 
@@ -1282,4 +1292,85 @@ async fn agent_patch_recheck_rejects_root_claimed_after_intent_resolution() {
         "recheck must prevent committing a worktreeBinding after another session claimed the root"
     );
     org.release_root(&wt_str, "transfer-successor").unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sql_plan_selection_and_fallback_resolve_shell_home_and_reject_outside_home() {
+    let Some(home) = crate::test_support::isolated_git_fixture::home(
+        "session_application::sql_descriptive::tests::sql_plan_selection_and_fallback_resolve_shell_home_and_reject_outside_home",
+        "orkworks-sql-plan-home-",
+        "sql_descriptive_tests.rs",
+    )
+    .await
+    else {
+        return;
+    };
+    let f = in_repository_in("sql-shell-home", &home).await;
+    std::fs::write(home.join("outside-shell.md"), "# Outside\n").unwrap();
+    let repo_name = f
+        ._dir
+        .path()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let shell_plan = format!("~/{repo_name}/docs/superpowers/plans/first.md");
+    let shell_spec = format!("~/{repo_name}/specs/design.md");
+
+    assert!(matches!(
+        f.application
+            .select_plan_with_home(
+                f.id,
+                PlanSelection {
+                    printed_path: "~/outside-shell.md".into(),
+                },
+                Some(home.clone()),
+            )
+            .await,
+        Err(SessionError::Conflict)
+    ));
+    assert!(f.record().await.plan_path.is_none());
+
+    let home_for_fallback = home.clone();
+    f.blocking(move |app| {
+        app.persist_printed_plan_fallback_with_home(
+            "sql-shell-home",
+            "~/outside-shell.md",
+            Some(&home_for_fallback),
+        );
+    })
+    .await;
+    f.plans_saved().await;
+    assert!(f.record().await.plan_path.is_none());
+
+    let home_for_fallback = home.clone();
+    let shell_spec_for_fallback = shell_spec.clone();
+    f.blocking(move |app| {
+        app.persist_printed_plan_fallback_with_home(
+            "sql-shell-home",
+            &shell_spec_for_fallback,
+            Some(&home_for_fallback),
+        );
+    })
+    .await;
+    f.plans_saved().await;
+    let fallback_plan = f.record().await.plan_path.unwrap();
+    assert_eq!(fallback_plan.source, PlanSource::TerminalFallback);
+    assert_eq!(fallback_plan.relative_path, SPEC);
+
+    let selected = f
+        .application
+        .select_plan_with_home(
+            f.id,
+            PlanSelection {
+                printed_path: shell_plan,
+            },
+            Some(home),
+        )
+        .await
+        .unwrap();
+    assert_eq!(selected.branch.as_deref(), Some("main"));
+    let chosen = f.record().await.plan_path.unwrap();
+    assert_eq!(chosen.source, PlanSource::UserSelected);
+    assert_eq!(chosen.relative_path, PLAN);
 }

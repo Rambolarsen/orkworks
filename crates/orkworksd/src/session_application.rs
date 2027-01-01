@@ -4539,7 +4539,7 @@ impl SessionApplication {
         self.persist_printed_plan_fallback_with_home(session_id, printed_path, home_dir.as_deref())
     }
 
-    fn persist_printed_plan_fallback_with_home(
+    pub(crate) fn persist_printed_plan_fallback_with_home(
         &self,
         session_id: &str,
         printed_path: &str,

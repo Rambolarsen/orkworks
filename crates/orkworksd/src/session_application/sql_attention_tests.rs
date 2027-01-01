@@ -45,7 +45,24 @@ pub(crate) fn live_handle(
 
 impl Fixture {
     pub(crate) async fn new(id: &'static str, harness: &str, native: Option<&str>) -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        Self::new_with_dir(id, harness, native, tempfile::tempdir().unwrap()).await
+    }
+
+    pub(crate) async fn new_in(
+        id: &'static str,
+        harness: &str,
+        native: Option<&str>,
+        parent: &Path,
+    ) -> Self {
+        Self::new_with_dir(id, harness, native, tempfile::tempdir_in(parent).unwrap()).await
+    }
+
+    async fn new_with_dir(
+        id: &'static str,
+        harness: &str,
+        native: Option<&str>,
+        dir: tempfile::TempDir,
+    ) -> Self {
         let state = crate::test_support::test_app_state_with_workspace(dir.path());
         let (root, path) = {
             let workspace = state.workspace.lock().unwrap();

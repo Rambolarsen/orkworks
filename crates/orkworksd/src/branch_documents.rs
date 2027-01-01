@@ -993,7 +993,14 @@ mod tests {
         .unwrap();
     }
     fn fixture() -> (tempfile::TempDir, git2::Repository) {
-        let dir = tempfile::tempdir().unwrap();
+        fixture_in_dir(tempfile::tempdir().unwrap())
+    }
+
+    fn fixture_in(parent: &Path) -> (tempfile::TempDir, git2::Repository) {
+        fixture_in_dir(tempfile::tempdir_in(parent).unwrap())
+    }
+
+    fn fixture_in_dir(dir: tempfile::TempDir) -> (tempfile::TempDir, git2::Repository) {
         let repo = git2::Repository::init(dir.path()).unwrap();
         repo.set_head("refs/heads/main").unwrap();
         write(dir.path(), "specs/inherited.md", "# Inherited\n");
@@ -1537,9 +1544,19 @@ mod tests {
         assert!(resolve(&store, dir.path(), true).unwrap().1.is_empty());
     }
 
-    #[test]
-    fn second_terminal_signal_publishes_an_independent_slot_without_replacing_legacy_reference() {
-        let (dir, _) = fixture();
+    #[tokio::test]
+    async fn second_terminal_signal_publishes_an_independent_slot_without_replacing_legacy_reference(
+    ) {
+        let Some(home) = crate::test_support::isolated_git_fixture::home(
+            "branch_documents::tests::second_terminal_signal_publishes_an_independent_slot_without_replacing_legacy_reference",
+            "orkworks-branch-doc-plan-",
+            "branch_documents.rs",
+        )
+        .await
+        else {
+            return;
+        };
+        let (dir, _) = fixture_in(&home);
         write(dir.path(), "specs/current.md", "# Design\n");
         write(dir.path(), "docs/superpowers/plans/current.md", "# Plan\n");
         let state = crate::test_support::test_app_state_with_workspace(dir.path());
@@ -1561,9 +1578,16 @@ mod tests {
             .metadata
             .write_session(&meta);
         let app = crate::session_application::SessionApplication::new(state.clone());
-        assert!(app.persist_printed_plan_fallback("terminal-docs", "specs/current.md"));
-        let _ =
-            app.persist_printed_plan_fallback("terminal-docs", "docs/superpowers/plans/current.md");
+        assert!(app.persist_printed_plan_fallback_with_home(
+            "terminal-docs",
+            "specs/current.md",
+            Some(&home),
+        ));
+        let _ = app.persist_printed_plan_fallback_with_home(
+            "terminal-docs",
+            "docs/superpowers/plans/current.md",
+            Some(&home),
+        );
         let ws = state.workspace.lock().unwrap();
         let store = &ws.as_ref().unwrap().metadata;
         let documents = store
