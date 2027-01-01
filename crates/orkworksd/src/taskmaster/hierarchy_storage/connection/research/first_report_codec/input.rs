@@ -54,12 +54,10 @@ impl Binding {
         let (old, new) = before.inputs(&self.source)?;
         let key = json!({"workspaceId":report["workspaceId"],"runId":report["runId"]});
         let run = before.run_body(report)?;
-        if run["currentInput"] != old.pointer() {
+        if run["currentInput"] != pointer(&old.key, &old.value) {
             return None;
         }
-        let mut advanced = run.clone();
-        advanced["currentInput"] = new.pointer();
-        advanced["runVersion"] = prepared::advance(&run["runVersion"])?;
+        let advanced = advance_run(run, &new.key, &new.value)?;
         let prior = json!({"schemaVersion":1,"body":run});
         let final_run = json!({"schemaVersion":1,"body":advanced});
 
@@ -106,13 +104,20 @@ struct Input {
     value: Value,
 }
 
-impl Input {
-    fn pointer(&self) -> Value {
-        let mut pointer = self.key.clone();
-        pointer["inputDigest"] = self.value["body"]["inputDigest"].clone();
-        pointer
-    }
+fn pointer(key: &Value, value: &Value) -> Value {
+    let mut pointer = key.clone();
+    pointer["inputDigest"] = value["body"]["inputDigest"].clone();
+    pointer
+}
 
+pub(super) fn advance_run(run: &Value, key: &Value, value: &Value) -> Option<Value> {
+    let mut advanced = run.clone();
+    advanced["currentInput"] = pointer(key, value);
+    advanced["runVersion"] = prepared::advance(&run["runVersion"])?;
+    Some(advanced)
+}
+
+impl Input {
     fn derive(
         root: &Value,
         revision: u64,

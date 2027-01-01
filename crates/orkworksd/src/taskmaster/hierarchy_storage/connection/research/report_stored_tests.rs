@@ -3,7 +3,7 @@
 use super::*;
 use rusqlite::Transaction;
 
-fn published(e: &Example) -> Connection {
+pub(super) fn published(e: &Example) -> Connection {
     let db = snapshot(e);
     let c = &e.after.predecessor;
     let rows = &e.local.rows;

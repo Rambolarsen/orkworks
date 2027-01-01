@@ -21,6 +21,8 @@ mod launch_outcomes;
 mod ledger;
 #[path = "report_owner_coverage_tests.rs"]
 mod owners;
+#[path = "report_retention_tests.rs"]
+mod retained;
 #[path = "report_root_snapshot_tests.rs"]
 mod roots;
 #[path = "report_run_snapshot_tests.rs"]

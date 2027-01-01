@@ -342,17 +342,24 @@ fn reassess(p: &mut Packet) -> Vec<u8> {
 }
 
 fn reassess_with(p: &mut Packet, alter: impl FnOnce(&mut Vec<Value>)) -> Vec<u8> {
+    reassess_input(p, |_, proof| {
+        alter(proof["changes"].as_array_mut().unwrap())
+    })
+}
+
+fn reassess_input(p: &mut Packet, alter: impl FnOnce(&Value, &mut Value)) -> Vec<u8> {
     let next = (super::super::super::super::ledger::sequence(&p.view.predecessor).unwrap() + 1)
         .to_string();
     let mut inputs = p.history.inputs[0].entries.clone();
     let mut fresh = inputs[1].clone();
+    let revision = p.history.current["inputRevision"].as_u64().unwrap() + 1;
     for field in ["inputRevision", "preparationRevision"] {
-        fresh["key"][field] = json!(4);
-        fresh["value"]["body"][field] = json!(4);
+        fresh["key"][field] = json!(revision);
+        fresh["value"]["body"][field] = json!(revision);
     }
     fresh["value"]["producer"] = p.rows["parent"].clone();
     let body = &mut fresh["value"]["body"];
-    body["decision"]["inputRevision"] = json!(4);
+    body["decision"]["inputRevision"] = json!(revision);
     body.as_object_mut().unwrap().remove("inputDigest");
     body["inputDigest"] = json!(domain("orkworks.preparation-input.v1", body).unwrap());
     p.history.current = fresh["key"].clone();
@@ -361,8 +368,8 @@ fn reassess_with(p: &mut Packet, alter: impl FnOnce(&mut Vec<Value>)) -> Vec<u8>
         "storageEpoch":p.view.predecessor["storageEpoch"],"commitSequence":next,
         "predecessor":p.view.predecessor,"commandKind":"test-only","claim":null,
         "changes":[insert(&fresh)]});
-    alter(m["changes"].as_array_mut().unwrap());
-    p.view.predecessor = json!({"storageEpoch":m["storageEpoch"],"commitSequence":next,
+    alter(&fresh, &mut m);
+    p.view.predecessor = json!({"storageEpoch":m["storageEpoch"],"commitSequence":m["commitSequence"],
         "changeDigest":domain(CHANGE_DOMAIN,&m).unwrap()});
     fresh["value"]["lastCommit"] = p.view.predecessor.clone();
     let mut pairs = p.history.consumers[0].entries.clone();

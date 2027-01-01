@@ -38,7 +38,44 @@ impl Publication<'_> {
         budget: &mut Budget,
     ) -> Option<Binding> {
         let binding = self.verify(before, local, budget)?;
-        physical::stored::check(before, after, &self.registry, local, budget)?;
+        physical::stored::check(
+            before,
+            after,
+            &self.registry,
+            local,
+            &self.registry.after.predecessor,
+            budget,
+        )?;
+        Some(binding)
+    }
+
+    // Compare the submitted bytes and the retained result at the caller's
+    // current header. This never treats that header as the report's origin.
+    pub(in super::super) fn verify_retained(
+        &self,
+        before: &rusqlite::Transaction<'_>,
+        current: &rusqlite::Transaction<'_>,
+        local: &ControlInputs<'_>,
+        submitted: &[u8],
+        budget: &mut Budget,
+    ) -> Option<Binding> {
+        if submitted.is_empty() || submitted.len() > 32768 {
+            return None;
+        }
+        budget.observe()?;
+        budget.charge(submitted.len())?;
+        let binding = self.verify(before, local, budget)?;
+        if binding.request != submitted {
+            return None;
+        }
+        physical::stored::check(
+            before,
+            current,
+            &self.registry,
+            local,
+            &local.evidence.view.predecessor,
+            budget,
+        )?;
         Some(binding)
     }
 

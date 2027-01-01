@@ -603,6 +603,13 @@ also compares each physical effect with the proposal. It requires the
 original receipt, the retained proofs and the exact run and workspace
 balances. The comparison grants no retry or delivery authority.
 
+The [retained acceptance check](first-report-outcome-inventory.md#retained-acceptance-at-a-later-header)
+also compares the original submitted bytes against a later SQLite
+snapshot after consecutive assessments by the same parent. It requires
+the original predecessor and direct proofs for publication and every
+later assessment. Reading the receipt leaves the newer input, header
+and balances in place.
+
 Profile selection, predecessor provenance, fresh
 ownership and command dispositions still require independent evidence.
 The seed cannot establish live tracking or a visible change. The
