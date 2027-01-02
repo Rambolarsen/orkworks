@@ -15,12 +15,12 @@ test("Windows expectation names the installer and installed resources", () => {
     version: "0.1.0",
     releaseDir: "C:\\release",
     installDir: "C:\\temp\\orkworks-smoke",
-    productName: "OrkWorks",
+    productName: "orkwork",
   });
 
-  assert.equal(expectation.installerPath, join("C:\\release", "OrkWorks-0.1.0-win-x64.exe"));
-  assert.equal(expectation.appPath, join("C:\\temp\\orkworks-smoke", "OrkWorks.exe"));
-  assert.equal(expectation.uninstallerPath, join("C:\\temp\\orkworks-smoke", "Uninstall OrkWorks.exe"));
+  assert.equal(expectation.installerPath, join("C:\\release", "orkwork-0.1.0-win-x64.exe"));
+  assert.equal(expectation.appPath, join("C:\\temp\\orkworks-smoke", "orkwork.exe"));
+  assert.equal(expectation.uninstallerPath, join("C:\\temp\\orkworks-smoke", "Uninstall orkwork.exe"));
   assert.equal(expectation.sidecarPath, join("C:\\temp\\orkworks-smoke", "resources", "orkworksd.exe"));
   assert.deepEqual(expectation.scriptPaths.map((path) => path.split(/[\\/]/).at(-1)), [
     "report-harness-event.sh",
@@ -32,7 +32,7 @@ test("Windows expectation names the installer and installed resources", () => {
 
 test("missing metadata helper fails installed Windows artifact verification", () => {
   const expectation = createWindowsInstallerExpectation({
-    version: "0.1.0", releaseDir: "C:\\release", installDir: "C:\\temp\\orkworks-smoke", productName: "OrkWorks",
+    version: "0.1.0", releaseDir: "C:\\release", installDir: "C:\\temp\\orkworks-smoke", productName: "orkwork",
   });
   const missing = join(expectation.scriptsDir, "session-metadata.py");
   const fakeFs = { statSync(path) {
@@ -64,7 +64,7 @@ test("pre-existing installation directories are rejected without invoking NSIS",
     version: "0.1.0",
     releaseDir: "C:\\release",
     installDir: "C:\\temp\\orkworks-smoke",
-    productName: "OrkWorks",
+    productName: "orkwork",
   });
   const fsModule = {
     existsSync: (path) => path === expectation.installerPath || path === expectation.installDir,
@@ -82,7 +82,7 @@ test("pre-existing installation directories are rejected without invoking NSIS",
       version: "0.1.0",
       releaseDir: "C:\\release",
       installDir: expectation.installDir,
-      productName: "OrkWorks",
+      productName: "orkwork",
       fsModule,
       execFileSync: (file, args) => calls.push({ file, args }),
       registryProbe: () => false,
@@ -93,14 +93,14 @@ test("pre-existing installation directories are rejected without invoking NSIS",
   assert.deepEqual(calls, []);
 });
 
-test("registered OrkWorks installations are rejected before invoking NSIS", async () => {
+test("registered orkwork installations are rejected before invoking NSIS", async () => {
   const calls = [];
   let probeCalls = 0;
   const expectation = createWindowsInstallerExpectation({
     version: "0.1.0",
     releaseDir: "C:\\release",
     installDir: "C:\\temp\\orkworks-smoke",
-    productName: "OrkWorks",
+    productName: "orkwork",
   });
   const fsModule = {
     existsSync: (path) => path === expectation.installerPath,
@@ -118,7 +118,7 @@ test("registered OrkWorks installations are rejected before invoking NSIS", asyn
       version: "0.1.0",
       releaseDir: "C:\\release",
       installDir: expectation.installDir,
-      productName: "OrkWorks",
+      productName: "orkwork",
       fsModule,
       registryProbe: () => {
         probeCalls += 1;
@@ -126,7 +126,7 @@ test("registered OrkWorks installations are rejected before invoking NSIS", asyn
       },
       execFileSync: (file, args) => calls.push({ file, args }),
     }),
-    /registered OrkWorks installation/,
+    /registered orkwork installation/,
   );
   assert.equal(probeCalls, 1);
   assert.deepEqual(calls, []);
@@ -139,10 +139,10 @@ test("registry probe checks both per-user and per-machine uninstall data", () =>
   ]) {
     const calls = [];
     assert.equal(typeof smokeTest.isWindowsInstallationRegistered, "function");
-    const result = smokeTest.isWindowsInstallationRegistered("OrkWorks", (file, args, options) => {
+    const result = smokeTest.isWindowsInstallationRegistered("orkwork", (file, args, options) => {
       calls.push({ file, args, options });
       if (args[1] === registeredRoot) {
-        return "DisplayName    REG_SZ    OrkWorks";
+        return "DisplayName    REG_SZ    orkwork";
       }
       const error = new Error("registry value not found");
       error.status = 1;
@@ -164,7 +164,7 @@ test("registry probe checks both per-user and per-machine uninstall data", () =>
       "/v",
       "DisplayName",
       "/f",
-      "OrkWorks",
+      "orkwork",
       "/d",
     ]);
     assert.deepEqual(calls[0].options, {
@@ -178,14 +178,14 @@ test("registry probe checks both per-user and per-machine uninstall data", () =>
 
 test("registry probe detects electron-builder's versioned uninstall display name", () => {
   const calls = [];
-  const result = smokeTest.isWindowsInstallationRegistered("OrkWorks", (file, args) => {
+  const result = smokeTest.isWindowsInstallationRegistered("orkwork", (file, args) => {
     calls.push({ file, args });
     if (args.includes("/e")) {
       const error = new Error("exact bare-name match not found");
       error.status = 1;
       throw error;
     }
-    return "DisplayName    REG_SZ    OrkWorks 0.1.0";
+    return "DisplayName    REG_SZ    orkwork 0.1.0";
   });
 
   assert.equal(result, true);
@@ -195,7 +195,7 @@ test("registry probe detects electron-builder's versioned uninstall display name
 });
 
 test("registry probe ignores reg.exe output without a matching display name", () => {
-  const result = smokeTest.isWindowsInstallationRegistered("OrkWorks", () => [
+  const result = smokeTest.isWindowsInstallationRegistered("orkwork", () => [
     "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
     "",
     "End of search: 0 match(es) found.",
@@ -210,8 +210,8 @@ test("successful runs invoke silent install then silent uninstall", async () => 
   const expectation = createWindowsInstallerExpectation({
     version: "0.1.0",
     releaseDir: "C:\\release",
-    installDir: "C:\\temp\\OrkWorks Smoke",
-    productName: "OrkWorks",
+    installDir: "C:\\temp\\orkwork Smoke",
+    productName: "orkwork",
   });
   const fsModule = {
     existsSync: (path) => path === expectation.installDir && installExists,
@@ -232,7 +232,7 @@ test("successful runs invoke silent install then silent uninstall", async () => 
     version: "0.1.0",
     releaseDir: "C:\\release",
     installDir: expectation.installDir,
-    productName: "OrkWorks",
+    productName: "orkwork",
     fsModule,
     execFileSync: (file, args, options) => {
       calls.push({ file, args, options });
@@ -264,7 +264,7 @@ test("missing post-install resources leave the install directory for diagnosis",
     version: "0.1.0",
     releaseDir: "C:\\release",
     installDir: "C:\\temp\\orkworks-smoke",
-    productName: "OrkWorks",
+    productName: "orkwork",
   });
   const fsModule = {
     existsSync: (path) => path === expectation.installDir && installExists,
@@ -283,7 +283,7 @@ test("missing post-install resources leave the install directory for diagnosis",
       version: "0.1.0",
       releaseDir: "C:\\release",
       installDir: expectation.installDir,
-      productName: "OrkWorks",
+      productName: "orkwork",
       fsModule,
       registryProbe: () => false,
       execFileSync: (file, args, options) => {
@@ -306,7 +306,7 @@ test("cleanup wait rejection propagates after the uninstaller runs", async () =>
     version: "0.1.0",
     releaseDir: "C:\\release",
     installDir: "C:\\temp\\orkworks-smoke",
-    productName: "OrkWorks",
+    productName: "orkwork",
   });
   const fsModule = {
     existsSync: (path) => path === expectation.installDir && installExists,
@@ -328,7 +328,7 @@ test("cleanup wait rejection propagates after the uninstaller runs", async () =>
       version: "0.1.0",
       releaseDir: "C:\\release",
       installDir: expectation.installDir,
-      productName: "OrkWorks",
+      productName: "orkwork",
       fsModule,
       registryProbe: () => false,
       execFileSync: (file, args, options) => {
@@ -353,7 +353,7 @@ test("installed verification identifies the first missing exact path", () => {
     version: "0.1.0",
     releaseDir: "C:\\release",
     installDir: "C:\\temp\\orkworks-smoke",
-    productName: "OrkWorks",
+    productName: "orkwork",
   });
   const fakeFs = {
     statSync(path) {

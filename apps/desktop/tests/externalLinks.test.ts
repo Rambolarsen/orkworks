@@ -49,11 +49,11 @@ test("allows only the exact packaged app file during recovery", () => {
   configureExternalLinks({
     setWindowOpenHandler() {},
     on(event, next) { assert.equal(event, "will-navigate"); navigate = next as typeof navigate; },
-  } as never, (url) => { opened.push(url); }, undefined, "file:///Applications/OrkWorks.app/Contents/Resources/dist/index.html");
+  } as never, (url) => { opened.push(url); }, undefined, "file:///Applications/orkwork.app/Contents/Resources/dist/index.html");
 
   const prevented: string[] = [];
-  navigate({ preventDefault() { prevented.push("yes"); } }, "file:///Applications/OrkWorks.app/Contents/Resources/dist/index.html");
-  navigate({ preventDefault() { prevented.push("yes"); } }, "file:///Applications/OrkWorks.app/Contents/Resources/other.html");
+  navigate({ preventDefault() { prevented.push("yes"); } }, "file:///Applications/orkwork.app/Contents/Resources/dist/index.html");
+  navigate({ preventDefault() { prevented.push("yes"); } }, "file:///Applications/orkwork.app/Contents/Resources/other.html");
   navigate({ preventDefault() { prevented.push("yes"); } }, "file:///private/secret");
 
   assert.deepEqual(prevented, ["yes", "yes"]);

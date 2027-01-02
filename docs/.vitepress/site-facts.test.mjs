@@ -50,9 +50,9 @@ const release = (overrides = {}) => ({
   html_url: "https://github.com/Rambolarsen/orkworks/releases/tag/v0.1.0",
   assets: [
     {
-      name: "OrkWorks-0.1.0-mac-arm64.dmg",
+      name: "orkwork-0.1.0-mac-arm64.dmg",
       browser_download_url:
-        "https://github.com/Rambolarsen/orkworks/releases/download/v0.1.0/OrkWorks-0.1.0-mac-arm64.dmg",
+        "https://github.com/Rambolarsen/orkworks/releases/download/v0.1.0/orkwork-0.1.0-mac-arm64.dmg",
     },
   ],
   ...overrides,
@@ -80,7 +80,7 @@ test("non-installers and links outside the repository are excluded", () => {
     release({
       assets: [
         {
-          name: "OrkWorks-0.1.0-win-x64.exe",
+          name: "orkwork-0.1.0-win-x64.exe",
           browser_download_url: "https://evil.example/setup.exe",
         },
         {

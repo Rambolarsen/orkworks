@@ -13,13 +13,13 @@ import {
 } from "../scripts/qualifyPackagedPrivacyRecovery.mjs";
 
 test("resolvePackagedAppLayout resolves macOS and Windows packaged binaries and rejects unsupported platforms", () => {
-  const mac = resolvePackagedAppLayout("darwin", "/release/mac-arm64/OrkWorks.app");
-  assert.equal(mac.appBinary, "/release/mac-arm64/OrkWorks.app/Contents/MacOS/OrkWorks");
-  assert.equal(mac.sidecarBinary, "/release/mac-arm64/OrkWorks.app/Contents/Resources/orkworksd");
-  assert.equal(mac.asarPath, "/release/mac-arm64/OrkWorks.app/Contents/Resources/app.asar");
+  const mac = resolvePackagedAppLayout("darwin", "/release/mac-arm64/orkwork.app");
+  assert.equal(mac.appBinary, "/release/mac-arm64/orkwork.app/Contents/MacOS/orkwork");
+  assert.equal(mac.sidecarBinary, "/release/mac-arm64/orkwork.app/Contents/Resources/orkworksd");
+  assert.equal(mac.asarPath, "/release/mac-arm64/orkwork.app/Contents/Resources/app.asar");
 
   const win = resolvePackagedAppLayout("win32", "C:\\release\\win-unpacked");
-  assert.equal(win.appBinary, join("C:\\release\\win-unpacked", "OrkWorks.exe"));
+  assert.equal(win.appBinary, join("C:\\release\\win-unpacked", "orkwork.exe"));
   assert.equal(win.sidecarBinary, join("C:\\release\\win-unpacked", "resources", "orkworksd.exe"));
   assert.equal(win.asarPath, join("C:\\release\\win-unpacked", "resources", "app.asar"));
 
@@ -150,13 +150,13 @@ test("verifyNativeCustodyPermissions enforces strict Unix modes and Windows sing
 
 test("parseCliArgs parses supported flags and rejects unknown arguments", () => {
   const parsed = parseCliArgs([
-    "--app-dir", "/tmp/OrkWorks.app",
+    "--app-dir", "/tmp/orkwork.app",
     "--build-id", "abc123",
     "--output-json", "/tmp/receipt.json",
     "--allow-windows-profile",
   ]);
   assert.deepEqual(parsed, {
-    appDir: "/tmp/OrkWorks.app",
+    appDir: "/tmp/orkwork.app",
     buildId: "abc123",
     outputJsonPath: "/tmp/receipt.json",
     allowWindowsProfile: true,

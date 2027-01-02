@@ -141,10 +141,10 @@ jobs:
               grep -qx 'Signature=adhoc' <<<"$details"
             done
           }
-          verify_app mac-arm64/OrkWorks.app
-          hdiutil attach OrkWorks-*-mac-arm64.dmg -readonly -nobrowse -mountpoint "$MOUNT_DIR"
+          verify_app mac-arm64/orkwork.app
+          hdiutil attach orkwork-*-mac-arm64.dmg -readonly -nobrowse -mountpoint "$MOUNT_DIR"
           MOUNTED=1
-          verify_app "$MOUNT_DIR/OrkWorks.app"
+          verify_app "$MOUNT_DIR/orkwork.app"
 
       - name: Smoke-test unsigned Windows installer
         if: matrix.target == 'win'
@@ -168,7 +168,7 @@ jobs:
         with:
           name: unsigned-alpha-${{ matrix.target }}
           path: |
-            apps/desktop/release/OrkWorks-*.${{ matrix.target == 'mac' && 'dmg' || 'exe' }}
+            apps/desktop/release/orkwork-*.${{ matrix.target == 'mac' && 'dmg' || 'exe' }}
             apps/desktop/release/SHA256SUMS.txt
           if-no-files-found: error
 
@@ -209,7 +209,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p artifacts/publish
-          cp artifacts/unsigned-alpha-mac/OrkWorks-*.dmg artifacts/unsigned-alpha-win/OrkWorks-*.exe artifacts/publish/
+          cp artifacts/unsigned-alpha-mac/orkwork-*.dmg artifacts/unsigned-alpha-win/orkwork-*.exe artifacts/publish/
           cat artifacts/unsigned-alpha-*/SHA256SUMS.txt | sort > artifacts/publish/SHA256SUMS.txt
           node apps/desktop/scripts/unsignedAlpha.mjs --check-assets artifacts/publish
           ORKWORKS_SOURCE_SHA="$GITHUB_SHA" \
@@ -231,7 +231,7 @@ jobs:
         run: >-
           gh release create "$ALPHA_TAG" artifacts/publish/*
           --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA"
-          --draft --prerelease --title "OrkWorks $ALPHA_TAG (unsigned alpha)"
+          --draft --prerelease --title "orkwork $ALPHA_TAG (unsigned alpha)"
           --notes-file artifacts/notes.md
         env:
           GH_TOKEN: ${{ github.token }}

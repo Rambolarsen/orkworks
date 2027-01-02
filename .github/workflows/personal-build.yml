@@ -32,11 +32,11 @@ jobs:
           - os: windows-2022
             target: windows
             arch: x64
-            installer: OrkWorks-*-win-x64.exe
+            installer: orkwork-*-win-x64.exe
           - os: macos-15
             target: mac
             arch: arm64
-            installer: OrkWorks-*-mac-arm64.dmg
+            installer: orkwork-*-mac-arm64.dmg
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     env:
@@ -89,25 +89,25 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          installer="$(echo apps/desktop/release/OrkWorks-*-mac-arm64.dmg)"
+          installer="$(echo apps/desktop/release/orkwork-*-mac-arm64.dmg)"
           mounted="$(mktemp -d)"
           hdiutil attach "$installer" -readonly -nobrowse -mountpoint "$mounted"
           trap 'hdiutil detach "$mounted"' EXIT
-          cp -R "$mounted/OrkWorks.app" "$RUNNER_TEMP/OrkWorks.app"
-          for path in "$RUNNER_TEMP/OrkWorks.app" "$RUNNER_TEMP/OrkWorks.app/Contents/Resources/orkworksd"; do
+          cp -R "$mounted/orkwork.app" "$RUNNER_TEMP/orkwork.app"
+          for path in "$RUNNER_TEMP/orkwork.app" "$RUNNER_TEMP/orkwork.app/Contents/Resources/orkworksd"; do
             codesign --verify --deep --strict --verbose=2 "$path"
             codesign --display --verbose=2 "$path" 2>&1 | tee "$RUNNER_TEMP/signature"
             grep -qx 'Signature=adhoc' "$RUNNER_TEMP/signature"
           done
           python3 scripts/prove-session-storage.py \
-            --binary "$RUNNER_TEMP/OrkWorks.app/Contents/Resources/orkworksd"
+            --binary "$RUNNER_TEMP/orkwork.app/Contents/Resources/orkworksd"
           shasum -a 256 "$installer"
       - name: Install it and prove the installed sidecar (Windows)
         if: matrix.target == 'windows'
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $installer = Get-Item apps/desktop/release/OrkWorks-*-win-x64.exe
+          $installer = Get-Item apps/desktop/release/orkwork-*-win-x64.exe
           $folder = "$env:RUNNER_TEMP\orkworks"
           $setup = Start-Process $installer -ArgumentList "/S", "/D=$folder" -Wait -PassThru
           if ($setup.ExitCode -ne 0) { throw "The installer stopped with $($setup.ExitCode)" }

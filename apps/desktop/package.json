@@ -1,8 +1,8 @@
 {
   "name": "orkworks-desktop",
-  "productName": "OrkWorks",
+  "productName": "orkwork",
   "version": "0.3.0",
-  "description": "OrkWorks — Mission Control for AI Agents",
+  "description": "orkwork — Mission Control for AI Agents",
   "repository": {
     "type": "git",
     "url": "https://github.com/Rambolarsen/orkworks.git"

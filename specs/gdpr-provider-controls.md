@@ -521,7 +521,7 @@ integration (`dispatchIntegration: "active"`) are now implemented:
   grandparents or symlinked/non-directory parents.
 - `apps/desktop/scripts/qualifyPackagedPrivacyRecovery.mjs` (`pnpm
   qualify:packaged-privacy`) qualifies the real packaged Electron binary
-  (`OrkWorks.app/Contents/MacOS/OrkWorks` / `win-unpacked/OrkWorks.exe`,
+  (`orkwork.app/Contents/MacOS/orkwork` / `win-unpacked/orkwork.exe`,
   loading compiled `dist-electron/settingsMemory.js` and
   `dist-electron/privacyAuthority.js` from `resources/app.asar` and probing
   native `fs-ext`) against the real packaged `--release` Rust sidecar

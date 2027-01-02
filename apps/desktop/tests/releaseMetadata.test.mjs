@@ -67,7 +67,7 @@ test("writes complete sorted SHA-256 entries without including the manifest itse
   const installer = "installer";
   const metadata = "metadata";
   const blockmap = "blockmap";
-  const installerName = "OrkWorks-0.2.0-win-x64.exe";
+  const installerName = "orkwork-0.2.0-win-x64.exe";
   const blockmapName = installerName + ".blockmap";
   writeFileSync(join(releaseDir, installerName), installer);
   writeFileSync(join(releaseDir, "latest.yml"), metadata);
@@ -78,9 +78,9 @@ test("writes complete sorted SHA-256 entries without including the manifest itse
   assert.equal(
     readFileSync(outputPath, "utf8"),
     [
+      `${sha256(metadata)}  latest.yml`,
       `${sha256(installer)}  ${installerName}`,
       `${sha256(blockmap)}  ${blockmapName}`,
-      `${sha256(metadata)}  latest.yml`,
       "",
     ].join("\n"),
   );
@@ -90,8 +90,8 @@ test("checksum CLI reads package version, scopes release artifacts, and prints o
   const releaseDir = join(appRoot, "release");
   const output = [];
   const version = "1.2.3";
-  const currentArtifact = `OrkWorks-${version}-win-x64.exe`;
-  const staleArtifact = "OrkWorks-1.2.2-win-x64.exe";
+  const currentArtifact = `orkwork-${version}-win-x64.exe`;
+  const staleArtifact = "orkwork-1.2.2-win-x64.exe";
   writeFileSync(join(appRoot, "package.json"), JSON.stringify({ version }));
   mkdirSync(releaseDir);
   writeFileSync(join(releaseDir, currentArtifact), "current");
@@ -112,7 +112,7 @@ test("checksum CLI reads package version, scopes release artifacts, and prints o
 test("nightly checksum generation includes only nightly channel metadata", () => withTempDir((appRoot) => {
   const releaseDir = join(appRoot, "release");
   const version = "0.2.0-nightly.20260915.123.1";
-  const artifact = `OrkWorks-${version}-win-x64.exe`;
+  const artifact = `orkwork-${version}-win-x64.exe`;
   writeFileSync(join(appRoot, "package.json"), JSON.stringify({ version }));
   mkdirSync(releaseDir);
   writeFileSync(join(releaseDir, artifact), "installer");
@@ -146,7 +146,7 @@ test("checksum CLI rejects a package version that could escape its artifact-name
 test("rejects a checksum input symlink whose real path escapes the release directory", (t) => withTempDir((releaseDir) => {
   const outsideDir = mkdtempSync(join(tmpdir(), "orkworks-outside-"));
   try {
-    const fileName = "OrkWorks-0.2.0-win-x64.exe";
+    const fileName = "orkwork-0.2.0-win-x64.exe";
     const outsidePath = join(outsideDir, fileName);
     writeFileSync(outsidePath, "external installer");
     if (!createFileSymlinkOrSkip(t, outsidePath, join(releaseDir, fileName))) {
@@ -168,7 +168,7 @@ test("rejects a checksum input symlink whose real path escapes the release direc
 test("rejects a checksum output symlink whose real path escapes the release directory", (t) => withTempDir((releaseDir) => {
   const outsideDir = mkdtempSync(join(tmpdir(), "orkworks-outside-"));
   try {
-    const fileName = "OrkWorks-0.2.0-win-x64.exe";
+    const fileName = "orkwork-0.2.0-win-x64.exe";
     writeFileSync(join(releaseDir, fileName), "installer");
     const outsideOutputPath = join(outsideDir, "SHA256SUMS.txt");
     writeFileSync(outsideOutputPath, "must not be overwritten");
@@ -189,7 +189,7 @@ test("rejects a checksum output symlink whose real path escapes the release dire
 test("rejects a broken checksum output symlink", (t) => withTempDir((releaseDir) => {
   const outsideDir = mkdtempSync(join(tmpdir(), "orkworks-outside-"));
   try {
-    const fileName = "OrkWorks-0.2.0-win-x64.exe";
+    const fileName = "orkwork-0.2.0-win-x64.exe";
     writeFileSync(join(releaseDir, fileName), "installer");
     const outputPath = join(releaseDir, "SHA256SUMS.txt");
     if (!createFileSymlinkOrSkip(t, join(outsideDir, "missing-SHA256SUMS.txt"), outputPath)) {
@@ -206,7 +206,7 @@ test("rejects a broken checksum output symlink", (t) => withTempDir((releaseDir)
 }));
 
 test("verifies metadata version, payload digest, size, and blockmap", () => withTempDir((releaseDir) => {
-  const payloadName = "OrkWorks-0.2.0-mac-arm64.zip";
+  const payloadName = "orkwork-0.2.0-mac-arm64.zip";
   const metadataPath = writeMetadata(releaseDir, {
     metadataName: "latest-mac.yml",
     payloadName,
@@ -221,7 +221,7 @@ test("verifies metadata version, payload digest, size, and blockmap", () => with
 
 test("verifies nightly metadata only when the explicit channel agrees", () => withTempDir((releaseDir) => {
   const version = "0.2.0-nightly.20260915.123.1";
-  const payloadName = `OrkWorks-${version}-win-x64.exe`;
+  const payloadName = `orkwork-${version}-win-x64.exe`;
   const metadataPath = writeMetadata(releaseDir, {
     metadataName: "nightly.yml",
     payloadName,
@@ -248,7 +248,7 @@ test("rejects a missing payload", () => withTempDir((releaseDir) => {
   writeFileSync(metadataPath, [
     "version: 0.2.0",
     "files:",
-    "  - url: OrkWorks-0.2.0-win-x64.exe",
+    "  - url: orkwork-0.2.0-win-x64.exe",
     "    sha512: invalid",
     "    size: 1",
   ].join("\n"));
@@ -260,7 +260,7 @@ test("rejects a missing payload", () => withTempDir((releaseDir) => {
 }));
 
 test("rejects an incorrect SHA-512 for a real payload", () => withTempDir((releaseDir) => {
-  const payloadName = "OrkWorks-0.2.0-win-x64.exe";
+  const payloadName = "orkwork-0.2.0-win-x64.exe";
   const metadataPath = writeMetadata(releaseDir, {
     digest: sha512("different payload"),
     payloadName,
@@ -274,7 +274,7 @@ test("rejects an incorrect SHA-512 for a real payload", () => withTempDir((relea
 }));
 
 test("rejects a payload with a mismatched size", () => withTempDir((releaseDir) => {
-  const payloadName = "OrkWorks-0.2.0-win-x64.exe";
+  const payloadName = "orkwork-0.2.0-win-x64.exe";
   const metadataPath = writeMetadata(releaseDir, { payloadName, payload: "installer", size: 99 });
 
   assert.throws(
@@ -284,7 +284,7 @@ test("rejects a payload with a mismatched size", () => withTempDir((releaseDir) 
 }));
 
 test("rejects a missing blockmap for a real payload", () => withTempDir((releaseDir) => {
-  const payloadName = "OrkWorks-0.2.0-win-x64.exe";
+  const payloadName = "orkwork-0.2.0-win-x64.exe";
   const metadataPath = writeMetadata(releaseDir, { blockmap: false, payloadName, payload: "installer" });
 
   assert.throws(
@@ -298,7 +298,7 @@ test("rejects payload traversal outside the release directory", () => withTempDi
   writeFileSync(metadataPath, [
     "version: 0.2.0",
     "files:",
-    "  - url: ../outside/OrkWorks-0.2.0-win-x64.exe",
+    "  - url: ../outside/orkwork-0.2.0-win-x64.exe",
     `    sha512: ${sha512("installer")}`,
     "    size: 9",
   ].join("\n"));
@@ -310,7 +310,7 @@ test("rejects payload traversal outside the release directory", () => withTempDi
 }));
 
 test("rejects nested updater payload URLs even when the files exist", () => withTempDir((releaseDir) => {
-  const payloadName = join("nested", "OrkWorks-0.2.0-win-x64.exe");
+  const payloadName = join("nested", "orkwork-0.2.0-win-x64.exe");
   mkdirSync(join(releaseDir, "nested"));
   const metadataPath = writeMetadata(releaseDir, { payloadName, payload: "installer" });
 
@@ -321,7 +321,7 @@ test("rejects nested updater payload URLs even when the files exist", () => with
 }));
 
 test("rejects updater payload URLs for a stale version even when the files exist", () => withTempDir((releaseDir) => {
-  const payloadName = "OrkWorks-0.1.9-win-x64.exe";
+  const payloadName = "orkwork-0.1.9-win-x64.exe";
   const metadataPath = writeMetadata(releaseDir, { payloadName, payload: "installer" });
 
   assert.throws(
@@ -331,7 +331,7 @@ test("rejects updater payload URLs for a stale version even when the files exist
 }));
 
 test("rejects non-updater macOS payload URLs even when the files exist", () => withTempDir((releaseDir) => {
-  const payloadName = "OrkWorks-0.2.0-mac-arm64.dmg";
+  const payloadName = "orkwork-0.2.0-mac-arm64.dmg";
   const metadataPath = writeMetadata(releaseDir, {
     metadataName: "latest-mac.yml",
     payloadName,
@@ -348,7 +348,7 @@ test("rejects a symlinked payload whose real path escapes the release directory"
   const outsideDir = mkdtempSync(join(tmpdir(), "orkworks-outside-"));
   try {
     const payload = "external payload";
-    const payloadName = "OrkWorks-0.2.0-win-x64.exe";
+    const payloadName = "orkwork-0.2.0-win-x64.exe";
     const outsidePayloadPath = join(outsideDir, payloadName);
     writeFileSync(outsidePayloadPath, payload);
     writeFileSync(outsidePayloadPath + ".blockmap", "blockmap");
@@ -377,7 +377,7 @@ test("rejects a symlinked payload whose real path escapes the release directory"
 test("rejects a symlinked blockmap whose real path escapes the release directory", (t) => withTempDir((releaseDir) => {
   const outsideDir = mkdtempSync(join(tmpdir(), "orkworks-outside-"));
   try {
-    const payloadName = "OrkWorks-0.2.0-win-x64.exe";
+    const payloadName = "orkwork-0.2.0-win-x64.exe";
     const payload = "installer";
     writeFileSync(join(releaseDir, payloadName), payload);
     const outsideBlockmapPath = join(outsideDir, payloadName + ".blockmap");
@@ -406,7 +406,7 @@ test("rejects a symlinked blockmap whose real path escapes the release directory
 test("rejects metadata whose real path escapes the release directory", (t) => withTempDir((releaseDir) => {
   const outsideDir = mkdtempSync(join(tmpdir(), "orkworks-outside-"));
   try {
-    const payloadName = "OrkWorks-0.2.0-win-x64.exe";
+    const payloadName = "orkwork-0.2.0-win-x64.exe";
     const payload = "installer";
     writeFileSync(join(releaseDir, payloadName), payload);
     writeFileSync(join(releaseDir, payloadName + ".blockmap"), "blockmap");
@@ -457,7 +457,7 @@ test("rejects non-object metadata file entries", () => withTempDir((releaseDir) 
 }));
 
 test("rejects metadata with the wrong version", () => withTempDir((releaseDir) => {
-  const payloadName = "OrkWorks-0.2.0-win-x64.exe";
+  const payloadName = "orkwork-0.2.0-win-x64.exe";
   const metadataPath = writeMetadata(releaseDir, { payloadName, payload: "installer", version: "0.2.1" });
 
   assert.throws(

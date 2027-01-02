@@ -156,7 +156,7 @@ export async function publishDailyRelease({
       headers: headers(token),
       body: JSON.stringify({
         tag_name: identity.tag,
-        name: `OrkWorks ${identity.version}`,
+        name: `orkwork ${identity.version}`,
         body: `Automated daily build from main.\n\n${sourceMarker(sourceSha)}\n`,
         draft: true,
         prerelease: true,
@@ -198,8 +198,8 @@ export async function publishDailyRelease({
     if (!response.ok) throw new Error(`download draft asset ${name} failed with ${response.status}`);
     downloadedAssets[name] = await response.text();
   }
-  downloadedAssets[`OrkWorks-${identity.version}-win-x64.exe`] = assets[`OrkWorks-${identity.version}-win-x64.exe`];
-  downloadedAssets[`OrkWorks-${identity.version}-mac-arm64.zip`] = assets[`OrkWorks-${identity.version}-mac-arm64.zip`];
+  downloadedAssets[`orkwork-${identity.version}-win-x64.exe`] = assets[`orkwork-${identity.version}-win-x64.exe`];
+  downloadedAssets[`orkwork-${identity.version}-mac-arm64.zip`] = assets[`orkwork-${identity.version}-mac-arm64.zip`];
   validateReleaseIntegrity({
     release: draft,
     sourceSha,

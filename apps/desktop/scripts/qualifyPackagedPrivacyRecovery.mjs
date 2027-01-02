@@ -37,7 +37,7 @@ export function resolvePackagedAppLayout(platform, appDir) {
     return {
       platform,
       appDir,
-      appBinary: join(appDir, "Contents", "MacOS", "OrkWorks"),
+      appBinary: join(appDir, "Contents", "MacOS", "orkwork"),
       resourcesDir,
       sidecarBinary: join(resourcesDir, "orkworksd"),
       asarPath: join(resourcesDir, "app.asar"),
@@ -50,7 +50,7 @@ export function resolvePackagedAppLayout(platform, appDir) {
     return {
       platform,
       appDir,
-      appBinary: join(appDir, "OrkWorks.exe"),
+      appBinary: join(appDir, "orkwork.exe"),
       resourcesDir,
       sidecarBinary: join(resourcesDir, "orkworksd.exe"),
       asarPath: join(resourcesDir, "app.asar"),
@@ -375,7 +375,7 @@ async function sidecarJson(port, path, { method = "GET", tokenHeader, token, bod
 }
 
 function runPackagedElectronStage(layout, { stage, mode, userDataDir, port, openPlanToken, mockOllamaUrl, tempRoot }) {
-  // Executes the REAL packaged Electron binary (OrkWorks / OrkWorks.exe) with
+  // Executes the REAL packaged Electron binary (orkwork / orkwork.exe) with
   // ELECTRON_RUN_AS_NODE=1 loading the compiled dist-electron modules directly
   // from inside resources/app.asar (and verifying native fs-ext ABI).
   const driver = `

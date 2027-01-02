@@ -130,7 +130,7 @@ test("alpha packages need complete contents and no update files", (t) => {
     verify();
     for (const path of [
       join(resources, "app-update.yml"), join(releaseDir, "latest.yml"),
-      join(releaseDir, "OrkWorks.zip"), join(releaseDir, "OrkWorks.blockmap"),
+      join(releaseDir, "orkwork.zip"), join(releaseDir, "orkwork.blockmap"),
     ]) {
       write(path);
       assert.throws(verify, /must not contain update files/);
@@ -143,7 +143,7 @@ test("alpha packages need complete contents and no update files", (t) => {
 
 test("Windows smoke verification requires every alpha file to be unsigned", () => {
   const expectation = createWindowsInstallerExpectation({
-    version: UNSIGNED_ALPHA_VERSION, releaseDir: "r", installDir: "i", productName: "OrkWorks", unsignedAlpha: true,
+    version: UNSIGNED_ALPHA_VERSION, releaseDir: "r", installDir: "i", productName: "orkwork", unsignedAlpha: true,
   });
   const present = { statSync: () => ({ isFile: () => true, isDirectory: () => true, size: 1 }) };
   const checked = [];
@@ -156,7 +156,7 @@ test("Windows smoke verification requires every alpha file to be unsigned", () =
     assert.throws(() => verifyInstalledWindowsApp(expectation, present, () => ({ status })), /expected an unsigned/);
   }
   assert.throws(() => createWindowsInstallerExpectation({
-    version: "0.3.0", releaseDir: "r", installDir: "i", productName: "OrkWorks", unsignedAlpha: true,
+    version: "0.3.0", releaseDir: "r", installDir: "i", productName: "orkwork", unsignedAlpha: true,
   }), /approved only for/);
 });
 
@@ -179,7 +179,7 @@ test("signature checks do not inherit PowerShell 7 modules", (t) => {
 
 test("the draft contains exactly two installers and matching checksums", (t) => {
   const dir = tempDir(t);
-  const names = [`OrkWorks-${UNSIGNED_ALPHA_VERSION}-mac-arm64.dmg`, `OrkWorks-${UNSIGNED_ALPHA_VERSION}-win-x64.exe`];
+  const names = [`orkwork-${UNSIGNED_ALPHA_VERSION}-mac-arm64.dmg`, `orkwork-${UNSIGNED_ALPHA_VERSION}-win-x64.exe`];
   for (const name of names) writeFileSync(join(dir, name), name);
   const line = (name) => `${createHash("sha256").update(name).digest("hex")}  ${name}\n`;
   writeFileSync(join(dir, "SHA256SUMS.txt"), names.map(line).sort().join(""));

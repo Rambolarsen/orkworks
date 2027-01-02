@@ -11,7 +11,7 @@ test("Help reopens Getting Started locally except during hotkey capture", () => 
   for (const capturing of [false, true]) {
     const commands: string[] = [];
     const template = buildMenuTemplate({
-      appName: "OrkWorks",
+      appName: "orkwork",
       openExternal: () => assert.fail("the guide stays in the app"),
       platform: "win32",
       settings: DEFAULT_SETTINGS,
@@ -31,7 +31,7 @@ test("Help reopens Getting Started locally except during hotkey capture", () => 
 test("Help menu exposes the shared update check command", () => {
   const commands: Array<{ action: string; panelId?: string }> = [];
   const template = buildMenuTemplate({
-    appName: "OrkWorks",
+    appName: "orkwork",
     openExternal: () => {},
     platform: "linux",
     settings: DEFAULT_SETTINGS,
@@ -48,7 +48,7 @@ test("Help menu exposes the shared update check command", () => {
 test("update checks are suppressed during hotkey capture", () => {
   const commands: Array<{ action: string; panelId?: string }> = [];
   const template = buildMenuTemplate({
-    appName: "OrkWorks",
+    appName: "orkwork",
     openExternal: () => {},
     platform: "linux",
     settings: DEFAULT_SETTINGS,

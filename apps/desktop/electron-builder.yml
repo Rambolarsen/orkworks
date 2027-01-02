@@ -1,5 +1,5 @@
 appId: ai.orkworks.desktop
-productName: OrkWorks
+productName: orkwork
 directories:
   output: release
   buildResources: build
@@ -27,7 +27,7 @@ mac:
   binaries:
     - Contents/Resources/orkworksd
   forceCodeSigning: true
-  artifactName: OrkWorks-${version}-mac-${arch}.${ext}
+  artifactName: orkwork-${version}-mac-${arch}.${ext}
   extraResources:
     - from: ../../crates/orkworksd/target/release/orkworksd
       to: orkworksd
@@ -46,7 +46,7 @@ win:
     repo: orkworks
   verifyUpdateCodeSignature: true
   forceCodeSigning: true
-  artifactName: OrkWorks-${version}-win-${arch}.${ext}
+  artifactName: orkwork-${version}-win-${arch}.${ext}
   extraResources:
     - from: ../../crates/orkworksd/target/release/orkworksd.exe
       to: orkworksd.exe
@@ -59,7 +59,7 @@ linux:
   target:
     - AppImage
     - deb
-  artifactName: OrkWorks-${version}-linux-${arch}.${ext}
+  artifactName: orkwork-${version}-linux-${arch}.${ext}
   extraResources:
     - from: ../../crates/orkworksd/target/release/orkworksd
       to: orkworksd

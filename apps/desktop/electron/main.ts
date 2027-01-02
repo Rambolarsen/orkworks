@@ -37,7 +37,12 @@ import { KnowledgeUpdates, synchronizeKnowledge } from "./knowledgeUpdates";
 import { taskmasterRequest } from "./taskmasterSettings";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
-import { getDevSidecarPath, getDevUserDataPath, getPackagedSidecarPath } from "./paths";
+import {
+  getDevSidecarPath,
+  getDevUserDataPath,
+  getPackagedSidecarPath,
+  resolvePreservedUserDataPath,
+} from "./paths";
 import { accessibleWorkspaceDirectoryPath, canonicalWorkspacePath, readWorkspaceMemory, rememberWorkspacePath, pinWorkspacePath, unpinWorkspacePath, type WorkspaceMemoryDiagnostic } from "./workspaceMemory";
 import { readLayoutMemory, writeLayoutMemory } from "./layoutMemory";
 import { createShellLayoutMemory } from "./shellLayoutMemory";
@@ -86,7 +91,17 @@ import {
 } from "./appearance";
 import { applyWindowChrome, getWindowChromeOptions, installWindowsApplicationMenu } from "./windowChrome";
 
-app.setName("OrkWorks");
+app.setName("orkwork");
+const preservedUserDataPath = resolvePreservedUserDataPath({
+  appDataPath: app.getPath("appData"),
+  currentUserDataPath: app.getPath("userData"),
+  appName: app.getName(),
+  hasUserDataDirSwitch: app.commandLine.hasSwitch("user-data-dir"),
+  packageName: "orkworks-desktop",
+});
+if (preservedUserDataPath) {
+  app.setPath("userData", preservedUserDataPath);
+}
 if (process.platform === "win32" && app.isPackaged) app.setAppUserModelId("ai.orkworks.desktop");
 
 // A dev checkout running with ORKWORKS_DEV_PORT (the documented way to run

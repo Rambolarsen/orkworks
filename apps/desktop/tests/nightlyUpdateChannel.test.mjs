@@ -32,7 +32,7 @@ function createProvider(tags) {
         return [
           "version: 0.2.0-nightly.20260915.22.1",
           "files:",
-          "  - url: OrkWorks.exe",
+          "  - url: orkwork.exe",
           "    sha512: dGVzdA==",
         ].join("\n");
       }

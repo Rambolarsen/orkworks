@@ -248,7 +248,7 @@ channels follow the approved requirements above. Track the scope decision in
 ### Delivery and acceptance
 
 1. The owner verifies an Individual Microsoft developer account, reserves
-   OrkWorks, and supplies the Product identity fields. Confirm the approved
+   orkwork, and supplies the Product identity fields. Confirm the approved
    audience, a privacy policy for the actual build, and certification notes.
    Record the distribution and updater ownership decision before implementation.
 2. Add the Store packaging profile and verify the manifest, app dependencies,
@@ -446,7 +446,7 @@ git tag vX.Y.Z ──> GitHub Actions (release.yml) ──> 3 parallel matrix jo
          pnpm package:release   pnpm package:release
                   │                       │
                   ▼                       ▼
-       OrkWorks-*-mac-arm64.dmg OrkWorks-*-win-x64.exe
+       orkwork-*-mac-arm64.dmg orkwork-*-win-x64.exe
 ```
 
 ## File Changes
@@ -455,7 +455,7 @@ git tag vX.Y.Z ──> GitHub Actions (release.yml) ──> 3 parallel matrix jo
 
 ```yaml
 appId: ai.orkworks.desktop
-productName: OrkWorks
+productName: orkwork
 directories:
   output: release
   buildResources: build
@@ -467,14 +467,14 @@ mac:
   category: public.app-category.developer-tools
   target:
     - dmg
-  artifactName: OrkWorks-${version}-mac-${arch}.${ext}
+  artifactName: orkwork-${version}-mac-${arch}.${ext}
   extraResources:
     - from: ../../crates/orkworksd/target/release/orkworksd
       to: orkworksd
 win:
   target:
     - nsis
-  artifactName: OrkWorks-${version}-win-${arch}.${ext}
+  artifactName: orkwork-${version}-win-${arch}.${ext}
   extraResources:
     - from: ../../crates/orkworksd/target/release/orkworksd.exe
       to: orkworksd.exe
@@ -483,7 +483,7 @@ linux:
   target:
     - AppImage
     - deb
-  artifactName: OrkWorks-${version}-linux-${arch}.${ext}
+  artifactName: orkwork-${version}-linux-${arch}.${ext}
   extraResources:
     - from: ../../crates/orkworksd/target/release/orkworksd
       to: orkworksd
@@ -521,7 +521,7 @@ nightlies from `main`:
     verifies the installed executable, Rust sidecar, and hook scripts, then
     uninstalls it and requires the directory to disappear within a bounded
     timeout. Before launching NSIS, the smoke test refuses to run if an
-    OrkWorks uninstall entry is registered in either the per-user or
+    orkwork uninstall entry is registered in either the per-user or
     per-machine Windows uninstall registry data. If post-install verification
     fails, it does not invoke the uninstaller, leaving the installation
     directory available for diagnosis.
@@ -602,7 +602,7 @@ application available for inspection.
 | Tag push without version bump | CI guard (workflow step 2) compares `$GITHUB_REF_NAME` to `apps/desktop/package.json` and fails the job, so a stale tag never produces artifacts |
 | Parallel tag pushes | Each tag triggers a new workflow run; they don't conflict |
 | Missing `apps/desktop/build/` icons dir | electron-builder falls back to default Electron icons — acceptable for alpha; branded icons deferred |
-| Existing OrkWorks uninstall entry | The Windows smoke test refuses to launch NSIS when an OrkWorks installation is registered in either per-user or per-machine uninstall registry data |
+| Existing orkwork uninstall entry | The Windows smoke test refuses to launch NSIS when an orkwork installation is registered in either per-user or per-machine uninstall registry data |
 | Post-install verification failure | The uninstaller is not invoked, and the installation directory remains available for diagnosis |
 | Windows installer or uninstaller fails | The Windows build fails before artifact upload, with the failing executable or installed path in the log |
 

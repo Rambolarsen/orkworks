@@ -84,12 +84,12 @@ test("electron-builder can parse and rewrite a macOS bundle plist", () => {
   const builderRequire = createRequire(require.resolve("electron-builder/package.json"));
   const libraryRequire = createRequire(builderRequire.resolve("app-builder-lib/package.json"));
   const plist = libraryRequire("plist");
-  const source = '<plist version="1.0"><dict><key>CFBundleName</key><string>OrkWorks</string></dict></plist>';
+  const source = '<plist version="1.0"><dict><key>CFBundleName</key><string>orkwork</string></dict></plist>';
   const info = plist.parse(source);
   info.CFBundleVersion = "42";
 
   assert.deepEqual(plist.parse(plist.build(info)), {
-    CFBundleName: "OrkWorks",
+    CFBundleName: "orkwork",
     CFBundleVersion: "42",
   });
 });
@@ -437,7 +437,7 @@ test("release workflow materializes the App Store Connect API key as a temporary
 test("release workflow verifies real artifacts, creates checksums, and uploads only release files", () => {
   const workflow = yamlLoad(readFileSync(releaseWorkflowPath, "utf8"));
   const expectedUploadPath = [
-    "apps/desktop/release/OrkWorks-*",
+    "apps/desktop/release/orkwork-*",
     "apps/desktop/release/${{ env.ORKWORKS_RELEASE_CHANNEL }}*.yml",
     "apps/desktop/release/*.blockmap",
     "apps/desktop/release/SHA256SUMS.txt",
@@ -478,8 +478,8 @@ test("release workflow verifies real artifacts, creates checksums, and uploads o
   assert.match(macVerification, /TEMP_ROOT="\$\(mktemp -d\)"/);
   assert.ok(macVerification.indexOf("trap cleanup EXIT") < macVerification.indexOf("mkdir -p"));
   assert.match(macVerification, /ditto -x -k/);
-  assert.match(macVerification, /OrkWorks-\$\{VERSION\}-mac-arm64\.dmg/);
-  assert.match(macVerification, /OrkWorks-\$\{VERSION\}-mac-arm64\.zip/);
+  assert.match(macVerification, /orkwork-\$\{VERSION\}-mac-arm64\.dmg/);
+  assert.match(macVerification, /orkwork-\$\{VERSION\}-mac-arm64\.zip/);
 
   const windowsVerification = findStep(job, "Verify native Windows signatures").run;
   assert.match(windowsVerification, /signtool.*verify \/pa \/all \/v/is);
@@ -489,8 +489,8 @@ test("release workflow verifies real artifacts, creates checksums, and uploads o
     /GetNameInfo\(\[System\.Security\.Cryptography\.X509Certificates\.X509NameType\]::SimpleName, \$false\)/,
   );
   assert.match(windowsVerification, /\$publisher -ne \$env:WIN_EXPECTED_PUBLISHER/);
-  assert.match(windowsVerification, /OrkWorks-\$version-win-x64\.exe/i);
-  assert.match(windowsVerification, /win-unpacked[\\/]OrkWorks\.exe/i);
+  assert.match(windowsVerification, /orkwork-\$version-win-x64\.exe/i);
+  assert.match(windowsVerification, /win-unpacked[\\/]orkwork\.exe/i);
   assert.match(windowsVerification, /win-unpacked[\\/]resources[\\/]orkworksd\.exe/i);
   assert.match(windowsVerification, /app-update\.yml/);
   assert.match(windowsVerification, /yaml\.load/);

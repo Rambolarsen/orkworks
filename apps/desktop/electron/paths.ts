@@ -15,6 +15,36 @@ export function getDevUserDataPath(electronDir: string, baseUserDataPath: string
   return path.join(baseUserDataPath, `dev-${digest}`);
 }
 
+export const LEGACY_USER_DATA_DIR_NAME = "OrkWorks";
+
+export interface PreservedUserDataPathOptions {
+  appDataPath: string;
+  currentUserDataPath: string;
+  appName: string;
+  hasUserDataDirSwitch: boolean;
+  packageName?: string;
+}
+
+/**
+ * Preserves the legacy `OrkWorks` Electron userData directory across the
+ * Phase 2 `productName` / `app.setName("orkwork")` rename without clobbering
+ * explicit `--user-data-dir` switches or custom test profiles.
+ */
+export function resolvePreservedUserDataPath(options: PreservedUserDataPathOptions): string | null {
+  if (options.hasUserDataDirSwitch) return null;
+  const current = path.resolve(options.currentUserDataPath);
+  const legacy = path.resolve(path.join(options.appDataPath, LEGACY_USER_DATA_DIR_NAME));
+  if (current === legacy) return null;
+  const defaultNames = new Set([options.appName, "Electron"]);
+  if (options.packageName) defaultNames.add(options.packageName);
+  for (const name of defaultNames) {
+    if (current === path.resolve(path.join(options.appDataPath, name))) {
+      return legacy;
+    }
+  }
+  return null;
+}
+
 export function getPackagedSidecarPath(resourcesPath: string, platform: NodeJS.Platform): string {
   const binaryName = platform === "win32" ? "orkworksd.exe" : "orkworksd";
   return path.join(resourcesPath, binaryName);

@@ -31,7 +31,7 @@ commands and validation, read [`apps/desktop/AGENTS.md`](https://github.com/Ramb
 
 ## Inspect a macOS development app
 
-The desktop development launcher creates a checkout-local `OrkWorks.app` under
+The desktop development launcher creates a checkout-local `orkwork.app` under
 `apps/desktop/node_modules/.cache/orkworks-electron/`. Cached copies share the
 `ai.orkworks.desktop.dev` bundle ID, so a native inspection tool can report an
 ambiguous ID even when only one copy is running.
@@ -40,7 +40,7 @@ ambiguous ID even when only one copy is running.
 
    ```bash
    lsof -a -c Electron -d txt -Fn |
-     sed -n 's|^n\(.*\/OrkWorks\.app\)/Contents/MacOS/Electron$|\1|p' |
+     sed -n 's|^n\(.*\/orkwork\.app\)/Contents/MacOS/Electron$|\1|p' |
      sort -u
    ```
 

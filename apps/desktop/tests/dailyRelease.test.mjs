@@ -36,8 +36,8 @@ function createValidRelease({
   const tag = `v${version}`;
   const names = expectedReleaseAssetNames({ version, channel: "nightly" });
   const contents = Object.fromEntries(names.map((name) => [name, `${name} content`]));
-  const windowsPayload = `OrkWorks-${version}-win-x64.exe`;
-  const macPayload = `OrkWorks-${version}-mac-arm64.zip`;
+  const windowsPayload = `orkwork-${version}-win-x64.exe`;
+  const macPayload = `orkwork-${version}-mac-arm64.zip`;
   contents["nightly.yml"] = [
     `version: ${version}`,
     "files:",

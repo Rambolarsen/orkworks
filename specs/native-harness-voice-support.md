@@ -56,7 +56,7 @@ Because orkwork launches the harness process, microphone permission may apply to
 Recommended process structure:
 
 ```text
-OrkWorks.app
+orkwork.app
 └── orkworksd
     └── harness process
         └── OS microphone API

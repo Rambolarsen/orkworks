@@ -3,7 +3,7 @@ const { app, BrowserWindow } = require("electron");
 const { mkdirSync } = require("node:fs");
 const { join } = require("node:path");
 
-const profile = join(app.getPath("appData"), "OrkWorks OrkLore Demo");
+const profile = join(app.getPath("appData"), "orkwork orklore Demo");
 mkdirSync(profile, { recursive: true, mode: 0o700 });
 app.setPath("userData", profile);
 app.setPath("sessionData", profile);

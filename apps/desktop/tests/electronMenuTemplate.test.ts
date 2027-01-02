@@ -7,7 +7,7 @@ import { buildMenuTemplate, findMenuItem } from "../electron/menuTemplate.ts";
 test("menu template uses accelerators from settings", () => {
   const template = buildMenuTemplate({
     openExternal: () => {},
-    appName: "OrkWorks",
+    appName: "orkwork",
     platform: "darwin",
     settings: {
       version: 1,
@@ -29,7 +29,7 @@ test("menu template uses accelerators from settings", () => {
 test("shell menu entries keep their existing identities and act as destinations instead of panel checkboxes", () => {
   const template = buildMenuTemplate({
     openExternal: () => {},
-    appName: "OrkWorks",
+    appName: "orkwork",
     platform: "darwin",
     settings: DEFAULT_SETTINGS,
     sendCommand: () => {},
@@ -47,7 +47,7 @@ test("shell menu entries keep their existing identities and act as destinations 
 test("menu template omits optional reset layout accelerator when unset", () => {
   const template = buildMenuTemplate({
     openExternal: () => {},
-    appName: "OrkWorks",
+    appName: "orkwork",
     platform: "darwin",
     settings: DEFAULT_SETTINGS,
     sendCommand: () => {},
@@ -60,7 +60,7 @@ test("menu command handlers are suppressible during hotkey capture", () => {
   const commands: Array<{ action: string; panelId?: string }> = [];
   const template = buildMenuTemplate({
     openExternal: () => {},
-    appName: "OrkWorks",
+    appName: "orkwork",
     platform: "linux",
     settings: DEFAULT_SETTINGS,
     isHotkeyCaptureActive: () => true,
@@ -76,7 +76,7 @@ test("menu command handlers are suppressible during hotkey capture", () => {
 test("menu template removes accelerators and native roles during hotkey capture", () => {
   const template = buildMenuTemplate({
     openExternal: () => {},
-    appName: "OrkWorks",
+    appName: "orkwork",
     platform: "darwin",
     settings: {
       version: 1,
@@ -102,7 +102,7 @@ test("menu template removes accelerators and native roles during hotkey capture"
 
 test("Review menu routes to the validated shell destination without adding an accelerator", () => {
   const commands: Array<{ action: string; panelId?: string }> = [];
-  const template = buildMenuTemplate({ appName: "OrkWorks", platform: "darwin", settings: DEFAULT_SETTINGS, openExternal: () => {},
+  const template = buildMenuTemplate({ appName: "orkwork", platform: "darwin", settings: DEFAULT_SETTINGS, openExternal: () => {},
     sendCommand: command => commands.push(command) });
   const review = findMenuItem(template, "review");
   assert.ok(review);
@@ -115,7 +115,7 @@ for (const capturing of [false, true]) {
   test(`Learn More opens the public site only outside hotkey capture (${capturing})`, () => {
     const opened: string[] = [];
     const commands: unknown[] = [];
-    const template = buildMenuTemplate({ appName: "OrkWorks", platform: "darwin", settings: DEFAULT_SETTINGS,
+    const template = buildMenuTemplate({ appName: "orkwork", platform: "darwin", settings: DEFAULT_SETTINGS,
       isHotkeyCaptureActive: () => capturing, openExternal: url => opened.push(url),
       sendCommand: command => commands.push(command) });
     const help = template.find(item => item.role === "help" || item.label === "Help");
@@ -130,7 +130,7 @@ for (const capturing of [false, true]) {
 
 test("Jump to Session uses its saved shortcut and suppresses commands during capture", () => {
   const commands: unknown[] = [];
-  const build = (capturing: boolean) => buildMenuTemplate({ appName: "OrkWorks", platform: "darwin",
+  const build = (capturing: boolean) => buildMenuTemplate({ appName: "orkwork", platform: "darwin",
     settings: { ...DEFAULT_SETTINGS, hotkeys: { ...DEFAULT_SETTINGS.hotkeys, jumpToSession: "CmdOrCtrl+Alt+P" } },
     openExternal: () => {}, isHotkeyCaptureActive: () => capturing, sendCommand: command => commands.push(command) });
   const item = findMenuItem(build(false), "jump-to-session");
@@ -154,7 +154,7 @@ test("Review, Changes, Actions, Next Action, and Jump to Next Attention Session 
     jumpToNextAttentionSession: "CmdOrCtrl+Alt+J",
   };
   const build = (capturing: boolean) => buildMenuTemplate({
-    appName: "OrkWorks",
+    appName: "orkwork",
     platform: "darwin",
     settings: { ...DEFAULT_SETTINGS, hotkeys: customHotkeys },
     openExternal: () => {},
