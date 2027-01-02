@@ -521,7 +521,7 @@ nightlies from `main`:
     verifies the installed executable, Rust sidecar, and hook scripts, then
     uninstalls it and requires the directory to disappear within a bounded
     timeout. Before launching NSIS, the smoke test refuses to run if an
-    orkwork uninstall entry is registered in either the per-user or
+    OrkWorks uninstall entry is registered in either the per-user or
     per-machine Windows uninstall registry data. If post-install verification
     fails, it does not invoke the uninstaller, leaving the installation
     directory available for diagnosis.
@@ -602,7 +602,7 @@ application available for inspection.
 | Tag push without version bump | CI guard (workflow step 2) compares `$GITHUB_REF_NAME` to `apps/desktop/package.json` and fails the job, so a stale tag never produces artifacts |
 | Parallel tag pushes | Each tag triggers a new workflow run; they don't conflict |
 | Missing `apps/desktop/build/` icons dir | electron-builder falls back to default Electron icons — acceptable for alpha; branded icons deferred |
-| Existing orkwork uninstall entry | The Windows smoke test refuses to launch NSIS when an orkwork installation is registered in either per-user or per-machine uninstall registry data |
+| Existing OrkWorks uninstall entry | The Windows smoke test refuses to launch NSIS when an OrkWorks installation is registered in either per-user or per-machine uninstall registry data |
 | Post-install verification failure | The uninstaller is not invoked, and the installation directory remains available for diagnosis |
 | Windows installer or uninstaller fails | The Windows build fails before artifact upload, with the failing executable or installed path in the log |
 
