@@ -1,10 +1,10 @@
 ---
-type: Design Proposal
+type: Design
 title: Prepare one ordinary research child and recover its assignment
 description: How OrkWorks can tell whether the original child and assignment were saved together without repeating a launch or revealing the challenge.
 tags: [orkworks, taskmaster, research, approval, recovery]
-status: draft
-workflow_status: proposed
+status: stable
+workflow_status: accepted
 ---
 
 # Prepare one ordinary research child and recover its assignment
@@ -12,10 +12,11 @@ workflow_status: proposed
 For [#610](https://github.com/Rambolarsen/orkworks/issues/610), a lost
 reply must leave the operator able to distinguish a saved assignment, a
 proven rollback and an unresolved attempt. None of those findings can
-start a child. [ADR 0174](../../adr/0174-one-file-preparation.md) proposes
+start a child. [ADR 0174](../../adr/0174-one-file-preparation.md) defines
 this rule for the first [ordinary-child orchestration](../../../specs/taskmaster.md#proposed-ordinary-child-orchestration-extension)
 milestone, one Codex research round trip.
-The owner authorized design work. Live admission remains closed.
+On 2027-01-02 the owner approved this design and the private Rust checks
+in [#4398](https://github.com/Rambolarsen/orkworks/issues/4398). Live admission remains closed.
 
 The [January 2 exchange](../plans/2026-12-21-codex-research-runner.md#native-transport-passed-on-2027-01-02)
 proved scripted delivery and shutdown. The runner supplied both peers.

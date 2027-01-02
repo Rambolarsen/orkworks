@@ -577,9 +577,11 @@ async fn retained_delivery_cannot_open_the_one_file_trial() {
     let mut checked = false;
     let result = simulate(|observation| {
         let f = Fixture::from_delivery(observation);
-        let mut trial = challenge::Trial::new(challenge::ChallengeScope {
+        let scope = challenge::ChallengeScope {
             binding: f.binding,
             parent_attachment: id(86),
+            startup: id(87),
+            group: id(88),
             digest: Id(Sha256::digest(line).into()),
             report: challenge::ReportScope {
                 plan_id: id(81),
@@ -589,10 +591,14 @@ async fn retained_delivery_cannot_open_the_one_file_trial() {
                 reservation_id: id(85),
                 reservation: f.child.assignment.attempt.reservation,
             },
-        })
-        .unwrap();
+        };
+        let mut trial = challenge::Trial::new(scope.clone()).unwrap();
         for event in f.prefix() {
-            trial.apply(event, None).unwrap();
+            if matches!(event.action, Action::Launch(_, Step::Prepare(_))) {
+                trial.prepare_fixture(scope.clone(), event);
+            } else {
+                trial.apply(event, None).unwrap();
+            }
         }
         let directory = HeldDir::open(root.path()).unwrap();
         assert_eq!(

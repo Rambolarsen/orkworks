@@ -3,8 +3,8 @@ type: Implementation Plan
 title: Check the original one-file preparation before spawn
 description: Require matching ordinary and assignment evidence in the private Rust trial and test recovery without replaying a launch.
 tags: [orkworks, taskmaster, research, recovery]
-status: draft
-workflow_status: proposed
+status: stable
+workflow_status: approved
 ---
 
 # Check the original one-file preparation before spawn
@@ -16,22 +16,23 @@ reject a bare `Step::Prepare`. Require the [original paired evidence](../specs/2
 before advancing from allocated to prepared. A recovery query can explain
 the original disposition but cannot advance the trial.
 
-**Proposed scope.** After owner approval of [ADR 0174](../../adr/0174-one-file-preparation.md),
-the linked design and this plan, track this implementation separately under
-#610. Use supplied observations in private Rust. Keep the production
+On 2027-01-02 the owner approved [ADR 0174](../../adr/0174-one-file-preparation.md),
+its [design](../specs/2027-01-02-one-file-preparation-design.md) and this
+private Rust implementation under [#4398](https://github.com/Rambolarsen/orkworks/issues/4398).
+Use supplied observations. Keep the production
 opener closed. No database, schema, live approval, API, native process,
 credential, UI, fault-injection run or production wiring belongs in this step.
 
 ## 1. Resolve supplied evidence for one attempt
 
-- [ ] Add `preparation.rs` under
+- [x] Add `preparation.rs` under
   `crates/orkworksd/src/taskmaster/orchestration/challenge/` and register it
   privately in `challenge.rs`. Start with tests in
   `challenge/tests/preparation.rs` registered from `challenge/tests.rs`.
   Reuse `Binding`, `Review`, `Attempt`, `Assignment` and the existing scope.
   Keep only bounded, typed references to independently validated evidence.
   Accept no arbitrary JSON, answer, file path or caller-supplied success flag.
-- [ ] Separate the original expectation from observations of the two owners.
+- [x] Separate the original expectation from observations of the two owners.
   Match the one-file profile, original approval and parent, file revision and
   digest, startup binding, reservation, frozen version, original allocation,
   creation identity and attachment. Compare the expected epochs, predecessor,
@@ -39,7 +40,7 @@ credential, UI, fault-injection run or production wiring belongs in this step.
   with the independently supplied ordinary lineage and hierarchy proof.
   Check original membership separately from current state. No lookup by
   matching contents and no fallback to a retained-file proof.
-- [ ] Return a read-only disposition of prepared at the original commit,
+- [x] Return a read-only disposition of prepared at the original commit,
   proven rollback, or unavailable. Require owner evidence of rollback and
   the complete old pair. A missing, partial, conflicting or ambiguous
   observation gives unavailable. Accept later state only with verified
@@ -53,7 +54,7 @@ unverified digest into all three would test nothing.
 
 ## 2. Require fresh admission in the trial
 
-- [ ] In `challenge.rs`, give `Trial` one private preparation entry that
+- [x] In `challenge.rs`, give `Trial` one private preparation entry that
   consumes a single-use handoff from the original in-flight attempt.
   Bind it to this trial and the exact publication. A historical disposition
   or copied proof cannot construct it. Check the current binding and grant,
@@ -61,12 +62,12 @@ unverified digest into all three would test nothing.
   staged change. Use the existing version and event logic once.
   Reject direct preparation through `Trial::apply`. Preserve the separate
   retained path in `ordinary.rs` and the existing spawn, running and read gates.
-- [ ] Exercise both orders of permit and revocation. A revoked grant never
+- [x] Exercise both orders of permit and revocation. A revoked grant never
   advances the trial, even with a committed save. Fence a lost reply,
   interruption or uncertainty against another preparation or start in that
   trial. Keep the slot occupied. A later read-only resolution must not clear
   this fence. Preserve Stop, cancellation and ordinary management.
-- [ ] Route the [fixture's launch helper](../../../crates/orkworksd/src/taskmaster/orchestration/challenge/tests.rs)
+- [x] Route the [fixture's launch helper](../../../crates/orkworksd/src/taskmaster/orchestration/challenge/tests.rs)
   through the checked path. Keep negative calls direct. Retain both orders
   of report and readiness, stale-report rejection, the original parent's
   answer, finish and observed exit in the [workflow test](../../../crates/orkworksd/src/taskmaster/orchestration/challenge/tests/workflow.rs).
@@ -118,8 +119,8 @@ cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd 
 bash scripts/verify-repo.sh
 ```
 
-**Ready for owner review of the offline step.** The current fixture passes
-a supplied assignment straight to preparation. The retained verifier
+**Offline scope review.** The original fixture passed a supplied
+assignment straight to preparation. The retained verifier
 accepts a different plan kind, and the startup receiver exists only in
 tests. Keep the disjoint checks. The key failure to catch is a genuine
 historical commit reused as fresh permission.
@@ -137,3 +138,23 @@ rollback has no verified route yet. Require independent review of the
 [remaining gates](../specs/2027-01-02-one-file-preparation-design.md#compatibility-and-open-gates)
 and a separate executable plan for the actual owners. No test outcome
 changes those gates.
+
+## Private implementation
+
+On 2027-01-02 the [trial](../../../crates/orkworksd/src/taskmaster/orchestration/challenge/preparation.rs)
+began staging the preparation decision before the simulated save. The
+worker must prove the original commit and publication. Only the matching
+trial can use the reply once while its grant remains current. A lost
+reply, a rollback or an unknown outcome leaves that attempt fenced.
+
+A separate lookup compares the supplied reader scope with the workspace,
+run, assignment and current pair. It can identify the original commit
+after later changes. It has no path to install a decision or return the
+file. The model relies on the owners for fresh authority, unique permits,
+complete effect commitments and retained membership.
+
+The bare assignment advanced the fixture before this change. The new
+denial test caught that behavior. All 142 orchestration tests passed on
+macOS. They covered the 17 preparation cases, the original workflow
+through observed exit and the separate retained-delivery refusal. These
+tests use supplied observations. They leave storage and live launch closed.

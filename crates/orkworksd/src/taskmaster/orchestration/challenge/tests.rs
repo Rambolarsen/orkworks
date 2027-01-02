@@ -12,6 +12,7 @@ mod collection;
 use collection::deny_result;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod completion;
+mod preparation;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod submissions;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -119,6 +120,8 @@ impl Fixture {
         ChallengeScope {
             binding: self.binding,
             parent_attachment: digest(b"parent-attachment"),
+            startup: digest(b"one-file-startups"),
+            group: digest(b"worktree-group"),
             digest: digest(&self.line),
             report: ReportScope {
                 plan_id: digest(b"plan"),
@@ -195,6 +198,10 @@ impl Fixture {
     }
 
     fn apply_launch(&self, trial: &mut Trial, event: Event<'_>) {
+        if matches!(event.action, Action::Launch(_, Step::Prepare(_))) {
+            trial.prepare_fixture(self.scope(), event);
+            return;
+        }
         let spawn = matches!(event.action, Action::Launch(_, Step::Spawn(_)));
         trial.apply(event, spawn.then(|| self.open())).unwrap();
     }
