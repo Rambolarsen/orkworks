@@ -15,8 +15,8 @@ export const UNSIGNED_ALPHA_TAG = `v${UNSIGNED_ALPHA_VERSION}`;
 const EARLIER_RELEASES = ["v0.1.0", "v0.2.0"];
 const CHECKSUMS = "SHA256SUMS.txt";
 const INSTALLERS = [
-  `OrkWorks-${UNSIGNED_ALPHA_VERSION}-mac-arm64.dmg`,
-  `OrkWorks-${UNSIGNED_ALPHA_VERSION}-win-x64.exe`,
+  `orkwork-${UNSIGNED_ALPHA_VERSION}-mac-arm64.dmg`,
+  `orkwork-${UNSIGNED_ALPHA_VERSION}-win-x64.exe`,
 ];
 const UPDATE_FILE = /\.(?:ya?ml|blockmap|zip)$/i;
 

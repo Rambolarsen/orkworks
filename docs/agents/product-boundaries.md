@@ -56,10 +56,11 @@ scope.
 | `.orkworks/` | Global metadata directory under `~/.orkworks/` (`workspaces/<hash>/`, `harnesses.json`, `hook-scripts/`) |
 
 Internal contracts and infrastructure identifiers (`orkworksd`, `~/.orkworks/`,
-`ai.orkworks.desktop`, `ORKWORKS_*`, `X-OrkWorks-*`, `window.orkworks`, and
-the `Rambolarsen/orkworks` repository URL) remain unchanged. OS-level app
-bundle and installer packaging names (`OrkWorks.app`, `OrkWorks.exe`, release
-artifacts) transition separately in Phase 2 of the rebrand.
+`ai.orkworks.desktop`, `ORKWORKS_*`, `X-OrkWorks-*`, `window.orkworks`, the
+`Rambolarsen/orkworks` repository URL, and Electron's preserved `OrkWorks`
+`userData` directory for upgrade continuity) remain unchanged. OS-level app
+bundle and installer packaging names use `orkwork` (`orkwork.app`,
+`orkwork.exe`, `orkwork-<version>-*` release artifacts).
 
 In user-facing UI, call CLI coding applications a **Coding tool**. Internal
 code and metadata use **harness** for that integration abstraction. Reserve

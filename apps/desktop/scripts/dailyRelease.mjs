@@ -112,11 +112,11 @@ export function expectedReleaseAssetNames({ version, channel }) {
     throw new Error("nightly release version is invalid");
   }
   return [
-    `OrkWorks-${version}-mac-arm64.dmg`,
-    `OrkWorks-${version}-mac-arm64.zip`,
-    `OrkWorks-${version}-mac-arm64.zip.blockmap`,
-    `OrkWorks-${version}-win-x64.exe`,
-    `OrkWorks-${version}-win-x64.exe.blockmap`,
+    `orkwork-${version}-mac-arm64.dmg`,
+    `orkwork-${version}-mac-arm64.zip`,
+    `orkwork-${version}-mac-arm64.zip.blockmap`,
+    `orkwork-${version}-win-x64.exe`,
+    `orkwork-${version}-win-x64.exe.blockmap`,
     `${channel}-mac.yml`,
     `${channel}.yml`,
     "SHA256SUMS.txt",
@@ -289,7 +289,7 @@ export function validateReleaseIntegrity({
     value: downloadedAssets["nightly.yml"],
     name: "nightly.yml",
     version,
-    payloadName: `OrkWorks-${version}-win-x64.exe`,
+    payloadName: `orkwork-${version}-win-x64.exe`,
     assetsByName,
     downloadedAssets,
   });
@@ -297,7 +297,7 @@ export function validateReleaseIntegrity({
     value: downloadedAssets["nightly-mac.yml"],
     name: "nightly-mac.yml",
     version,
-    payloadName: `OrkWorks-${version}-mac-arm64.zip`,
+    payloadName: `orkwork-${version}-mac-arm64.zip`,
     assetsByName,
     downloadedAssets,
   });

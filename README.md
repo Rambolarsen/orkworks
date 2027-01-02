@@ -268,7 +268,7 @@ tag/release writes require a repository-scoped GitHub App in the protected
 The Windows release job also silently installs and uninstalls its NSIS artifact
 in a temporary directory, checking the installed executable, Rust sidecar, and
 harness hook scripts before the artifact can be uploaded. The smoke test refuses
-to start when an OrkWorks uninstall entry is already registered in either the
+to start when an orkwork uninstall entry is already registered in either the
 per-user or per-machine Windows uninstall registry data; if post-install
 verification fails, it leaves the installation directory in place for diagnosis.
 

@@ -38,26 +38,26 @@ test("macOS expectation points at the DMG and packaged resources", () => {
   const expectation = createReleaseArtifactExpectation("darwin", "arm64", "0.1.0", "/release");
 
   assert.deepEqual(expectation, {
-    installerPath: join("/release", "OrkWorks-0.1.0-mac-arm64.dmg"),
+    installerPath: join("/release", "orkwork-0.1.0-mac-arm64.dmg"),
     distributablePaths: [
-      join("/release", "OrkWorks-0.1.0-mac-arm64.dmg"),
-      join("/release", "OrkWorks-0.1.0-mac-arm64.zip"),
+      join("/release", "orkwork-0.1.0-mac-arm64.dmg"),
+      join("/release", "orkwork-0.1.0-mac-arm64.zip"),
     ],
     metadataPath: join("/release", "latest-mac.yml"),
-    blockmapPaths: [join("/release", "OrkWorks-0.1.0-mac-arm64.zip.blockmap")],
+    blockmapPaths: [join("/release", "orkwork-0.1.0-mac-arm64.zip.blockmap")],
     appUpdateMetadataPath: join(
-      "/release", "mac-arm64", "OrkWorks.app", "Contents", "Resources", "app-update.yml",
+      "/release", "mac-arm64", "orkwork.app", "Contents", "Resources", "app-update.yml",
     ),
-    appPath: join("/release", "mac-arm64", "OrkWorks.app", "Contents", "MacOS", "OrkWorks"),
+    appPath: join("/release", "mac-arm64", "orkwork.app", "Contents", "MacOS", "orkwork"),
     releaseDir: "/release",
     version: "0.1.0",
     channel: "latest",
     checksumPath: join("/release", "SHA256SUMS.txt"),
-    appDir: join("/release", "mac-arm64", "OrkWorks.app"),
+    appDir: join("/release", "mac-arm64", "orkwork.app"),
     sidecarPath: join(
       "/release",
       "mac-arm64",
-      "OrkWorks.app",
+      "orkwork.app",
       "Contents",
       "Resources",
       "orkworksd",
@@ -65,16 +65,16 @@ test("macOS expectation points at the DMG and packaged resources", () => {
     scriptsDir: join(
       "/release",
       "mac-arm64",
-      "OrkWorks.app",
+      "orkwork.app",
       "Contents",
       "Resources",
       "scripts",
     ),
     scriptPaths: [
-      join("/release", "mac-arm64", "OrkWorks.app", "Contents", "Resources", "scripts", "report-harness-event.sh"),
-      join("/release", "mac-arm64", "OrkWorks.app", "Contents", "Resources", "scripts", "report-harness-event.ps1"),
-      join("/release", "mac-arm64", "OrkWorks.app", "Contents", "Resources", "scripts", "report-opencode-session.sh"),
-      join("/release", "mac-arm64", "OrkWorks.app", "Contents", "Resources", "scripts", "session-metadata.py"),
+      join("/release", "mac-arm64", "orkwork.app", "Contents", "Resources", "scripts", "report-harness-event.sh"),
+      join("/release", "mac-arm64", "orkwork.app", "Contents", "Resources", "scripts", "report-harness-event.ps1"),
+      join("/release", "mac-arm64", "orkwork.app", "Contents", "Resources", "scripts", "report-opencode-session.sh"),
+      join("/release", "mac-arm64", "orkwork.app", "Contents", "Resources", "scripts", "session-metadata.py"),
     ],
   });
 });
@@ -106,19 +106,19 @@ test("nightly expectations use only nightly updater metadata", () => {
 test("Windows expectation points at the NSIS installer and exe sidecar", () => {
   const expectation = createReleaseArtifactExpectation("win32", "x64", "0.1.0", "/release");
 
-  assert.equal(expectation.installerPath, join("/release", "OrkWorks-0.1.0-win-x64.exe"));
+  assert.equal(expectation.installerPath, join("/release", "orkwork-0.1.0-win-x64.exe"));
   assert.deepEqual(expectation.distributablePaths, [
-    join("/release", "OrkWorks-0.1.0-win-x64.exe"),
+    join("/release", "orkwork-0.1.0-win-x64.exe"),
   ]);
   assert.equal(expectation.metadataPath, join("/release", "latest.yml"));
   assert.deepEqual(expectation.blockmapPaths, [
-    join("/release", "OrkWorks-0.1.0-win-x64.exe.blockmap"),
+    join("/release", "orkwork-0.1.0-win-x64.exe.blockmap"),
   ]);
   assert.equal(
     expectation.appUpdateMetadataPath,
     join("/release", "win-unpacked", "resources", "app-update.yml"),
   );
-  assert.equal(expectation.appPath, join("/release", "win-unpacked", "OrkWorks.exe"));
+  assert.equal(expectation.appPath, join("/release", "win-unpacked", "orkwork.exe"));
   assert.equal(expectation.releaseDir, "/release");
   assert.equal(expectation.version, "0.1.0");
   assert.equal(expectation.checksumPath, join("/release", "SHA256SUMS.txt"));
@@ -346,7 +346,7 @@ test("runCli verifies a release and reports the installer", () => {
 
   assert.deepEqual(result, expectation);
   assert.equal(output.length, 1);
-  assert.match(output[0], /OrkWorks-0\.1\.0-mac-arm64\.dmg/);
+  assert.match(output[0], /orkwork-0\.1\.0-mac-arm64\.dmg/);
 });
 
 test("desktop package exposes the release verification command", () => {
@@ -433,9 +433,9 @@ function createInstalledWindowsFixture() {
       version: "0.1.0",
       releaseDir: "C:\\release",
       installDir: "C:\\temp\\orkworks-smoke",
-      productName: "OrkWorks",
+      productName: "orkwork",
     }),
-    expectedPublisher: "CN=OrkWorks Release, O=OrkWorks",
+    expectedPublisher: "CN=orkwork Release, O=orkwork",
   };
   const fsModule = {
     statSync(path) {
@@ -487,15 +487,15 @@ test("installed Windows verification rejects a publisher mismatch", () => {
 });
 
 test("Authenticode reader passes the real executable path through a dedicated environment variable", () => {
-  const executablePath = "C:\\Program Files\\OrkWorks\\OrkWorks.exe";
+  const executablePath = "C:\\Program Files\\orkwork\\orkwork.exe";
   const calls = [];
 
   const signature = readAuthenticodeSignature(executablePath, (file, args, options) => {
     calls.push({ file, args, options });
-    return JSON.stringify({ status: "Valid", publisher: "OrkWorks AS" });
+    return JSON.stringify({ status: "Valid", publisher: "orkwork AS" });
   });
 
-  assert.deepEqual(signature, { status: "Valid", publisher: "OrkWorks AS" });
+  assert.deepEqual(signature, { status: "Valid", publisher: "orkwork AS" });
   assert.equal(calls.length, 1);
   assert.equal(calls[0].file, "powershell.exe");
   assert.deepEqual(calls[0].args.slice(0, 3), ["-NoProfile", "-NonInteractive", "-Command"]);
@@ -505,7 +505,7 @@ test("Authenticode reader passes the real executable path through a dedicated en
 });
 
 test("Authenticode reader preserves the executable path in command failure diagnostics", () => {
-  const executablePath = "C:\\Program Files\\OrkWorks\\resources\\orkworksd.exe";
+  const executablePath = "C:\\Program Files\\orkwork\\resources\\orkworksd.exe";
 
   assert.throws(
     () => readAuthenticodeSignature(executablePath, () => {

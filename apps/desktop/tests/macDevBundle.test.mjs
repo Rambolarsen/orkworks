@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 // Catch launching the generic Electron bundle or mutating the installed one.
-test("macOS dev prepares and reuses a signed OrkWorks copy of Electron", { skip: process.platform !== "darwin" }, async (t) => {
+test("macOS dev prepares and reuses a signed orkwork copy of Electron", { skip: process.platform !== "darwin" }, async (t) => {
   const { prepareMacDevBundle } = await import("../scripts/macDevBundle.mjs");
   const require = createRequire(import.meta.url);
   const installedElectron = dirname(require.resolve("electron/package.json"));
@@ -21,12 +21,12 @@ test("macOS dev prepares and reuses a signed OrkWorks copy of Electron", { skip:
 
   const executable = prepareMacDevBundle(root);
   assert.ok(executable.startsWith(join(root, "node_modules/.cache/")));
-  assert.ok(executable.endsWith("/OrkWorks.app/Contents/MacOS/Electron"));
+  assert.ok(executable.endsWith("/orkwork.app/Contents/MacOS/Electron"));
   const bundle = dirname(dirname(dirname(executable)));
   const plist = join(bundle, "Contents/Info.plist");
   const plistValue = (key) => execFileSync("/usr/libexec/PlistBuddy", ["-c", `Print :${key}`, plist], { encoding: "utf8" }).trim();
-  assert.equal(plistValue("CFBundleName"), "OrkWorks");
-  assert.equal(plistValue("CFBundleDisplayName"), "OrkWorks");
+  assert.equal(plistValue("CFBundleName"), "orkwork");
+  assert.equal(plistValue("CFBundleDisplayName"), "orkwork");
   assert.equal(plistValue("CFBundleIdentifier"), "ai.orkworks.desktop.dev");
   assert.equal(plistValue("CFBundleExecutable"), "Electron");
   // Preserve default_app.asar: passing '.' must still use the development entrypoint.

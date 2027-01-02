@@ -14,7 +14,7 @@ test("treats every other load error code as a genuine failure", () => {
 });
 
 test("permits recovery again when a second original-document load fails", () => {
-  const originalUrl = "file:///Applications/OrkWorks.app/Contents/Resources/dist/index.html";
+  const originalUrl = "file:///Applications/orkwork.app/Contents/Resources/dist/index.html";
   const guard = createRecoveryDocumentGuard(originalUrl);
 
   assert.equal(guard.beginRecoveryDocumentLoad(), true);

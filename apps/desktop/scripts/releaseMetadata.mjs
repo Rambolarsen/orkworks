@@ -23,10 +23,10 @@ function requireReleaseChannel(channel) {
 function isDistributableFile(name, expectedVersion, channel) {
   const metadataPattern = new RegExp(`^${channel}(?:-mac)?\\.yml$`);
   if (expectedVersion) {
-    return name.startsWith(`OrkWorks-${expectedVersion}-`) || metadataPattern.test(name);
+    return name.startsWith(`orkwork-${expectedVersion}-`) || metadataPattern.test(name);
   }
   return name !== CHECKSUM_MANIFEST
-    && (name.startsWith("OrkWorks-")
+    && (name.startsWith("orkwork-")
       || metadataPattern.test(name)
       || name.endsWith(".blockmap"));
 }
@@ -121,11 +121,11 @@ function requireSupportedUpdaterPayload(metadataPath, url, expectedVersion, chan
   const metadataName = basename(metadataPath);
   const supportedNames = metadataName === `${channel}-mac.yml`
     ? [
-        `OrkWorks-${expectedVersion}-mac-arm64.zip`,
-        `OrkWorks-${expectedVersion}-mac-x64.zip`,
+        `orkwork-${expectedVersion}-mac-arm64.zip`,
+        `orkwork-${expectedVersion}-mac-x64.zip`,
       ]
     : metadataName === `${channel}.yml`
-      ? [`OrkWorks-${expectedVersion}-win-x64.exe`]
+      ? [`orkwork-${expectedVersion}-win-x64.exe`]
       : [];
   if (!supportedNames.includes(url)) {
     throw new Error(

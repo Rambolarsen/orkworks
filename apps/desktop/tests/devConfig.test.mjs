@@ -120,7 +120,7 @@ test("desktop dev command rebuilds the Rust sidecar before launching", async () 
 });
 
 test("macOS dev launches its branded executable without the pnpm wrapper", () => {
-  const executable = "/tmp/OrkWorks.app/Contents/MacOS/Electron";
+  const executable = "/tmp/orkwork.app/Contents/MacOS/Electron";
   const config = electronSpawnConfig("/tmp/orkworks/apps/desktop", "http://localhost:5273/", executable);
   assert.equal(config.command, executable);
   assert.deepEqual(config.args, ["."]);
@@ -144,7 +144,7 @@ test("the dev launcher adds no breakpoint message for success or unrelated exits
   assert.equal(electronDevExitDiagnostic(0x80000003, "darwin"), null);
 });
 
-test("only the development server exposes the offline OrkLore preview with Settings tokens", async (t) => {
+test("only the development server exposes the offline orklore preview with Settings tokens", async (t) => {
   const original = process.env.NODE_ENV;
   t.after(() => {
     if (original === undefined) delete process.env.NODE_ENV;

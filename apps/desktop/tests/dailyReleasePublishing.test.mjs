@@ -55,8 +55,8 @@ test("version staging rejects ambiguous Rust package entries", () => {
 function createAssets(version = VERSION) {
   const names = expectedReleaseAssetNames({ version, channel: "nightly" });
   const assets = Object.fromEntries(names.map((name) => [name, Buffer.from(`${name} contents`)]));
-  const win = `OrkWorks-${version}-win-x64.exe`;
-  const mac = `OrkWorks-${version}-mac-arm64.zip`;
+  const win = `orkwork-${version}-win-x64.exe`;
+  const mac = `orkwork-${version}-mac-arm64.zip`;
   assets["nightly.yml"] = Buffer.from([
     `version: ${version}`,
     "files:",

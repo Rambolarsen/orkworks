@@ -146,7 +146,7 @@ directory to exercise the page in an isolated Electron window.
 
 To test local choices across process restarts, run
 `pnpm --dir apps/desktop preview:orklore` from the repository root, close
-the window and run it again. The dedicated OrkWorks OrkLore Demo profile
+the window and run it again. The dedicated orkwork orklore Demo profile
 remembers each fictional workspace’s opt-in across restarts for the same
 sharing scope. Earlier unversioned opt-ins require a new review. Use **Reset
 demo choices** to clear the saved decisions. No sidecar or workspace is

@@ -20,18 +20,18 @@ export function prepareMacDevBundle(root) {
     .digest("hex").slice(0, 16);
   const cacheRoot = join(root, "node_modules/.cache/orkworks-electron");
   const cache = join(cacheRoot, fingerprint);
-  const executable = join(cache, "OrkWorks.app/Contents/MacOS/Electron");
+  const executable = join(cache, "orkwork.app/Contents/MacOS/Electron");
   if (existsSync(executable)) return executable;
 
   mkdirSync(cacheRoot, { recursive: true });
   const staging = mkdtempSync(join(cacheRoot, "prepare-"));
   try {
-    const bundle = join(staging, "OrkWorks.app");
+    const bundle = join(staging, "orkwork.app");
     cpSync(sourceBundle, bundle, { recursive: true, verbatimSymlinks: true, mode: constants.COPYFILE_FICLONE });
     const plist = join(bundle, "Contents/Info.plist");
     for (const [key, value] of [
-      ["CFBundleName", "OrkWorks"],
-      ["CFBundleDisplayName", "OrkWorks"],
+      ["CFBundleName", "orkwork"],
+      ["CFBundleDisplayName", "orkwork"],
       ["CFBundleIdentifier", "ai.orkworks.desktop.dev"],
     ]) {
       execFileSync("/usr/bin/plutil", ["-replace", key, "-string", value, plist]);

@@ -15,19 +15,19 @@ export function createReleaseArtifactExpectation(platform, arch, version, releas
     throw new Error("release channel must be latest or nightly");
   }
   if (platform === "darwin" && (arch === "arm64" || arch === "x64")) {
-    const appDir = join(releaseDir, `mac-${arch}`, "OrkWorks.app");
+    const appDir = join(releaseDir, `mac-${arch}`, "orkwork.app");
     const resourcesDir = join(appDir, "Contents", "Resources");
-    const installerPath = join(releaseDir, `OrkWorks-${version}-mac-${arch}.dmg`);
+    const installerPath = join(releaseDir, `orkwork-${version}-mac-${arch}.dmg`);
     return {
       installerPath,
       distributablePaths: [
         installerPath,
-        join(releaseDir, `OrkWorks-${version}-mac-${arch}.zip`),
+        join(releaseDir, `orkwork-${version}-mac-${arch}.zip`),
       ],
       metadataPath: join(releaseDir, `${channel}-mac.yml`),
-      blockmapPaths: [join(releaseDir, `OrkWorks-${version}-mac-${arch}.zip.blockmap`)],
+      blockmapPaths: [join(releaseDir, `orkwork-${version}-mac-${arch}.zip.blockmap`)],
       appUpdateMetadataPath: join(resourcesDir, "app-update.yml"),
-      appPath: join(appDir, "Contents", "MacOS", "OrkWorks"),
+      appPath: join(appDir, "Contents", "MacOS", "orkwork"),
       releaseDir,
       version,
       channel,
@@ -42,14 +42,14 @@ export function createReleaseArtifactExpectation(platform, arch, version, releas
   if (platform === "win32" && arch === "x64") {
     const appDir = join(releaseDir, "win-unpacked");
     const resourcesDir = join(appDir, "resources");
-    const installerPath = join(releaseDir, `OrkWorks-${version}-win-${arch}.exe`);
+    const installerPath = join(releaseDir, `orkwork-${version}-win-${arch}.exe`);
     return {
       installerPath,
       distributablePaths: [installerPath],
       metadataPath: join(releaseDir, `${channel}.yml`),
-      blockmapPaths: [join(releaseDir, `OrkWorks-${version}-win-${arch}.exe.blockmap`)],
+      blockmapPaths: [join(releaseDir, `orkwork-${version}-win-${arch}.exe.blockmap`)],
       appUpdateMetadataPath: join(resourcesDir, "app-update.yml"),
-      appPath: join(appDir, "OrkWorks.exe"),
+      appPath: join(appDir, "orkwork.exe"),
       releaseDir,
       version,
       channel,

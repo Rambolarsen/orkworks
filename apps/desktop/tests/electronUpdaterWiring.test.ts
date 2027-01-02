@@ -46,7 +46,7 @@ function pinnedNsisFixture() {
     "./BaseUpdater": { BaseUpdater },
   });
   const updater = new NsisUpdater(null, {
-    version: "1.0.0", name: "OrkWorks", isPackaged: true,
+    version: "1.0.0", name: "orkwork", isPackaged: true,
     quit() { effects.push("quit"); },
   });
   updater.logger = { info() {}, warn() {}, error() {} };
@@ -71,8 +71,8 @@ function adapterFixture(platform: NodeJS.Platform = "win32", configure: (updater
     feedConfig: unknown = null;
     info = {
       version: "1.0.1", tag: "v1.0.1",
-      path: "OrkWorks.exe", sha512: Buffer.alloc(64, 1).toString("base64"),
-      files: [{ url: "OrkWorks.exe", sha512: Buffer.alloc(64, 1).toString("base64") }],
+      path: "orkwork.exe", sha512: Buffer.alloc(64, 1).toString("base64"),
+      files: [{ url: "orkwork.exe", sha512: Buffer.alloc(64, 1).toString("base64") }],
       releaseDate: "2026-09-17T00:00:00Z",
     };
     metadataFile: string | null = null;
@@ -80,7 +80,7 @@ function adapterFixture(platform: NodeJS.Platform = "win32", configure: (updater
     signatureWarning: string | null = null;
     logger = { info() {}, warn(_message: string) {}, error() {} };
     verifyOnDownload = true;
-    publishers = ["OrkWorks publisher"];
+    publishers = ["orkwork publisher"];
     signatureCalls = 0;
     checks = 0;
     installs = 0;
@@ -161,7 +161,7 @@ test("Windows verification rechecks current metadata and blocks a changed payloa
   const status = service.getStatus();
   assert.equal(status.state, "downloaded");
   assert.ok("candidate" in status);
-  updater.info = { ...updater.info, files: [{ url: "OrkWorks.exe", sha512: Buffer.alloc(64, 2).toString("base64") }] };
+  updater.info = { ...updater.info, files: [{ url: "orkwork.exe", sha512: Buffer.alloc(64, 2).toString("base64") }] };
   assert.equal(await verifyCandidate(status.candidate), false);
   assert.equal(updater.checks, 2);
   assert.deepEqual(effects, []);
@@ -222,7 +222,7 @@ for (const outcome of ["matching", "mismatch", "skipped", "missing-path"] as con
             const callback = args.at(-1);
             queueMicrotask(() => callback(outcome === "skipped" ? new Error("PowerShell unavailable") : null,
               JSON.stringify({ Status: 0, Path: outcome === "missing-path" ? undefined : "C:/cache/update.exe",
-                SignerCertificate: { Subject: `CN=${outcome === "mismatch" ? "Other publisher" : "OrkWorks publisher"}, O=OrkWorks` } }), ""));
+                SignerCertificate: { Subject: `CN=${outcome === "mismatch" ? "Other publisher" : "orkwork publisher"}, O=orkwork` } }), ""));
           },
           execFileSync() { throw new Error("ConvertTo-Json unavailable"); },
         },
@@ -402,11 +402,11 @@ test("a delayed event from an old updater operation cannot complete a newer oper
   const firstInfo = {
     version: "1.0.1",
     tag: "v1.0.1",
-    files: [{ url: "OrkWorks.exe", sha512: Buffer.alloc(64, 1).toString("base64") }],
+    files: [{ url: "orkwork.exe", sha512: Buffer.alloc(64, 1).toString("base64") }],
     releaseDate: "2026-09-16T00:00:00Z",
     releaseNotes: null,
   };
-  const secondInfo = { ...firstInfo, version: "1.0.2", tag: "v1.0.2", files: [{ url: "OrkWorks.exe", sha512: Buffer.alloc(64, 2).toString("base64") }] };
+  const secondInfo = { ...firstInfo, version: "1.0.2", tag: "v1.0.2", files: [{ url: "orkwork.exe", sha512: Buffer.alloc(64, 2).toString("base64") }] };
 
   const first = engine.checkForUpdates(1);
   await settle();
@@ -502,9 +502,9 @@ test("macOS adapter expects -mac.yml metadata and .zip payload and fails closed 
     u.info = {
       version: "1.0.1",
       tag: "v1.0.1",
-      path: "OrkWorks.zip",
+      path: "orkwork.zip",
       sha512: Buffer.alloc(64, 3).toString("base64"),
-      files: [{ url: "OrkWorks.zip", sha512: Buffer.alloc(64, 3).toString("base64") }],
+      files: [{ url: "orkwork.zip", sha512: Buffer.alloc(64, 3).toString("base64") }],
       releaseDate: "2026-09-17T00:00:00Z",
     };
   });

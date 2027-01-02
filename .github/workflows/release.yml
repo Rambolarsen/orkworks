@@ -286,9 +286,9 @@ jobs:
           set -euo pipefail
           VERSION="$(node -p "require('./package.json').version")"
           RELEASE_DIR="$PWD/release"
-          STAGED_APP="$RELEASE_DIR/mac-arm64/OrkWorks.app"
-          DMG_PATH="$RELEASE_DIR/OrkWorks-${VERSION}-mac-arm64.dmg"
-          ZIP_PATH="$RELEASE_DIR/OrkWorks-${VERSION}-mac-arm64.zip"
+          STAGED_APP="$RELEASE_DIR/mac-arm64/orkwork.app"
+          DMG_PATH="$RELEASE_DIR/orkwork-${VERSION}-mac-arm64.dmg"
+          ZIP_PATH="$RELEASE_DIR/orkwork-${VERSION}-mac-arm64.zip"
           TEMP_ROOT="$(mktemp -d)"
           MOUNT_DIR="$TEMP_ROOT/dmg"
           ZIP_DIR="$TEMP_ROOT/zip"
@@ -315,11 +315,11 @@ jobs:
           verify_app "$STAGED_APP"
           hdiutil attach "$DMG_PATH" -readonly -nobrowse -mountpoint "$MOUNT_DIR"
           MOUNTED=1
-          verify_app "$MOUNT_DIR/OrkWorks.app"
+          verify_app "$MOUNT_DIR/orkwork.app"
           hdiutil detach "$MOUNT_DIR"
           MOUNTED=0
           ditto -x -k "$ZIP_PATH" "$ZIP_DIR"
-          verify_app "$ZIP_DIR/OrkWorks.app"
+          verify_app "$ZIP_DIR/orkwork.app"
 
       - name: Verify native Windows signatures
         if: matrix.target == 'win'
@@ -335,8 +335,8 @@ jobs:
 
           $version = (Get-Content -Raw package.json | ConvertFrom-Json).version
           $releaseDir = (Resolve-Path release).Path
-          $installer = Join-Path $releaseDir "OrkWorks-$version-win-x64.exe"
-          $app = Join-Path $releaseDir "win-unpacked/OrkWorks.exe"
+          $installer = Join-Path $releaseDir "orkwork-$version-win-x64.exe"
+          $app = Join-Path $releaseDir "win-unpacked/orkwork.exe"
           $sidecar = Join-Path $releaseDir "win-unpacked/resources/orkworksd.exe"
           $appUpdate = Join-Path $releaseDir "win-unpacked/resources/app-update.yml"
           $signtoolPath = Get-ChildItem -Path "${env:ProgramFiles(x86)}/Windows Kits/10/bin/*/x64/signtool.exe" |
@@ -405,7 +405,7 @@ jobs:
         with:
           name: release-${{ matrix.target }}-${{ matrix.arch }}
           path: |
-            apps/desktop/release/OrkWorks-*
+            apps/desktop/release/orkwork-*
             apps/desktop/release/${{ env.ORKWORKS_RELEASE_CHANNEL }}*.yml
             apps/desktop/release/*.blockmap
             apps/desktop/release/SHA256SUMS.txt
@@ -439,7 +439,7 @@ jobs:
           mkdir -p artifacts/publish
           for artifact_dir in artifacts/release-mac-arm64 artifacts/release-win-x64; do
             find "$artifact_dir" -maxdepth 1 -type f \
-              \( -name 'OrkWorks-*' -o -name 'latest*.yml' -o -name '*.blockmap' \) \
+              \( -name 'orkwork-*' -o -name 'latest*.yml' -o -name '*.blockmap' \) \
               -exec cp {} artifacts/publish/ \;
           done
           cat \
@@ -504,12 +504,12 @@ jobs:
           mkdir -p artifacts/publish
           test -z "$(find artifacts -type f -name 'latest*.yml' -print -quit)"
           DUPLICATES="$(find artifacts/release-mac-arm64 artifacts/release-win-x64 -maxdepth 1 -type f \
-            \( -name 'OrkWorks-*' -o -name 'nightly*.yml' -o -name '*.blockmap' \) \
+            \( -name 'orkwork-*' -o -name 'nightly*.yml' -o -name '*.blockmap' \) \
             -printf '%f\n' | sort | uniq -d)"
           test -z "$DUPLICATES"
           for artifact_dir in artifacts/release-mac-arm64 artifacts/release-win-x64; do
             find "$artifact_dir" -maxdepth 1 -type f \
-              \( -name 'OrkWorks-*' -o -name 'nightly*.yml' -o -name '*.blockmap' \) \
+              \( -name 'orkwork-*' -o -name 'nightly*.yml' -o -name '*.blockmap' \) \
               -exec cp -n {} artifacts/publish/ \;
           done
           cat \

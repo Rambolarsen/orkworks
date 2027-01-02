@@ -266,7 +266,7 @@ Each `Get-AuthenticodeSignature` result must have status `Valid`. The workflow
 reads the signer's X.509 `SimpleName` and requires an exact match with
 `WIN_EXPECTED_PUBLISHER`; it also requires `resources/app-update.yml` to have
 a one-item `publisherName` array containing that same value. The signed NSIS
-installer is then installed and the installed `OrkWorks.exe`,
+installer is then installed and the installed `orkwork.exe`,
 `resources/orkworksd.exe`, and hook scripts are checked by the existing smoke
 test.
 
@@ -357,7 +357,7 @@ or access implied. Use Apple's [nested code locations](https://developer.apple.c
 and the profile checks above.
 
 ```text
-OrkWorks.app/Contents/
+orkwork.app/Contents/
   Helpers/OrkWorksSidecar.app/Contents/
     Info.plist
     embedded.provisionprofile
@@ -563,10 +563,11 @@ app under a fresh user profile.
    the exact DMG filename in the manifest. Stop if provenance is missing or
    the digest differs.
 2. Use a disposable Apple Silicon Mac or macOS account with no previous
-   OrkWorks installation or state available to that account and no running
-   OrkWorks or sidecar processes. Download through the normal macOS browser
+   `orkwork` (or legacy `OrkWorks`) installation or state available to that
+   account and no running `orkwork` (or `OrkWorks`) or sidecar processes.
+   Download through the normal macOS browser
    flow so the downloaded candidate receives quarantine. Keep quarantine and
-   Gatekeeper enabled. Mount the DMG in Finder, copy `OrkWorks.app` into an
+   Gatekeeper enabled. Mount the DMG in Finder, copy `orkwork.app` into an
    Applications folder, and eject the DMG. Run the macOS commands above
    against that installed app and its bundled sidecar. Stop if any check fails.
 3. Open the installed app in Finder. After any standard first-open
@@ -581,7 +582,7 @@ app under a fresh user profile.
    executable paths and confirm that the sidecar's parent PID is the app's
    PID. The sidecar executable must be
    `Contents/Resources/orkworksd` inside the installed bundle. Record the
-   observation before quitting OrkWorks normally.
+   observation before quitting orkwork normally.
 
 Attach a receipt to [the qualification issue](https://github.com/Rambolarsen/orkworks/issues/3357).
 Record the observation date, macOS version/build and architecture, clean

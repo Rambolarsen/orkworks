@@ -4,7 +4,7 @@ import test from "node:test";
 import { recoveryDocumentUrl } from "../electron/rendererRecoveryDocument.ts";
 
 test("recovery document is self-contained and retries the exact original URL", () => {
-  const originalUrl = "file:///Applications/OrkWorks.app/Contents/Resources/dist/index.html";
+  const originalUrl = "file:///Applications/orkwork.app/Contents/Resources/dist/index.html";
   const recoveryUrl = recoveryDocumentUrl(originalUrl);
   const html = decodeURIComponent(recoveryUrl.replace("data:text/html;charset=utf-8,", ""));
 
@@ -12,5 +12,5 @@ test("recovery document is self-contained and retries the exact original URL", (
   assert.match(html, /location\.replace\(originalUrl\)/);
   assert.match(html, /orkwork is unavailable/);
   assert.doesNotMatch(html, /<script[^>]+src=|<link[^>]+href=/);
-  assert.match(html, /file:\/\/\/Applications\/OrkWorks\.app/);
+  assert.match(html, /file:\/\/\/Applications\/orkwork\.app/);
 });

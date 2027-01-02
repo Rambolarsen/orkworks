@@ -143,8 +143,8 @@ export async function loadNightlyReleaseState({
     const downloadedAssets = {};
     let downloadsComplete = true;
     const payloadNames = [
-      `OrkWorks-${version}-win-x64.exe`,
-      `OrkWorks-${version}-mac-arm64.zip`,
+      `orkwork-${version}-win-x64.exe`,
+      `orkwork-${version}-mac-arm64.zip`,
     ];
     for (const name of ["nightly.yml", "nightly-mac.yml", "SHA256SUMS.txt", ...payloadNames]) {
       const asset = Array.isArray(release.assets)

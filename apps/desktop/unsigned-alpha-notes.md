@@ -1,7 +1,7 @@
 > **DRAFT. Do not publish yet.** Complete every item marked TODO from the
 > recorded checks, then delete this block.
 
-# OrkWorks v0.3.0-alpha.1 (unsigned alpha)
+# orkwork v0.3.0-alpha.1 (unsigned alpha)
 
 An early build for a small group of testers. Download it only from this page.
 
@@ -11,7 +11,7 @@ installer here could replace the checksums too.
 
 ## Before you install
 
-- Back up `~/.orkworks` and your OrkWorks app settings before replacing v0.2.0.
+- Back up `~/.orkworks` and your orkwork app settings before replacing v0.2.0.
 - TODO: say whether v0.2.0 can read the data after going back.
 - A managed work computer may block the installation. Do not turn off
   Gatekeeper, SmartScreen or antivirus software to get around that.
@@ -26,9 +26,9 @@ installer here could replace the checksums too.
 This build does not offer updates. Check the releases page, and install the first
 signed build manually.
 
-## What OrkWorks stores and sends
+## What orkwork stores and sends
 
-OrkWorks has no account and sends no usage analytics. It keeps its records on
+orkwork has no account and sends no usage analytics. It keeps its records on
 your computer, but some features and your coding tools use the internet.
 
 **Stored on your computer**
@@ -56,13 +56,13 @@ your computer, but some features and your coding tools use the internet.
   titles. Taskmaster can send observations and selected
   repository content. Review or revoke this in **Settings → Model providers →
   Workspace permissions**. Revoking cannot recall what was already sent.
-- **Shared knowledge.** This is **on by default**, even without a model. OrkWorks
+- **Shared knowledge.** This is **on by default**, even without a model. orkwork
   checks GitHub Pages when a check is due at startup and every six hours while
   running. GitHub receives your IP address, but no workspace content. To stop it, clear
   **Update shared knowledge automatically** in **Settings → Recommendations** and
   choose **Save recommendation settings**.
 - **Verified tool updates (Mac only).** If you choose verified updates for Codex or
-  Claude Code permissions, OrkWorks fetches a signed release list from GitHub.
+  Claude Code permissions, orkwork fetches a signed release list from GitHub.
 
 ## Known upgrade effect
 

@@ -45,7 +45,7 @@ your locally built orkwork app.
 pilot_profile="$(mktemp -d)"
 mkdir "$pilot_profile/home" "$pilot_profile/workspace"
 HOME="$pilot_profile/home" TMPDIR="$pilot_profile" PEON_ENABLED=false \
-  "/absolute/path/to/OrkWorks.app/Contents/MacOS/OrkWorks" \
+  "/absolute/path/to/orkwork.app/Contents/MacOS/orkwork" \
   "--user-data-dir=$pilot_profile/electron" --disable-background-networking
 ```
 
