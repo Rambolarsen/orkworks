@@ -71,6 +71,10 @@ def project(args, record):
 def main(args):
     if args[-1:] == ["--json"]:
         args = args[:-1]
+    if args == ["capabilities"]:
+        return emit({"scope": "session", "accessChecked": False,
+                     "reads": [" ".join(command) for command in READS],
+                     "writes": ["worktree report --path <directory>"]})
     if args in READS:
         command = ["get"]
     elif len(args) == 4 and args[:3] == ["worktree", "report", "--path"]:
