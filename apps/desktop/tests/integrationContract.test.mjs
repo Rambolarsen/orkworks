@@ -1,31 +1,32 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { normalize } from "node:path";
-import ts from "typescript";
+import { spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
+import { rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+
+const require = createRequire(import.meta.url);
+const tscEntry = fileURLToPath(new URL(require("typescript/package.json").bin.tsc, new URL("../node_modules/typescript/package.json", import.meta.url)));
 
 // Only this no-emit test crosses the Electron/renderer compilation boundary.
 // Production code continues to own an independent contract on each side.
+// The real compiler checks the source as a temporary file beside this test, so
+// its relative imports resolve, and the file is removed afterwards.
 function contractDiagnostics(source) {
-  const filename = fileURLToPath(new URL("./integrationContract.types.ts", import.meta.url));
-  const options = {
-    strict: true,
-    noEmit: true,
-    skipLibCheck: true,
-    target: ts.ScriptTarget.ES2022,
-    module: ts.ModuleKind.ESNext,
-    moduleResolution: ts.ModuleResolutionKind.Bundler,
-    allowImportingTsExtensions: true,
-    types: ["electron"],
-  };
-  const host = ts.createCompilerHost(options);
-  const getSourceFile = host.getSourceFile.bind(host);
-  const canonical = path => host.getCanonicalFileName(normalize(path));
-  const virtualFilename = canonical(filename);
-  host.getSourceFile = (path, languageVersion, ...rest) => canonical(path) === virtualFilename
-    ? ts.createSourceFile(path, source, languageVersion, true)
-    : getSourceFile(path, languageVersion, ...rest);
-  return ts.getPreEmitDiagnostics(ts.createProgram([filename], options, host));
+  const filename = fileURLToPath(new URL(`./integrationContract.${process.pid}.types.ts`, import.meta.url));
+  writeFileSync(filename, source);
+  try {
+    const result = spawnSync(process.execPath, [
+      tscEntry, "--ignoreConfig", "--noEmit", "--pretty", "false", "--strict", "--skipLibCheck",
+      "--target", "ES2022", "--module", "ESNext", "--moduleResolution", "bundler",
+      "--allowImportingTsExtensions", "--types", "electron", filename,
+    ], { encoding: "utf8" });
+    assert.ifError(result.error);
+    assert.ok(result.status === 0 || result.status === 2, `tsc exited ${result.status}: ${result.stderr}`);
+    return [...result.stdout.matchAll(/error TS(\d+): (.*)/g)].map((match) => ({ code: Number(match[1]), message: match[2] }));
+  } finally {
+    rmSync(filename, { force: true });
+  }
 }
 
 const contracts = `
@@ -47,7 +48,7 @@ type PeonBridge = Expect<Equal<Awaited<ReturnType<Window["orkworks"]["savePeonSe
 
 test("integration save contracts agree across the Electron boundary", () => {
   const diagnostics = contractDiagnostics(contracts);
-  assert.deepEqual(diagnostics.map((item) => ts.flattenDiagnosticMessageText(item.messageText, "\n")), []);
+  assert.deepEqual(diagnostics.map((item) => item.message), []);
 });
 
 test("the contract check rejects nested payload drift", () => {

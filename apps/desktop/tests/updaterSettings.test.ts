@@ -5,7 +5,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import * as React from "react";
-import { ModuleKind, ScriptTarget, transpileModule } from "typescript";
+import { transpileToCommonJs } from "./helpers/transpileToCommonJs.mjs";
 import { updateChannelLabel, updateStatusText } from "../src/settingsPresentation.ts";
 
 const settings = await readFile(new URL("../src/components/SettingsModal.tsx", import.meta.url), "utf8");
@@ -202,9 +202,7 @@ test("App owns the update subscription and shared update actions", () => {
 
 test("downloaded updates direct users to manual signed-release installation without an install button", () => {
   const source = settings.slice(settings.indexOf("function UpdatesSection"), settings.indexOf("function isBareKey"));
-  const compiled = transpileModule(source + "\nmodule.exports = UpdatesSection;", {
-    compilerOptions: { target: ScriptTarget.ES2022, module: ModuleKind.CommonJS, jsx: 2 },
-  }).outputText;
+  const compiled = transpileToCommonJs(source + "\nmodule.exports = UpdatesSection;", { jsx: "classic" });
   const module = { exports: null as any };
   new Function("module", "React", "Button", "updateStatusText", "updateChannelLabel", compiled)(module, React, "button", updateStatusText, updateChannelLabel);
   const tree = module.exports({
@@ -235,9 +233,7 @@ test("menu check starts while the unrelated settings refresh remains pending", (
 
 test("rendered update status strings have readable ellipses", () => {
   const source = settings.slice(settings.indexOf("function UpdatesSection"), settings.indexOf("function isBareKey"));
-  const compiled = transpileModule(source + "\nmodule.exports = UpdatesSection;", {
-    compilerOptions: { target: ScriptTarget.ES2022, module: ModuleKind.CommonJS, jsx: 2 },
-  }).outputText;
+  const compiled = transpileToCommonJs(source + "\nmodule.exports = UpdatesSection;", { jsx: "classic" });
   const module = { exports: null as any };
   new Function("module", "React", "Button", "updateStatusText", "updateChannelLabel", compiled)(module, React, "button", updateStatusText, updateChannelLabel);
   for (const [state, expected] of [
