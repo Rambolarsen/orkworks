@@ -3,8 +3,8 @@ type: Implementation Plan
 title: Verify a one-file preparation commit offline
 description: Check the original manifest and ordinary lineage against independent expectations without opening a store or granting a launch.
 tags: [orkworks, taskmaster, research, storage, recovery]
-status: draft
-workflow_status: proposed
+status: stable
+workflow_status: approved
 ---
 
 # Verify a one-file preparation commit offline
@@ -16,21 +16,23 @@ against separately supplied expectations and the existing read-only
 decision. An accepted lookup identifies C even after a later D. It never
 changes the trial.
 
-**Proposed scope.** Obtain owner approval of [ADR 0176](../../adr/0176-one-file-storage.md),
+The owner approved [ADR 0176](../../adr/0176-one-file-storage.md),
 the [design](../specs/2027-01-02-one-file-storage-design.md) and this
-private Rust step before implementation. Keep the production opener
-disabled. No database, DDL, registration, migration, storage owner, native
-process, fixture workspace, API, UI, credential or live trial.
+private Rust step on 2027-01-02 under
+[#4410](https://github.com/Rambolarsen/orkworks/issues/4410).
+Keep the production opener disabled. No database, DDL, registration,
+migration, storage owner, native process, fixture workspace, API, UI,
+credential or live trial.
 
 ## 1. Check the exact attachment manifest
 
-- [ ] Add a private `proof` module below
+- [x] Add a private `proof` module below
   [challenge/preparation.rs](../../../crates/orkworksd/src/taskmaster/orchestration/challenge/preparation.rs)
   with tests under `preparation/proof/`. Use the existing
   [canonical wire checks](../../../crates/orkworksd/src/taskmaster/root_bootstrap/wire.rs)
   and [child identity validator](../../../crates/orkworksd/src/taskmaster/child_sources/wire.rs).
   Keep the format 7 reader unchanged.
-- [ ] Take the independently expected workspace, storage epoch, H,
+- [x] Take the independently expected workspace, storage epoch, H,
   frozen P, creation string, attachment ID, assignment source digest and
   complete set of typed table keys with before and after projections.
   Supply the observed raw manifest, CommitRef, ordinary lineage and
@@ -39,7 +41,7 @@ process, fixture workspace, API, UI, credential or live trial.
   Reject duplicate keys, empty sets, unsupported tables, invalid counters,
   noncanonical encodings, unknown fields and out-of-budget inputs before
   comparing. Use checked byte and row counts, including nested keys.
-- [ ] Recompute the version 8 row commitments, ordered changes and command
+- [x] Recompute the version 8 row commitments, ordered changes and command
   digest. Check the closed command, null claim, exact H, successor and C.
   Require one inserted `ordinary_child_lineage` and one inserted
   `one_file_preparation_authorizations` at the same full P. Check the
@@ -63,14 +65,14 @@ Keep version 8 checks out of the existing reader.
 
 ## 2. Require the proof on read-only resolution
 
-- [ ] In `preparation.rs`, route the private `Expected::resolve` committed
+- [x] In `preparation.rs`, route the private `Expected::resolve` committed
   branch through the proof check. Keep the worker's publication path
   separate. Bind the raw 32 digest bytes of H and C to the existing header
   identities and compare the exact sequence numbers. Take the full wire
   identities and their matching opaque references from the independent
   expectation. Never truncate, parse the display form of an opaque ID or
   treat a digest as a substitute for P.
-- [ ] Preserve every [current lookup check](../specs/2027-01-02-one-file-preparation-design.md#recovery-after-interruption).
+- [x] Preserve every [current lookup check](../specs/2027-01-02-one-file-preparation-design.md#recovery-after-interruption).
   Require the original proof and the owner observation at the same
   authorized current view. A mismatch returns unavailable. A proven
   rollback requires the full old view and no committed proof. Unknown
@@ -84,16 +86,16 @@ by comparing two files or accepting a caller's Boolean.
 
 ## 3. Verify with independent inputs
 
-- [ ] Start with a failing case where the owner references match but a
+- [x] Start with a failing case where the owner references match but a
   recomputed manifest omits a charged row. Include a positive fixed
   known answer for the row and change domains calculated independently
   of the Rust encoder. Use synthetic non-secret bytes only.
-- [ ] Given an otherwise valid original C, change one before value, key,
+- [x] Given an otherwise valid original C, change one before value, key,
   digest, typed identity, frozen version, source, creation, permit origin
   or outer link. Rehash the altered side. Each lookup must refuse.
   Cover extra, missing, duplicate and reordered changes, mixed version 7
   inputs, overflow, exact limits and one byte or row over the limit.
-- [ ] Check C at C and after D, later ordinary-only changes, stale current
+- [x] Check C at C and after D, later ordinary-only changes, stale current
   membership, missing owner evidence, conflicting rollback and commit,
   repeated lookup and loss of the original reply. Only an intact proof
   with the original owner evidence returns C. No lookup enables startup.
@@ -125,7 +127,7 @@ to compare supplied projections.
 | Reversibility 1/5 | Revert code and tests without changing stored bytes |
 | Uncertainty 3/5 | Fixed answers and disagreement tests can check byte handling only |
 
-Total 9/25 for the offline step. **Ready for owner review.** A fresh
+Total 9/25 for the offline step. **Approved for offline checks.** A fresh
 builder review found no blocking questions. The table inventory and
 summary checkpoint exclusion were checked against the existing preparation
 and summary rules.
@@ -135,3 +137,34 @@ Restart continuity, physical rollback, schema parity, authority and the
 [common platform](../specs/2027-01-02-one-file-storage-design.md#evidence-before-activation)
 remain unqualified. Require separate designs and evidence for them before
 opening storage or attempting live orchestration.
+
+## Private implementation
+
+On 2027-01-02 the [read-only lookup](../../../crates/orkworksd/src/taskmaster/orchestration/challenge/preparation.rs)
+began requiring the [original proof](../../../crates/orkworksd/src/taskmaster/orchestration/challenge/preparation/proof.rs)
+for a committed result. The separate worker still requires current publication
+and a single-use handoff. The proof cannot create one.
+
+The lookup previously accepted matching references without a manifest.
+Removing one source charge and recalculating the commit and outer links
+also reproduced the incorrect prepared result. Both now return unavailable.
+The tests compare the lineage and a 21-change commit with fixed digests
+computed separately in Python. They cover ordinary-only advances and
+both summary branches. Recalculating both copies of the summary with
+a different child or assessment also fails, even at identical byte counts.
+
+The tests also reproduced an incomplete check of the initial summary.
+Even with matching row and checkpoint, a finding, a satisfied outcome
+or a substituted criteria digest could pass after recalculating all
+charges and links. The lookup now reconstructs the full material from
+separately supplied criteria and rubric. It reuses the existing initial
+summary calculation without changing format 7 behavior. Both inputs
+count toward the joint byte limit.
+
+On macOS, 163 orchestration tests including 17
+proof cases, 57 retained bridge tests and 499 format 7 research tests passed.
+
+The verifier checks projected byte charges and the original changes.
+It relies on the owner for validated source bodies, prior membership,
+authority, current balances and paired continuity. The synthetic inputs
+cannot establish durability or qualify a restart.

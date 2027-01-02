@@ -39,6 +39,7 @@ struct Fixture {
     run_id: String,
     parent_id: String,
     child_id: String,
+    attachment_id: String,
     root: TempDir,
     line: [u8; 33],
     binding: Binding,
@@ -61,6 +62,7 @@ impl Fixture {
         };
         let run_id = hex::encode(key().0);
         let child_id = hex::encode(key().0);
+        let attachment_id = hex::encode(key().0);
         let parent_id = hex::encode(key().0);
         let binding = Binding {
             run: digest(run_id.as_bytes()),
@@ -91,7 +93,7 @@ impl Fixture {
                     frozen_task: 2,
                 },
                 allocation: key(),
-                attachment: key(),
+                attachment: digest(attachment_id.as_bytes()),
             },
             generation: key(),
         };
@@ -99,6 +101,7 @@ impl Fixture {
             run_id,
             parent_id,
             child_id,
+            attachment_id,
             root,
             line,
             binding,

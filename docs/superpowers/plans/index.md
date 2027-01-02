@@ -4,7 +4,7 @@ Dated implementation plans; consult authoritative specs and issues for current s
 
 ## Documents
 
-- [Verify a one-file preparation commit offline](2027-01-02-one-file-storage.md) — Proposed private proof checks for #610 using supplied records. Physical storage and launch stay disabled.
+- [Verify a one-file preparation commit offline](2027-01-02-one-file-storage.md) — Approved private proof checks for #4410 using supplied records. Physical storage and launch stay disabled.
 
 - [Check the original one-file preparation before spawn](2027-01-02-one-file-preparation.md) — Approved private Rust checks for #610. A lost save reply cannot lead to another start.
 

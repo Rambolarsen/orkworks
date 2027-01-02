@@ -8,7 +8,7 @@ Dated design records; these do not establish current product behavior.
 
 ## Documents
 
-- [Save and recover one-file preparation across two stores](2027-01-02-one-file-storage-design.md) — Proposed for #610. Keep the challenge out of startup and distinguish a joint save from a rollback or an uncertain outcome.
+- [Save and recover one-file preparation across two stores](2027-01-02-one-file-storage-design.md) — Accepted for offline checks under #610. Keep the challenge out of startup and distinguish a joint save from a rollback or an uncertain outcome.
 
 - [Prepare one ordinary research child and recover its assignment](2027-01-02-one-file-preparation-design.md) — Accepted for #610. Distinguish a committed save, a rollback and an unresolved attempt.
 

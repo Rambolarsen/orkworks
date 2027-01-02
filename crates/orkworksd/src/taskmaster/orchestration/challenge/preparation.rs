@@ -4,6 +4,8 @@
 use super::*;
 use std::sync::Arc;
 
+pub(super) mod proof;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Pair {
     pub hierarchy_epoch: Id,
@@ -155,7 +157,12 @@ impl Expected {
 
     // Pure comparison on a freshly authorized owner's supplied view. The
     // original C is a historical result, never a startup handoff.
-    pub(super) fn resolve(&self, read: Lookup, observed: Observation<'_>) -> Disposition {
+    pub(super) fn resolve(
+        &self,
+        read: Lookup,
+        observed: Observation<'_>,
+        proof: Option<proof::Proof<'_>>,
+    ) -> Disposition {
         let binding = &self.source.scope.binding;
         if read.workspace != binding.workspace
             || read.run != binding.run
@@ -164,7 +171,15 @@ impl Expected {
         {
             return Disposition::Unavailable;
         }
-        self.compare(observed)
+        match (self.compare(observed), proof) {
+            (Disposition::Prepared(at), Some(bytes))
+                if bytes.retained_at == read.current && bytes.verify(self, at).is_ok() =>
+            {
+                Disposition::Prepared(at)
+            }
+            (Disposition::RolledBack, None) => Disposition::RolledBack,
+            _ => Disposition::Unavailable,
+        }
     }
 
     fn compare(&self, observed: Observation<'_>) -> Disposition {

@@ -1,5 +1,6 @@
 use super::super::preparation::*;
 use super::*;
+use proof::fixture::{recipe, Packet, CREATED};
 
 fn before() -> Pair {
     Pair {
@@ -36,7 +37,7 @@ fn original(scope: ChallengeScope, review: Review, assignment: Assignment) -> Or
         scope,
         review,
         assignment,
-        creation: id(36),
+        creation: digest(CREATED.as_bytes()),
         versions: Versions {
             run: 7,
             plan: Some(2),
@@ -72,27 +73,28 @@ struct Saved {
 
 impl Saved {
     fn new(source: Original) -> Self {
+        Self::at(source, saved())
+    }
+
+    fn at(source: Original, at: Pair) -> Self {
         let mut basis = capture();
         basis.permit.sidecar = source.scope.binding.sidecar;
         Self {
-            owner: OwnerOutcome::Committed {
-                capture: basis,
-                at: saved(),
-            },
-            current: saved(),
+            owner: OwnerOutcome::Committed { capture: basis, at },
+            current: at,
             lineage: Member {
-                at: saved(),
-                retained_at: saved(),
+                at,
+                retained_at: at,
                 effect: id(37),
                 body: Lineage {
                     child: source.assignment.attempt.child_session,
-                    creation: id(36),
+                    creation: digest(CREATED.as_bytes()),
                     attachment: source.assignment.attachment,
                 },
             },
             authorization: Member {
-                at: saved(),
-                retained_at: saved(),
+                at,
+                retained_at: at,
                 effect: id(38),
                 body: Authorization {
                     profile: Profile::OneFile,
@@ -117,7 +119,7 @@ impl Saved {
             revision: 19,
             header: id(39),
             generation: 90,
-            ..saved()
+            ..self.current
         };
         self.current = later;
         self.lineage.retained_at = later;
@@ -147,25 +149,115 @@ impl Fixture {
     }
 }
 
+impl Fixture {
+    fn packet(&self) -> Packet {
+        let inputs = || {
+            recipe(
+                &self.run_id,
+                &self.parent_id,
+                &self.child_id,
+                &self.attachment_id,
+                true,
+                |_| {},
+            )
+        };
+        Packet::new(inputs(), inputs())
+    }
+}
+
+impl Packet {
+    fn at(&self) -> Pair {
+        Pair {
+            header: self.header,
+            ..saved()
+        }
+    }
+
+    fn request(&self, f: &Fixture) -> Expected {
+        Expected {
+            commit: self.header,
+            ..f.expected()
+        }
+    }
+
+    fn saved(&self, f: &Fixture) -> Saved {
+        Saved::at(f.original(), self.at())
+    }
+
+    fn published(&self) -> Publication {
+        Publication {
+            at: self.at(),
+            ..published()
+        }
+    }
+}
+
+#[test]
+fn a_rehashed_manifest_missing_a_charge_cannot_prove_preparation() {
+    let f = Fixture::fresh();
+    let mut packet = f.packet();
+    let mut manifest = proof::fixture::parse(&packet.records.manifest);
+    let changes = manifest["changes"].as_array_mut().unwrap();
+    let charge = changes
+        .iter()
+        .position(|v| v["key"]["resource"] == "child-source-retained-bytes")
+        .unwrap();
+    changes.remove(charge);
+    packet.reseal(&manifest);
+    let saved = packet.saved(&f);
+    assert_eq!(
+        packet.request(&f).resolve(
+            f.reader(saved.current),
+            saved.view(),
+            Some(packet.proof(saved.current))
+        ),
+        Disposition::Unavailable
+    );
+}
+
+#[test]
+fn committed_references_without_the_original_manifest_are_unavailable() {
+    let f = Fixture::fresh();
+    let saved = Saved::new(f.original());
+    assert_eq!(
+        f.expected()
+            .resolve(f.reader(saved.current), saved.view(), None),
+        Disposition::Unavailable
+    );
+}
+
 #[test]
 fn repeated_lookups_identify_the_original_commit_even_after_later_changes() {
     let f = Fixture::fresh();
-    let expected = f.expected();
-    let mut evidence = Saved::new(f.original());
+    let packet = f.packet();
+    let expected = packet.request(&f);
+    let mut evidence = packet.saved(&f);
     assert_eq!(
-        expected.resolve(f.reader(evidence.current), evidence.view()),
-        Disposition::Prepared(saved())
+        expected.resolve(
+            f.reader(evidence.current),
+            evidence.view(),
+            Some(packet.proof(evidence.current))
+        ),
+        Disposition::Prepared(packet.at())
     );
     evidence.later();
     for _ in 0..2 {
         assert_eq!(
-            expected.resolve(f.reader(evidence.current), evidence.view()),
-            Disposition::Prepared(saved())
+            expected.resolve(
+                f.reader(evidence.current),
+                evidence.view(),
+                Some(packet.proof(evidence.current))
+            ),
+            Disposition::Prepared(packet.at())
         );
     }
-    evidence.lineage.retained_at = saved();
+    evidence.lineage.retained_at = packet.at();
     assert_eq!(
-        expected.resolve(f.reader(evidence.current), evidence.view()),
+        expected.resolve(
+            f.reader(evidence.current),
+            evidence.view(),
+            Some(packet.proof(evidence.current))
+        ),
         Disposition::Unavailable
     );
 }
@@ -173,8 +265,9 @@ fn repeated_lookups_identify_the_original_commit_even_after_later_changes() {
 #[test]
 fn a_reader_must_cover_the_current_pair_and_the_original_assignment() {
     let f = Fixture::fresh();
-    let expected = f.expected();
-    let mut evidence = Saved::new(f.original());
+    let packet = f.packet();
+    let expected = packet.request(&f);
+    let mut evidence = packet.saved(&f);
     let stale = f.reader(evidence.current);
     evidence.later();
     let current = evidence.current;
@@ -197,7 +290,7 @@ fn a_reader_must_cover_the_current_pair_and_the_original_assignment() {
         },
     ] {
         assert_eq!(
-            expected.resolve(read, evidence.view()),
+            expected.resolve(read, evidence.view(), Some(packet.proof(evidence.current))),
             Disposition::Unavailable
         );
     }
@@ -206,8 +299,9 @@ fn a_reader_must_cover_the_current_pair_and_the_original_assignment() {
 #[test]
 fn the_owner_must_prove_rollback_and_the_complete_old_pair() {
     let f = Fixture::fresh();
-    let expected = f.expected();
-    let evidence = Saved::new(f.original());
+    let packet = f.packet();
+    let expected = packet.request(&f);
+    let evidence = packet.saved(&f);
     let source = f.original();
     let other = Fixture::fresh().original();
     let old = Observation {
@@ -221,8 +315,12 @@ fn the_owner_must_prove_rollback_and_the_complete_old_pair() {
         hierarchy: &[],
     };
     assert_eq!(
-        expected.resolve(f.reader(old.current), old),
+        expected.resolve(f.reader(old.current), old, None),
         Disposition::RolledBack
+    );
+    assert_eq!(
+        expected.resolve(f.reader(old.current), old, Some(packet.proof(old.current))),
+        Disposition::Unavailable
     );
     for partial in [
         Observation {
@@ -230,7 +328,7 @@ fn the_owner_must_prove_rollback_and_the_complete_old_pair() {
             ..old
         },
         Observation {
-            current: saved(),
+            current: packet.at(),
             ..old
         },
         Observation {
@@ -259,7 +357,7 @@ fn the_owner_must_prove_rollback_and_the_complete_old_pair() {
         },
     ] {
         assert_eq!(
-            expected.resolve(f.reader(partial.current), partial),
+            expected.resolve(f.reader(partial.current), partial, None),
             Disposition::Unavailable
         );
     }
@@ -268,11 +366,12 @@ fn the_owner_must_prove_rollback_and_the_complete_old_pair() {
 #[test]
 fn partial_duplicate_or_unrelated_members_do_not_prove_a_save() {
     let f = Fixture::fresh();
-    let expected = f.expected();
-    let evidence = Saved::new(f.original());
+    let packet = f.packet();
+    let expected = packet.request(&f);
+    let evidence = packet.saved(&f);
     let view = evidence.view();
-    let other = Saved::new(f.original());
-    let more = Saved::new(f.original());
+    let other = packet.saved(&f);
+    let more = packet.saved(&f);
     let duplicates = [other.lineage, more.lineage];
     let repeated = [other.authorization, more.authorization];
     for incomplete in [
@@ -298,7 +397,11 @@ fn partial_duplicate_or_unrelated_members_do_not_prove_a_save() {
         },
     ] {
         assert_eq!(
-            expected.resolve(f.reader(incomplete.current), incomplete),
+            expected.resolve(
+                f.reader(incomplete.current),
+                incomplete,
+                Some(packet.proof(incomplete.current))
+            ),
             Disposition::Unavailable
         );
     }
@@ -307,7 +410,8 @@ fn partial_duplicate_or_unrelated_members_do_not_prove_a_save() {
 #[test]
 fn reject_a_different_original_even_when_the_commit_and_current_view_match() {
     let f = Fixture::fresh();
-    let expected = f.expected();
+    let packet = f.packet();
+    let expected = packet.request(&f);
     let changes: &[fn(&mut Saved)] = &[
         |s| s.lineage.at.generation += 1,
         |s| s.lineage.at.ordinary_epoch = id(80),
@@ -336,10 +440,10 @@ fn reject_a_different_original_even_when_the_commit_and_current_view_match() {
         |s| s.authorization.body.source.versions.task = Some(2),
     ];
     for (index, change) in changes.iter().enumerate() {
-        let mut s = Saved::new(f.original());
+        let mut s = packet.saved(&f);
         change(&mut s);
         assert_eq!(
-            expected.resolve(f.reader(s.current), s.view()),
+            expected.resolve(f.reader(s.current), s.view(), Some(packet.proof(s.current))),
             Disposition::Unavailable,
             "case {index}"
         );
@@ -349,28 +453,29 @@ fn reject_a_different_original_even_when_the_commit_and_current_view_match() {
 #[test]
 fn a_later_view_needs_continuity_in_both_stores() {
     let f = Fixture::fresh();
-    let expected = f.expected();
-    let mut s = Saved::new(f.original());
+    let packet = f.packet();
+    let expected = packet.request(&f);
+    let mut s = packet.saved(&f);
     for divergent in [
         Pair {
             ordinary_epoch: id(90),
-            ..saved()
+            ..packet.at()
         },
         Pair {
             hierarchy_epoch: id(90),
-            ..saved()
+            ..packet.at()
         },
         Pair {
             revision: 16,
-            ..saved()
+            ..packet.at()
         },
         Pair {
             header: id(91),
-            ..saved()
+            ..packet.at()
         },
         Pair {
             generation: 81,
-            ..saved()
+            ..packet.at()
         },
         before(),
     ] {
@@ -378,7 +483,7 @@ fn a_later_view_needs_continuity_in_both_stores() {
         s.lineage.retained_at = divergent;
         s.authorization.retained_at = divergent;
         assert_eq!(
-            expected.resolve(f.reader(s.current), s.view()),
+            expected.resolve(f.reader(s.current), s.view(), Some(packet.proof(s.current))),
             Disposition::Unavailable
         );
     }
@@ -387,6 +492,7 @@ fn a_later_view_needs_continuity_in_both_stores() {
 #[test]
 fn matching_projections_cannot_cover_drift_or_overflow_at_the_cutoff() {
     let f = Fixture::fresh();
+    let packet = f.packet();
     for basis in [
         Capture {
             reads: id(70),
@@ -414,13 +520,17 @@ fn matching_projections_cannot_cover_drift_or_overflow_at_the_cutoff() {
             ..capture()
         },
     ] {
-        let mut s = Saved::new(f.original());
+        let mut s = packet.saved(&f);
         s.owner = OwnerOutcome::Committed {
             capture: basis,
-            at: saved(),
+            at: packet.at(),
         };
         assert_eq!(
-            f.expected().resolve(f.reader(s.current), s.view()),
+            packet.request(&f).resolve(
+                f.reader(s.current),
+                s.view(),
+                Some(packet.proof(s.current))
+            ),
             Disposition::Unavailable
         );
     }
@@ -434,19 +544,19 @@ fn matching_projections_cannot_cover_drift_or_overflow_at_the_cutoff() {
             ..before()
         },
         Pair {
-            header: saved().header,
+            header: packet.at().header,
             ..before()
         },
     ] {
-        let mut expected = f.expected();
+        let mut expected = packet.request(&f);
         expected.capture.before = invalid;
-        let mut s = Saved::new(f.original());
+        let mut s = packet.saved(&f);
         s.owner = OwnerOutcome::Committed {
             capture: expected.capture,
-            at: saved(),
+            at: packet.at(),
         };
         assert_eq!(
-            expected.resolve(f.reader(s.current), s.view()),
+            expected.resolve(f.reader(s.current), s.view(), Some(packet.proof(s.current))),
             Disposition::Unavailable
         );
     }
@@ -485,4 +595,46 @@ fn published() -> Publication {
         ordinary: id(37),
         hierarchy: id(38),
     }
+}
+
+#[test]
+fn a_later_ordinary_edit_requires_current_custody_of_the_original_records() {
+    let f = Fixture::fresh();
+    let packet = f.packet();
+    let expected = packet.request(&f);
+    let mut saved = packet.saved(&f);
+    saved.current.generation += 1;
+    saved.lineage.retained_at = saved.current;
+    saved.authorization.retained_at = saved.current;
+    let read = f.reader(saved.current);
+    assert_eq!(
+        expected.resolve(read, saved.view(), Some(packet.proof(packet.at()))),
+        Disposition::Unavailable
+    );
+    assert_eq!(
+        expected.resolve(
+            f.reader(saved.current),
+            saved.view(),
+            Some(packet.proof(saved.current))
+        ),
+        Disposition::Prepared(packet.at())
+    );
+}
+
+#[test]
+fn a_valid_commit_for_another_child_cannot_identify_this_assignment() {
+    let f = Fixture::fresh();
+    let other = Fixture::fresh();
+    let p = other.packet();
+    // Even consistent references from the two owners must agree with
+    // the labels inside the independently committed wire assignment.
+    let saved = p.saved(&f);
+    assert_eq!(
+        p.request(&f).resolve(
+            f.reader(saved.current),
+            saved.view(),
+            Some(p.proof(saved.current))
+        ),
+        Disposition::Unavailable
+    );
 }
