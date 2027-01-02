@@ -1,4 +1,5 @@
 use super::*;
+use crate::taskmaster::hierarchy_storage::connection::research::initial_material;
 
 #[derive(Default, Clone, Copy)]
 pub(super) struct Charge {
@@ -54,7 +55,7 @@ impl Effects {
         Ok(start)
     }
 
-    pub(super) fn balances(&mut self, p: &Value) -> Check<()> {
+    pub(super) fn balances(&mut self, recipe: &Recipe, p: &Value) -> Check<()> {
         let owner = json!({"kind":"assignment","assignmentIdentity":p});
         for name in [
             "assignment-record-bytes",
@@ -83,6 +84,12 @@ impl Effects {
             }
         }
 
+        let initial = initial_material(
+            p,
+            &decode(&recipe.criteria, MAX_JOB)?,
+            &decode(&recipe.rubric, MAX_JOB)?,
+        )
+        .ok_or(RootBootstrapError("summary inputs"))?;
         let summary = self.inserted(Table::Summary, p)?;
         exact(&summary, "subjectRevision admission row checkpoint")?;
         ensure(summary["subjectRevision"] == "1", "summary revision")?;
@@ -105,11 +112,8 @@ impl Effects {
                 && row["summaryRevision"] == "1"
                 && checkpoint["summaryRevision"] == "1"
                 && row["state"]["kind"] == "current"
-                && material["schemaVersion"] == 1
-                && material["assignmentIdentity"] == *p
-                && material["accepted"] == json!({"kind":"none"})
-                && material["overall"] == "unassessed"
-                && row["state"]["material"] == *material,
+                && *material == initial
+                && row["state"]["material"] == initial,
             "initial summary",
         )?;
         for (name, after, cap) in [

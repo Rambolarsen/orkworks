@@ -47,7 +47,14 @@ fn item(table: Table, key: &Value, before: Option<Value>, after: Value) -> Proje
     }
 }
 
-pub fn recipe(run: &str, parent: &str, child: &str, attachment: &str, initialized: bool) -> Recipe {
+pub fn recipe(
+    run: &str,
+    parent: &str,
+    child: &str,
+    attachment: &str,
+    initialized: bool,
+    edit_material: impl FnOnce(&mut Value),
+) -> Recipe {
     let p = json!({"kind":"child","workspaceId":"workspace","runId":run,"planId":"plan",
         "planRevision":1,"taskId":"challenge","taskVersion":2,"reservationId":"reservation-1",
         "parentSessionId":parent,"childSessionId":child,"configurationId":"config",
@@ -67,12 +74,27 @@ pub fn recipe(run: &str, parent: &str, child: &str, attachment: &str, initialize
         "reads":{"origin":predecessor()}});
     let seal = hash("orkworks.one-file.authorization.v1", &auth);
     let wrap = |body: Value| json!({"schemaVersion":1,"body":body});
-    let material = json!({
-        "schemaVersion": 1,
-        "assignmentIdentity": p,
-        "accepted": {"kind":"none"},
-        "overall": "unassessed"
+    let criteria = json!([
+        {"id":"match","requirement":"required","description":"Verify the answer."},
+        {"id":"evidence","requirement":"optional","description":"Explain the evidence."}
+    ]);
+    let rubric = json!({"id":"quality","version":1,"evaluatorRole":"review",
+        "dimensions":[{"id":"source","description":"Use the named source."}]});
+    // Construct this independently of the reader. Criteria are snapshotted
+    // by stable ID. Only required criteria have initial outcomes.
+    let sorted = json!([criteria[1], criteria[0]]);
+    let mut material = json!({
+        "schemaVersion":1,"assignmentIdentity":p,"accepted":{"kind":"none"},"overall":"unassessed",
+        "criteriaSnapshotDigest":hex::encode(hash("orkworks.criteria-snapshot.v1", &sorted).0),
+        "rubricSnapshotDigest":hex::encode(hash("orkworks.rubric-snapshot.v1", &rubric).0),
+        "requiredFindings":[],
+        "requiredOutcomes":[
+            {"target":{"kind":"criterion","id":"match"},"disposition":"unassessed"},
+            {"target":{"kind":"quality-dimension","id":"source"},"disposition":"unassessed"},
+            {"target":{"kind":"rating"},"disposition":"unassessed"}
+        ]
     });
+    edit_material(&mut material);
     let summary = if initialized {
         json!({"subjectRevision":"1","admission":"initialized",
             "row":{"schemaVersion":1,"assignmentIdentity":p,"summaryRevision":"1","state":{"kind":"current","material":material}},
@@ -201,6 +223,8 @@ pub fn recipe(run: &str, parent: &str, child: &str, attachment: &str, initialize
     }
     Recipe {
         assignment: bytes(&p),
+        criteria: bytes(&criteria),
+        rubric: bytes(&rubric),
         created_at: CREATED.into(),
         attachment_id: attachment.into(),
         source_digest,

@@ -2,7 +2,7 @@ use super::*;
 use fixture::{bytes, parse, recipe, Packet};
 
 fn sample(initialized: bool) -> Recipe {
-    recipe("run", "parent", "child", "attachment", initialized)
+    recipe("run", "parent", "child", "attachment", initialized, |_| {})
 }
 
 fn packet() -> Packet {
@@ -165,7 +165,7 @@ fn original_lineage_and_full_commit_match_independent_version_eight_answers() {
     );
     assert_eq!(
         hex::encode(p.header.0),
-        "ecdc8b15149207a020cb66ddc01b2042ca1d3199024bbe525386250b8e3384ad"
+        "5d08dad210dadd36f1a1d927f4109aa5e2b390cdabfaf7307eb464d111d7ec3f"
     );
     assert!(accepts(&p));
 }
@@ -306,6 +306,8 @@ fn the_joint_budget_counts_keys_both_sources_and_nested_originals() {
     let mut p = packet();
     let recipe = &p.expected;
     let size = recipe.assignment.len()
+        + recipe.criteria.len()
+        + recipe.rubric.len()
         + recipe.created_at.len()
         + recipe.attachment_id.len()
         + 32
@@ -383,34 +385,78 @@ fn smaller_control_and_attachment_limits_survive_the_joint_budget() {
     }
 }
 
+// Alter both supplied projections and stored originals before calculating
+// either summary balance, the manifest, the commit or the excluded links.
+fn altered_summary(edit: impl Fn(&mut Value)) -> Packet {
+    let altered = || recipe("run", "parent", "child", "attachment", true, &edit);
+    Packet::new(altered(), altered())
+}
+
 #[test]
 fn a_rehashed_initial_summary_cannot_name_another_subject_or_result() {
-    for change in ["child", "acceptance", "assessment"] {
-        let changed = || {
-            let mut r = sample(true);
-            let summary = r
-                .changes
-                .iter_mut()
-                .find(|c| c.table == Table::Summary)
-                .unwrap();
-            let mut value = parse(&summary.after);
-            let mut material = value["checkpoint"]["material"].clone();
+    for change in ["child", "acceptance", "assessment", "findings"] {
+        let packet = altered_summary(|material| match change {
+            "child" => material["assignmentIdentity"]["childSessionId"] = json!("other"),
+            "acceptance" => material["accepted"]["kind"] = json!("some"),
+            "assessment" => material["overall"] = json!("incomplete"),
+            _ => material["requiredFindings"] = json!([{"id":"unexpected"}]),
+        });
+        assert!(!accepts(&packet), "summary {change}");
+    }
+}
+
+#[test]
+fn every_initial_outcome_must_be_unassessed_and_cover_the_original_targets_in_order() {
+    for i in 0..3 {
+        let packet = altered_summary(|material| {
+            material["requiredOutcomes"][i]["disposition"] = json!("satisfied");
+        });
+        assert!(!accepts(&packet), "outcome {i}");
+    }
+    for change in ["missing", "extra", "optional", "reordered"] {
+        let packet = altered_summary(|material| {
+            let outcomes = material["requiredOutcomes"].as_array_mut().unwrap();
             match change {
-                "child" => material["assignmentIdentity"]["childSessionId"] = json!("other"),
-                "acceptance" => material["accepted"]["kind"] = json!("some"),
-                _ => material["overall"] = json!("incomplete"),
+                "missing" => {
+                    outcomes.pop();
+                }
+                "extra" => outcomes.push(outcomes[0].clone()),
+                "optional" => outcomes[0]["target"]["id"] = json!("evidence"),
+                _ => outcomes.swap(0, 1),
             }
-            value["checkpoint"]["material"] = material.clone();
-            value["row"]["state"]["material"] = material;
-            // Same byte length. Both copies and every charge still agree.
-            let after = bytes(&value);
-            assert_eq!(after.len(), summary.after.len());
-            summary.after = after;
-            r
-        };
-        assert!(
-            !accepts(&Packet::new(changed(), changed())),
-            "summary {change}"
-        );
+        });
+        assert!(!accepts(&packet), "outcome {change}");
+    }
+}
+
+#[test]
+fn initial_material_binds_both_snapshots_and_has_no_extra_fields() {
+    for field in ["criteriaSnapshotDigest", "rubricSnapshotDigest", "unknown"] {
+        let packet = altered_summary(|material| material[field] = json!("87".repeat(32)));
+        assert!(!accepts(&packet), "{field}");
+    }
+}
+
+#[test]
+fn the_criteria_and_rubric_are_independent_canonical_inputs() {
+    let mut p = packet();
+    let mut criteria = parse(&p.expected.criteria);
+    criteria[0]["description"] = json!("A different approved question.");
+    p.expected.criteria = bytes(&criteria);
+    assert!(!accepts(&p));
+
+    let mut p = packet();
+    let mut rubric = parse(&p.expected.rubric);
+    rubric["version"] = json!(2);
+    p.expected.rubric = bytes(&rubric);
+    assert!(!accepts(&p));
+
+    for initialized in [true, false] {
+        let mut p = Packet::new(sample(initialized), sample(initialized));
+        p.expected.criteria.push(b' ');
+        assert!(!accepts(&p));
+        let mut p = Packet::new(sample(initialized), sample(initialized));
+        p.expected.rubric = bytes(&json!({}));
+        assert!(!accepts(&p));
     }
 }

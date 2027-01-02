@@ -286,7 +286,11 @@ pub(super) fn snapshot_digests(source: &Value, rubric: &Value) -> Option<(String
     ))
 }
 
-fn initial_material(identity: &Value, source: &Value, rubric: &Value) -> Option<Value> {
+pub(in crate::taskmaster) fn initial_material(
+    identity: &Value,
+    source: &Value,
+    rubric: &Value,
+) -> Option<Value> {
     let (criteria_digest, rubric_digest) = snapshot_digests(source, rubric)?;
     let mut outcomes = BTreeMap::new();
     let mut add = |target: Value| {

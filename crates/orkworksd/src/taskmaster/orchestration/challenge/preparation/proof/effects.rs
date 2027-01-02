@@ -54,7 +54,7 @@ impl Effects {
     ) -> Check<()> {
         self.sources(recipe, p, h, capture)?;
         self.controls(p, &recipe.attachment_id, versions)?;
-        self.balances(p)?;
+        self.balances(recipe, p)?;
         ensure(self.rows.is_empty(), "unexpected effect")
     }
 

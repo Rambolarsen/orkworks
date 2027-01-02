@@ -152,7 +152,16 @@ The tests compare the lineage and a 21-change commit with fixed digests
 computed separately in Python. They cover ordinary-only advances and
 both summary branches. Recalculating both copies of the summary with
 a different child or assessment also fails, even at identical byte counts.
-On macOS, 160 orchestration tests including 14
+
+The tests also reproduced an incomplete check of the initial summary.
+Even with matching row and checkpoint, a finding, a satisfied outcome
+or a substituted criteria digest could pass after recalculating all
+charges and links. The lookup now reconstructs the full material from
+separately supplied criteria and rubric. It reuses the existing initial
+summary calculation without changing format 7 behavior. Both inputs
+count toward the joint byte limit.
+
+On macOS, 163 orchestration tests including 17
 proof cases, 57 retained bridge tests and 499 format 7 research tests passed.
 
 The verifier checks projected byte charges and the original changes.

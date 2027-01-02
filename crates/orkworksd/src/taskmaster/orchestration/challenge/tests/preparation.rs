@@ -158,6 +158,7 @@ impl Fixture {
                 &self.child_id,
                 &self.attachment_id,
                 true,
+                |_| {},
             )
         };
         Packet::new(inputs(), inputs())

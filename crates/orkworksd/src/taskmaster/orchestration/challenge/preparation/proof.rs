@@ -83,6 +83,9 @@ pub struct Projection {
 
 pub struct Recipe {
     pub assignment: Vec<u8>,
+    // Independent original inputs to the initial summary, before any assessment.
+    pub criteria: Vec<u8>,
+    pub rubric: Vec<u8>,
     pub created_at: String,
     pub attachment_id: String,
     pub source_digest: Id,
@@ -238,6 +241,8 @@ impl Proof<'_> {
         };
         for n in [
             recipe.assignment.len(),
+            recipe.criteria.len(),
+            recipe.rubric.len(),
             recipe.attachment_id.len(),
             recipe.created_at.len(),
             recipe.source_digest.0.len(),
