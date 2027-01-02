@@ -213,10 +213,29 @@ def codex_remembers(home, native):
         database.commit()
 
 
+def resume_when_ended(sidecar, session, strategy, seconds=15):
+    """Resume once the sidecar has finished ending the session.
+
+    An ended session is listed and readable as soon as its record is saved. The sidecar
+    answers a resume with 409 until it has also released the runtime, which can come a
+    moment later on a loaded runner. Only that answer is waited out, for a bounded time:
+    a session that stays running, or any other refusal, still fails the proof.
+    """
+    deadline = time.monotonic() + seconds
+    while True:
+        status, raw, _ = sidecar.call("POST", f"/sessions/{session}/resume", {"strategy": strategy})
+        if status == 409 and b"Session is currently running" in raw and time.monotonic() < deadline:
+            time.sleep(0.1)
+            continue
+        if status != 200:
+            raise RuntimeError(f"POST /sessions/{session}/resume answered {status}: {raw[:300]!r}")
+        return json.loads(raw)
+
+
 def resume(sidecar, tool, session):
     """Go on with an ended session, type in it, and end it again."""
     strategy = RESUMED_BY[tool]
-    resumed = sidecar.expect("POST", f"/sessions/{session}/resume", {"strategy": strategy})[0]
+    resumed = resume_when_ended(sidecar, session, strategy)
     require(resumed["id"] == session, f"{tool}: the resumed session has another ID")
     terminal = Terminal(sidecar, session)
     typing_works(terminal, "again", tool=tool)
