@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -57,4 +58,33 @@ test("macOS dev invalidates the bundle cache when the source executable changes"
   assert.deepEqual(readFileSync(sourcePlist), plist);
   const after = prepareMacDevBundle(root);
   assert.notEqual(after, before);
+});
+
+test("macOS dev creates a distinct cache directory when a legacy v1 OrkWorks.app cache exists", { skip: process.platform !== "darwin" }, async (t) => {
+  const { prepareMacDevBundle } = await import("../scripts/macDevBundle.mjs");
+  const require = createRequire(import.meta.url);
+  const installedElectron = dirname(require.resolve("electron/package.json"));
+  const root = mkdtempSync(join(tmpdir(), "orkworks-dev-legacy-cache-test-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "node_modules"));
+  symlinkSync(installedElectron, join(root, "node_modules/electron"));
+  writeFileSync(join(root, "package.json"), "{}");
+
+  const sourceExecutable = createRequire(join(root, "package.json"))("electron");
+  const sourceBundle = dirname(dirname(dirname(sourceExecutable)));
+  const sourcePlist = readFileSync(join(sourceBundle, "Contents/Info.plist"));
+  const legacyFingerprint = createHash("sha256")
+    .update("orkworks-dev-bundle-v1\0")
+    .update(sourceExecutable)
+    .update(sourcePlist)
+    .update(readFileSync(sourceExecutable))
+    .digest("hex")
+    .slice(0, 16);
+  const legacyCache = join(root, "node_modules/.cache/orkworks-electron", legacyFingerprint, "OrkWorks.app");
+  mkdirSync(legacyCache, { recursive: true });
+  writeFileSync(join(legacyCache, "marker"), "legacy");
+
+  const executable = prepareMacDevBundle(root);
+  assert.ok(executable.endsWith("/orkwork.app/Contents/MacOS/Electron"));
+  assert.notEqual(dirname(dirname(dirname(dirname(executable)))), dirname(legacyCache));
 });
