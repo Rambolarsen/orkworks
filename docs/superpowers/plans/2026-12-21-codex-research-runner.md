@@ -1,7 +1,7 @@
 ---
 type: Implementation Plan
 title: Drive the isolated Codex research qualification
-description: Approved test runner scope, transport joins and failure checks before any native execution decision.
+description: How the isolated Codex test checks report delivery to the original parent and verifies clean shutdown.
 tags: [orkworks, taskmaster, codex, validation]
 status: stable
 workflow_status: approved
@@ -12,10 +12,11 @@ workflow_status: approved
 For [#610](https://github.com/Rambolarsen/orkworks/issues/610), build a test-only
 driver that can distinguish delivery to the original parent from a replayed
 answer. The owner approved building this driver on 2026-12-21. That decision
-covered the driver alone. The [single native trial](#native-transport-stopped-during-cleanup)
-had its own approval. Neither decision grants ordinary task allocation or
-production authority.
-The [milestone](../../../specs/taskmaster.md#first-milestone-one-codex-research-round-trip)
+covered the driver alone. Each native trial required separate approval.
+The [January 2 trial](#native-transport-passed-on-2027-01-02) verified delivery
+and clean shutdown with a scripted provider. It grants no authority to
+allocate ordinary tasks or enable production orchestration.
+The [milestone](../../../specs/taskmaster.md#first-milestone--one-codex-research-round-trip)
 and [one-file trial conditions](2026-12-21-codex-research-round-trip.md)
 remain separate.
 
@@ -56,22 +57,21 @@ Preserve the strict provider catalog and remove the MCP transport.
 
 Dependencies 3/5 (experimental App Server types and Responses), blast radius 1/5
 (test fixture only), state 2/5 (temporary files and sockets), reversibility
-1/5 (remove the fixture), uncertainty 5/5 (native wire shapes unobserved).
-The offline scope and rollback are bounded. Exact tool naming, output framing,
-effective permissions and lifecycle cleanup still need native evidence.
+1/5 (remove the fixture), uncertainty 5/5 (no native messages observed
+at design review). The offline tests alone cannot establish tool naming,
+output framing, effective permissions or lifecycle cleanup on a native build.
 A future owner must separately seal the executable and fixture, enforce
 one-shot approval, budgets, process-group cleanup and the exact UI grant
 before any real child admission. No fixture receipt establishes those facts.
 
 ## Runner contract and offline result
 
-**Ready for offline regression testing and packet preparation. Native
-compatibility remains unverified.** The driver in `docs/validation/research-runner/runner.py`
+The driver in `docs/validation/research-runner/runner.py`
 takes an asynchronous `connect(role, home, cwd)` function that supplies a dedicated
 App Server reader and writer. Default tests use simulated peers. The separate
-process owner below
-requires a newly sealed packet and explicit native approval. The caller must own the
-streams' processes, isolate their environment, honor cancellation and arrange
+process owner below requires a newly sealed packet and explicit native
+approval. The caller must own the streams' processes, isolate their
+environment, honor cancellation and arrange
 shutdown before temporary storage is removed. Do not connect an ordinary user
 session. Neither directory permissions nor loopback URLs isolate a hostile
 process running under the same user.
@@ -124,11 +124,11 @@ original RPC ID once. Require successful matching text in both the completion
 and the subsequent provider input. Stop on foreign, missing, widened or
 replayed evidence. Keep only the Responses endpoint on loopback.
 
-Ready for offline testing. Exercise both roles, the former MCP endpoint,
+In offline tests, exercise both roles, the former MCP endpoint,
 catalog and event drift, timeout and cleanup with synthetic peers. The POSIX
 fixture skips Windows. Roll back by reverting the fixture revision. Never
-fall back to the MCP route on rejection. Native delivery, actual catalog
-contents and process cleanup remain unverified.
+fall back to the MCP route on rejection. Check native delivery, actual catalog
+contents and process cleanup in a separately approved trial.
 
 ### Offline evidence on 2026-12-21
 
@@ -146,7 +146,7 @@ Build the launcher for the isolated transport check. The [previous input
 seal](https://github.com/Rambolarsen/orkworks/issues/610#issuecomment-7911150574)
 has zero launch authority. This change neither approves an invocation nor
 allocates an ordinary OrkWorks child. The latter still requires the exact UI
-grant and [milestone gates](../../../specs/taskmaster.md#first-milestone-one-codex-research-round-trip).
+grant and [milestone gates](../../../specs/taskmaster.md#first-milestone--one-codex-research-round-trip).
 
 1. In `launcher.py`, prepare a new private packet for the pinned macOS arm64
    binary and isolated Python interpreter. Bind the complete driver and
@@ -165,12 +165,12 @@ grant and [milestone gates](../../../specs/taskmaster.md#first-milestone-one-cod
    Run the research runner Node entry and Rust and docs verification.
    Native execution remains separately gated even after all tests pass.
 
-Review disposition is ready for offline verification. Dependencies 3/5
+The design review cleared offline verification. Dependencies 3/5
 (pinned Python and Codex, POSIX groups), blast radius 2/5 (test-only local
 processes), state 2/5 (private packet and temporary roots), reversibility
 2/5 (revert code, retain spent evidence), uncertainty 5/5 (native behavior
-unobserved). An approval file records a trusted operator decision. Neither
-a file nor process-group checks defend against a hostile same-user process.
+untested at the time). An approval file records a trusted operator decision.
+Neither a file nor process-group checks defend against a hostile same-user process.
 Never retry a partial attempt or infer cleanup after a supervisor crash.
 
 ### Preparation and recovery
@@ -321,3 +321,31 @@ printed only `stopped` and exited with status 1. Both packets retained
 `spent` and rejected replay before supervision.
 These checks cover the running host. They cannot establish what survives
 a power loss or what happened in a native trial.
+
+### Native transport passed on 2027-01-02
+
+The owner approved one fresh packet for the [runner at `47eeaecc`](https://github.com/Rambolarsen/orkworks/tree/47eeaecc33f4208a9bffa675fb1e540dfc915650/docs/validation/research-runner).
+An independent check matched the five source files, interpreter, Codex binary
+and directory identity to the seal before launch. Two Codex 0.173.0 App Server
+processes on macOS arm64 each ran one turn against the local scripted provider.
+
+The parent waited while the child read the fresh file, submitted its report
+and read back the matching receipt. After the child completed, the original
+parent received the event and returned the matching version and value.
+The challenge file still matched after both processes exited without
+escalation.
+
+The launcher exited with status 0. Its receipt recorded
+`outcome=transport-joined`, `processes=2`, `groupsGone=true` and
+`rootsRemoved=true`. An independent check matched the receipt and spent
+marker to the packet and confirmed that the work directory was absent.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Spent packet | `d1e7cf24a0c43a49276ce1570cb0a86423466c95fab8e17a1c1b4aa6e5e1cb12` |
+| Receipt | `e420fdbf13d715e4654655ec6084d9588b86f7dbda51897ccf187eee50546a7e` |
+
+This result leaves the [December shutdown failure](#native-transport-stopped-during-cleanup)
+unexplained. The approval is spent. The test used no hosted model and
+launched no ordinary OrkWorks child. Both [live runs](2026-12-21-codex-research-round-trip.md#conditions-for-a-later-live-trial)
+still require separate approvals.
