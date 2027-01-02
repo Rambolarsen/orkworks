@@ -12,7 +12,7 @@ use super::{
 };
 use crate::session_application::research_bridge::start::ReportSource;
 use crate::taskmaster::root_bootstrap::wire::list;
-use rusqlite::Transaction;
+use rusqlite::{Transaction, TransactionState, DEFAULT_NAME};
 use std::collections::{BTreeMap, HashSet};
 
 #[path = "custody.rs"]
@@ -20,6 +20,31 @@ pub(in super::super) mod custody;
 
 #[path = "physical.rs"]
 mod physical;
+
+#[path = "settlement.rs"]
+pub(in super::super) mod settlement;
+
+// A deferred transaction enters Read only after its first real lookup.
+// Check both views after the comparison. A writer can see even a complete
+// successor before its commit, or unchanged rows before its first edit.
+fn read_view(at: &Transaction<'_>, budget: &mut Budget) -> Option<()> {
+    if at.is_autocommit()
+        || at.is_busy()
+        || at.transaction_state(DEFAULT_NAME).ok()? != TransactionState::Read
+    {
+        return None;
+    }
+    isolated(at, budget)
+}
+
+fn isolated(at: &Transaction<'_>, budget: &mut Budget) -> Option<()> {
+    budget.observe()?;
+    let dirty: i64 = at
+        .query_row("PRAGMA read_uncommitted", [], |row| row.get(0))
+        .ok()?;
+    budget.json(&dirty)?;
+    (dirty == 0).then_some(())
+}
 
 // The ordinary owner supplies these together. The session is the
 // canonical ResearchSessionStateV1 body, without a hierarchy commit link.
@@ -124,11 +149,14 @@ impl<'a> Publication<'a> {
     ) -> Option<Binding> {
         let original = self.capture_submission(before, local, submission, budget)?;
         self.check_successor(before, after, local, budget)?;
+        read_view(before, budget)?;
+        read_view(after, budget)?;
         Some(original.binding)
     }
 
-    // This historical comparison can still examine the original pair
-    // after later changes, without restoring child authority.
+    // Fixtures also compare staged effects before deciding how to end
+    // the transaction. This comparison carries no settlement evidence.
+    #[cfg(test)]
     pub(in super::super) fn verify_stored(
         &self,
         before: &Transaction<'_>,
@@ -186,6 +214,8 @@ impl<'a> Publication<'a> {
     ) -> Option<Binding> {
         let binding = self.match_original(before, local, original, budget)?;
         self.check_current(before, current, local, budget)?;
+        read_view(before, budget)?;
+        read_view(current, budget)?;
         Some(binding)
     }
 
@@ -220,7 +250,9 @@ impl<'a> Publication<'a> {
             return None;
         }
         self.match_original(before, local, original, budget)?;
-        physical::stored::unchanged(before, current, original.before, local, budget)
+        physical::stored::unchanged(before, current, original.before, local, budget)?;
+        read_view(before, budget)?;
+        read_view(current, budget)
     }
 
     fn match_original(
