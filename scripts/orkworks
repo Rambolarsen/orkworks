@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Source CLI for the owning OrkWorks session. All responses are JSON."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+HELPER = Path(__file__).resolve().parents[1] / "crates/orkworksd/scripts/session-metadata.py"
+READS = (["status"], ["session", "show"], ["metadata", "get"])
+ERRORS = {1: "invalid_response", 2: "invalid_arguments", 3: "access_denied",
+          4: "unavailable", 5: "conflict", 6: "transport_or_response_failure"}
+
+
+def emit(payload, code=0):
+    raw = json.dumps({"protocolVersion": 1, **payload}, allow_nan=False)
+    token = os.environ.get("ORKWORKS_REPORT_TOKEN")
+    if not code and token and json.dumps(token)[1:-1] in raw:
+        return fail(1)
+    print(raw)
+    return code
+
+
+def fail(code):
+    return emit({"error": ERRORS[code]}, code)
+
+
+def helper_error(result):
+    # The pinned producer prints a fixed diagnostic. Never forward its text.
+    message = result.stderr.strip()
+    if result.returncode == 3:
+        return 5
+    if message.startswith(b"metadata API request failed (HTTP "):
+        return {b"400)": 2, b"401)": 3, b"403)": 3, b"404)": 4,
+                b"503)": 6}.get(message.split()[-1], 1)
+    if message == b"metadata API transport or response failed":
+        return 6
+    if message.startswith((b"invalid metadata session", b"invalid metadata port",
+                           b"invalid metadata reporting", b"unsupported session metadata",
+                           b"API-only metadata protocol")):
+        return 3
+    return 1
+
+
+def project(args, record):
+    if args == ["status"]:
+        return {"connection": "ready", "scope": "session", "capabilities": {
+            "sessionRead": True, "metadataRead": True, "metadataWrite": False,
+            "workspaceRead": False}}
+    if args == ["session", "show"]:
+        session = {k: record[k] for k in ("id", "harnessId", "lifecycle")}
+        session["lastActivityAt"] = record["lastActivity"]
+        if not all(isinstance(v, str) and v for v in session.values()):
+            raise ValueError()
+        attention = record.get("attention")
+        if attention is not None and (session["lifecycle"] != "alive" or attention not in
+                ("working", "idle", "needs_you", "blocked", "failed", "capped")):
+            raise ValueError()
+        return {"session": {**session, "attention": attention}}
+    if args == ["metadata", "get"]:
+        fields = {k: record.get(k) for k in
+                  ("id", "metadataRevision", "task", "workPhase", "nextAction", "summary")}
+        if any(v is not None and not isinstance(v, str) for v in fields.values()):
+            raise ValueError()
+        return {"metadata": fields}
+    return {"metadataRevision": record["metadataRevision"]}
+
+
+def main(args):
+    if args[-1:] == ["--json"]:
+        args = args[:-1]
+    if args in READS:
+        command = ["get"]
+    elif len(args) == 4 and args[:3] == ["worktree", "report", "--path"]:
+        if not args[3] or args[3].startswith("-"):
+            return fail(2)
+        try:
+            path = Path(args[3]).resolve(strict=True)
+            if not path.is_dir():
+                return fail(2)
+        except (OSError, RuntimeError, ValueError):
+            return fail(2)
+        command = ["worktree", str(path)]
+    else:
+        return fail(2)
+
+    # The existing helper owns marker checks, proxy policy, identity and revision.
+    try:
+        result = subprocess.run([sys.executable, "-I", "-B", str(HELPER), *command],
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        return fail(6)
+    if result.returncode:
+        return fail(helper_error(result))
+    try:
+        return emit(project(args, json.loads(result.stdout)))
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return fail(1)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
