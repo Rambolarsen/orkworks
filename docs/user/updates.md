@@ -1,7 +1,7 @@
 ---
 type: "User Guide"
 title: "Update orkwork"
-description: "User guide to update orkwork in orkwork."
+description: "User guide to update orkwork."
 tags: ["orkworks", "user-guide"]
 ---
 

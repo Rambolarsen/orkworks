@@ -248,7 +248,7 @@ channels follow the approved requirements above. Track the scope decision in
 ### Delivery and acceptance
 
 1. The owner verifies an Individual Microsoft developer account, reserves
-   orkwork, and supplies the Product identity fields. Confirm the approved
+   OrkWorks, and supplies the Product identity fields. Confirm the approved
    audience, a privacy policy for the actual build, and certification notes.
    Record the distribution and updater ownership decision before implementation.
 2. Add the Store packaging profile and verify the manifest, app dependencies,

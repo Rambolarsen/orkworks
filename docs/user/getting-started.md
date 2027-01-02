@@ -1,7 +1,7 @@
 ---
 type: "User Guide"
 title: "Try orkwork"
-description: "User guide to try orkwork in orkwork."
+description: "User guide to try orkwork."
 tags: ["orkworks", "user-guide"]
 ---
 
