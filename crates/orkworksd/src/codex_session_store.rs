@@ -483,11 +483,28 @@ fn lookup_label_candidate_at(
     }))
 }
 
-fn codex_store_path() -> Option<PathBuf> {
-    let home = std::env::var_os("CODEX_HOME")
+fn codex_store_path_with(
+    codex_home: Option<std::ffi::OsString>,
+    user_home: Option<PathBuf>,
+) -> Option<PathBuf> {
+    let home = codex_home
         .map(PathBuf::from)
-        .or_else(|| dirs::home_dir().map(|path| path.join(".codex")))?;
+        .or_else(|| user_home.map(|path| path.join(".codex")))?;
     Some(home.join("state_5.sqlite"))
+}
+
+fn codex_store_path() -> Option<PathBuf> {
+    // On Windows `dirs::home_dir()` ignores `HOME`. Only an isolated test
+    // child can supply a synthetic Codex home; other tests must never read
+    // the real user's `~/.codex/state_5.sqlite` or ambient `CODEX_HOME`.
+    #[cfg(test)]
+    let (codex_home, user_home) = (
+        None,
+        crate::test_support::isolated_git_fixture::installation_home().map(Path::to_path_buf),
+    );
+    #[cfg(not(test))]
+    let (codex_home, user_home) = (std::env::var_os("CODEX_HOME"), dirs::home_dir());
+    codex_store_path_with(codex_home, user_home)
 }
 
 fn normalize_label(value: Option<String>) -> Option<String> {
@@ -922,6 +939,136 @@ mod tests {
             Some(LabelRefreshSchedule::Immediate(1))
         ));
         clear_label_refresh_generation(session_id);
+    }
+
+    #[test]
+    fn codex_store_path_with_prefers_codex_home_over_user_home() {
+        let custom_codex = PathBuf::from("synthetic-codex-home");
+        let user_home = PathBuf::from("synthetic-user-home");
+
+        assert_eq!(
+            codex_store_path_with(
+                Some(custom_codex.clone().into_os_string()),
+                Some(user_home.clone()),
+            ),
+            Some(custom_codex.join("state_5.sqlite"))
+        );
+        assert_eq!(
+            codex_store_path_with(None, Some(user_home.clone())),
+            Some(user_home.join(".codex").join("state_5.sqlite"))
+        );
+        assert_eq!(codex_store_path_with(None, None), None);
+    }
+
+    #[test]
+    fn codex_store_path_is_absent_in_unbound_tests_and_never_reads_user_profile() {
+        assert_eq!(codex_store_path(), None);
+        assert_eq!(
+            probe_saved_session("native-unbound"),
+            SavedSessionProbe::Unavailable
+        );
+        assert!(!has_saved_session("native-unbound"));
+        assert!(saved_sessions(&["native-unbound".into()]).is_empty());
+        assert_eq!(
+            lookup_label_candidate("native-unbound"),
+            Err(CodexStoreError::Unavailable)
+        );
+    }
+
+    #[tokio::test]
+    async fn codex_store_path_uses_bound_isolated_fixture_home_without_native_profile() {
+        let Some(home) = crate::test_support::isolated_git_fixture::home(
+            "codex_session_store::tests::codex_store_path_uses_bound_isolated_fixture_home_without_native_profile",
+            "orkworks-codex-store-home-",
+            "codex_session_store.rs",
+        )
+        .await
+        else {
+            return;
+        };
+
+        // Even inside an isolated child whose HOME is synthetic, native profile
+        // lookup stays disabled until the child explicitly binds its synthetic root.
+        assert_eq!(codex_store_path(), None);
+
+        crate::test_support::isolated_git_fixture::bind_installation_home(&home);
+        let expected_store = home.join(".codex").join("state_5.sqlite");
+        assert_eq!(
+            codex_store_path().as_deref(),
+            Some(expected_store.as_path())
+        );
+
+        // Missing synthetic store file reports Missing / false / empty / Unavailable.
+        assert_eq!(
+            probe_saved_session("native-isolated"),
+            SavedSessionProbe::Missing
+        );
+        assert!(!has_saved_session("native-isolated"));
+        assert!(saved_sessions(&["native-isolated".into()]).is_empty());
+        assert_eq!(
+            lookup_label_candidate("native-isolated"),
+            Err(CodexStoreError::Unavailable)
+        );
+
+        std::fs::create_dir_all(expected_store.parent().unwrap()).unwrap();
+        let rollout = home.join("rollout.jsonl");
+        std::fs::write(&rollout, "{}\n").unwrap();
+        let connection = Connection::open(&expected_store).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE threads (
+                    id TEXT PRIMARY KEY,
+                    name TEXT,
+                    title TEXT,
+                    rollout_path TEXT
+                );",
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO threads (id, name, title, rollout_path) VALUES (?1, ?2, ?3, ?4)",
+                (
+                    "native-isolated",
+                    "Isolated session",
+                    "Fallback title",
+                    rollout.to_string_lossy().as_ref(),
+                ),
+            )
+            .unwrap();
+        drop(connection);
+
+        assert_eq!(
+            probe_saved_session("native-isolated"),
+            SavedSessionProbe::Found
+        );
+        assert!(has_saved_session("native-isolated"));
+        assert_eq!(
+            saved_sessions(&["native-isolated".into(), "native-absent".into()]),
+            std::collections::HashSet::from(["native-isolated".into()])
+        );
+        assert_eq!(
+            lookup_label_candidate("native-isolated").unwrap(),
+            Some(CodexLabelCandidate {
+                text: "Isolated session".into(),
+                field: CodexLabelField::Name,
+            })
+        );
+
+        // Negative controls: absent thread and deleted rollout file.
+        assert_eq!(
+            probe_saved_session("native-absent"),
+            SavedSessionProbe::Missing
+        );
+        assert!(!has_saved_session("native-absent"));
+        assert_eq!(lookup_label_candidate("native-absent").unwrap(), None);
+
+        std::fs::remove_file(&rollout).unwrap();
+        assert_eq!(
+            probe_saved_session("native-isolated"),
+            SavedSessionProbe::Missing
+        );
+        assert!(!has_saved_session("native-isolated"));
+        assert!(saved_sessions(&["native-isolated".into()]).is_empty());
     }
 }
 
