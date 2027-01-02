@@ -1,10 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  emptyJumpMessage,
   filterSessionsForList,
   jumpCandidates,
   jumpSearchTerms,
   jumpMatchRanges,
+  sessionJumpScopeCopy,
   sessionJumpStatusMetadata,
   orderedAllLoadedSessions,
   rememberJumpSelection,
@@ -159,4 +161,37 @@ test("picker colors follow terminal outcome independently of archive and tool di
   assert.equal(row.codingTool, "Custom name");
   assert.equal(row.lifecycleBadge, "Archived");
   assert.equal(row.rawStatus, "killed");
+});
+
+test("Jump scope and empty copy distinguish SQLite running-only lists from full JSON workspace lists", () => {
+  assert.deepEqual(sessionJumpScopeCopy(false, ""), {
+    heading: "All loaded sessions",
+    description: "All workspace states (active, closed, archived).",
+  });
+  assert.deepEqual(sessionJumpScopeCopy(false, "The session list is incomplete."), {
+    heading: "All loaded sessions",
+    description: "All workspace states (active, closed, archived). The session list is incomplete.",
+  });
+  assert.deepEqual(sessionJumpScopeCopy(true, ""), {
+    heading: "Running sessions",
+    description: "Running sessions (and any open past session). Use All sessions to browse or search history.",
+  });
+  assert.deepEqual(sessionJumpScopeCopy(true, "Session list is loading; showing loaded sessions."), {
+    heading: "Running sessions",
+    description: "Running sessions (and any open past session). Use All sessions to browse or search history. Session list is loading; showing loaded sessions.",
+  });
+
+  assert.equal(emptyJumpMessage("ready", 0, false), "No sessions in this workspace.");
+  assert.equal(emptyJumpMessage("ready", 2, false), "No matching sessions in this workspace. Try another search.");
+  assert.equal(
+    emptyJumpMessage("ready", 0, true),
+    "No running sessions in this workspace. Open All sessions to browse history.",
+  );
+  assert.equal(
+    emptyJumpMessage("ready", 2, true),
+    "No matching running sessions. Try another search or open All sessions for history.",
+  );
+  assert.equal(emptyJumpMessage("loading", 0, true), "Session list is loading.");
+  assert.equal(emptyJumpMessage("unavailable", 0, true), "Session list is unavailable.");
+  assert.equal(emptyJumpMessage("partial", 0, true), "No matching loaded sessions in this workspace.");
 });
