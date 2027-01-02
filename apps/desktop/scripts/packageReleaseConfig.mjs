@@ -46,12 +46,14 @@ export function createReleaseBuildPlan(platform, arch) {
 }
 
 /** Cargo features of the packaged sidecar. */
-export function sidecarFeatures({ builderTarget }, channel) {
+export function sidecarFeatures({ builderTarget, electronArch }, channel) {
   const features = [];
   // The packaged sidecar cannot depend on the signing machine's Homebrew libraries.
   if (builderTarget === "mac") features.push("vendored-git");
-  // Lets the owner move a workspace to SQLite. No release has it.
-  if (channel === "personal") features.push("sqlite-activation");
+  // Lets the owner move a workspace to SQLite. Among releases, only signed macOS arm64
+  // ones have it. The personal build has it on every platform it supports.
+  const signedMac = builderTarget === "mac" && electronArch === "arm64" && channel !== "unsigned-alpha";
+  if (channel === "personal" || signedMac) features.push("sqlite-activation");
   return features;
 }
 

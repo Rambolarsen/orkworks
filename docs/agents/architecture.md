@@ -1182,7 +1182,7 @@ refusal checks. The [delivery plan](../superpowers/plans/2026-11-01-sqlite-sessi
 tracks producer, backup, recovery and performance gates.
 
 An already switched workspace opens only in a build with the `sqlite-activation`
-Cargo feature. No release enables it; the owner's own unsigned builds do. Its owners are prepared before
+Cargo feature. Of the packaged builds, only signed macOS arm64 releases and the owner's own unsigned builds enable it. Its owners are prepared before
 the projection fence and adopted under it; every blocked state keeps the current
 workspace. See [activation and rollout](../../specs/session-storage.md#activation-and-rollout)
 for the separate build and workspace decisions. Earlier implementation notes
