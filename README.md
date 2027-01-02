@@ -156,6 +156,12 @@ orkworks/
 
 ## Metadata protocol
 
+From a trusted source checkout, run `python3 scripts/orkworks status --json`
+inside a session with the supported metadata protocol. Use `session show` or
+`metadata get` for scoped reads. Explicit `worktree report --path .` retains
+its separate eligibility and changes the session's worktree binding.
+See [ADR 0175](docs/adr/0175-scoped-agent-access.md) for fields and exit codes.
+
 All metadata lives under `~/.orkworks/` (see [ADR 0018](docs/adr/0018-global-metadata-store.md)). Per-workspace data is keyed by a hash of the workspace path:
 
 - `~/.orkworks/workspaces/<hash>/sessions/<id>.json` — session state
