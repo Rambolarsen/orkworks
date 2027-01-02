@@ -125,11 +125,28 @@ impl CapacityState {
     /// post-latch PreInvocation), even if submitted input already armed an
     /// earlier origin before a pre-work TUI repaint.
     pub(crate) fn rearm_session_only_work_recheck(&mut self, revision: u64) -> bool {
+        self.rearm_session_only_work_recheck_at(
+            revision,
+            self.output_lines_seen,
+            self.scan_bytes_seen,
+        )
+    }
+
+    /// Advances a latched session-only recheck boundary to an explicit output
+    /// position within a chunk (for example, right after an Antigravity
+    /// Working OSC 7501 frame inside a read that also contains an older quota
+    /// repaint).
+    pub(crate) fn rearm_session_only_work_recheck_at(
+        &mut self,
+        revision: u64,
+        lines: u64,
+        bytes: u64,
+    ) -> bool {
         if !self.at_usage_limit_latched || self.capacity_check_pending || !self.session_only_latch {
             return false;
         }
-        self.resume_scan_origin = Some((self.output_lines_seen, self.scan_bytes_seen));
-        self.antigravity_progress = Some((revision, self.scan_bytes_seen));
+        self.resume_scan_origin = Some((lines, bytes));
+        self.antigravity_progress = Some((revision, bytes));
         self.invalidate_analysis();
         true
     }
@@ -442,6 +459,26 @@ mod tests {
         state.record_output(2, 5);
         assert_eq!(state.output_lines_seen, 5);
         assert_eq!(state.scan_bytes_seen, 15);
+    }
+
+    #[test]
+    fn unsubmitted_terminal_input_invalidates_control_without_arming_recheck() {
+        let mut state = CapacityState::default();
+        state.at_usage_limit_latched = true;
+        state.session_only_latch = true;
+        state.record_output(2, 20);
+        let before = state.control_revision();
+
+        state.note_terminal_input(3, false);
+        assert_ne!(state.control_revision(), before);
+        assert_eq!(state.resume_scan_origin, None);
+        assert_eq!(state.antigravity_progress, None);
+
+        let after_draft = state.control_revision();
+        state.note_terminal_input(3, true);
+        assert_ne!(state.control_revision(), after_draft);
+        assert_eq!(state.resume_scan_origin, Some((2, 20)));
+        assert_eq!(state.antigravity_progress, Some((3, 20)));
     }
 
     #[test]

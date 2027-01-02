@@ -4324,6 +4324,88 @@ fn classify_driver_exit_outcome(
     (failure, status)
 }
 
+#[derive(Default)]
+struct StatusScanOutcome {
+    command_row: Option<usize>,
+    antigravity_work_end: Option<usize>,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn ingest_driver_output_chunk(
+    state: &Arc<AppState>,
+    id: &str,
+    run_generation: RuntimeGeneration,
+    startup_grace_ends_at: tokio::time::Instant,
+    persist_buffer: &mut Vec<u8>,
+    pending_utf8: &mut Vec<u8>,
+    terminal_status_reader: &mut Option<super::terminal_status::Reader>,
+    initial_editor: &mut Option<InitialEditorPrompt>,
+    data: &[u8],
+) -> (
+    Vec<crate::metadata::TerminalOutputRecord>,
+    OutputSessionUpdate,
+) {
+    let raw_persist_lines = drain_persist_records(persist_buffer, data);
+    let status_scan = SessionDriver::apply_statuses_in_order(
+        state,
+        id,
+        run_generation,
+        terminal_status_reader,
+        data,
+        &raw_persist_lines,
+    )
+    .await;
+    if let Some(initial) = initial_editor.as_mut() {
+        initial.observe_output(data, tokio::time::Instant::now());
+    }
+    let (text, working_boundary) = match status_scan.antigravity_work_end {
+        Some(raw_end) if raw_end > 0 => {
+            let (text, mut working_text_end) = if raw_end < data.len() {
+                // OSC terminators are ASCII, so `raw_end` is always a UTF-8
+                // boundary and decoding prefix/suffix matches full-slice decode.
+                let mut pre = decode_output_chunk(pending_utf8, &data[..raw_end]);
+                let pre_len = pre.len();
+                pre.push_str(&decode_output_chunk(pending_utf8, &data[raw_end..]));
+                (pre, pre_len)
+            } else {
+                let text = decode_output_chunk(pending_utf8, data);
+                let len = text.len();
+                (text, len)
+            };
+            let mut working_rows = data[..raw_end].iter().filter(|&&b| b == b'\n').count();
+            if data[raw_end..].starts_with(b"\r\n") {
+                working_rows += 1;
+                working_text_end += 2;
+            } else if data[raw_end..].starts_with(b"\n") {
+                working_rows += 1;
+                working_text_end += 1;
+            }
+            let working_text_end = working_text_end.min(text.len());
+            (
+                text,
+                Some((working_rows.min(raw_persist_lines.len()), working_text_end)),
+            )
+        }
+        _ => (decode_output_chunk(pending_utf8, data), None),
+    };
+    let stripped = peon::strip_ansi(&text);
+    let output_at = output_recency_timestamp(data, crate::workspace_runtime::iso_now());
+    let update = SessionDriver::apply_output_to_session_state(
+        state,
+        id,
+        run_generation,
+        startup_grace_ends_at,
+        data,
+        &text,
+        &stripped,
+        &raw_persist_lines,
+        status_scan.command_row,
+        working_boundary,
+        output_at,
+    );
+    (raw_persist_lines, update)
+}
+
 struct SessionDriver {
     state: Arc<AppState>,
     id: String,
@@ -4734,13 +4816,18 @@ impl SessionDriver {
         self.reader_drain_deadline = None;
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn apply_output_to_session_state(
-        &self,
+        state: &Arc<AppState>,
+        id: &str,
+        run_generation: RuntimeGeneration,
+        startup_grace_ends_at: tokio::time::Instant,
         data: &[u8],
         text: &str,
         stripped: &str,
         raw_persist_lines: &[crate::metadata::TerminalOutputRecord],
         command_row: Option<usize>,
+        working_boundary: Option<(usize, usize)>,
         output_at: Option<String>,
     ) -> OutputSessionUpdate {
         let mut update = OutputSessionUpdate {
@@ -4749,17 +4836,17 @@ impl SessionDriver {
             output_flush_delay: None,
             output_recency_target: None,
         };
-        let mut sessions = self.state.sessions.lock().unwrap();
+        let mut sessions = state.sessions.lock().unwrap();
         let Some(handle) = sessions
-            .get_mut(&self.id)
-            .filter(|handle| handle.runtime.run_generation() == self.run_generation)
+            .get_mut(id)
+            .filter(|handle| handle.runtime.run_generation() == run_generation)
         else {
             return update;
         };
         if let Some(output_at) = output_at {
             let output_persist_at = tokio::time::Instant::now();
             handle.info.last_output_at = Some(output_at.clone());
-            self.state.updates.output_changed();
+            state.updates.output_changed();
             if handle.runtime.output_recency_reader.is_some() {
                 update.output_recency_to_persist = handle
                     .runtime
@@ -4769,31 +4856,71 @@ impl SessionDriver {
                     .schedule_output_recency_flush(output_persist_at);
                 if update.output_recency_to_persist.is_some() || update.output_flush_delay.is_some()
                 {
-                    update.output_recency_target = handle.runtime.output_recency_target(&self.id);
+                    update.output_recency_target = handle.runtime.output_recency_target(id);
                 }
             }
         }
         // ADR 0065: reassemble hard-wrapped rows before they enter the shared
         // buffer, so every consumer of `output_buffer` sees logical lines.
         // Physical rows still reach the append-only terminal history below.
-        let mut records = raw_persist_lines;
-        if let Some(index) = command_row {
+        let base_lines = handle.capacity.output_lines_seen;
+        let base_bytes = handle.capacity.scan_bytes_seen;
+        let command_boundary = command_row.and_then(|index| {
             // A row can span reads, but its newline is in this read. Partial
             // records follow all terminated rows in drain_persist_records.
-            if let Some((offset, _)) = text.match_indices('\n').nth(index) {
-                let (past, later) = records.split_at(index + 1);
-                publish_peon_records(handle, past);
-                // A narrow terminal can hold the quota and command together.
-                // Finish that line so a later short row cannot revive the warning.
-                flush_pending_wrap(handle);
-                handle.capacity.record_antigravity_progress(
-                    handle.output_buffer.revision(),
-                    handle.capacity.scan_bytes_seen + offset as u64 + 1,
-                );
-                records = later;
+            text.match_indices('\n')
+                .nth(index)
+                .map(|(offset, _)| (index + 1, offset + 1))
+        });
+        let mut published = 0usize;
+        let mut publish_up_to = |handle: &mut crate::SessionHandle, end: usize| {
+            let end = end.min(raw_persist_lines.len());
+            if end > published {
+                publish_peon_records(handle, &raw_persist_lines[published..end]);
+                published = end;
             }
+        };
+        let apply_working = |handle: &mut crate::SessionHandle, rows: usize, bytes: usize| {
+            flush_pending_wrap(handle);
+            handle.capacity.rearm_session_only_work_recheck_at(
+                handle.output_buffer.revision(),
+                base_lines + rows as u64,
+                base_bytes + bytes as u64,
+            );
+        };
+        let apply_command = |handle: &mut crate::SessionHandle, bytes: usize| {
+            // A narrow terminal can hold the quota and command together.
+            // Finish that line so a later short row cannot revive the warning.
+            flush_pending_wrap(handle);
+            handle.capacity.record_antigravity_progress(
+                handle.output_buffer.revision(),
+                base_bytes + bytes as u64,
+            );
+        };
+        match (working_boundary, command_boundary) {
+            (Some((w_rows, w_bytes)), Some((c_rows, c_bytes))) if w_rows <= c_rows => {
+                publish_up_to(handle, w_rows);
+                apply_working(handle, w_rows, w_bytes);
+                publish_up_to(handle, c_rows);
+                apply_command(handle, c_bytes);
+            }
+            (Some((w_rows, w_bytes)), Some((c_rows, c_bytes))) => {
+                publish_up_to(handle, c_rows);
+                apply_command(handle, c_bytes);
+                publish_up_to(handle, w_rows);
+                apply_working(handle, w_rows, w_bytes);
+            }
+            (Some((w_rows, w_bytes)), None) => {
+                publish_up_to(handle, w_rows);
+                apply_working(handle, w_rows, w_bytes);
+            }
+            (None, Some((c_rows, c_bytes))) => {
+                publish_up_to(handle, c_rows);
+                apply_command(handle, c_bytes);
+            }
+            (None, None) => {}
         }
-        publish_peon_records(handle, records);
+        publish_peon_records(handle, &raw_persist_lines[published..]);
         // Deliberately physical: `output_lines_seen` counts persisted rows,
         // not the fewer logical lines pushed into `output_buffer` above
         // (ADR 0065 Consequences).
@@ -4827,7 +4954,7 @@ impl SessionDriver {
             handle.active_work_hook
                 || handle.runtime.terminal_status_active
                 || handle.runtime.claude_native,
-            self.startup_grace_ends_at,
+            startup_grace_ends_at,
         ) {
             update.promoted_working = true;
         }
@@ -4862,13 +4989,18 @@ impl SessionDriver {
     // A single read can include both a command and a later Idle frame.
     // Evaluate the command under the status in force when its row ended.
     async fn apply_statuses_in_order(
-        &mut self,
+        state: &Arc<AppState>,
+        id: &str,
+        run_generation: RuntimeGeneration,
+        terminal_status_reader: &mut Option<super::terminal_status::Reader>,
         data: &[u8],
         rows: &[crate::metadata::TerminalOutputRecord],
-    ) -> Option<usize> {
-        self.terminal_status_reader.as_ref()?;
+    ) -> StatusScanOutcome {
+        if terminal_status_reader.is_none() {
+            return StatusScanOutcome::default();
+        }
         let mut start = 0;
-        let mut progress = None;
+        let mut outcome = StatusScanOutcome::default();
         let newlines = data
             .iter()
             .enumerate()
@@ -4877,42 +5009,75 @@ impl SessionDriver {
             if !antigravity_command_row(row) {
                 continue;
             }
-            self.apply_terminal_statuses(&data[start..end]).await;
+            if let Some(work_end) = Self::apply_terminal_statuses(
+                state,
+                id,
+                run_generation,
+                terminal_status_reader,
+                &data[start..end],
+            )
+            .await
+            {
+                outcome.antigravity_work_end = Some(start + work_end);
+            }
             start = end;
             let profile = super::terminal_status::Profile::Antigravity;
-            let sessions = self.state.sessions.lock().unwrap();
-            if sessions.get(&self.id).is_some_and(|handle| {
-                handle.runtime.run_generation() == self.run_generation
+            let sessions = state.sessions.lock().unwrap();
+            if sessions.get(id).is_some_and(|handle| {
+                handle.runtime.run_generation() == run_generation
                     && handle.runtime.terminal_status_profile == Some(profile)
                     && handle.runtime.terminal_status_active
                     && handle.info.attention_origin() == Some(profile.origin())
                     && handle.info.attention.as_deref() == Some("working")
             }) {
-                progress = Some(index);
+                outcome.command_row = Some(index);
             }
         }
-        self.apply_terminal_statuses(&data[start..]).await;
-        progress
+        if let Some(work_end) = Self::apply_terminal_statuses(
+            state,
+            id,
+            run_generation,
+            terminal_status_reader,
+            &data[start..],
+        )
+        .await
+        {
+            outcome.antigravity_work_end = Some(start + work_end);
+        }
+        outcome
     }
 
-    async fn apply_terminal_statuses(&mut self, data: &[u8]) {
-        let Some(reader) = &mut self.terminal_status_reader else {
-            return;
+    async fn apply_terminal_statuses(
+        state: &Arc<AppState>,
+        id: &str,
+        run_generation: RuntimeGeneration,
+        terminal_status_reader: &mut Option<super::terminal_status::Reader>,
+        data: &[u8],
+    ) -> Option<usize> {
+        let Some(reader) = terminal_status_reader.as_mut() else {
+            return None;
         };
-        let statuses: Vec<_> = reader.feed(data).into_iter().collect();
+        let statuses = reader.feed_with_ends(data);
         if statuses.is_empty() {
-            return;
+            return None;
         }
-        let state = self.state.clone();
-        let id = self.id.clone();
-        let run_generation = self.run_generation;
-        let _ = tokio::task::spawn_blocking(move || {
+        let state = state.clone();
+        let id = id.to_string();
+        tokio::task::spawn_blocking(move || {
             let app = crate::session_application::SessionApplication::new(state);
-            for status in statuses {
-                app.apply_terminal_status(&id, run_generation, status);
+            let mut last_rearmed_end = None;
+            for (status, end) in statuses {
+                let (_, rearmed) =
+                    app.apply_terminal_status_for_output(&id, run_generation, status);
+                if rearmed {
+                    last_rearmed_end = Some(end);
+                }
             }
+            last_rearmed_end
         })
-        .await;
+        .await
+        .ok()
+        .flatten()
     }
 
     async fn persist_output_side_effects(
@@ -4981,24 +5146,18 @@ impl SessionDriver {
             self.color_reply_queue
                 .observe(&data, output.read_at, std::time::Instant::now());
         }
-        let raw_persist_lines = drain_persist_records(&mut self.persist_buffer, &data);
-        let command_row = self
-            .apply_statuses_in_order(&data, &raw_persist_lines)
-            .await;
-        if let Some(initial) = &mut self.initial_editor {
-            initial.observe_output(&data, tokio::time::Instant::now());
-        }
-        let text = decode_output_chunk(&mut self.pending_utf8, &data);
-        let stripped = peon::strip_ansi(&text);
-        let output_at = output_recency_timestamp(&data, crate::workspace_runtime::iso_now());
-        let update = self.apply_output_to_session_state(
+        let (raw_persist_lines, update) = ingest_driver_output_chunk(
+            &self.state,
+            &self.id,
+            self.run_generation,
+            self.startup_grace_ends_at,
+            &mut self.persist_buffer,
+            &mut self.pending_utf8,
+            &mut self.terminal_status_reader,
+            &mut self.initial_editor,
             &data,
-            &text,
-            &stripped,
-            &raw_persist_lines,
-            command_row,
-            output_at,
-        );
+        )
+        .await;
         let promoted_working = update.promoted_working;
         self.schedule_output_recency_persist(update);
         self.persist_output_side_effects(raw_persist_lines, promoted_working)
@@ -7303,6 +7462,144 @@ mod tests {
                 "unexpected match: {rejected:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn antigravity_same_read_repaint_working_and_clean_output_clears_capped() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = "agy-same-read";
+        let state = test_state_with_runtime_session(id);
+        let metadata_root = dir.path().join("metadata");
+        *state.workspace.lock().unwrap() = Some(crate::WorkspaceState {
+            adopted_identity: None,
+            evaluation_revocation: None,
+            path: dir.path().into(),
+            metadata: crate::metadata::MetadataStore::new(&metadata_root),
+            workflow_observations: crate::workflow_observations::WorkflowObservationStore::open(
+                metadata_root.clone(),
+            )
+            .unwrap(),
+            recommendation_store: crate::taskmaster::store::RecommendationStore::open(
+                metadata_root,
+            )
+            .unwrap(),
+            lease: None,
+        });
+        let mut meta = crate::test_support::test_session_metadata(
+            id,
+            "Antigravity same-read test",
+            dir.path().display().to_string(),
+            "running",
+            "now",
+            "now",
+        );
+        meta.harness = "antigravity".into();
+        meta.lifecycle = "alive".into();
+        meta.lifecycle_phase = "active".into();
+        meta.terminal_outcome = None;
+        state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .write_session(&meta);
+
+        let generation = {
+            let mut sessions = state.sessions.lock().unwrap();
+            let handle = sessions.get_mut(id).unwrap();
+            handle.info.harness_id = Some("antigravity".into());
+            handle.info.harness = Some("antigravity".into());
+            handle.info.lifecycle = "alive".into();
+            handle.info.lifecycle_phase = "active".into();
+            handle.runtime.terminal_status_profile =
+                Some(crate::runtime::terminal_status::Profile::Antigravity);
+            let initial = "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h.\n";
+            handle.output_buffer.push(initial.trim().to_string());
+            handle.scan_buf.push_str(initial);
+            handle.capacity.record_output(1, initial.len() as u64);
+            handle.capacity.at_usage_limit_latched = true;
+            handle.capacity.session_only_latch = true;
+            handle.runtime.run_generation()
+        };
+
+        let mut persist_buffer = Vec::new();
+        let mut pending_utf8 = Vec::new();
+        let mut reader = Some(crate::runtime::terminal_status::Reader::new(
+            crate::runtime::terminal_status::Profile::Antigravity,
+        ));
+        let mut initial_editor = None;
+
+        // One DriverOutput read containing an old quota repaint, a Working
+        // OSC 7501 frame, and clean output after Working must clear Capped.
+        let same_read_recovery = concat!(
+            "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h.\n",
+            "\x1b]7501;state=working:app=antigravity\x07",
+            "All done.\n",
+        )
+        .as_bytes();
+        let _ = ingest_driver_output_chunk(
+            &state,
+            id,
+            generation,
+            tokio::time::Instant::now(),
+            &mut persist_buffer,
+            &mut pending_utf8,
+            &mut reader,
+            &mut initial_editor,
+            same_read_recovery,
+        )
+        .await;
+
+        let infos = crate::session_projection::SessionProjection::new(state.clone())
+            .list()
+            .unwrap();
+        let info = infos.iter().find(|s| s.id == id).unwrap();
+        assert_eq!(
+            info.at_usage_limit,
+            Some(false),
+            "same-read old quota repaint before Working + clean output after Working must clear Capped"
+        );
+
+        // Re-latch and verify a NEW quota warning arriving AFTER Working in
+        // the same DriverOutput read still wins and keeps Capped latched.
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let handle = sessions.get_mut(id).unwrap();
+            handle.capacity.at_usage_limit_latched = true;
+            handle.capacity.session_only_latch = true;
+            handle.capacity.resume_scan_origin = None;
+        }
+        let same_read_still_capped = concat!(
+            "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h.\n",
+            "\x1b]7501;state=working:app=antigravity\x07",
+            "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 3h.\n",
+        )
+        .as_bytes();
+        let _ = ingest_driver_output_chunk(
+            &state,
+            id,
+            generation,
+            tokio::time::Instant::now(),
+            &mut persist_buffer,
+            &mut pending_utf8,
+            &mut reader,
+            &mut initial_editor,
+            same_read_still_capped,
+        )
+        .await;
+
+        let infos = crate::session_projection::SessionProjection::new(state.clone())
+            .list()
+            .unwrap();
+        let info = infos.iter().find(|s| s.id == id).unwrap();
+        assert_eq!(
+            info.at_usage_limit,
+            Some(true),
+            "new quota warning after Working in the same read must keep Capped latched"
+        );
+        assert_eq!(info.usage_limit_reset_hint.as_deref(), Some("Resets in 3h"));
     }
 
     pub(super) fn test_state_with_runtime_session(id: &str) -> Arc<crate::AppState> {

@@ -4380,9 +4380,11 @@ impl SessionApplication {
         let accepted_input_at = session
             .as_ref()
             .and_then(|handle| handle.runtime.accepted_input_at);
-        if let Some(stop) = admit_attention_signal(session, &signal, accepted_input_at, |handle| {
-            require_alive_session(workspace, handle, &signal)
-        })? {
+        if let Some(stop) =
+            admit_attention_signal(session, &signal, accepted_input_at, true, |handle| {
+                require_alive_session(workspace, handle, &signal)
+            })?
+        {
             return Ok(stop);
         }
         let (result, plan_changed) = workspace.metadata.merge_agent_attention_with_plan_effect(
@@ -4622,34 +4624,45 @@ impl SessionApplication {
 
     /// Apply best-effort UI status only to this live, admitted runtime. Terminal
     /// evidence can replace its hooks, never separate user/agent attention.
+    #[cfg(test)]
     pub(crate) fn apply_terminal_status(
         &self,
         id: &str,
         generation: u64,
         status: crate::runtime::terminal_status::Status,
     ) -> bool {
+        self.apply_terminal_status_for_output(id, generation, status)
+            .0
+    }
+
+    pub(crate) fn apply_terminal_status_for_output(
+        &self,
+        id: &str,
+        generation: u64,
+        status: crate::runtime::terminal_status::Status,
+    ) -> (bool, bool) {
         use crate::runtime::terminal_status::Status;
         if let Some(writes) = self.sql_writes() {
             return self.apply_terminal_status_sql(writes, id, generation, status);
         }
         let workspace = self.state.workspace.lock().unwrap();
         let Some(workspace) = workspace.as_ref() else {
-            return false;
+            return (false, false);
         };
         let mut sessions = self.state.sessions.lock().unwrap();
         let Some(handle) = sessions.get_mut(id) else {
-            return false;
+            return (false, false);
         };
         let Some(profile) = handle.runtime.terminal_status_profile else {
-            return false;
+            return (false, false);
         };
         if handle.runtime.run_generation() != generation
             || !sql_runtime::accepts_terminal_status(handle, profile)
         {
-            return false;
+            return (false, false);
         }
         if status == Status::Unknown && !handle.runtime.terminal_status_active {
-            return false;
+            return (false, false);
         }
         let codex_done = status == Status::CodexDone
             && profile == crate::runtime::terminal_status::Profile::Codex
@@ -4658,7 +4671,7 @@ impl SessionApplication {
             && handle.info.observed_status.as_deref() == Some("working");
         handle.runtime.terminal_status_active = true;
         if !sql_runtime::shows_replaceable_status(handle, profile, status) {
-            return false;
+            return (false, false);
         }
         let result = workspace
             .metadata
@@ -4668,10 +4681,10 @@ impl SessionApplication {
             });
         let stored = match result {
             Ok((Some(record), _)) => record.metadata,
-            Ok((None, _)) => return false,
+            Ok((None, _)) => return (false, false),
             Err(error) => {
                 tracing::warn!(session_id = id, %error, "could not persist native terminal status");
-                return false;
+                return (false, false);
             }
         };
         crate::runtime::observed_status::mirror_committed_attention(
@@ -4692,9 +4705,9 @@ impl SessionApplication {
         } else {
             None
         };
-        sql_runtime::recheck_capacity(handle, profile, status);
+        let rearmed = sql_runtime::recheck_capacity(handle, profile, status);
         self.state.updates.output_changed();
-        true
+        (true, rearmed)
     }
 
     /// Commits a runtime-observed process transition before publishing its live
@@ -6506,10 +6519,13 @@ fn terminal_status_active_for(
 }
 
 /// Every live check before an attention merge. `Some` ends it without a write.
+/// Pass `rearm_capacity = false` on SQL `Write::recheck` so a single hook
+/// report only advances the Antigravity capacity boundary once (at admission).
 fn admit_attention_signal(
     mut session: Option<&mut SessionHandle>,
     signal: &AttentionMergeSignal,
     accepted_input_at: Option<chrono::DateTime<chrono::Utc>>,
+    rearm_capacity: bool,
     require_alive: impl FnOnce(Option<&SessionHandle>) -> Result<(), SessionError>,
 ) -> Result<Option<metadata::AttentionMergeResult>, SessionError> {
     let handle = session.as_deref();
@@ -6529,7 +6545,8 @@ fn admit_attention_signal(
         if let Some(handle) = session.as_deref_mut() {
             // Only authenticated PreInvocation can report Working. A new
             // invocation can occur without another native Working frame.
-            if signal.observed_status == "working"
+            if rearm_capacity
+                && signal.observed_status == "working"
                 && handle.capacity.session_only_latch
                 && signal.observed_at.is_some_and(|observed| {
                     handle

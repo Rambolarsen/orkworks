@@ -1412,6 +1412,85 @@ async fn claude_native_revocation_during_idle_save_withdraws_native_status() {
     withdraw_authority(id);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn antigravity_pre_invocation_sql_recheck_does_not_skip_quota_warning_arriving_mid_write() {
+    let f = Fixture::new("sql-agy-recheck-once", "antigravity", None).await;
+    let initial_banner = "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h.\n";
+    let latched_at = chrono::Utc::now() - chrono::Duration::seconds(5);
+    f.live(|h| {
+        h.runtime.terminal_status_profile =
+            Some(crate::runtime::terminal_status::Profile::Antigravity);
+        h.runtime.terminal_status_active = false;
+        h.output_buffer.push(initial_banner.trim().to_string());
+        h.scan_buf.push_str(initial_banner);
+        h.capacity.record_output(1, initial_banner.len() as u64);
+        h.capacity.at_usage_limit_latched = true;
+        h.capacity.session_only_latch = true;
+        h.runtime.usage_limit_latched_at = Some(latched_at);
+    });
+    let expected_origin = f.live(|h| (h.capacity.output_lines_seen, h.capacity.scan_bytes_seen));
+
+    let mut held = test_worker::hold_next_internal(&f.store, f.id);
+    let pre_invocation = AttentionMergeSignal {
+        session_id: f.id.into(),
+        observed_status: "working".into(),
+        message: None,
+        plan_path: metadata::PlanPathUpdate::Unchanged,
+        timestamp: iso_now(),
+        source: "antigravity_hook".into(),
+        confidence: 1.0,
+        observed_at: Some(chrono::Utc::now()),
+        hook_receipt_sequence: None,
+        reject_stale_observed_at: true,
+        update_hook_timestamp: true,
+        clear_pending_work_signal: true,
+        require_alive: true,
+        activate_work_hook: true,
+        opencode_authority: None,
+        debug_hint_mutation: None,
+    };
+    let apply = f.blocking(move |app| app.apply_attention_signal(pre_invocation));
+    let mid_write_warning = "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 3h.\n";
+    let inject_warning = async {
+        // Planning has already run and admitted this PreInvocation; pause
+        // during the SQLite write before `Write::recheck` executes.
+        held.entered().await;
+        f.live(|h| {
+            h.output_buffer.push(mid_write_warning.trim().to_string());
+            h.scan_buf.push_str(mid_write_warning);
+            h.capacity.record_output(1, mid_write_warning.len() as u64);
+        });
+        drop(held);
+    };
+    let (reported, ()) = tokio::join!(apply, inject_warning);
+    assert_eq!(reported, Ok(metadata::AttentionMergeResult::Accepted));
+
+    assert_eq!(
+        f.live(|h| h.capacity.resume_scan_origin),
+        Some(expected_origin),
+        "SQL Write::recheck must not advance the PreInvocation boundary past output that arrived mid-write"
+    );
+
+    // Clean output after the mid-write quota warning must not clear Capped.
+    let clean = "Working on response...\n";
+    f.live(|h| {
+        h.output_buffer.push(clean.trim().to_string());
+        h.scan_buf.push_str(clean);
+        h.capacity.record_output(1, clean.len() as u64);
+    });
+    let state = f.state.clone();
+    let infos = f
+        .blocking(move |_| crate::session_projection::SessionProjection::new(state).list())
+        .await
+        .unwrap();
+    let info = infos.iter().find(|s| s.id == f.id).unwrap();
+    assert_eq!(
+        info.at_usage_limit,
+        Some(true),
+        "quota warning arriving during SQL write must keep Capped latched"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn claude_native_revoked_notification_cannot_survive_automatic_release() {
     let f = Fixture::new(
