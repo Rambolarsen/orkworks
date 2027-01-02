@@ -168,3 +168,31 @@ The verifier checks projected byte charges and the original changes.
 It relies on the owner for validated source bodies, prior membership,
 authority, current balances and paired continuity. The synthetic inputs
 cannot establish durability or qualify a restart.
+
+## Restart and platform checks on 2027-01-02
+
+The private lookup previously accepted a different ordinary database UUID
+when the generation and creation time matched. It now requires the exact
+three ordinary fields and compares the canonical UUID to the owner's
+original capture. The [recovery tests](../../../crates/orkworksd/src/taskmaster/orchestration/challenge/tests/preparation.rs)
+recalculate the commit after changing the authorization. They also cover a
+missing UUID, uppercase spelling and an extra field.
+
+The restore test models a deletion by advancing the ordinary generation
+while keeping the original lineage. It then advances the hierarchy head.
+Restoring either side or both returns unavailable when the owner's current
+view disagrees. Losing the owner outcome on restart also returns unavailable,
+even if all supplied records agree. The test supplies those views in memory.
+It does not detect a restore independently or exercise a disk crash.
+
+On macOS the orchestration filter above passed 165 tests. The reader rejects
+Windows, the target of the [paired storage proposal](../../adr/0112-pair-native-enforcement.md).
+The three [production admission tests](../../../crates/orkworksd/src/taskmaster/hierarchy_storage/admission_tests.rs)
+passed on the same host. Repeat them with the following command.
+
+```sh
+cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- taskmaster::hierarchy_storage::admission_tests::
+```
+
+The opener refused fresh, partial, empty and unknown stores without creating
+directories or changing existing files. No target qualifies for a live trial.

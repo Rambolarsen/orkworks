@@ -2,7 +2,15 @@ use super::*;
 use fixture::{bytes, parse, recipe, Packet};
 
 fn sample(initialized: bool) -> Recipe {
-    recipe("run", "parent", "child", "attachment", initialized, |_| {})
+    recipe(
+        "run",
+        "parent",
+        "child",
+        "attachment",
+        initialized,
+        &fixture::ordinary(),
+        |_| {},
+    )
 }
 
 fn packet() -> Packet {
@@ -13,7 +21,7 @@ fn capture() -> Capture {
     Capture {
         before: Pair {
             hierarchy_epoch: Id([31; 32]),
-            ordinary_epoch: Id([32; 32]),
+            ordinary_epoch: fixture::CAPTURED_EPOCH,
             revision: 14,
             header: Id([33; 32]),
             generation: 81,
@@ -165,7 +173,7 @@ fn original_lineage_and_full_commit_match_independent_version_eight_answers() {
     );
     assert_eq!(
         hex::encode(p.header.0),
-        "5d08dad210dadd36f1a1d927f4109aa5e2b390cdabfaf7307eb464d111d7ec3f"
+        "d51fbbd63713d79d7b1a6e9a06ca9a04ed0564d2bdad9c3353767ac71fca0613"
     );
     assert!(accepts(&p));
 }
@@ -388,7 +396,17 @@ fn smaller_control_and_attachment_limits_survive_the_joint_budget() {
 // Alter both supplied projections and stored originals before calculating
 // either summary balance, the manifest, the commit or the excluded links.
 fn altered_summary(edit: impl Fn(&mut Value)) -> Packet {
-    let altered = || recipe("run", "parent", "child", "attachment", true, &edit);
+    let altered = || {
+        recipe(
+            "run",
+            "parent",
+            "child",
+            "attachment",
+            true,
+            &fixture::ordinary(),
+            &edit,
+        )
+    };
     Packet::new(altered(), altered())
 }
 
