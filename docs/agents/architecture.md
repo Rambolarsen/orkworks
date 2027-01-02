@@ -1591,9 +1591,18 @@ plan while the child is still running. Only an observed child end frees that
 slot here. The decision model performs no I/O.
 
 The [private trial](../superpowers/plans/2026-12-27-research-challenge.md)
-under [ADR 0162](../adr/0162-one-file-research-qualification.md) holds a
-disposable directory and its assigned file. It checks the original running
-child before one read and checks the same file again before accepting the
+under [ADR 0162](../adr/0162-one-file-research-qualification.md) checks
+[one-file preparation](../adr/0174-one-file-preparation.md) before spawn.
+It compares supplied ordinary lineage and hierarchy evidence against the
+original assignment. Only a one-use handoff from the same trial can apply
+the staged decision, and the grant must still be current. A lost reply
+keeps the slot occupied. A lookup requires the current reader’s scope to
+match the workspace, run, assignment and paired view. A committed save or
+proven rollback cannot issue another handoff.
+
+The trial holds a disposable directory and its assigned file. It checks
+the original running child before one read and checks the same file again
+before accepting the
 [first report](../validation/first-report-producer-contract.md#exact-first-report-request-and-acceptance-order).
 The trial validates the complete canonical request against the assignment,
 question, captured line and disclosed answer. It retains the request in

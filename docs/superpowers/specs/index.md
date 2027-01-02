@@ -8,7 +8,7 @@ Dated design records; these do not establish current product behavior.
 
 ## Documents
 
-- [Prepare one ordinary research child and recover its assignment](2027-01-02-one-file-preparation-design.md) — Proposed for #610. Distinguish a committed save, a rollback and an unresolved attempt.
+- [Prepare one ordinary research child and recover its assignment](2027-01-02-one-file-preparation-design.md) — Accepted for #610. Distinguish a committed save, a rollback and an unresolved attempt.
 
 - [First research report transaction and recovery](2026-12-30-first-report-transaction-design.md) — Approved publication and restart decisions for one retained-file report under #610. Qualification remains open.
 

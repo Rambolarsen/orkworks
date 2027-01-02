@@ -3,12 +3,14 @@ type: Architecture Decision
 title: Prove one-file preparation without restoring launch authority
 description: Keep the original child and assignment together across interruption while limiting startup to the approved input description.
 tags: [orkworks, taskmaster, research, storage, recovery]
-status: draft
+status: stable
+workflow_status: accepted
 ---
 
 # Prove one-file preparation without restoring launch authority
 
-- Status: proposed for [#610](https://github.com/Rambolarsen/orkworks/issues/610)
+- Status: accepted for offline qualification on 2027-01-02
+- Tracking: [#4398](https://github.com/Rambolarsen/orkworks/issues/4398) under [#610](https://github.com/Rambolarsen/orkworks/issues/610)
 - Decider: Repository owner
 - Date: 2027-01-02
 
@@ -24,7 +26,7 @@ contract.
 
 ## Decision
 
-Propose a distinct [one-file preparation](../superpowers/specs/2027-01-02-one-file-preparation-design.md)
+Use a distinct [one-file preparation](../superpowers/specs/2027-01-02-one-file-preparation-design.md)
 for one ordinary Codex child. Review a fixed file description and the exact
 instructions. Keep the file contents out of startup. Commit ordinary creation,
 lineage and the complete assignment together through the
@@ -32,7 +34,7 @@ lineage and the complete assignment together through the
 followed by a separate assignment write could leave an orphan after a crash.
 
 Apply the [research preparation ordering](../superpowers/specs/2026-11-13-research-preparation-authorization-design.md#new-scoped-research-persistence-policy)
-to this profile only if approved. If revocation wins, deny the save. If the
+to this profile. If revocation wins, deny the save. If the
 worker already holds the exact permit, it may finish that save after volatile
 revocation. A changed durable input or lost lease still prevents acceptance.
 Only the uninterrupted original admission can proceed to a separate launch
@@ -47,5 +49,5 @@ keeps control of the ordinary session and worktree.
 
 Preserve existing store formats, startup bytes and approval rules. The
 [first implementation plan](../superpowers/plans/2027-01-02-one-file-preparation.md)
-checks the decisions offline. This proposal selects no physical format,
+covers only the private Rust decisions. This record selects no physical format,
 migration, runtime activation or native trial.
