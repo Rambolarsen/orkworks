@@ -251,3 +251,4 @@ See [ADR 0001](./0001-record-architecture-decisions.md) for the rationale.
 - [Compare reported workflow outcomes in OrkLore](0171-orklore-reported-outcomes.md) — Accepted for offline synthetic development in #4303.
 - [Exercise a workspace trial in development Privacy settings](0172-orklore-local-trial.md) — Accepted for synthetic testing in #4313. Live capture stays disabled.
 - [Bind a local workflow trial to one desktop session](0173-orklore-session-trial.md) — Disabled development integration for #4325. No live activation.
+- [Prove one-file preparation without restoring launch authority](0174-one-file-preparation.md) — Proposed for #610. A recovered assignment cannot authorize a start.
