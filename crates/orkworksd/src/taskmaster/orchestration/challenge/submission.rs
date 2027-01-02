@@ -8,6 +8,8 @@ use crate::taskmaster::{
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 
+const REQUEST_LIMIT: usize = 32 * 1024;
+
 pub(super) struct Publication {
     pub(super) answer: [u8; 32],
     pub(super) citation: Value,
@@ -22,10 +24,9 @@ impl Source {
         submission: Submission<'_>,
         root: Option<&HeldDir>,
     ) -> Result<(Report, Option<Publication>), Refusal> {
-        // Exact bytes already passed validation under this same binding.
         // Authentication and the rate check precede even a receipt lookup.
         if let Some(saved) = state.report {
-            let Source::Accepted { request, .. } = self else {
+            let Source::Accepted { request, receipt } = self else {
                 return Err(Refusal::Conflict);
             };
             if request.as_ref() != submission.request
@@ -34,6 +35,7 @@ impl Source {
             {
                 return Err(Refusal::Conflict);
             }
+            check_replay(request, receipt, saved.request)?;
             return Ok((saved.request, None));
         }
         let Source::Held {
@@ -81,6 +83,26 @@ impl Source {
     }
 }
 
+// Only the original bytes passed the file and descriptor checks. Bind the
+// cached reply to those bytes, even if readiness has advanced the live task.
+fn check_replay(bytes: &[u8], reply: &[u8], saved: Report) -> Result<(), Refusal> {
+    let request = wire::decode(bytes, REQUEST_LIMIT).map_err(|_| Refusal::Conflict)?;
+    let report = &request["report"];
+    let answer: &[u8; 32] = report["findings"][0]["answer"]
+        .as_str()
+        .and_then(|text| text.as_bytes().try_into().ok())
+        .ok_or(Refusal::Conflict)?;
+    let expected = receipt(report, answer).map_err(|_| Refusal::Conflict)?;
+    if request["expectedTaskVersion"] != saved.expected_task
+        || report["contentDigest"] != hex::encode(saved.head.0)
+        || Id(Sha256::digest(answer).into()) != saved.value
+        || expected.as_ref() != reply
+    {
+        return Err(Refusal::Conflict);
+    }
+    Ok(())
+}
+
 fn receipt(report: &Value, answer: &[u8; 32]) -> Result<Box<[u8]>, Refusal> {
     let body = wire::canonical(&json!({
         "schemaVersion": 1,
@@ -120,7 +142,7 @@ fn decode(
     scope: &ReportScope,
     line_digest: Id,
 ) -> Result<(Value, u32), RootBootstrapError> {
-    let request = wire::decode(submission.request, 32 * 1024)?;
+    let request = wire::decode(submission.request, REQUEST_LIMIT)?;
     wire::exact(&request, "schemaVersion operation stream expectedTaskVersion expectedRunVersion expectedReportHead report")?;
     wire::ensure(
         request["schemaVersion"] == 1
