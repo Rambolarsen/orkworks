@@ -1139,12 +1139,10 @@ export function PagedSessionsSurface({
     handledSearchSequenceRef.current = searchRequest.sequence;
     setSearchText(searchRequest.query);
     const desiredQuery = searchRequest.query.length > 0 ? searchRequest.query : undefined;
-    if (queryRef.current.state !== "all" || queryRef.current.q !== desiredQuery) {
-      applyQuery(desiredQuery ? { state: "all", q: desiredQuery } : { state: "all" });
-    }
+    applyQuery(desiredQuery ? { state: "all", q: desiredQuery } : { state: "all" });
     searchInputRef.current?.focus();
     onSearchRequestHandledRef.current?.(searchRequest.sequence);
-  }, [searchRequest, hasView, applyQuery, queryRef]);
+  }, [searchRequest, hasView, applyQuery]);
 
   const handleLoadOlder = useCallback(() => {
     void controllerRef.current?.loadOlder();

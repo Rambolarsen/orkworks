@@ -1416,6 +1416,7 @@ export default function ApplicationShell(props: Readonly<Props>) {
   // A SQLite workspace lists running sessions, plus the past one that is open.
   const isPaged = workspace.info?.sessionReadProtocol === 2;
   const openPagedAllSessions = (query: string) => {
+    beginNavigation();
     jump.closeJump(false);
     if (!showSessions) {
       if (compact) {
