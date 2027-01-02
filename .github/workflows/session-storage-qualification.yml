@@ -110,6 +110,12 @@ jobs:
           workspaces: crates/orkworksd
       - name: Build the sidecar with the feature
         run: cargo build --locked --release --features sqlite-activation --manifest-path crates/orkworksd/Cargo.toml
+      - name: Check the typing limit of the proof
+        run: |
+          python=python3
+          if [ "$RUNNER_OS" = Windows ]; then python=python; fi
+          "$python" -B scripts/prove_session_storage_test.py
+        shell: bash
       - name: Make a small disk
         if: runner.os != 'Windows'
         run: |
