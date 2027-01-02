@@ -5,6 +5,11 @@ use rusqlite::Transaction;
 
 pub(super) fn published(e: &Example) -> Connection {
     let db = snapshot(e);
+    stage(&db, e);
+    db
+}
+
+pub(super) fn stage(db: &Connection, e: &Example) {
     let c = &e.after.predecessor;
     let rows = &e.local.rows;
     let write = |table: &str, key: &Value, value: &Value, replace: bool| {
@@ -16,7 +21,7 @@ pub(super) fn published(e: &Example) -> Connection {
                 1
             );
         }
-        insert(&db, table, &key, &canonical(value).unwrap(), c);
+        insert(db, table, &key, &canonical(value).unwrap(), c);
     };
     for (table, row) in [
         ("objects", &e.object),
@@ -71,7 +76,6 @@ pub(super) fn published(e: &Example) -> Connection {
         .unwrap(),
         1
     );
-    db
 }
 
 pub(super) fn check(

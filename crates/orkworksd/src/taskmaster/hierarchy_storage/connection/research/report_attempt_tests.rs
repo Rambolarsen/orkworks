@@ -9,6 +9,19 @@ use rusqlite::Transaction;
 
 #[path = "report_attempt_history_tests.rs"]
 mod history;
+#[path = "report_settlement_tests.rs"]
+mod settlement;
+
+fn with_submission<T>(check: impl FnOnce(Submission<'_>) -> T) -> T {
+    let assignment = original();
+    let launch = "d".repeat(64);
+    let session = canonical(&current_session()).unwrap();
+    let request = canonical(&vectors().1["registryComponents"]["request"]).unwrap();
+    check(Submission {
+        source: ReportSource::fixture(&assignment, &launch, &session),
+        request: &request,
+    })
+}
 
 fn original() -> VerifiedAssignment {
     // Use a second preparation, without copying the proposal's member.
@@ -413,10 +426,11 @@ fn the_stored_submission_checks_both_snapshots_with_one_budget() {
     let changes = (h.total_changes(), c.total_changes());
     let mut standalone = Budget::new();
     let stored = stored::check(&e, &h, &c, &mut standalone).unwrap();
-    let extra = 64 + canonical(&observed.member).unwrap().len() + session.len() + request.len();
+    // Include both read_uncommitted results in the same budget.
+    let extra = 2 + 64 + canonical(&observed.member).unwrap().len() + session.len() + request.len();
     let mut exact = Budget::new();
     exact.charge(standalone.remaining_bytes() - extra).unwrap();
-    for _ in 0..3 {
+    for _ in 0..5 {
         standalone.observe().unwrap();
     }
     while standalone.observe().is_some() {
@@ -433,10 +447,14 @@ fn the_stored_submission_checks_both_snapshots_with_one_budget() {
     assert!(exact.observe().is_none());
     assert_eq!((h.total_changes(), c.total_changes()), changes);
     assert!(read(&h, &mut Budget::new()).is_none());
+    c.commit().unwrap();
     assert_eq!(
-        c.execute("DELETE FROM main.report_receipts", []).unwrap(),
+        published
+            .execute("DELETE FROM main.report_receipts", [])
+            .unwrap(),
         1
     );
+    let c = published.transaction().unwrap();
     assert!(submit(&e, &h, &observed, &launch, &request, &mut Budget::new()).is_some());
     assert!(read(&c, &mut Budget::new()).is_none());
 }

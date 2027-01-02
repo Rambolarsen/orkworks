@@ -175,7 +175,7 @@ identifies the missing production evidence.
 ## Stored changes from H to C
 
 A correct proposal can still be missing its stored receipt. The private
-[`verify_stored` check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/publication.rs)
+[`verify_stored_submission` check](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/publication.rs)
 requires two open read transactions. One holds the original predecessor H.
 The other must hold its immediate successor C. The reader first derives
 the [eleven local changes](#control-charges-at-publication) from the
@@ -204,11 +204,40 @@ populate separate in-memory databases from the component examples and
 independent byte counts. They read the original pair twice after a later
 parent assessment. Its newer header cannot stand in for C.
 
-These examples do not capture a live writer transaction, establish the
-origin of either snapshot or demonstrate durability. A missing receipt
-cannot prove rollback. The [recovery check](../superpowers/specs/2026-12-30-first-report-transaction-design.md#recovery-after-an-interrupted-reply)
-still needs the writer's disposition and independent validation of current
-state after reopening the store.
+The test-only `verify_stored` comparison can also inspect staged changes.
+It can see a complete receipt that the writer later rolls back. The stored,
+retained and prior-state submission checks require both transactions to
+hold isolated SQLite read snapshots. They reject an open writer on either
+side, even after an update that left every value unchanged. Each check
+charges both `read_uncommitted` results to the discovery budget.
+
+## Reading after commit or rollback
+
+The [private reader](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/first_report_codec/settlement.rs)
+keeps the original submission, independent reference at H and owning
+connection together. Each lookup opens fresh read transactions on those
+two idle connections and closes them before returning. The caller cannot
+supply a different owner or select a different outcome.
+
+Only a disposable [test fixture](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection/research/report_settlement_tests.rs)
+can supply this evidence. It compares the writer's starting rows and
+proofs with H before staging the eleven changes. The writer checks the
+complete successor before committing. An ended or replaced transaction
+cannot supply the result. The explicit SQLite operation determines which
+comparison the reader can use.
+
+| Writer result | Evidence required on each read |
+| --- | --- |
+| Commit succeeded | Verify the [original acceptance](#retained-acceptance-at-a-later-header) at C and all supported changes through the current header. |
+| Rollback succeeded | Verify the [unchanged prior state](#checking-for-unchanged-prior-state) with no receipt. A later identical submission cannot turn this result into acceptance. |
+| Unknown or contradictory | Return no evidence. Never try the opposite comparison. |
+
+Run `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- publication::physical::attempt::`.
+The tests read twice at C and twice after each of two parent assessments.
+The original response stays the same and the reads leave the current
+header and charges intact. A missing proof or receipt blocks the read.
+These databases live in memory. The [recovery check](../superpowers/specs/2026-12-30-first-report-transaction-design.md#recovery-after-an-interrupted-reply)
+still needs a qualified writer and independent validation after reopen.
 
 ## Checking for unchanged prior state
 
