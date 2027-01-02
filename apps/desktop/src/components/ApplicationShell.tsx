@@ -1518,6 +1518,6 @@ export default function ApplicationShell(props: Readonly<Props>) {
     </div>
     {jump.visible && <SessionJumpPicker sessions={orderedAllLoadedSessions(sessions.items)} recentIds={jump.recentIds}
       harnesses={sessions.harnesses} shortcut={jumpToSessionShortcut === null ? null : jumpShortcutLabel}
-      sourceStatus={sessions.sourceStatus} onPick={jump.pickJump} onClose={() => jump.closeJump(true)} />}
+      sourceStatus={sessions.sourceStatus} runningOnly={isPaged} onPick={jump.pickJump} onClose={() => jump.closeJump(true)} />}
   </div>;
 }

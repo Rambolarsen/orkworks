@@ -4,7 +4,15 @@ import type { SessionInfo } from "../api";
 import type { HarnessConfig } from "../harnessTypes";
 import type { formatHotkeyLabel } from "../hotkeyLabel";
 import type { ActionsSourceStatus } from "../actionsOverview";
-import { jumpCandidates, jumpMatchRanges, jumpSearchTerms, sessionJumpLocation, sessionJumpStatusMetadata } from "../sessionJump";
+import {
+  emptyJumpMessage,
+  jumpCandidates,
+  jumpMatchRanges,
+  jumpSearchTerms,
+  sessionJumpLocation,
+  sessionJumpScopeCopy,
+  sessionJumpStatusMetadata,
+} from "../sessionJump";
 import { attentionTone, lastActivityTimestamp, minDelay, nextRelativeTimeRefreshMs, relativeTime } from "../labels";
 import { useStableRelativeTimeNow } from "../useStableRelativeTimeNow";
 import HarnessIcon from "./HarnessIcon";
@@ -17,6 +25,7 @@ interface Props {
   harnesses: HarnessConfig[];
   shortcut?: ReturnType<typeof formatHotkeyLabel> | null;
   sourceStatus?: ActionsSourceStatus;
+  runningOnly?: boolean;
   onPick: (id: string) => void;
   onClose: () => void;
 }
@@ -34,17 +43,6 @@ function jumpSourceHint(
 
 function shortcutFallbackLabel(shortcut: Props["shortcut"]): string {
   return shortcut === null ? "Shortcut not set (Settings > Hotkeys)" : "Shortcut unavailable";
-}
-
-function emptyJumpMessage(
-  sourceStatus: ActionsSourceStatus | undefined,
-  totalSessionCount: number,
-): string {
-  if (sourceStatus === "loading") return "Session list is loading.";
-  if (sourceStatus === "unavailable") return "Session list is unavailable.";
-  if (sourceStatus === "partial") return "No matching loaded sessions in this workspace.";
-  if (totalSessionCount === 0) return "No sessions in this workspace.";
-  return "No matching sessions in this workspace. Try another search.";
 }
 
 function trapDialogTabKey(event: KeyboardEvent, dialog: HTMLElement): void {
@@ -152,6 +150,7 @@ export default function SessionJumpPicker({
   harnesses,
   shortcut,
   sourceStatus,
+  runningOnly = false,
   onPick,
   onClose,
 }: Readonly<Props>) {
@@ -173,6 +172,7 @@ export default function SessionJumpPicker({
   const terms = jumpSearchTerms(query);
   const candidates = jumpCandidates(sessions, query, recentIds, harnesses);
   const sourceHint = jumpSourceHint(sourceStatus, candidates.length);
+  const scopeCopy = sessionJumpScopeCopy(runningOnly, sourceHint);
   const showCount = candidates.length > 0 || (sourceStatus !== "loading" && sourceStatus !== "unavailable");
   const recent = new Set(recentIds);
   const highlightIndex = highlight ? candidates.findIndex(session => session.id === highlight.id) : -1;
@@ -274,7 +274,7 @@ export default function SessionJumpPicker({
         </div>
         <div id="session-jump-scope" className="session-jump-scope">
           <div className="session-jump-scope-heading">
-            <strong>All loaded sessions</strong>
+            <strong>{scopeCopy.heading}</strong>
             {locationDisplay !== "unavailable" && (
               <button
                 ref={fullNamesRef}
@@ -287,7 +287,7 @@ export default function SessionJumpPicker({
               </button>
             )}
           </div>
-          <span>All workspace states (active, closed, archived).{sourceHint ? ` ${sourceHint}` : ""}</span>
+          <span>{scopeCopy.description}</span>
         </div>
         <div className="session-jump-search">
           <input
@@ -331,7 +331,7 @@ export default function SessionJumpPicker({
         </ul>
         {candidates.length === 0 && (
           <output className="session-jump-empty">
-            {emptyJumpMessage(sourceStatus, sessions.length)}
+            {emptyJumpMessage(sourceStatus, sessions.length, runningOnly)}
           </output>
         )}
         <div id="session-jump-hints" className="session-jump-hints">
