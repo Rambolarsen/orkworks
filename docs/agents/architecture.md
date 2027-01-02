@@ -1591,9 +1591,22 @@ plan while the child is still running. Only an observed child end frees that
 slot here. The decision model performs no I/O.
 
 The [private trial](../superpowers/plans/2026-12-27-research-challenge.md)
-under [ADR 0162](../adr/0162-one-file-research-qualification.md) holds a
-disposable directory and its assigned file. It checks the original running
-child before one read and checks the same file again before accepting the
+under [ADR 0162](../adr/0162-one-file-research-qualification.md) checks
+[one-file preparation](../adr/0174-one-file-preparation.md) before spawn.
+It compares supplied ordinary lineage and hierarchy evidence against the
+original assignment. Only a one-use handoff from the same trial can apply
+the staged decision, and the grant must still be current. A lost reply
+keeps the slot occupied. A lookup requires the current reader’s scope to
+match the workspace, run, assignment and paired view. Under
+[ADR 0176](../adr/0176-one-file-storage.md) a committed lookup also
+checks the original manifest, lineage, records and charges against
+independent expectations. The owner still supplies authority, original
+projections and continuity of both stores. Missing proof leaves the
+outcome unavailable. No lookup can issue a handoff.
+
+The trial holds a disposable directory and its assigned file. It checks
+the original running child before one read and checks the same file again
+before accepting the
 [first report](../validation/first-report-producer-contract.md#exact-first-report-request-and-acceptance-order).
 The trial validates the complete canonical request against the assignment,
 question, captured line and disclosed answer. It retains the request in
@@ -2000,10 +2013,18 @@ and a SHA-256 digest of the configured launch command, returned by
 once all windows expire), and
 chains the original stdin payload to any custom `statusLine` in project
 `.claude/settings.json` or user `${CLAUDE_CONFIG_DIR:-~/.claude}/settings.json`
-with OrkWorks auth tokens stripped. Enabled probes run concurrently. The response exposes only validated quota windows and
-the time of observation. The Settings component drops results after a failed
-refresh and discards them when the workspace or configuration changes. The
-route does not update session-level capacity or Taskmaster selection.
+with OrkWorks auth tokens stripped. Enabled probes run concurrently. The response exposes only validated quota windows,
+the time of observation, and a stale flag for retained Codex and Copilot
+readings. See the [account quota contract](harness-integration-contracts.md#coding-tool-account-quota).
+The sidecar keeps at most one previous verified reading per eligible tool
+for the last workspace/configuration scope, with an opaque process-local
+comparison key. Only an explicit RPC internal error with matching pre/post
+account proof and executable identity can reuse it. Unknown or changed scope
+and cancelled or conflicting probes discard the previous reading. The
+Settings component accepts a stale result only when this mounted panel
+already displayed that exact reading; a failed HTTP/IPC request clears the
+panel and a workspace or configuration change remounts it. The route does
+not update session-level capacity or Taskmaster selection.
 
 ## Fixed desktop shell
 

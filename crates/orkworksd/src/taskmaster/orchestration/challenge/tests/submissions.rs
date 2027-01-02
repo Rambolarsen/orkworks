@@ -58,6 +58,70 @@ fn replay_requires_the_stored_fingerprint_as_well_as_the_bytes() {
     assert_eq!(deny_report(&mut trial, submission, None), Refusal::Conflict);
 }
 
+#[test]
+fn retry_rejects_another_childs_receipt_in_either_readiness_order() {
+    let other = Fixture::fresh();
+    let foreign = first_receipt(
+        &mut after_read(&other),
+        other.submission(&other.bytes(7)),
+        other.open(),
+    );
+    for ready_first in [false, true] {
+        let f = Fixture::fresh();
+        let mut trial = after_read(&f);
+        let bytes = f.bytes(if ready_first { 8 } else { 7 });
+        let submission = f.submission(&bytes);
+        if ready_first {
+            trial.apply(f.ready(), None).unwrap();
+        }
+        let original = first_receipt(&mut trial, submission, f.open());
+        if !ready_first {
+            trial.apply(f.ready(), None).unwrap();
+        }
+        fs::remove_file(f.file()).unwrap();
+        expect_replay(&mut trial, submission, &original);
+        assert!(foreign != original);
+        // Even an unchanged head cannot authorize extra fields in the reply.
+        let mut extended: Value = serde_json::from_slice(&original).unwrap();
+        extended["answer"] = json!(std::str::from_utf8(&f.line[..32]).unwrap());
+        for swapped in [&foreign, &canonical(&extended).unwrap()] {
+            let Source::Accepted { receipt, .. } = &mut trial.source else {
+                panic!("missing accepted receipt");
+            };
+            *receipt = swapped.as_slice().into();
+            assert_eq!(deny_report(&mut trial, submission, None), Refusal::Conflict);
+        }
+    }
+}
+
+#[test]
+fn retry_checks_the_original_task_head_and_answer_against_the_accepted_request() {
+    let f = Fixture::fresh();
+    let mut trial = after_read(&f);
+    let bytes = f.bytes(7);
+    let submission = f.submission(&bytes);
+    first_receipt(&mut trial, submission, f.open());
+    trial.apply(f.ready(), None).unwrap();
+    let original = trial.run.state.report.unwrap().request;
+    for changed in [
+        Report {
+            expected_task: 8,
+            ..original
+        },
+        Report {
+            head: id(61),
+            ..original
+        },
+        Report {
+            value: id(62),
+            ..original
+        },
+    ] {
+        trial.run.state.report.as_mut().unwrap().request = changed;
+        assert_eq!(deny_report(&mut trial, submission, None), Refusal::Conflict);
+    }
+}
+
 fn rejects_resealed(f: &Fixture, mutate: impl FnOnce(&mut Value)) {
     let mut trial = after_read(f);
     let mut request = f.request(7);

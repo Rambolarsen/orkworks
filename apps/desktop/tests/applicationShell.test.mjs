@@ -402,12 +402,82 @@ if (process.versions.electron) {
           await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [] }).catch(() => {});
           win.webContents.debugger.detach();
         }
-        await evaluate('fixture.quotaUnavailable = true; document.querySelector(".settings-tool-usage button").click()');
-        await waitFor('fixture.quotaRefreshes === 2 && document.querySelector(".settings-tool-usage button:not([disabled])")');
-        assert.deepEqual(await evaluate(`[...document.querySelectorAll('.settings-tool-usage-tool')]
-          .filter(row => row.innerText.includes('Usage unavailable')).map(row => row.querySelector('strong').innerText)`),
-          ['Codex', 'GitHub Copilot']);
-        assert.doesNotMatch(await evaluate('document.querySelector(".settings-tool-usage").textContent'), /75% remaining/);
+        // #3898 Gherkin verification. The backend fixture supplies an explicit
+        // stale marker only after synthetic same-account verification.
+        const t1 = '2026-12-14T12:00:00Z';
+        const t2 = '2026-12-14T13:00:00Z';
+        const reading = (bucket, percent, observedAt, stale = false) => ({
+          observedAt, stale, windows: [{bucket, remainingPercent: percent, minutes: 300, resetsAt: 1800000000}],
+        });
+        const codexT1 = reading('codex', 75, t1);
+        const copilotT1 = reading('Premium interactions', 60, t1);
+        const copilotT2 = reading('Premium interactions', 50, t2);
+        const refreshUsage = async (result, fail = false) => {
+          const count = await evaluate('fixture.quotaRefreshes');
+          await evaluate(`fixture.quotaResponse=${javascriptLiteral(result)}; fixture.quotaFail=${fail}; document.querySelector(".settings-tool-usage button").click()`);
+          await waitFor(`fixture.quotaRefreshes === ${count + 1} && document.querySelector(".settings-tool-usage button:not([disabled])")`);
+        };
+        const row = async (tool) => evaluate(`(() => {
+          const row = [...document.querySelectorAll('.settings-tool-usage-tool')].find(row => row.querySelector('strong').innerText === ${javascriptLiteral(tool)});
+          if (!row) return null;
+          const stale = row.querySelector(':scope > .settings-tool-usage-status--error');
+          const windows = row.querySelector(':scope > .settings-tool-usage-windows');
+          const staleBounds = stale?.getBoundingClientRect();
+          const windowBounds = windows?.getBoundingClientRect();
+          return {
+            text: row.innerText,
+            checked: row.querySelector('.settings-tool-usage-checked time')?.dateTime,
+            staleAboveWindows: staleBounds && windowBounds
+              ? staleBounds.height > 0 && windowBounds.height > 0 && staleBounds.bottom <= windowBounds.top
+              : null,
+          };
+        })()`);
+        await refreshUsage({codex: codexT1, copilot: copilotT1});
+        await refreshUsage({codex: {...codexT1, stale: true}, copilot: copilotT2});
+        let codexRow = await row('Codex');
+        let copilotRow = await row('GitHub Copilot');
+        assert.match(codexRow.text, /75% remaining/);
+        assert.match(codexRow.text, /Stale/);
+        assert.equal(codexRow.staleAboveWindows, true, 'stale status belongs above quota windows');
+        assert.equal(codexRow.checked, t1);
+        assert.match(copilotRow.text, /50% remaining/);
+        assert.doesNotMatch(copilotRow.text, /Stale/);
+        assert.equal(copilotRow.checked, t2);
+        assert.doesNotMatch(await evaluate('document.querySelector(".settings-tool-usage").textContent'), /Couldn’t refresh usage/);
+
+        await refreshUsage({codex: {...codexT1, stale: true}, copilot: {...copilotT2, stale: true}});
+        codexRow = await row('Codex');
+        copilotRow = await row('GitHub Copilot');
+        assert.match(codexRow.text, /Stale/);
+        assert.match(copilotRow.text, /Stale/);
+        assert.equal(codexRow.staleAboveWindows, true);
+        assert.equal(copilotRow.staleAboveWindows, true);
+        assert.equal(codexRow.checked, t1);
+        assert.equal(copilotRow.checked, t2);
+        assert.match(await evaluate('document.querySelector(".settings-tool-usage").textContent'), /Couldn’t refresh usage/);
+        await captureReplay('settings-usage-stale');
+
+        const codexT2 = reading('codex', 40, t2);
+        await refreshUsage({codex: codexT2, copilot: null});
+        codexRow = await row('Codex');
+        assert.match(codexRow.text, /40% remaining/);
+        assert.doesNotMatch(codexRow.text, /Stale/);
+        assert.equal(codexRow.checked, t2);
+        assert.match((await row('GitHub Copilot')).text, /Usage unavailable/);
+
+        // Whole-request error, without scope evidence: clear all readings.
+        await refreshUsage({}, true);
+        assert.equal(await evaluate('document.querySelector(".settings-tool-usage-tools")'), null);
+        assert.match(await evaluate('document.querySelector(".settings-tool-usage").textContent'), /Couldn’t refresh usage/);
+        await refreshUsage({codex: {...codexT2, stale: true}, copilot: null});
+        assert.match((await row('Codex')).text, /Usage unavailable/);
+        await refreshUsage({codex: codexT1, copilot: copilotT1});
+        // No verified account means null, never merge a past reading in the renderer.
+        await refreshUsage({codex: null, copilot: null});
+        assert.match((await row('Codex')).text, /Usage unavailable/);
+        assert.match((await row('GitHub Copilot')).text, /Usage unavailable/);
+        assert.doesNotMatch(await evaluate('document.querySelector(".settings-tool-usage").textContent'), /75% remaining|60% remaining|Stale/);
+        await evaluate('delete fixture.quotaResponse; delete fixture.quotaFail');
 
         const healthyPaint = await evaluate(`(() => {
           const root = document.documentElement;
@@ -8032,6 +8102,57 @@ if (process.versions.electron) {
   const { tmpdir } = await import('node:os');
   const { join, resolve } = await import('node:path');
   const { build } = await import('esbuild');
+  function replayOutput(scenario, requested) {
+    const links = scenario === 'app-review-terminal-links';
+    const replay = ['app-review-replay', 'app-review-terminal-fill'].includes(scenario);
+    const optional = ['jump-to-session','app-getting-started','app-tool-setup','app-settings-keyboard','session-attention-filter','app-creation-draft-selection','actions','region-focus','document-offline-switch'].includes(scenario);
+    if (!links && requested && (replay || optional)) {
+      const path = resolve(requested);
+      mkdirSync(path, { recursive: true });
+      return { path, temporary: false };
+    }
+    if (!links && !replay) return undefined;
+    const prefix = links ? 'orkworks-terminal-links-artifacts-' : 'orkworks-replay-artifacts-';
+    return { path: mkdtempSync(join(tmpdir(), prefix)), temporary: true };
+  }
+
+  function finishReplay(output, verify) {
+    try {
+      verify();
+    } catch (error) {
+      if (output) console.error('Replay artifacts:', output.path);
+      throw error;
+    }
+    if (output?.temporary) {
+      rmSync(output.path, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    } else if (output) {
+      console.log('Replay artifacts:', output.path);
+    }
+  }
+
+  test('successful shell runs release only auto-created replay folders', async () => {
+    const { existsSync } = await import('node:fs');
+    const requested = mkdtempSync(join(tmpdir(), 'orkworks-output-test-'));
+    try {
+      for (const scenario of ['app-review-replay', 'app-review-terminal-links']) {
+        const output = replayOutput(scenario);
+        try {
+          writeFileSync(join(output.path, 'subprocess.log'), 'test');
+          assert.throws(() => finishReplay(output, () => { throw new Error('failed'); }), /failed/);
+          assert.ok(existsSync(output.path));
+          finishReplay(output, () => {});
+          assert.ok(!existsSync(output.path));
+        } finally {
+          rmSync(output.path, { recursive: true, force: true });
+        }
+      }
+      finishReplay(replayOutput('app-review-replay', requested), () => {});
+      assert.ok(existsSync(requested));
+      assert.equal(replayOutput('actions'), undefined);
+    } finally {
+      rmSync(requested, { recursive: true, force: true });
+    }
+  });
   for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-nav-shortcuts','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-breakdown-actions','recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history','recommendation-action-dismiss','recommendation-action-dismiss-failed','app-review-branch-documents','app-review-round-trip','jump-to-session','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','peon-capture-inspector','app-skills-picker','app-getting-started','app-workspace-picker-connecting','app-peon-health','app-workspace-hook-notice','app-session-attention-alerts','app-session-auto-archive-alerts','app-session-alert-resume-warning','app-startup-composer','app-tool-setup','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-active-save-queue','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-short-chrome','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-replay-cancel','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','app-creation-draft-recovery','app-creation-draft-late','app-creation-draft-budget','app-creation-draft-selection','app-creation-draft-predispatch','app-creation-draft-invalid','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-queued-arrows','sessions-browse','session-attention-filter','session-group-context','terminal-copy-context-menu','terminal-launch-color','terminal-warm-browse-fit','terminal-renderer-lifecycle','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','document-offline-switch','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
     const require = createRequire(import.meta.url);
     const root = fileURLToPath(new URL('../', import.meta.url));
@@ -8049,14 +8170,9 @@ if (process.versions.electron) {
       : harnesses.length ? harnesses.map(tool => tool.id)
       : scenario === 'app-coding-tools-keyboard' ? [] : ['generic-shell'];
     const directory = mkdtempSync(join(tmpdir(), 'orkworks-shell-'));
-    const replayArtifacts = ['app-review-replay','app-review-terminal-fill'].includes(scenario)
-      || (['jump-to-session','app-getting-started','app-tool-setup','app-settings-keyboard','session-attention-filter','app-creation-draft-selection','actions','region-focus','document-offline-switch'].includes(scenario) && !!process.env.ORKWORKS_REPLAY_ARTIFACT_DIR)
-      ? (process.env.ORKWORKS_REPLAY_ARTIFACT_DIR ? resolve(process.env.ORKWORKS_REPLAY_ARTIFACT_DIR) : mkdtempSync(join(tmpdir(), 'orkworks-replay-artifacts-')))
-      : scenario === 'app-review-terminal-links'
-        ? mkdtempSync(join(tmpdir(), 'orkworks-terminal-links-artifacts-'))
-        : undefined;
-    if (replayArtifacts) mkdirSync(replayArtifacts, { recursive: true });
     try {
+      const output = replayOutput(scenario, process.env.ORKWORKS_REPLAY_ARTIFACT_DIR);
+      const replayArtifacts = output?.path;
       if (settingsUsage) {
         const { renderOrklorePreview } = await import('../vite.config.mjs');
         writeFileSync(join(directory, 'orklorePreview.html'), renderOrklorePreview());
@@ -8496,7 +8612,10 @@ if (process.versions.electron) {
               if(path==='/harnesses/usage/refresh'){
                 fixture.quotaMethod=options.method;
                 fixture.quotaRefreshes=(fixture.quotaRefreshes??0)+1;
-                const result=response({codex:fixture.quotaUnavailable?null:{observedAt:'2026-12-14T12:00:00Z',windows:[{bucket:'codex',remainingPercent:75,minutes:300,resetsAt:1800000000}]}});
+                const result=fixture.quotaFail
+                  ? {ok:false,status:503,json:async()=>({})}
+                  : response(fixture.quotaResponse??{codex:fixture.quotaUnavailable?null:{observedAt:'2026-12-14T12:00:00Z',windows:[{bucket:'codex',remainingPercent:75,minutes:300,resetsAt:1800000000}]}});
+
                 if(fixture.deferQuotaRefresh){
                   fixture.quotaSignal=options.signal;
                   return new Promise(resolve=>{fixture.releaseQuota=()=>resolve(result);});
@@ -9013,9 +9132,8 @@ if (process.versions.electron) {
         { env, timeout: 30000, logDir: directory, windowsHide: true });
       if (replayArtifacts) {
         writeFileSync(join(replayArtifacts, 'subprocess.log'), [result.error?.stack, result.stdout, result.stderr].filter(Boolean).join('\n'));
-        console.log('Replay artifacts:', replayArtifacts);
       }
-      assertShellSubprocess(result);
+      finishReplay(output, () => assertShellSubprocess(result));
     } finally {
       rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }

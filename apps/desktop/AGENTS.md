@@ -65,11 +65,14 @@ ORKWORKS_REPLAY_ARTIFACT_DIR="$(mktemp -d)" pnpm --dir apps/desktop exec node --
 
 The hidden Electron window opens Settings > Coding tools and activates Refresh
 with Space. The test checks a synthetic Codex five-hour window at 75% remaining,
-its reset and last-checked times, and an unavailable GitHub Copilot row. A
-second refresh checks that the previous Codex allowance disappears.
+its reset and last-checked times, and an unavailable GitHub Copilot row.
+Following refreshes check independent fresh and stale readings, unchanged
+timestamps, both verified quota failures, recovery, an unreachable backend,
+and no resurrection after uncertainty, remount or an aborted old-workspace
+response. Sidecar/provider tests establish account and configuration proof.
 
-Look in the printed directory for `settings-usage.png`, `settings-usage.json`
-and `subprocess.log`. An assertion failure also attempts a `failure` PNG/JSON
+Look in the printed directory for `settings-usage.png`, `settings-usage.json`, `settings-usage-stale.png`,
+`settings-usage-stale.json` and `subprocess.log`. An assertion failure also attempts a `failure` PNG/JSON
 pair. Startup failures or timeouts may leave only the log. Without the variable
 the same assertions run without saving snapshots.
 
@@ -82,7 +85,8 @@ Linux without a display uses the runner's Xvfb path.
 From the repository root, run the existing Electron runner's replay scenario:
 
 ```bash
-pnpm --dir apps/desktop exec node --experimental-strip-types --test --test-name-pattern='fixed shell: app-review-replay$' tests/applicationShell.test.mjs
+ORKWORKS_REPLAY_ARTIFACT_DIR="$(mktemp -d)" \
+  pnpm --dir apps/desktop exec node --experimental-strip-types --test --test-name-pattern='fixed shell: app-review-replay$' tests/applicationShell.test.mjs
 ```
 
 It exercises the real App, HistoricalTerminal, xterm DOM rendering and resize
@@ -92,8 +96,9 @@ when resized, and recovery after an initially hidden mount. This does not run
 a sidecar/PTY or qualify packaged/native-platform behavior.
 
 The runner uses a temporary Electron profile and removes its fixture directory.
-Replay PNG/JSON snapshots and the subprocess log remain in the printed temporary
-artifact directory; set `ORKWORKS_REPLAY_ARTIFACT_DIR` to choose another location.
+The command above keeps PNG/JSON snapshots and the subprocess log in the printed
+directory. Remove it after reviewing the evidence. Without `ORKWORKS_REPLAY_ARTIFACT_DIR`,
+the runner deletes generated replay output on success and keeps it on assertion failure.
 An assertion failure also attempts a `failure` snapshot. A subprocess timeout or
 startup failure may leave only its log. Linux without DISPLAY uses the runner's
 existing Xvfb path and test-only `--no-sandbox`; this command does not establish

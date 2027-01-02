@@ -47,6 +47,7 @@ pub(crate) struct VerifiedAssignment {
 }
 
 pub(crate) use command::ReviewedHarness;
+pub(in crate::taskmaster) use prepared::initial_material;
 
 /// Keep the allocation alongside the reviewed harness through binding.
 /// The preparation records and prompt do not survive the admission.

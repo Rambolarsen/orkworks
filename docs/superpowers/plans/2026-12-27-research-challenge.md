@@ -123,9 +123,13 @@ a receipt containing the file's 32 hexadecimal digits, even in a mixed-case
 report ID, before publishing anything. The run decision stays internal.
 
 The trial checks the child and request rate again on replay. The request
-bytes, fingerprint and input revision must match. A match returns the same
-body without reopening the file or advancing any version. The replay flag
-stays outside the body. Neither request nor reply enters snapshots, hints
+bytes, fingerprint and input revision must match. The trial then checks
+the original task version, report digest and answer digest against those
+bytes and rebuilds the expected receipt. A different cached body fails
+even when its head matches. An exact retry returns the same body without
+reopening the file or advancing any version, including after readiness
+changes the current task version. The replay flag stays outside the body.
+Neither request nor reply enters snapshots, hints
 or diagnostics. A binding change, workspace loss, child end, closure or
 dropping the trial releases the pair. This private check sends no HTTP
 response and supplies no [durable receipt](../../validation/first-report-outcome-inventory.md).

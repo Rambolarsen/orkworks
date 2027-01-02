@@ -11,14 +11,19 @@ use std::{
 
 mod collection;
 mod completion;
+mod preparation;
 mod submission;
 #[cfg(test)]
 mod tests;
 
 // One original research task, one selected report, no review tasks or execution.
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct ChallengeScope {
     pub(super) binding: Binding,
     pub(super) parent_attachment: Id,
+    // Binds both complete ordered role startups, including automatic inputs.
+    pub(super) startup: Id,
+    pub(super) group: Id,
     // Digest of the full approved line, including LF.
     pub(super) digest: Id,
     pub(super) report: ReportScope,
@@ -26,6 +31,7 @@ pub(super) struct ChallengeScope {
 
 // The fixture supplies the reviewed labels as SHA-256 of their original text.
 // The reservation's identifier and its source digest are distinct facts.
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct ReportScope {
     pub(super) plan_id: Id,
     pub(super) question_id: Id,
@@ -94,6 +100,13 @@ pub(super) struct Trial {
 }
 
 enum Source {
+    Unprepared {
+        digest: Id,
+        startup: Id,
+        group: Id,
+    },
+    Preparing(Box<preparation::Pending>),
+    // Only the original handoff can make the file eligible for pinning.
     Waiting(Id),
     Held {
         file: ChallengeFile,
@@ -134,7 +147,11 @@ impl Trial {
         check_platform(std::env::consts::OS)?;
         Ok(Self {
             run: ResearchRun::new(scope.binding)?,
-            source: Source::Waiting(scope.digest),
+            source: Source::Unprepared {
+                digest: scope.digest,
+                startup: scope.startup,
+                group: scope.group,
+            },
             report_scope: scope.report,
             parent_record: collection::Record::Waiting,
             parent_attachment: scope.parent_attachment,
@@ -156,7 +173,8 @@ impl Trial {
         if event.startup.is_some()
             || matches!(
                 event.action,
-                Action::Publish(_)
+                Action::Launch(_, Step::Prepare(_))
+                    | Action::Publish(_)
                     | Action::Coordinate(_)
                     | Action::Synthesize { .. }
                     | Action::Ui(Review {
@@ -167,7 +185,24 @@ impl Trial {
         {
             return Err(Refusal::Unauthorized);
         }
-        let (next, decision) = self.run.staged(event.evidence, event.action)?;
+        // An interruption while saving or waiting to spawn closes the
+        // one-file attempt. Keep the last proven launch state and its slot.
+        let state = &self.run.state;
+        let interrupted = matches!(
+            (event.evidence, event.action),
+            (Evidence::Owner, Action::Interrupted(attempt))
+                if state.attempt == Some(attempt) && state.grant_eligible()
+                    && matches!(state.launch, Launch::Allocated(_) | Launch::Prepared(_))
+        );
+        let (next, decision) = if interrupted {
+            self.source = Source::Closed;
+            self.run.stage(event.action, |next| {
+                next.phase = Phase::Blocked;
+                next.advance(Change::Task)
+            })?
+        } else {
+            self.run.staged(event.evidence, event.action)?
+        };
         match event.action {
             Action::Reserve { reservation, .. } if reservation != self.report_scope.reservation => {
                 return Err(Refusal::Unauthorized);
@@ -189,7 +224,10 @@ impl Trial {
         if next.closed()
             || next.workspace_lost
             || matches!(next.launch, Launch::Ended(_))
-            || (matches!(self.source, Source::Held { .. }) && !next.grant_eligible())
+            || (matches!(
+                self.source,
+                Source::Preparing(_) | Source::Waiting(_) | Source::Held { .. }
+            ) && !next.grant_eligible())
         {
             self.source = Source::Closed;
         }

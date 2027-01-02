@@ -51,11 +51,36 @@ kept separate rather than unified behind a shared abstraction):
 | `runtime/claude_inventory/probe.rs` — `sandbox-exec` Seatbelt profile `(deny network*)(deny file-write*)` | New `cfg(windows)` probe path using an AppContainer with no capability SIDs granted (network-denied by default without one) |
 | `#[cfg(target_arch = "aarch64")]` gates | New parallel `#[cfg(all(target_os = "windows", target_arch = "x86_64"))]` gates |
 
-Everything downstream of the probe — `Signal`/`Observation` decoding in
-`claude_inventory.rs`, the comparison/qualification state machine in
-`prompt_authority.rs` and `claude_background.rs`, the Stop/SubagentStop hook
-reporters, `observed_status.rs` publication — is already platform-agnostic
-and needs no change.
+Decoding in `claude_inventory.rs`, the comparison state machine in
+`prompt_authority.rs` and `claude_background.rs`, and `observed_status.rs`
+publication are platform-agnostic. The path from a launched Claude process to a
+qualified sample is not. The table above is not enough to activate the trial;
+the Windows port also needs the prerequisites below.
+
+## Windows prerequisites beyond the probe
+
+Each one is macOS-only today (checked against the source on 2027-01-02). The
+trial cannot produce a qualified sample without all of them.
+
+1. **Process creation time and root continuity.**
+   `runtime/claude_process.rs::start_time` returns `None` on every platform
+   except macOS, so `Root::capture` fails, no Claude root is registered and no
+   inventory sample can pass root continuity. Add a Windows `start_time`
+   (process creation time from `GetProcessTimes`, paired with the PID) and keep
+   the existing waiter-owned lifetime binding. `QueryFullProcessImageNameW`
+   replaces only the executable-path check; it does not replace this.
+2. **Hook installation and invocation.** The job hooks in
+   `harness/integrations/claude.rs` are installed only under
+   `cfg(target_os = "macos")`. Add Windows installation and a working
+   invocation path for the Stop and SubagentStop reporters.
+3. **Submission-digest parity.** `claudePromptDigest` is produced by the shell
+   and Python reporters but not by the PowerShell one. Add it so a Windows
+   submission carries the same digest.
+4. **Completion-gate changes.** Completion scheduling is gated to macOS. Extend
+   the gate to the qualified Windows target.
+
+The implementation plan sizes these four first; together they are larger than
+the trust catalog and the probe.
 
 ## Trust chain (per launch)
 
@@ -64,14 +89,21 @@ and needs no change.
 3. Fetch and Ed25519-verify the `win32-x64` catalog (same TTL/freshness
    logic as `Catalog::claude_window` today).
 4. Require `(hash, size)` to match a catalog entry for the exact running
-   `claude.exe --version`. No match → native attention stays inactive;
-   falls back to current Peon-only behavior.
+   `claude.exe --version`, **and** that version to equal the Windows version
+   recorded in the qualification evidence. A signed catalog match authenticates
+   a release; it does not show that the release passed the Windows scenarios.
+   This mirrors `InventoryImage::prepare`, which pins `INVENTORY_VERSION`
+   (currently `2.1.352`) for macOS. Any other version, including an
+   auto-updated one the catalog lists, stays on the legacy policy until it is
+   requalified. No match → native attention stays inactive; falls back to
+   current Peon-only behavior.
 
 Verified against Anthropic's real release manifest
 (`https://downloads.claude.ai/claude-code-releases/<version>/manifest.json`):
 for the installed build (2.1.358) the published `win32-x64` checksum is an
 exact byte-for-byte match with the local binary, confirming the install-path
-and digest approach transfers directly.
+and digest approach transfers directly. This shows the binary is authentic. It
+does not qualify 2.1.358's inventory behavior; step 4 requires that separately.
 
 ## Sandboxed probe (replaces `sandbox-exec`)
 
@@ -79,13 +111,27 @@ and digest approach transfers directly.
    — omitting all capabilities is the functional equivalent of
    `(deny network*)`; AppContainer processes are low-integrity and
    network-denied by default.
-2. ACL a throwaway empty directory as the container's only writable
-   location (mirrors the macOS profile's private `HOME`); set as `cwd`.
+2. Grant the container narrow file access, each by an explicit ACL entry for
+   the container SID:
+   - read and execute on the verified `claude.exe` and nothing else in its
+     directory;
+   - read-only on the live `.claude/sessions` inventory for the bound session,
+     and no access to credentials, transcripts or other `.claude` content;
+   - write on a throwaway empty directory only (mirrors the macOS profile's
+     private `HOME`).
+
+   An AppContainer needs both the user's and the container's permission, so
+   the empty scratch directory alone cannot reach the inventory.
+   Reproduce the macOS probe's isolation: pass a cleared environment, a
+   private `HOME`/`USERPROFILE` in the scratch directory and an explicit
+   `CLAUDE_CONFIG_DIR`. Setting `cwd` alone does not do this.
 3. Launch `claude.exe agents --json` via `CreateProcess` with
    `STARTUPINFOEX` + `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES` pointing
    at the container SID. Same 500 ms budget and `MAX_BYTES` cap as
    `probe.rs::read`; same "non-empty stderr or non-success exit rejects the
-   sample" policy.
+   sample" policy. The probe is qualified only by a real PID-matched
+   inventory read for a live session, with a check that it opened no
+   credential or transcript file.
 4. `DeleteAppContainerProfile` after the probe returns — no persistent
    state, consistent with "never expose the inventory or adopt a reported
    ID."
@@ -109,8 +155,14 @@ pass on the owner's own machine (not the full macOS matrix):
 2. A delegated/background job runs while the parent waits → probe reports
    Working during the wait, Idle after, matches existing
    `claude_background.rs` `background_tasks` snapshot handling.
-3. An Escape/interrupt mid-answer → probe and Stop hook agree on Unknown,
-   not a false Idle (blocked on the open follow-up above).
+3. An Escape/interrupt mid-answer → the final combined attention decision is
+   Unknown, not a false Idle, whenever the idle sample has neither a qualifying
+   parent-Stop report nor stronger evidence. Unknown is that combined decision,
+   not an inventory signal (the decoder knows only Busy, Idle, Permission and
+   Question) and not Stop-hook output. The macOS record shows the inventory row
+   returning to idle after Escape without a Stop hook, so do not require the
+   probe and the hook to each report Unknown. Log the hook report received, or
+   its absence. Blocked on the open follow-up above.
 
 Each entry logs build/commit, Claude Code version, probe output vs.
 Stop-hook output vs. Peon's concurrent guess, and any mismatch. Mark
@@ -129,6 +181,9 @@ twice.
 - `scripts/claude-catalog/catalog.test.mjs` / `discover.mjs`: extend to
   cover the `win32-x64` manifest key, including rejecting a payload missing
   it.
+- Rust: Windows `start_time` and root-capture tests, a version-gate test
+  (a catalog-listed version other than the qualified one stays inactive), and
+  hook-installation and digest-parity tests for the PowerShell reporter.
 - `cargo build --locked` / `cargo test --locked` / `cargo fmt --check`
   against `crates/orkworksd/Cargo.toml`, plus `bash scripts/verify-repo.sh`.
 
@@ -149,5 +204,11 @@ needs explicit owner approval before any runtime code ships.
 
 Sections confirmed in chat on 2027-01-01: architecture/scope, trust/sandbox
 flow, qualification/testing/rollout (including the Escape-check follow-up
-left open rather than solved here). Awaiting written-spec review before
-`writing-plans`.
+left open rather than solved here).
+
+Revised on 2027-01-02 after automated review of this PR. Added the Windows
+prerequisites section, the exact-version gate, narrow AppContainer file access
+and environment isolation, and the combined-decision Unknown criterion, each
+checked against the source. The owner confirmed the original scope; the
+enlarged scope above has not been confirmed. Awaiting owner re-approval and
+written-spec review before `writing-plans`.

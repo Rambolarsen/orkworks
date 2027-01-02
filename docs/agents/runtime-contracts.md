@@ -79,10 +79,24 @@ of published records does not prove complete upstream hook invocation.
 ## Metadata protocol
 
 The accepted [ordinary-session storage contract](../../specs/session-storage.md)
-changes authority only after qualified format-2 cutover; implementation is
-pending. [ADR 0103](../adr/0103-sqlite-session-storage.md) and its delivery plan
-preserve current native/hierarchy gates, content and retention settings. Existing
-format-1 paths below remain current until activation.
+describes an implemented SQLite (format 2) adapter behind the `sqlite-activation`
+Cargo feature. Storage authority is per workspace and per build:
+
+- **Default and signed builds:** the feature is off, so ordinary sessions stay on
+  format-1 JSON (`sessions/`, `session-state/`). A sidecar without the feature
+  refuses a workspace already switched to SQLite.
+- **Development and personal builds:** `pnpm dev:sqlite` and the personal
+  packaging channel enable the feature, which only makes SQLite *available*. An
+  untouched workspace stays on JSON.
+- **Switched workspace:** only the owner's offline `workspace-storage` command
+  moves a workspace to SQLite, under separate owner approval. Once switched, the
+  SQLite store is authoritative for that workspace.
+
+Signed-release activation is pending the
+[rollout gates](../superpowers/plans/2026-12-22-sqlite-activation.md#10-roll-out).
+[ADR 0103](../adr/0103-sqlite-session-storage.md) keeps the original approval
+history and native/hierarchy, content and retention gates. Format-1 paths below
+remain current for any workspace not switched.
 
 The detailed paths, bounds, lifecycle, authentication, and ADR reference are in the [architecture concept](architecture.md#metadata-protocol).
 
@@ -280,7 +294,7 @@ to ordinary Codex sessions. Automated orchestration stays disabled.
    - **`LegacyJson`:** the workspace lock serializes admission, and exclusive
      local `session-state/<id>.handover` files fence the predecessor and block
      the successor during startup.
-   - **`ActivatedSql` (schema v4, [ADR 0103](../adr/0103-sqlite-session-storage.md#amendment--2026-12-28-ordinary-schema-4-worktree-transfer-fences); `sqlite-activation` remains disabled in packaged builds):**
+   - **`ActivatedSql` (schema v4, [ADR 0103](../adr/0103-sqlite-session-storage.md#amendment--2026-12-28-ordinary-schema-4-worktree-transfer-fences); `sqlite-activation` is on only in development and the owner's personal builds, off in signed releases):**
      admission holds `org.reserve` and dual session lanes before final
      re-inspection, revalidates runtime identity, live peers, and caller
      liveness inside `ExecutionRequest`/`ExecutionGrant` without holding

@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { ModuleKind, ScriptTarget, transpileModule } from "typescript";
+import { transpileToCommonJs } from "./helpers/transpileToCommonJs.mjs";
 import { createPeonSelectionTransaction, normalizePeonSelectionInput } from "../electron/peonSelectionTransaction.ts";
 import { DEFAULT_HOTKEYS, readSettings, settingsWithPeonSelection, writeSettings } from "../electron/settingsMemory.ts";
 import type { PeonSelectionSaveResult } from "../src/providerTypes.ts";
@@ -56,14 +56,14 @@ function saveHarness(directory: string, persist = writeSettings, revoke = async 
     },
     persistedOllamaBaseUrl: () => "http://127.0.0.1:11434",
   };
-  const compiled = transpileModule(`
+  const compiled = transpileToCommonJs(`
     let currentSettings = readSettings(app.getPath("userData"));
     let settingsWriteQueue = Promise.resolve();
     ${snippet("function rendererSettings(", "function providerModelCacheKey(")}
     const projectSettings = settings => rendererSettings(settings);
     ${snippet("  let peonAuthorityChanges = 0;", "  const compareClaude = claudeDiagnosticsEnabled(")}
     ${snippet('  ipcMain.handle("save-peon-selection"', "  // Compatibility IPC")}
-  `, { compilerOptions: { module: ModuleKind.CommonJS, target: ScriptTarget.ES2022 } }).outputText;
+  `);
   new Function(...Object.keys(injected), compiled)(...Object.values(injected));
   return { transaction, selection, save: (value: unknown = selection) => handler(undefined, value) };
 }

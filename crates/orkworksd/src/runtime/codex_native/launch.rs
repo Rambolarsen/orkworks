@@ -64,7 +64,7 @@ impl ExecutableIdentity {
             ctime_nsec: metadata.ctime_nsec(),
         })
     }
-    fn key(&self) -> String {
+    pub(crate) fn key(&self) -> String {
         #[cfg(unix)]
         {
             format!(

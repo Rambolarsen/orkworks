@@ -59,6 +59,97 @@ def bootstrap_replies():
     return [ok(RECORD), ok({"validated": True, "metadataRevision": "7"}), ok(RECORD)]
 
 
+class SessionCliTests(unittest.TestCase):
+    record = dict(RECORD, harnessId="codex", lifecycle="alive", attention="working",
+                  lastActivity="2027-01-02T07:00:00Z", task="review", workPhase="testing",
+                  nextAction=None, workspace="/private", actionToken="private",
+                  handoverCheckpoint={"text": "private"})
+
+    def cli(self, port, *args, marker="1", **extra):
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith("ORKWORKS_") and k != "CODEX_NETWORK_PROXY_ACTIVE"}
+        env.update(ORKWORKS_SESSION_ID=RECORD["id"], ORKWORKS_PORT=str(port),
+                   ORKWORKS_REPORT_TOKEN=TOKEN)
+        if marker is not None:
+            env["ORKWORKS_SESSION_METADATA_API_VERSION"] = marker
+        env.update(extra)
+        result = subprocess.run([sys.executable, str(SCRIPT.parents[3] / "scripts/orkworks"), *args],
+                                capture_output=True, text=True, timeout=15, env=env)
+        self.assertNotIn(TOKEN, result.stdout + result.stderr)
+        self.assertNotIn("private", result.stdout + result.stderr)
+        self.assertEqual(result.stderr, "")
+        payload = json.loads(result.stdout)
+        self.assertEqual(payload.pop("protocolVersion"), 1)
+        return result.returncode, payload
+
+    def test_reads_are_single_scoped_gets_and_project_only_public_fields(self):
+        with endpoint([ok(self.record)] * 3) as (port, requests):
+            code, status = self.cli(port, "status", "--json")
+            self.assertEqual((code, status), (0, {"connection": "ready", "scope": "session",
+                "capabilities": {"sessionRead": True, "metadataRead": True,
+                                 "metadataWrite": False, "workspaceRead": False}}))
+            self.assertEqual(self.cli(port, "session", "show", "--json"),
+                             (0, {"session": {"id": "session-1", "harnessId": "codex",
+                                 "lifecycle": "alive", "attention": "working",
+                                 "lastActivityAt": self.record["lastActivity"]}}))
+            self.assertEqual(self.cli(port, "metadata", "get", "--json", marker=None,
+                                      ORKWORKS_SESSION_STORAGE_PROTOCOL="sidecar-v1"),
+                             (0, {"metadata": {k: self.record[k] for k in
+                                  ("id", "metadataRevision", "task", "workPhase", "nextAction", "summary")}}))
+            self.assertEqual(requests, [("GET", "/sessions/session-1/metadata", "Bearer " + TOKEN, None)] * 3)
+
+    def test_session_attention_preserves_uncertainty_and_rejects_invalid_states(self):
+        cases = [("alive", "unknown", 0), ("alive", None, 0), ("alive", "invalid", 1),
+                 ("dead", "unknown", 1), ("dead", None, 0), ("invalid", None, 1)]
+        replies = [ok(dict(self.record, lifecycle=life, attention=value)) for life, value, _ in cases]
+        with endpoint(replies) as (port, requests):
+            for life, value, expected in cases:
+                with self.subTest(lifecycle=life, attention=value):
+                    code, result = self.cli(port, "session", "show")
+                    self.assertEqual(code, expected)
+                    if expected == 0:
+                        self.assertEqual(result["session"]["attention"], value)
+                    else:
+                        self.assertEqual(result, {"error": "invalid_response"})
+            self.assertEqual(len(requests), len(cases))
+
+    def test_no_authority_or_unsupported_operations_make_no_requests(self):
+        with endpoint([]) as (port, requests):
+            for args in [("session", "stop"), ("sessions", "list"), ("metadata", "patch"),
+                         ("session", "show", "--id", "other"), ("worktree", "report", "--clear"),
+                         ("status", "--http-proxy", "http://127.0.0.1:1")]:
+                self.assertEqual(self.cli(port, *args)[0], 2)
+            for args in [("status",), ("session", "show"), ("metadata", "get")]:
+                for marker in (None, "2"):
+                    self.assertEqual(self.cli(port, *args, marker=marker)[0], 3)
+            self.assertEqual(self.cli(port, "status", ORKWORKS_REPORT_TOKEN="")[0], 3)
+            self.assertEqual(requests, [])
+
+    def test_reject_invalid_or_foreign_responses_and_hide_diagnostics(self):
+        replies = [ok(dict(self.record, id="other")), ok(dict(self.record, task={"secret": TOKEN})),
+                   ok(dict(self.record, summary=TOKEN)), ok(b"not json"),
+                   (302, {}, {"Location": "http://127.0.0.1:1/"}), (401, TOKEN, {}),
+                   (403, TOKEN, {}), (404, TOKEN, {}), (503, TOKEN, {})]
+        with endpoint(replies.copy()) as (port, requests):
+            for code in [1, 1, 1, 6, 1, 3, 3, 4, 6]:
+                actual, result = self.cli(port, "metadata", "get")
+                self.assertEqual(actual, code)
+                self.assertEqual(set(result), {"error"})
+            self.assertEqual(len(requests), len(replies))
+
+    def test_worktree_only_uses_helper_and_never_retries_a_conflict(self):
+        with endpoint([ok(RECORD), ok(dict(RECORD, metadataRevision="8")),
+                       ok(RECORD), (409, {}, {})]) as (port, requests):
+            args = ("worktree", "report", "--path", ".")
+            self.assertEqual(self.cli(port, *args, marker=None), (0, {"metadataRevision": "8"}))
+            self.assertEqual(self.cli(port, *args, marker=None)[0], 5)
+            route = "/sessions/session-1/metadata"
+            self.assertEqual(requests, [
+                ("GET", route, "Bearer " + TOKEN, None),
+                ("PATCH", route, "Bearer " + TOKEN, {"metadataRevision": "7",
+                 "patch": {"agentMetadata": {"worktreePath": str(Path.cwd().resolve())}}})] * 2)
+
+
 class ProducerTests(unittest.TestCase):
     def invoke(self, command, port=1, body="", marker="1", proxy_url=None, **environment):
         env = {key: value for key, value in os.environ.items() if not key.startswith("ORKWORKS_") and key != "CODEX_NETWORK_PROXY_ACTIVE"}

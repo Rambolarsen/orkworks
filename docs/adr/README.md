@@ -251,3 +251,6 @@ See [ADR 0001](./0001-record-architecture-decisions.md) for the rationale.
 - [Compare reported workflow outcomes in OrkLore](0171-orklore-reported-outcomes.md) — Accepted for offline synthetic development in #4303.
 - [Exercise a workspace trial in development Privacy settings](0172-orklore-local-trial.md) — Accepted for synthetic testing in #4313. Live capture stays disabled.
 - [Bind a local workflow trial to one desktop session](0173-orklore-session-trial.md) — Disabled development integration for #4325. No live activation.
+- [Prove one-file preparation without restoring launch authority](0174-one-file-preparation.md) — Accepted for private Rust checks in #4398. A recovered assignment cannot authorize a start.
+- [Scoped CLI access to the owning session](0175-scoped-agent-access.md) — Accepted for phase 1. Workspace access and MCP remain deferred.
+- [Save one-file preparation in a fresh linked pair](0176-one-file-storage.md) — Accepted for offline checks in #4410. Require the original commit and evidence that both stores remain current.

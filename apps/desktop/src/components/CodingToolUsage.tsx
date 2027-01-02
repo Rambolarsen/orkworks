@@ -148,7 +148,30 @@ export default function CodingToolUsage({ tools }: { tools: readonly HarnessConf
     try {
       const url = await window.orkworks.getBackendUrl();
       const result = await refreshCodingToolUsage(url, controller.signal);
-      if (!controller.signal.aborted) setUsage(result);
+      if (!controller.signal.aborted) {
+        const next = { ...result };
+        // A server-side stale reading is only useful if this mounted panel
+        // actually saw that reading. Never resurrect data after an IPC/HTTP
+        // failure, a settings remount or a workspace change.
+        for (const id of ["codex", "copilot", "antigravity", "claude-code"] as const) {
+          const reading = next[id];
+          if (reading?.stale) {
+            const previous = usage?.[id];
+            if (id === "antigravity" || id === "claude-code" ||
+                !previous || previous.observedAt !== reading.observedAt ||
+                JSON.stringify(previous.windows) !== JSON.stringify(reading.windows)) {
+              next[id] = null;
+            }
+          }
+        }
+        setUsage(next);
+        const failedQuota = tools.some((tool) => readingForTool(result, tool.id)?.stale);
+        const anyFresh = tools.some((tool) => {
+          const reading = readingForTool(next, tool.id);
+          return reading !== null && !reading.stale;
+        });
+        setFailed(failedQuota && !anyFresh);
+      }
     } catch {
       if (!controller.signal.aborted) {
         setUsage(null);
@@ -200,6 +223,7 @@ export default function CodingToolUsage({ tools }: { tools: readonly HarnessConf
                   </div>
                   {reading ? (
                     <>
+                      {reading.stale && <span className="settings-tool-usage-status--error">Stale — refresh failed</span>}
                       {reading.windows.length > 0 && (
                         <ul className="settings-tool-usage-windows">
                           {reading.windows.map((window, index) => (

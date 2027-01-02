@@ -55,6 +55,19 @@ if (process.versions.electron) {
       progress("evaluate: SQLite workspace");
       await run("await openWorkspace('/sql')");
       await waitFor(`${liveRows} === "live-1"`, "a SQLite workspace lists running sessions");
+      await click('[data-shell-command="jump-to-session"]');
+      await waitFor("document.querySelector('.session-jump-scope')", "Jump to Session opens on SQLite workspace");
+      const sqlJumpScope = await run("return document.querySelector('.session-jump-scope').textContent");
+      assert.match(sqlJumpScope, /Running sessions/);
+      assert.match(sqlJumpScope, /All sessions/);
+      assert.doesNotMatch(sqlJumpScope, /All workspace states/);
+      await run(`const input = document.querySelector('#session-jump-input');
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "Needle task");
+        input.dispatchEvent(new Event("input", { bubbles: true }));`);
+      await waitFor("document.querySelector('.session-jump-empty')", "unloaded history search shows no-match copy");
+      assert.match(await run("return document.querySelector('.session-jump-empty').textContent"), /No matching running sessions/);
+      await click('[aria-label="Close Jump to Session"]');
+      await waitFor("!document.querySelector('.session-jump-dialog')", "Jump to Session closes");
       await waitFor("document.querySelectorAll('[data-storage-notice]').length === 3", "leftovers are shown");
       await capture("running");
       for (const left of [2, 1, 0]) {
@@ -133,6 +146,11 @@ if (process.versions.electron) {
       await click(id("paged-action-delete"));
       await waitFor(`document.querySelector('${id("paged-detail-empty")}') && document.querySelector('${id("paged-empty")}')`, "deleted");
       assert.doesNotMatch(await run("return document.querySelector('.shell-main').innerText"), /Needle task/);
+      await click('[data-shell-command="jump-to-session"]');
+      await waitFor("document.querySelector('.session-jump-empty')", "Jump to Session shows empty state with zero running sessions");
+      assert.match(await run("return document.querySelector('.session-jump-empty').textContent"), /No running sessions in this workspace/);
+      await click('[aria-label="Close Jump to Session"]');
+      await waitFor("!document.querySelector('.session-jump-dialog')", "Jump to Session closes after empty check");
 
       progress("evaluate: storage errors");
       await run("await fetch('/fixture/break?on=1')");
@@ -186,6 +204,13 @@ if (process.versions.electron) {
       await run("await openWorkspace('/json')");
       await waitFor(`${liveRows} === "json-live,json-past"`, "the JSON workspace is whole again");
       assert.equal(await run("return document.querySelector('.session-view-switch')"), null);
+      await click('[data-shell-command="jump-to-session"]');
+      await waitFor("document.querySelector('.session-jump-scope')", "Jump to Session opens on JSON workspace");
+      const jsonJumpScope = await run("return document.querySelector('.session-jump-scope').textContent");
+      assert.match(jsonJumpScope, /All loaded sessions/);
+      assert.match(jsonJumpScope, /All workspace states/);
+      await click('[aria-label="Close Jump to Session"]');
+      await waitFor("!document.querySelector('.session-jump-dialog')", "Jump to Session closes on JSON workspace");
       const seen = await requests();
       const lists = seen.filter(request => request.method === "GET" && request.url.startsWith("/sessions") && !request.url.slice(1).includes("/"));
       assert.ok(lists.length > 0 && lists.every(request => request.protocol === "1,2"));

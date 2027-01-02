@@ -12,7 +12,7 @@ use super::{
 };
 use crate::session_application::research_bridge::start::ReportSource;
 use crate::taskmaster::root_bootstrap::wire::list;
-use rusqlite::Transaction;
+use rusqlite::{Transaction, TransactionState, DEFAULT_NAME};
 use std::collections::{BTreeMap, HashSet};
 
 #[path = "custody.rs"]
@@ -21,11 +21,45 @@ pub(in super::super) mod custody;
 #[path = "physical.rs"]
 mod physical;
 
+#[path = "settlement.rs"]
+pub(in super::super) mod settlement;
+
+// A deferred transaction enters Read only after its first real lookup.
+// Check both views after the comparison. A writer can see even a complete
+// successor before its commit, or unchanged rows before its first edit.
+fn read_view(at: &Transaction<'_>, budget: &mut Budget) -> Option<()> {
+    if at.is_autocommit()
+        || at.is_busy()
+        || at.transaction_state(DEFAULT_NAME).ok()? != TransactionState::Read
+    {
+        return None;
+    }
+    isolated(at, budget)
+}
+
+fn isolated(at: &Transaction<'_>, budget: &mut Budget) -> Option<()> {
+    budget.observe()?;
+    let dirty: i64 = at
+        .query_row("PRAGMA read_uncommitted", [], |row| row.get(0))
+        .ok()?;
+    budget.json(&dirty)?;
+    (dirty == 0).then_some(())
+}
+
 // The ordinary owner supplies these together. The session is the
 // canonical ResearchSessionStateV1 body, without a hierarchy commit link.
 pub(in super::super) struct Submission<'a> {
     pub(in super::super) source: ReportSource<'a>,
     pub(in super::super) request: &'a [u8],
+}
+
+// Keep the candidate private until a separate comparison succeeds. Borrow
+// the verified inputs, never the waiter, the session or an open transaction.
+pub(in super::super) struct CheckedSubmission<'a> {
+    before: &'a Value,
+    member: &'a Value,
+    proofs: &'a BTreeMap<u64, Vec<u8>>,
+    binding: Binding,
 }
 
 pub(in super::super) struct Publication<'a> {
@@ -36,15 +70,30 @@ pub(in super::super) struct Publication<'a> {
     pub(in super::super) task_version: u32,
 }
 
-impl Publication<'_> {
-    // Equality at H proves neither a live waiter nor a durable acceptance.
+impl<'a> Publication<'a> {
+    // Expose the proposal alone for fixture and budget checks.
+    #[cfg(test)]
     pub(in super::super) fn verify_submission(
         &self,
         before: &Transaction<'_>,
-        local: &ControlInputs<'_>,
+        local: &ControlInputs<'a>,
         submission: Submission<'_>,
         budget: &mut Budget,
     ) -> Option<Binding> {
+        Some(
+            self.capture_submission(before, local, submission, budget)?
+                .binding,
+        )
+    }
+
+    // Equality at H proves neither a live waiter nor a durable acceptance.
+    pub(in super::super) fn capture_submission(
+        &self,
+        before: &Transaction<'_>,
+        local: &ControlInputs<'a>,
+        submission: Submission<'_>,
+        budget: &mut Budget,
+    ) -> Option<CheckedSubmission<'a>> {
         let Submission { source, request } = submission;
         let (assignment, generation, session) = source.into_parts();
         if generation.len() != 64 || session.is_empty() || session.len() > 16 * 1024 {
@@ -77,7 +126,15 @@ impl Publication<'_> {
                 row.table == "research_session_states"
                     && row.key == local.preparation.reservation_key
             })?;
-        (canonical(started.committed.get("body")?).ok()? == session).then_some(binding)
+        if canonical(started.committed.get("body")?).ok()? != session {
+            return None;
+        }
+        Some(CheckedSubmission {
+            before: &self.registry.before.predecessor,
+            member: &local.preparation.member,
+            proofs: local.evidence.manifests,
+            binding,
+        })
     }
 
     // Check the same submission against both snapshots. A historical
@@ -90,13 +147,16 @@ impl Publication<'_> {
         submission: Submission<'_>,
         budget: &mut Budget,
     ) -> Option<Binding> {
-        let binding = self.verify_submission(before, local, submission, budget)?;
+        let original = self.capture_submission(before, local, submission, budget)?;
         self.check_successor(before, after, local, budget)?;
-        Some(binding)
+        read_view(before, budget)?;
+        read_view(after, budget)?;
+        Some(original.binding)
     }
 
-    // This historical comparison can still examine the original pair
-    // after later changes, without restoring child authority.
+    // Fixtures also compare staged effects before deciding how to end
+    // the transaction. This comparison carries no settlement evidence.
+    #[cfg(test)]
     pub(in super::super) fn verify_stored(
         &self,
         before: &Transaction<'_>,
@@ -126,8 +186,9 @@ impl Publication<'_> {
         )
     }
 
-    // Compare the submitted bytes and the retained result at the caller's
-    // current header. This never treats that header as the report's origin.
+    // Isolated history tests can compare request bytes alone. They cannot
+    // identify the original ordinary attempt.
+    #[cfg(test)]
     pub(in super::super) fn verify_retained(
         &self,
         before: &Transaction<'_>,
@@ -137,6 +198,34 @@ impl Publication<'_> {
         budget: &mut Budget,
     ) -> Option<Binding> {
         let binding = self.verify_request(before, local, submitted, budget)?;
+        self.check_current(before, current, local, budget)?;
+        Some(binding)
+    }
+
+    // Recheck the original proposal at H before comparing the current
+    // snapshot. Neither path authorizes a live retry or establishes durability.
+    pub(in super::super) fn verify_retained_submission(
+        &self,
+        before: &Transaction<'_>,
+        current: &Transaction<'_>,
+        local: &ControlInputs<'_>,
+        original: &CheckedSubmission<'_>,
+        budget: &mut Budget,
+    ) -> Option<Binding> {
+        let binding = self.match_original(before, local, original, budget)?;
+        self.check_current(before, current, local, budget)?;
+        read_view(before, budget)?;
+        read_view(current, budget)?;
+        Some(binding)
+    }
+
+    fn check_current(
+        &self,
+        before: &Transaction<'_>,
+        current: &Transaction<'_>,
+        local: &ControlInputs<'_>,
+        budget: &mut Budget,
+    ) -> Option<()> {
         physical::stored::check(
             before,
             current,
@@ -144,7 +233,59 @@ impl Publication<'_> {
             local,
             &local.evidence.view.predecessor,
             budget,
-        )?;
+        )
+    }
+
+    // Require an explicit prior-state check. A failed receipt lookup can
+    // never choose this path. A match says nothing about writer disposition.
+    pub(in super::super) fn verify_unchanged_submission(
+        &self,
+        before: &Transaction<'_>,
+        current: &Transaction<'_>,
+        local: &ControlInputs<'_>,
+        original: &CheckedSubmission<'_>,
+        budget: &mut Budget,
+    ) -> Option<()> {
+        if local.evidence.view.predecessor != self.registry.after.predecessor {
+            return None;
+        }
+        self.match_original(before, local, original, budget)?;
+        physical::stored::unchanged(before, current, original.before, local, budget)?;
+        read_view(before, budget)?;
+        read_view(current, budget)
+    }
+
+    fn match_original(
+        &self,
+        before: &Transaction<'_>,
+        local: &ControlInputs<'_>,
+        original: &CheckedSubmission<'_>,
+        budget: &mut Budget,
+    ) -> Option<Binding> {
+        let binding = self.verify_request(before, local, &original.binding.request, budget)?;
+        budget.observe()?;
+        budget.json(original.member)?;
+        budget.json(original.before)?;
+        budget.json(&original.binding.origin)?;
+        budget.json(&original.binding.source)?;
+        budget.charge(original.binding.response.len())?;
+        if original.before != &self.registry.before.predecessor
+            || original.member != &local.preparation.member
+            || original.binding != binding
+        {
+            return None;
+        }
+        // A gap in the required proof set breaks transitive linkage. Even
+        // matching H and C cannot stand in for the earlier direct proofs.
+        let mut current = local.evidence.manifests.iter();
+        for (seq, body) in original.proofs {
+            budget.observe()?;
+            budget.json(seq)?;
+            budget.charge(body.len())?;
+            if current.next()? != (seq, body) {
+                return None;
+            }
+        }
         Some(binding)
     }
 

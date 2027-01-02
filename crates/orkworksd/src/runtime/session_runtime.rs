@@ -35,6 +35,8 @@ use windows_sys::Win32::System::{
 
 pub(crate) const DEFAULT_TERMINAL_ROWS: u16 = 24;
 pub(crate) const DEFAULT_TERMINAL_COLS: u16 = 80;
+/// How many times Peon may send the same output while its write keeps being skipped.
+const PEON_SKIPPED_WRITE_ATTEMPTS: u8 = 3;
 const DEFAULT_REPLAY_CAPACITY: usize = 256;
 const DRIVER_EVENT_BUFFER_CAPACITY: usize = 64;
 const PERSIST_QUEUE_CAPACITY: usize = 64;
@@ -1036,6 +1038,8 @@ pub(crate) struct SessionRuntime {
     pub(crate) next_prompt: crate::next_prompt::PromptSlot<Arc<crate::next_prompt::Pending>>,
     pub(crate) peon_output_revision: u64,
     pub(crate) min_peon_output_revision: u64,
+    /// Output revision whose Peon write was skipped, and how many times in a row.
+    peon_skipped_writes: Option<(u64, u8)>,
     pub(crate) peon_output_capture: Option<peon::PeonOutputCapture>,
     output_recency_reader: Option<Arc<crate::metadata::session_reader::SessionReader>>,
     workspace_lease: Option<std::sync::Weak<crate::workspace_runtime::WorkspaceLease>>,
@@ -1285,6 +1289,7 @@ impl SessionRuntime {
                 next_prompt: Default::default(),
                 peon_output_revision: 0,
                 min_peon_output_revision: 0,
+                peon_skipped_writes: None,
                 peon_output_capture: None,
                 output_recency_reader: None,
                 workspace_lease: None,
@@ -1297,6 +1302,22 @@ impl SessionRuntime {
             },
             control_rx,
         )
+    }
+
+    /// Peon skipped the write for output up to `revision`. Returns whether the same
+    /// output may be tried again. Only a few tries are allowed, so a failure that never
+    /// clears cannot keep sending the same terminal output to the provider.
+    pub(crate) fn peon_write_skipped(&mut self, revision: u64) -> bool {
+        let attempts = match self.peon_skipped_writes {
+            Some((skipped, attempts)) if skipped == revision => attempts.saturating_add(1),
+            _ => 1,
+        };
+        self.peon_skipped_writes = Some((revision, attempts));
+        attempts < PEON_SKIPPED_WRITE_ATTEMPTS
+    }
+
+    pub(crate) fn peon_write_settled(&mut self) {
+        self.peon_skipped_writes = None;
     }
 
     #[cfg(test)]

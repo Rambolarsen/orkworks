@@ -364,7 +364,9 @@ the first step that resolves the report.
    inference automatically for active sessions: a task failure, timeout, or
    transient hold leaves the session's output window eligible (`last_output`
    and `min_peon_output_revision` unchanged), and the next observation pass
-   rescans the same output. There is no user-facing action that performs a
+   rescans the same output, up to three times for one output snapshot when the
+   write itself keeps being skipped; new output starts a fresh set. There is
+   no user-facing action that performs a
    single Peon retry, and re-sending work to the coding tool to force a
    re-scan can duplicate that work. If the applied provider/model is
    genuinely misconfigured or failing, correct it in Settings → Model
