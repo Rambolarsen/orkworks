@@ -859,6 +859,10 @@ mod tests {
             serde_json::to_vec_pretty(selection).unwrap(),
         )
         .unwrap();
+        let auth_root = codex_auth_root_with(std::env::var_os("CODEX_HOME"), dirs::home_dir())
+            .expect("explicit live Codex probe requires CODEX_HOME or user home");
+        assert!(auth_root.is_absolute(), "Codex auth root must be absolute");
+        let preferences = read_codex_login_preferences(&auth_root.join("config.toml")).unwrap();
         for (shape, protocol, outcome) in [
             (
                 NativeResponseShape::DiscoveryV1,
@@ -872,13 +876,13 @@ mod tests {
             ),
         ] {
             let prompt = json!({"protocol":protocol, "instruction":format!("This isolated compatibility probe supplies no repository facts or knowledge pages. Return exactly the {outcome} outcome with empty citation arrays, no candidate/proposal and an explained lack of evidence. Do not claim that checks were performed. Obey the response schema; all nullable keys must be present.")}).to_string();
-            let mut invocation = super::prepare_with_response_shape(
+            let mut invocation = prepare_with_preferences_and_shape(
                 &NativeProfile::Codex.definition(),
                 selection["model"].as_str().unwrap(),
                 selection["reasoningEffort"].as_str(),
                 prompt,
+                &preferences,
                 Some(shape),
-                false,
             )
             .unwrap();
             invocation.check_version(&ProcessRunner, "codex").unwrap();
