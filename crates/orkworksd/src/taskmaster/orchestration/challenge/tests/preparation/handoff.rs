@@ -135,16 +135,24 @@ fn closure_in_either_order_never_restores_the_grant_or_releases_the_slot() {
 
     let grant = f.launch()[6].evidence;
     let mut late = f.after(6);
-    let worker = f.begin(&mut late);
+    let packet = f.packet();
+    let worker = late
+        .begin_preparation(&f.binding, grant, packet.request(&f))
+        .unwrap();
     f.cancel_preparation(&mut late);
     let cancelled = late.run.state.clone();
-    let committed = Saved::new(f.original());
-    let reply = worker.publish(committed.view(), published()).unwrap();
+    let committed = packet.saved(&f);
+    let reply = worker
+        .publish(committed.view(), packet.published())
+        .unwrap();
     assert!(late.prepare(&f.binding, grant, reply).is_err());
     assert_eq!(
-        f.expected()
-            .resolve(f.reader(committed.current), committed.view()),
-        Disposition::Prepared(saved())
+        packet.request(&f).resolve(
+            f.reader(committed.current),
+            committed.view(),
+            Some(packet.proof(committed.current))
+        ),
+        Disposition::Prepared(packet.at())
     );
     f.assert_fenced(&mut late);
     assert_eq!(late.run.state, cancelled);
@@ -154,20 +162,27 @@ fn closure_in_either_order_never_restores_the_grant_or_releases_the_slot() {
 fn a_lost_reply_cannot_be_replayed_even_after_authorized_lookup() {
     let f = Fixture::fresh();
     let mut trial = f.after(6);
-    let reply = f.handoff(&mut trial);
+    let packet = f.packet();
+    let mut evidence = packet.saved(&f);
+    let worker = trial
+        .begin_preparation(&f.binding, f.launch()[6].evidence, packet.request(&f))
+        .unwrap();
+    let reply = worker.publish(evidence.view(), packet.published()).unwrap();
     let interrupt = f.event(
         Evidence::Owner,
         Action::Interrupted(f.child.assignment.attempt),
     );
     assert_eq!(trial.apply(interrupt, None).unwrap().phase, Phase::Blocked);
     let before = trial.run.state.clone();
-    let mut evidence = Saved::new(f.original());
     evidence.later();
     for _ in 0..2 {
         assert_eq!(
-            f.expected()
-                .resolve(f.reader(evidence.current), evidence.view()),
-            Disposition::Prepared(saved())
+            packet.request(&f).resolve(
+                f.reader(evidence.current),
+                evidence.view(),
+                Some(packet.proof(evidence.current))
+            ),
+            Disposition::Prepared(packet.at())
         );
     }
     assert!(trial

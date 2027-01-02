@@ -1,17 +1,17 @@
 ---
 type: Architecture Decision
 title: Save one-file preparation in a fresh linked pair
-description: Propose a separate qualification pair and require evidence of the original joint save before reporting a prepared child.
+description: Use a separate qualification pair and require evidence of the original joint save before reporting a prepared child.
 tags: [orkworks, taskmaster, research, storage, recovery]
-status: draft
-workflow_status: proposed
+status: stable
+workflow_status: accepted
 ---
 
 # Save one-file preparation in a fresh linked pair
 
-- Status: proposed for offline qualification only
-- Tracking: [#610](https://github.com/Rambolarsen/orkworks/issues/610)
-- Decider: Repository owner, pending review
+- Status: accepted for offline qualification on 2027-01-02
+- Tracking: [#4410](https://github.com/Rambolarsen/orkworks/issues/4410) under [#610](https://github.com/Rambolarsen/orkworks/issues/610)
+- Decider: Repository owner
 - Date: 2027-01-02
 
 ## Context
@@ -28,8 +28,8 @@ Changing the existing decoder would also change what earlier users approved.
 
 ## Decision
 
-Propose a [fresh disposable pair](../superpowers/specs/2027-01-02-one-file-storage-design.md)
-for qualification. Keep the reserved linked ordinary schema 2 and propose
+Use a [fresh disposable pair](../superpowers/specs/2027-01-02-one-file-storage-design.md)
+for qualification. Keep the reserved linked ordinary schema 2 and use
 hierarchy format 8 with a distinct one-file catalog, command and digest
 domains. Preserve the existing ordinary lineage contract. Leave all current
 stores and the format 7 reader unchanged. A second, independent assignment
@@ -48,7 +48,7 @@ A lost reply can leave a charged, unstarted child. Keep the slot and
 allocation until proven settlement. Never retry, delete the worktree or
 recover a permit from history.
 
-The [next plan](../superpowers/plans/2027-01-02-one-file-storage.md)
+The [approved plan](../superpowers/plans/2027-01-02-one-file-storage.md)
 covers private checks on supplied bytes only. No platform has qualified
-both the reader and the paired owner. This proposal grants no implementation,
-migration, store creation, activation or live-run authority.
+both the reader and the paired owner. Approval does not extend to physical
+implementation, migration, store creation, activation or a live run.

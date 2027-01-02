@@ -1597,8 +1597,12 @@ It compares supplied ordinary lineage and hierarchy evidence against the
 original assignment. Only a one-use handoff from the same trial can apply
 the staged decision, and the grant must still be current. A lost reply
 keeps the slot occupied. A lookup requires the current reader’s scope to
-match the workspace, run, assignment and paired view. A committed save or
-proven rollback cannot issue another handoff.
+match the workspace, run, assignment and paired view. Under
+[ADR 0176](../adr/0176-one-file-storage.md) a committed lookup also
+checks the original manifest, lineage, records and charges against
+independent expectations. The owner still supplies authority, original
+projections and continuity of both stores. Missing proof leaves the
+outcome unavailable. No lookup can issue a handoff.
 
 The trial holds a disposable directory and its assigned file. It checks
 the original running child before one read and checks the same file again

@@ -1,15 +1,15 @@
 ---
 type: Design
 title: Save and recover one-file preparation across two stores
-description: Propose a fresh linked storage profile, its original commit proof and conservative recovery for one ordinary Codex assignment.
+description: Define a fresh linked storage profile, its original commit proof and conservative recovery for one ordinary Codex assignment.
 tags: [orkworks, taskmaster, research, storage, recovery]
-status: draft
-workflow_status: proposed
+status: stable
+workflow_status: accepted
 ---
 
 # Save and recover one-file preparation across two stores
 
-This is the proposed storage contract for [#610](https://github.com/Rambolarsen/orkworks/issues/610)
+This is the storage contract for offline qualification for [#610](https://github.com/Rambolarsen/orkworks/issues/610)
 and [ADR 0176](../../adr/0176-one-file-storage.md). It covers the save
 **before** one ordinary Codex child could start. The operator needs to know
 whether the child and its assignment survived together. Even a proven save
@@ -18,10 +18,11 @@ cannot restart an interrupted trial.
 The [accepted preparation rules](2027-01-02-one-file-preparation-design.md#what-the-storage-owner-must-prove)
 and [ordinary-child milestone](../../../specs/taskmaster.md#proposed-ordinary-child-orchestration-extension)
 still apply. The [current decision code](https://github.com/Rambolarsen/orkworks/blob/main/crates/orkworksd/src/taskmaster/orchestration/challenge/preparation.rs)
-compares supplied identities. It cannot open, write or qualify a pair.
-The [next plan](../plans/2027-01-02-one-file-storage.md) tests part of this
-contract offline. Approval, physical implementation and live admission
-are separate decisions.
+checks supplied identities and the original commit bytes on lookup. It
+cannot open, write or qualify a pair. On 2027-01-02 the owner approved
+this design and the [offline Rust plan](../plans/2027-01-02-one-file-storage.md)
+under [#4410](https://github.com/Rambolarsen/orkworks/issues/4410).
+Physical implementation and live admission remain gated.
 
 ## One new pair for qualification
 
@@ -32,7 +33,7 @@ workspace binding and activation in the same owner's custody. Missing files
 in an existing workspace never establish newness. On reopen, use only the
 original existing files. Fence an interrupted initialization for inspection.
 
-| Boundary | Proposed rule |
+| Boundary | Qualification rule |
 | --- | --- |
 | Ordinary | Use the [reserved linked schema 2](2026-11-05-joint-child-preparation-design.md#original-ordinary-lineage-and-versioned-commitments). Require the complete ordinary record, immutable member, index and existing lifecycle rules. |
 | Hierarchy | One header at schema version 8, one command history, one quota ledger. Require the whole format 7 inventory plus the additions below. Only the one-file profile can be admitted in this disposable workspace. |
@@ -55,7 +56,7 @@ epoch or unrecognized layout makes the pair unavailable.
 
 ## Registration and source ownership
 
-Propose one immutable `profile_registrations` row keyed by
+Require one immutable `profile_registrations` row keyed by
 `{profile:"one-file-research-v1"}`. Its value contains exactly `profile`,
 `families` and `admittedBy`. The last field links to the original initializer
 commit. Check that commit's effects directly. A matching name cannot
