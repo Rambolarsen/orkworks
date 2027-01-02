@@ -52,9 +52,11 @@ def project(args, record):
         session["lastActivityAt"] = record["lastActivity"]
         if not all(isinstance(v, str) and v for v in session.values()):
             raise ValueError()
+        if session["lifecycle"] not in ("creating", "alive", "stopping", "dead"):
+            raise ValueError()
         attention = record.get("attention")
         if attention is not None and (session["lifecycle"] != "alive" or attention not in
-                ("working", "idle", "needs_you", "blocked", "failed", "capped")):
+                ("unknown", "working", "idle", "needs_you", "blocked", "failed", "capped")):
             raise ValueError()
         return {"session": {**session, "attention": attention}}
     if args == ["metadata", "get"]:

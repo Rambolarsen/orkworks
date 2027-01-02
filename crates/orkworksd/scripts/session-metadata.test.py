@@ -98,6 +98,21 @@ class SessionCliTests(unittest.TestCase):
                                   ("id", "metadataRevision", "task", "workPhase", "nextAction", "summary")}}))
             self.assertEqual(requests, [("GET", "/sessions/session-1/metadata", "Bearer " + TOKEN, None)] * 3)
 
+    def test_session_attention_preserves_uncertainty_and_rejects_invalid_states(self):
+        cases = [("alive", "unknown", 0), ("alive", None, 0), ("alive", "invalid", 1),
+                 ("dead", "unknown", 1), ("dead", None, 0), ("invalid", None, 1)]
+        replies = [ok(dict(self.record, lifecycle=life, attention=value)) for life, value, _ in cases]
+        with endpoint(replies) as (port, requests):
+            for life, value, expected in cases:
+                with self.subTest(lifecycle=life, attention=value):
+                    code, result = self.cli(port, "session", "show")
+                    self.assertEqual(code, expected)
+                    if expected == 0:
+                        self.assertEqual(result["session"]["attention"], value)
+                    else:
+                        self.assertEqual(result, {"error": "invalid_response"})
+            self.assertEqual(len(requests), len(cases))
+
     def test_no_authority_or_unsupported_operations_make_no_requests(self):
         with endpoint([]) as (port, requests):
             for args in [("session", "stop"), ("sessions", "list"), ("metadata", "patch"),
