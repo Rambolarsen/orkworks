@@ -34,9 +34,9 @@ use windows_sys::Win32::System::{
 };
 
 pub(crate) const DEFAULT_TERMINAL_ROWS: u16 = 24;
+pub(crate) const DEFAULT_TERMINAL_COLS: u16 = 80;
 /// How many times Peon may send the same output while its write keeps being skipped.
 const PEON_SKIPPED_WRITE_ATTEMPTS: u8 = 3;
-pub(crate) const DEFAULT_TERMINAL_COLS: u16 = 80;
 const DEFAULT_REPLAY_CAPACITY: usize = 256;
 const DRIVER_EVENT_BUFFER_CAPACITY: usize = 64;
 const PERSIST_QUEUE_CAPACITY: usize = 64;
@@ -1304,7 +1304,6 @@ impl SessionRuntime {
         )
     }
 
-    #[cfg(test)]
     /// Peon skipped the write for output up to `revision`. Returns whether the same
     /// output may be tried again. Only a few tries are allowed, so a failure that never
     /// clears cannot keep sending the same terminal output to the provider.
@@ -1321,6 +1320,7 @@ impl SessionRuntime {
         self.peon_skipped_writes = None;
     }
 
+    #[cfg(test)]
     pub(crate) fn detached(rows: u16, cols: u16) -> Self {
         Self::live(rows, cols).0
     }
