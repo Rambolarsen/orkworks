@@ -3,14 +3,15 @@ type: Design
 title: Prove macOS ownership and recovery for one research child
 description: Define what a single macOS worker must retain and how an independent test can distinguish a lost reply from a stale restore.
 tags: [orkworks, macos, taskmaster, storage, recovery]
-status: draft
-workflow_status: design-proposed
+status: stable
+workflow_status: accepted
 ---
 
 # Prove macOS ownership and recovery for one research child
 
-**Proposed for review under [#610](https://github.com/Rambolarsen/orkworks/issues/610).**
-[ADR 0177](../../adr/0177-macos-pair.md) proposes a candidate for study.
+**Accepted for qualification planning only under [#610](https://github.com/Rambolarsen/orkworks/issues/610).**
+[ADR 0177](../../adr/0177-macos-pair.md) selects the candidate for the
+[qualification plan](../plans/2027-01-02-macos-pair.md).
 The first question is whether one worker can keep the exact files it
 created through commit, publication and shutdown. Even a successful test
 leaves the production opener closed.

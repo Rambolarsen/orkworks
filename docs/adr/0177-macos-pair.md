@@ -1,16 +1,16 @@
 ---
 type: Architecture Decision
 title: Qualify one-file research on macOS with a single storage owner
-description: Propose a local APFS candidate and separate evidence for a lost reply and a lost process.
+description: Select a local APFS candidate for planning and separate evidence for a lost reply and a lost process.
 tags: [orkworks, taskmaster, macos, storage, recovery]
-status: draft
-workflow_status: design-proposed
+status: stable
+workflow_status: accepted
 ---
 
 # Qualify one-file research on macOS with a single storage owner
 
-- Status: proposed for design review
-- Decider: Repository owner selected macOS first. The protocol awaits approval.
+- Status: accepted for qualification planning only
+- Decider: Repository owner, 2027-01-02 after [#4423](https://github.com/Rambolarsen/orkworks/pull/4423)
 - Date: 2027-01-02
 - Tracking: [#610](https://github.com/Rambolarsen/orkworks/issues/610)
 
@@ -30,7 +30,7 @@ SQLite's handles and its journal operations unproved.
 
 ## Decision
 
-Propose [one macOS arm64 candidate](../superpowers/specs/2027-01-02-macos-pair-design.md)
+Select [one macOS arm64 candidate](../superpowers/specs/2027-01-02-macos-pair-design.md)
 on one local APFS volume in a disposable workspace. Keep the original
 ordinary worker, one attached transaction and the ownership and resource
 limits of [ADR 0176](0176-one-file-storage.md). Give that worker a private
@@ -46,10 +46,10 @@ known change. The observer cannot supply product authority.
 ## Consequences
 
 A crash can leave a charged slot and a child that never started. Preserve
-both for investigation. This proposal cannot release capacity, authorize
+both for investigation. This decision cannot release capacity, authorize
 a second attempt or recover a launch. It leaves the Windows candidate,
 existing stores, installers and ordinary startup unchanged.
 
-Acceptance would select a design for further qualification. Native code,
-physical schemas, a durable restart authority and live orchestration each
-remain gated. No recorded result on one platform qualifies another.
+Follow the [qualification plan](../superpowers/plans/2027-01-02-macos-pair.md).
+Native code, physical schemas, a durable restart authority and live
+orchestration each remain gated. No recorded result on one platform qualifies another.
