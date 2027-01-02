@@ -13,7 +13,8 @@ For [#610](https://github.com/Rambolarsen/orkworks/issues/610), a lost
 reply must leave the operator able to distinguish a saved assignment, a
 proven rollback and an unresolved attempt. None of those findings can
 start a child. [ADR 0174](../../adr/0174-one-file-preparation.md) proposes
-this rule for the [one-file milestone](../../../specs/taskmaster.md#first-milestone--one-codex-research-round-trip).
+this rule for the first [ordinary-child orchestration](../../../specs/taskmaster.md#proposed-ordinary-child-orchestration-extension)
+milestone, one Codex research round trip.
 The owner authorized design work. Live admission remains closed.
 
 The [January 2 exchange](../plans/2026-12-21-codex-research-runner.md#native-transport-passed-on-2027-01-02)
@@ -46,9 +47,9 @@ path. Deny extra tools, shell, edits, other reads, external access and
 delegation. Before approval and again before use, derive the complete
 ordered startup for each role, including automatic inputs and framing.
 Apply the existing child limit of 256 KiB to each role's complete startup.
-Exclude file contents and the answer from both prompts, instructions,
-initial context and
-pre-read scripted responses. Unknown automatic input or an unverified
+Keep file contents and the answer out of both prompts, instructions,
+initial context and scripted responses before the read.
+Unknown automatic input or an unverified
 tool mapping blocks admission. A text search alone cannot establish which
 inputs a harness received.
 

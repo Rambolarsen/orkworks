@@ -105,13 +105,16 @@ Include denial before reservation with zero occupied slots and zero starts.
 ## Verification and review
 
 First show the existing bare preparation advances the fixture and that
-the new denial assertion fails. Run the focused cases, then the complete
-orchestration and ordinary bridge regressions. Check nonzero selected test
-counts and the named cases before running the repository verifier.
+the new denial assertion fails. Run each regression suite separately so
+one working filter cannot hide another that selects no tests. Check the
+named cases and a nonzero count for each command before running the
+repository verifier.
 
 ```sh
 cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- taskmaster::orchestration::challenge::tests::preparation
-cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- taskmaster::orchestration:: session_application::research_bridge:: taskmaster::hierarchy_storage::connection::research::
+cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- taskmaster::orchestration::
+cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- session_application::research_bridge::
+cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- taskmaster::hierarchy_storage::connection::research::
 bash scripts/verify-repo.sh
 ```
 
