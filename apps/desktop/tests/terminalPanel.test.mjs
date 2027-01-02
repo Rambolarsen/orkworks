@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { transpileModule, ModuleKind, JsxEmit } from "typescript";
+import { transpileToCommonJs } from "./helpers/transpileToCommonJs.mjs";
 
 const require = createRequire(import.meta.url);
 const children = {
@@ -12,12 +12,10 @@ const children = {
   "./StartupBugReportComposer": function StartupBugReportComposer() {},
 };
 const source = readFileSync(new URL("../src/components/TerminalPanel.tsx", import.meta.url), "utf8");
-const { outputText } = transpileModule(source, {
-  compilerOptions: { module: ModuleKind.CommonJS, jsx: JsxEmit.ReactJSX },
-});
+const outputText = transpileToCommonJs(source, { jsx: "automatic" });
 const component = { exports: {} };
 new Function("require", "module", "exports", outputText)((id) => {
-  if (id in children) return { default: children[id] };
+  if (id in children) return { __esModule: true, default: children[id] };
   if (id === "../sessionProviderContext") return require("../src/sessionProviderContext.ts");
   if (id === "../nextPrompt") return require("../src/nextPrompt.ts");
   if (id === "../sessionRuntimeState") return require("../src/sessionRuntimeState.ts");

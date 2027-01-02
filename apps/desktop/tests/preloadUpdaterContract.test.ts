@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { ModuleKind, ScriptTarget, transpileModule } from "typescript";
+import { transpileToCommonJs } from "./helpers/transpileToCommonJs.mjs";
 
 const preload = await readFile(new URL("../electron/preload.ts", import.meta.url), "utf8");
 const windowTypes = await readFile(new URL("../src/orkworksWindow.d.ts", import.meta.url), "utf8");
@@ -15,9 +15,7 @@ test("preload and renderer contracts expose the same four actions and subscripti
 
 test("sandboxed development preload is explicitly flagged and stays IPC-inert", async () => {
   const main = await readFile(new URL("../electron/main.ts", import.meta.url), "utf8");
-  const compiled = transpileModule(preload, {
-    compilerOptions: { module: ModuleKind.CommonJS, target: ScriptTarget.ES2022 },
-  }).outputText;
+  const compiled = transpileToCommonJs(preload);
   for (const { argv, installed } of [
     { argv: ["electron", "--orkworks-packaged=false", "--orkworks-app-codex", "--orkworks-app-vscode"],
       installed: { codex: true, claude: false, vscode: true } },
