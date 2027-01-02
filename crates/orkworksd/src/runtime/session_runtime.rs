@@ -1627,13 +1627,26 @@ fn partial_persist_flush_end(buffer: &[u8]) -> usize {
 
 // The retained suffix has already been searched for newlines by the previous
 // call. Scan just the appended bytes and keep the prefix for record framing.
+#[cfg(test)]
 fn drain_persist_records(
     buffer: &mut Vec<u8>,
     data: &[u8],
 ) -> Vec<crate::metadata::TerminalOutputRecord> {
+    drain_persist_records_with_ends(buffer, data).0
+}
+
+/// Drains terminated rows and bounded 64 KiB partial flushes from `buffer +
+/// data`, also returning each record's exclusive end offset in the pre-drain
+/// combined buffer so live capacity boundaries can map accurately across both
+/// newline-framed rows and partial flushes.
+fn drain_persist_records_with_ends(
+    buffer: &mut Vec<u8>,
+    data: &[u8],
+) -> (Vec<crate::metadata::TerminalOutputRecord>, Vec<usize>) {
     let prefix_len = buffer.len();
     buffer.extend_from_slice(data);
     let mut records = Vec::new();
+    let mut ends = Vec::new();
     let mut consumed = 0;
 
     for (offset, &byte) in buffer[prefix_len..].iter().enumerate() {
@@ -1652,6 +1665,7 @@ fn drain_persist_records(
             delimiter,
         ));
         consumed = newline + 1;
+        ends.push(consumed);
     }
 
     while buffer.len() - consumed > MAX_PARTIAL_PERSIST_BYTES {
@@ -1661,12 +1675,37 @@ fn drain_persist_records(
             "",
         ));
         consumed = flush_end;
+        ends.push(consumed);
     }
 
     if consumed != 0 {
         buffer.drain(..consumed);
     }
-    records
+    (records, ends)
+}
+
+fn slice_combined_lossy(old_prefix: &[u8], data: &[u8], start: usize, end: usize) -> String {
+    if end <= start {
+        return String::new();
+    }
+    let prefix_len = old_prefix.len();
+    if end <= prefix_len {
+        String::from_utf8_lossy(&old_prefix[start..end]).into_owned()
+    } else if start >= prefix_len {
+        String::from_utf8_lossy(&data[start - prefix_len..end - prefix_len]).into_owned()
+    } else {
+        let mut combined = Vec::with_capacity(end - start);
+        combined.extend_from_slice(&old_prefix[start..]);
+        combined.extend_from_slice(&data[..end - prefix_len]);
+        String::from_utf8_lossy(&combined).into_owned()
+    }
+}
+
+fn record_delimiter(record: &crate::metadata::TerminalOutputRecord) -> String {
+    match record {
+        crate::metadata::TerminalOutputRecord::Raw { delimiter, .. } => delimiter.clone(),
+        _ => "\n".to_string(),
+    }
 }
 
 fn strip_cursor_back_prefix(text: &str) -> Option<&str> {
@@ -4354,12 +4393,22 @@ struct StatusScanOutcome {
 struct WorkingBoundary {
     rows: usize,
     bytes: usize,
-    /// When a read has no newline before the Working OSC frame (e.g. a
-    /// CR-overwritten TUI row `<old quota>\r<Working OSC>All done.\n`), split
-    /// the straddling row for live `output_buffer` publishing so pre-Working
-    /// text lands behind `antigravity_progress` while terminal history keeps
-    /// the original combined `TerminalOutputRecord` untouched.
+    /// When a Working OSC frame falls inside a record (e.g. a CR-overwritten
+    /// TUI row `<old quota>\r<Working OSC>All done.\n` or a 64 KiB partial
+    /// flush), split that record for live `output_buffer` publishing so
+    /// pre-Working text lands behind `antigravity_progress` while terminal
+    /// history keeps the original combined `TerminalOutputRecord` untouched.
     straddling: Option<(String, String, String)>,
+}
+
+struct CarriedSplit {
+    /// Rows `0..replace_index` are entirely pre-Working and skipped for live
+    /// `output_buffer` publishing.
+    replace_index: usize,
+    /// Replacement for `raw_persist_lines[replace_index]` (`Some(post_work)`
+    /// publishes only the post-Working suffix; `None` skips `replace_index`
+    /// too).
+    replacement: Option<crate::metadata::TerminalOutputRecord>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4381,30 +4430,49 @@ async fn ingest_driver_output_chunk(
     let prior_split = persist_working_split
         .take()
         .filter(|&offset| offset <= persist_buffer.len());
-    let prior_pre_work =
-        prior_split.map(|offset| String::from_utf8_lossy(&persist_buffer[..offset]).into_owned());
-    let raw_persist_lines = drain_persist_records(persist_buffer, data);
-    let carried_row0 = if raw_persist_lines.is_empty() {
-        *persist_working_split = prior_split;
-        None
+    let prefix_len = persist_buffer.len();
+    let old_prefix = if prior_split.is_some() || terminal_status_reader.is_some() {
+        persist_buffer.clone()
     } else {
-        prior_pre_work.and_then(|prefix| {
-            let row0 = raw_persist_lines.first()?;
-            let post_work = row0.text().strip_prefix(&prefix)?;
-            let delimiter = match row0 {
-                crate::metadata::TerminalOutputRecord::Raw { delimiter, .. } => delimiter.clone(),
-                _ => "\n".to_string(),
-            };
-            if post_work.is_empty() {
-                Some(None)
-            } else {
-                Some(Some(crate::metadata::TerminalOutputRecord::raw(
-                    post_work.to_owned(),
-                    delimiter,
-                )))
-            }
-        })
+        Vec::new()
     };
+    let (raw_persist_lines, record_ends) = drain_persist_records_with_ends(persist_buffer, data);
+    let last_consumed = record_ends.last().copied().unwrap_or(0);
+    let mut carried_split = None;
+    if let Some(offset) = prior_split {
+        if let Some((index, &rec_end)) = record_ends
+            .iter()
+            .enumerate()
+            .find(|(_, &end)| end > offset)
+        {
+            let rec_start = index.checked_sub(1).map_or(0, |prev| record_ends[prev]);
+            if rec_start < offset {
+                let delimiter = record_delimiter(&raw_persist_lines[index]);
+                let text_end = rec_end.saturating_sub(delimiter.len());
+                let post_work =
+                    slice_combined_lossy(&old_prefix, data, offset.min(text_end), text_end);
+                let replacement = (!post_work.is_empty())
+                    .then(|| crate::metadata::TerminalOutputRecord::raw(post_work, delimiter));
+                carried_split = Some(CarriedSplit {
+                    replace_index: index,
+                    replacement,
+                });
+            } else if index > 0 {
+                carried_split = Some(CarriedSplit {
+                    replace_index: index - 1,
+                    replacement: None,
+                });
+            }
+        } else {
+            if !raw_persist_lines.is_empty() {
+                carried_split = Some(CarriedSplit {
+                    replace_index: raw_persist_lines.len() - 1,
+                    replacement: None,
+                });
+            }
+            *persist_working_split = offset.checked_sub(last_consumed).filter(|&rem| rem > 0);
+        }
+    }
     let status_scan = SessionDriver::apply_statuses_in_order(
         state,
         id,
@@ -4431,68 +4499,51 @@ async fn ingest_driver_output_chunk(
                 let len = text.len();
                 (text, len)
             };
-            let mut working_rows = data[..raw_end].iter().filter(|&&b| b == b'\n').count();
-            let mut straddling = None;
+            let mut work_pos = prefix_len + raw_end;
             if data[raw_end..].starts_with(b"\r\n") {
-                working_rows += 1;
+                work_pos += 2;
                 working_text_end += 2;
-                *persist_working_split = None;
             } else if data[raw_end..].starts_with(b"\n") {
-                working_rows += 1;
+                work_pos += 1;
                 working_text_end += 1;
-                *persist_working_split = None;
-            } else if working_rows < raw_persist_lines.len() && data[raw_end..].contains(&b'\n') {
-                if let Some(rel_nl) = data[raw_end..].iter().position(|&b| b == b'\n') {
-                    let line_end = raw_end + rel_nl;
-                    let trimmed_end = if line_end > raw_end && data[line_end - 1] == b'\r' {
-                        line_end - 1
-                    } else {
-                        line_end
-                    };
-                    let post_work =
-                        String::from_utf8_lossy(&data[raw_end..trimmed_end]).into_owned();
-                    let row = &raw_persist_lines[working_rows];
-                    let delimiter = match row {
-                        crate::metadata::TerminalOutputRecord::Raw { delimiter, .. } => {
-                            delimiter.clone()
-                        }
-                        _ => "\n".to_string(),
-                    };
-                    if let Some(pre_work) = row.text().strip_suffix(&post_work) {
-                        straddling = Some((pre_work.to_owned(), post_work, delimiter));
-                    }
-                }
-                *persist_working_split = None;
-            } else {
-                // No newline after the Working frame in this read: remember
-                // where Working ended inside `persist_buffer` so the later
-                // read that terminates this row splits live `output_buffer`
-                // publishing without changing terminal history.
-                let tail_after_work = data.len() - raw_end;
-                *persist_working_split = persist_buffer
-                    .len()
-                    .checked_sub(tail_after_work)
-                    .filter(|&offset| offset > 0);
             }
+            let (working_rows, straddling) = if let Some((index, &rec_end)) = record_ends
+                .iter()
+                .enumerate()
+                .find(|(_, &end)| end > work_pos)
+            {
+                *persist_working_split = None;
+                let rec_start = index.checked_sub(1).map_or(0, |prev| record_ends[prev]);
+                if rec_start < work_pos {
+                    let delimiter = record_delimiter(&raw_persist_lines[index]);
+                    let text_end = rec_end.saturating_sub(delimiter.len());
+                    let split = work_pos.min(text_end);
+                    let pre_work = slice_combined_lossy(&old_prefix, data, rec_start, split);
+                    let post_work = slice_combined_lossy(&old_prefix, data, split, text_end);
+                    (index, Some((pre_work, post_work, delimiter)))
+                } else {
+                    (index, None)
+                }
+            } else {
+                // All emitted records ended at or before `work_pos`; remember
+                // any remaining pre-Working prefix left in `persist_buffer`.
+                *persist_working_split = work_pos.checked_sub(last_consumed).filter(|&rem| rem > 0);
+                (raw_persist_lines.len(), None)
+            };
             let working_text_end = working_text_end.min(text.len());
+            // A fresh Working boundary in this read is at `work_pos >=
+            // prefix_len >= prior_split`, so it supersedes any carried split.
+            carried_split = None;
             (
                 text,
                 Some(WorkingBoundary {
-                    rows: working_rows.min(raw_persist_lines.len()),
+                    rows: working_rows,
                     bytes: working_text_end,
                     straddling,
                 }),
             )
         }
         _ => (decode_output_chunk(pending_utf8, data), None),
-    };
-    let carried_row0 = if working_boundary
-        .as_ref()
-        .is_some_and(|working| working.rows == 0 && working.straddling.is_some())
-    {
-        None
-    } else {
-        carried_row0
     };
     let stripped = peon::strip_ansi(&text);
     let output_at = output_recency_timestamp(data, crate::workspace_runtime::iso_now());
@@ -4505,7 +4556,7 @@ async fn ingest_driver_output_chunk(
         &text,
         &stripped,
         &raw_persist_lines,
-        carried_row0,
+        carried_split,
         status_scan.command_row,
         working_boundary,
         output_at,
@@ -4934,7 +4985,7 @@ impl SessionDriver {
         text: &str,
         stripped: &str,
         raw_persist_lines: &[crate::metadata::TerminalOutputRecord],
-        carried_row0: Option<Option<crate::metadata::TerminalOutputRecord>>,
+        carried_split: Option<CarriedSplit>,
         command_row: Option<usize>,
         working_boundary: Option<WorkingBoundary>,
         output_at: Option<String>,
@@ -4988,12 +5039,16 @@ impl SessionDriver {
                 if end <= *published {
                     return;
                 }
-                if *published == 0 {
-                    if let Some(row0_override) = carried_row0.as_ref() {
-                        if let Some(record) = row0_override {
+                if let Some(carried) = carried_split.as_ref() {
+                    if *published <= carried.replace_index {
+                        if end <= carried.replace_index {
+                            *published = end;
+                            return;
+                        }
+                        if let Some(record) = carried.replacement.as_ref() {
                             publish_peon_records(handle, std::slice::from_ref(record));
                         }
-                        *published = 1;
+                        *published = (carried.replace_index + 1).min(raw_persist_lines.len());
                     }
                 }
                 if end > *published {
@@ -5370,6 +5425,7 @@ impl SessionDriver {
         state: &Arc<AppState>,
         id: &str,
         persist_buffer: &[u8],
+        persist_working_split: Option<usize>,
         final_persist_batches: &mut VecDeque<Vec<crate::metadata::TerminalOutputRecord>>,
     ) {
         if persist_buffer.is_empty() {
@@ -5379,17 +5435,28 @@ impl SessionDriver {
             String::from_utf8_lossy(persist_buffer).into_owned(),
             "",
         );
+        let live_slice =
+            match persist_working_split.filter(|&offset| offset <= persist_buffer.len()) {
+                Some(offset) => &persist_buffer[offset..],
+                None => persist_buffer,
+            };
         {
             let mut sessions = state.sessions.lock().unwrap();
             if let Some(handle) = sessions.get_mut(id) {
-                let reassembled = reassemble_peon_records(
-                    &mut handle.runtime.pending_wrap_prefix,
-                    std::slice::from_ref(&trailing),
-                    handle.runtime.last_cols,
-                );
-                for line in reassembled {
-                    handle.runtime.next_prompt.clear();
-                    handle.runtime.peon_output_revision = handle.output_buffer.push(line);
+                if !live_slice.is_empty() {
+                    let live_trailing = crate::metadata::TerminalOutputRecord::raw(
+                        String::from_utf8_lossy(live_slice).into_owned(),
+                        "",
+                    );
+                    let reassembled = reassemble_peon_records(
+                        &mut handle.runtime.pending_wrap_prefix,
+                        std::slice::from_ref(&live_trailing),
+                        handle.runtime.last_cols,
+                    );
+                    for line in reassembled {
+                        handle.runtime.next_prompt.clear();
+                        handle.runtime.peon_output_revision = handle.output_buffer.push(line);
+                    }
                 }
                 // The bytes were already counted when their PTY read chunks
                 // updated `scan_buf`; finalization adds only the newly
@@ -5426,6 +5493,7 @@ impl SessionDriver {
             &self.state,
             &self.id,
             &self.persist_buffer,
+            self.persist_working_split,
             &mut final_persist_batches,
         );
 
@@ -8006,6 +8074,126 @@ mod tests {
             info.at_usage_limit,
             Some(false),
             "three-read persist_buffer split must preserve the Working boundary until row termination"
+        );
+
+        // 64 KiB (`MAX_PARTIAL_PERSIST_BYTES`) partial flush across a Working
+        // frame without a newline must keep the pre-Working partial flush
+        // behind `antigravity_progress` and clear Capped once post-Working
+        // output terminates.
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let handle = sessions.get_mut(id).unwrap();
+            handle.capacity.at_usage_limit_latched = true;
+            handle.capacity.session_only_latch = true;
+            handle.capacity.resume_scan_origin = None;
+        }
+        let quota_prefix = "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h.\r";
+        let mut near_cap = quota_prefix.as_bytes().to_vec();
+        near_cap.resize(MAX_PARTIAL_PERSIST_BYTES - 128, b' ');
+        let (rows_a, _) = ingest_driver_output_chunk(
+            &state,
+            id,
+            generation,
+            tokio::time::Instant::now(),
+            &mut persist_buffer,
+            &mut persist_working_split,
+            &mut pending_utf8,
+            &mut reader,
+            &mut initial_editor,
+            &near_cap,
+        )
+        .await;
+        assert!(rows_a.is_empty());
+
+        let mut push_over_cap = vec![b' '; 256];
+        push_over_cap.extend_from_slice(b"\x1b]7501;state=working:app=antigravity\x07All done.");
+        let (rows_b, _) = ingest_driver_output_chunk(
+            &state,
+            id,
+            generation,
+            tokio::time::Instant::now(),
+            &mut persist_buffer,
+            &mut persist_working_split,
+            &mut pending_utf8,
+            &mut reader,
+            &mut initial_editor,
+            &push_over_cap,
+        )
+        .await;
+        assert_eq!(rows_b.len(), 1, "exceeding 64 KiB flushes one partial row");
+
+        let _ = ingest_driver_output_chunk(
+            &state,
+            id,
+            generation,
+            tokio::time::Instant::now(),
+            &mut persist_buffer,
+            &mut persist_working_split,
+            &mut pending_utf8,
+            &mut reader,
+            &mut initial_editor,
+            b"\n",
+        )
+        .await;
+        let infos = crate::session_projection::SessionProjection::new(state.clone())
+            .list()
+            .unwrap();
+        let info = infos.iter().find(|s| s.id == id).unwrap();
+        assert_eq!(
+            info.at_usage_limit,
+            Some(false),
+            "64 KiB partial flush before Working must not revive Capped after Working"
+        );
+
+        // Exit flush (`flush_trailing_persist_buffer`) must also honor
+        // `persist_working_split` for live `output_buffer` while persisting
+        // the full unsplit trailing record in terminal history.
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let handle = sessions.get_mut(id).unwrap();
+            handle.capacity.at_usage_limit_latched = true;
+            handle.capacity.session_only_latch = true;
+            handle.capacity.resume_scan_origin = None;
+        }
+        let exit_unterminated = concat!(
+            "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h.\r",
+            "\x1b]7501;state=working:app=antigravity\x07All done.",
+        )
+        .as_bytes();
+        let _ = ingest_driver_output_chunk(
+            &state,
+            id,
+            generation,
+            tokio::time::Instant::now(),
+            &mut persist_buffer,
+            &mut persist_working_split,
+            &mut pending_utf8,
+            &mut reader,
+            &mut initial_editor,
+            exit_unterminated,
+        )
+        .await;
+        let mut final_batches = VecDeque::new();
+        SessionDriver::flush_trailing_persist_buffer(
+            &state,
+            id,
+            &persist_buffer,
+            persist_working_split,
+            &mut final_batches,
+        );
+        assert_eq!(final_batches.len(), 1);
+        assert!(final_batches[0][0]
+            .text()
+            .contains("Individual quota reached"));
+        assert!(final_batches[0][0].text().ends_with("All done."));
+        let infos = crate::session_projection::SessionProjection::new(state.clone())
+            .list()
+            .unwrap();
+        let info = infos.iter().find(|s| s.id == id).unwrap();
+        assert_eq!(
+            info.at_usage_limit,
+            Some(false),
+            "exit flush must not revive pre-Working quota bytes after Working"
         );
     }
 
