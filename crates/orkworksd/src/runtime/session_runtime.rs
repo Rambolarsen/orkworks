@@ -1648,19 +1648,90 @@ fn drain_persist_records(
     records
 }
 
-// Match only a finished native command row, never plain prose or a spinner.
+fn strip_cursor_back_prefix(text: &str) -> Option<&str> {
+    let rest = text.strip_prefix("\x1b[")?;
+    let end = rest.find('D')?;
+    let digits = &rest[..end];
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(&rest[end + 1..])
+}
+
+fn strip_styled_antigravity_verb<'a>(text: &'a str, verbs: &[&str]) -> Option<&'a str> {
+    let rest = text
+        .strip_prefix("\x1b[1;33m")
+        .or_else(|| text.strip_prefix("\x1b[33;1m"))?;
+    for verb in verbs {
+        if let Some(after) = rest
+            .strip_prefix(verb)
+            .and_then(|s| s.strip_prefix("\x1b[m "))
+        {
+            return Some(after);
+        }
+    }
+    None
+}
+
+// Match only a finished native command/tool row, never plain prose or a spinner.
 fn antigravity_command_row(row: &crate::metadata::TerminalOutputRecord) -> bool {
     let crate::metadata::TerminalOutputRecord::Raw { text, delimiter } = row else {
         return false;
     };
-    let Some(rest) = text.strip_prefix("\x1b[32m●\x1b[m \x1b[1;33mRan\x1b[m ") else {
+    if delimiter.is_empty() {
+        return false;
+    }
+    let after_verb = if let Some(after_dot) = text.strip_prefix("\x1b[32m●\x1b[m ") {
+        strip_styled_antigravity_verb(
+            after_dot,
+            &[
+                "Ran",
+                "Read",
+                "Edited",
+                "Created",
+                "Deleted",
+                "Searched",
+                "Spawned",
+                "Scheduled",
+            ],
+        )
+    } else if let Some(after_cursor) = strip_cursor_back_prefix(text) {
+        strip_styled_antigravity_verb(after_cursor, &["Ran"])
+    } else {
+        None
+    };
+    let Some(rest) = after_verb else {
         return false;
     };
-    let detail = rest
-        .split_once(" commands ")
-        .and_then(|(count, detail)| count.parse::<u32>().ok().filter(|n| *n > 1).map(|_| detail))
-        .unwrap_or(rest);
-    !delimiter.is_empty() && detail.starts_with("\x1b[37m(")
+    let detail = if let Some((count, tail)) = rest.split_once(' ') {
+        if count.parse::<u32>().ok().is_some_and(|n| n >= 1) {
+            if let Some((noun, detail)) = tail.split_once(' ') {
+                let valid_noun = matches!(
+                    noun,
+                    "command"
+                        | "commands"
+                        | "file"
+                        | "files"
+                        | "subagent"
+                        | "subagents"
+                        | "timer"
+                        | "timers"
+                );
+                if valid_noun {
+                    detail
+                } else {
+                    rest
+                }
+            } else {
+                rest
+            }
+        } else {
+            rest
+        }
+    } else {
+        rest
+    };
+    detail.starts_with("\x1b[37m(")
 }
 
 fn flush_pending_wrap(handle: &mut crate::SessionHandle) {
@@ -7192,6 +7263,45 @@ mod tests {
             assert!(!antigravity_command_row(&TerminalOutputRecord::raw(
                 row, "\n"
             )));
+        }
+    }
+
+    #[test]
+    fn antigravity_command_completion_recognizes_in_place_ran_and_styled_tool_rows() {
+        use crate::metadata::TerminalOutputRecord;
+        for row in [
+            "\x1b[18D\x1b[33;1mRan\x1b[m \x1b[37m(rg -n foo)\x1b[m",
+            "\x1b[4D\x1b[1;33mRan\x1b[m 2 commands \x1b[37m(git status)\x1b[m",
+            "\x1b[32m●\x1b[m \x1b[33;1mRan\x1b[m \x1b[37m(git status)\x1b[m",
+            "\x1b[32m●\x1b[m \x1b[1;33mEdited\x1b[m 1 file \x1b[37m(src/main.rs)\x1b[m",
+            "\x1b[32m●\x1b[m \x1b[1;33mRead\x1b[m 2 files \x1b[37m(a.rs · b.rs)\x1b[m",
+            "\x1b[32m●\x1b[m \x1b[1;33mSpawned\x1b[m 1 subagent \x1b[37m(ctrl+o to expand)\x1b[m",
+            "\x1b[32m●\x1b[m \x1b[1;33mScheduled\x1b[m 1 timer \x1b[37m(720s: Babysit)\x1b[m",
+        ] {
+            assert!(
+                antigravity_command_row(&TerminalOutputRecord::raw(row, "\r\n")),
+                "expected styled Antigravity completed tool row to match: {row:?}"
+            );
+            assert!(
+                !antigravity_command_row(&TerminalOutputRecord::raw(row, "")),
+                "unterminated row must not match: {row:?}"
+            );
+            assert!(
+                !antigravity_command_row(&TerminalOutputRecord::raw(format!("> {row}"), "\n")),
+                "prompt echo must not match: {row:?}"
+            );
+        }
+        for rejected in [
+            "● Edited 1 file (src/main.rs)",
+            "Ran (git status)",
+            "\x1b[32m●\x1b[m \x1b[1;33mRunning\x1b[m \x1b[37m(git status)\x1b[m",
+            "\x1b[fooD\x1b[33;1mRan\x1b[m \x1b[37m(git status)\x1b[m",
+            "\x1b[D\x1b[33;1mRan\x1b[m \x1b[37m(git status)\x1b[m",
+        ] {
+            assert!(
+                !antigravity_command_row(&TerminalOutputRecord::raw(rejected, "\n")),
+                "unexpected match: {rejected:?}"
+            );
         }
     }
 

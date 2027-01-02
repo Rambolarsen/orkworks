@@ -110,7 +110,7 @@ pub(super) fn recheck_capacity(handle: &mut SessionHandle, profile: Profile, sta
     {
         handle
             .capacity
-            .arm_recheck_at(handle.output_buffer.revision());
+            .rearm_session_only_work_recheck(handle.output_buffer.revision());
     }
 }
 

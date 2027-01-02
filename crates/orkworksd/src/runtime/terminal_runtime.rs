@@ -1118,15 +1118,9 @@ fn record_terminal_input_impl(
             diag.set_stage(step);
         }
     };
-    #[cfg(test)]
-    stage(InputOwnerStage::BookkeepingArmingUsageRecheck);
     // xterm emits focus in/out through the same channel as keystrokes.
     // Forward them to the PTY without treating selection as a quota retry.
     let focus_report = matches!(data, "\x1b[I" | "\x1b[O");
-    if !data.is_empty() && !focus_report {
-        crate::session_application::SessionApplication::new(state.clone())
-            .arm_usage_limit_recheck(id);
-    }
 
     #[cfg(test)]
     stage(InputOwnerStage::BookkeepingCollectingInput);
@@ -1146,6 +1140,19 @@ fn record_terminal_input_impl(
         let grew = buf.len() > len_before;
         (line, completed, grew)
     };
+    let submitted_line = line_completed || matches!(data, "\r" | "\n" | "\r\n");
+
+    #[cfg(test)]
+    stage(InputOwnerStage::BookkeepingArmingUsageRecheck);
+    // Every non-focus terminal frame invalidates any in-flight projection
+    // scan so stale capacity results cannot commit across real input, while
+    // only an actually submitted line (an outside-paste Enter/Return) arms a
+    // usage-limit recheck so draft keystrokes, cursor keys, and pastes cannot
+    // prematurely clear or consume Capped.
+    if !data.is_empty() && !focus_report {
+        crate::session_application::SessionApplication::new(state.clone())
+            .record_terminal_input_capacity(id, submitted_line);
+    }
 
     #[cfg(test)]
     stage(InputOwnerStage::BookkeepingMarkingWorking);
@@ -1162,7 +1169,7 @@ fn record_terminal_input_impl(
             id,
             crate::runtime::observed_status::CommittedInput {
                 output_boundary,
-                line_completed: line_completed || matches!(data, "\r" | "\n" | "\r\n"),
+                line_completed: submitted_line,
                 printable_keystroke: buf_grew,
                 mouse_button_event: contains_mouse_button_event(data),
             },

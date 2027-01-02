@@ -97,9 +97,19 @@ impl CapacityState {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn accepted_input(&mut self, revision: u64) {
+        self.note_terminal_input(revision, true);
+    }
+
+    /// Invalidates any in-flight capacity projection against concurrent real
+    /// terminal input, and arms a usage-limit recheck only when the input
+    /// actually submitted a line.
+    pub(crate) fn note_terminal_input(&mut self, revision: u64, submitted_line: bool) {
         self.invalidate_analysis();
-        self.arm_recheck_at(revision);
+        if submitted_line {
+            self.arm_recheck_at(revision);
+        }
     }
 
     /// A physical row delta can include blank or wrapped rows. Fence the
@@ -108,6 +118,20 @@ impl CapacityState {
         if self.arm_recheck() && self.session_only_latch {
             self.antigravity_progress = Some((revision, self.scan_bytes_seen));
         }
+    }
+
+    /// Advances a latched session-only recheck boundary on an authoritative
+    /// harness work signal (e.g. Antigravity OSC 7501 Working or authenticated
+    /// post-latch PreInvocation), even if submitted input already armed an
+    /// earlier origin before a pre-work TUI repaint.
+    pub(crate) fn rearm_session_only_work_recheck(&mut self, revision: u64) -> bool {
+        if !self.at_usage_limit_latched || self.capacity_check_pending || !self.session_only_latch {
+            return false;
+        }
+        self.resume_scan_origin = Some((self.output_lines_seen, self.scan_bytes_seen));
+        self.antigravity_progress = Some((revision, self.scan_bytes_seen));
+        self.invalidate_analysis();
+        true
     }
 
     /// Constructor for session creation, mirroring the pre-refactor inline
