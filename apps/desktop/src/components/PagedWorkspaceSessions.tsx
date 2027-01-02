@@ -14,6 +14,7 @@ interface PagedWorkspaceSessionsProps {
   activeSessionId: string | null;
   actionsEnabled: boolean;
   openAllRequest?: PagedSearchRequest | null;
+  onConsumeOpenAllRequest?: (sequence: number) => void;
   onOpenSession: (id: string) => void;
   onSessionAction?: (id: string, action: SessionAction, token: string) => Promise<void>;
   onResumeSession: (id: string) => unknown;
@@ -49,10 +50,11 @@ function confirmAction(detail: Pick<ReadyDetailView, "title" | "organization" | 
   }));
 }
 
-function AllSessions({ binding, activeSessionId, actionsEnabled, searchRequest, onOpenSession, onSessionAction, onResumeSession }:
-  Readonly<Omit<PagedWorkspaceSessionsProps, "children" | "workspaceIdentity" | "openAllRequest"> & {
+function AllSessions({ binding, activeSessionId, actionsEnabled, searchRequest, onSearchRequestHandled, onOpenSession, onSessionAction, onResumeSession }:
+  Readonly<Omit<PagedWorkspaceSessionsProps, "children" | "workspaceIdentity" | "openAllRequest" | "onConsumeOpenAllRequest"> & {
     binding: FencedPagedSessionBinding | null;
     searchRequest: PagedSearchRequest | null;
+    onSearchRequestHandled: (sequence: number) => void;
   }>) {
   const { ref, listHeight } = useListHeight();
   const runAction = async ({ id, action, token }: PagedSessionActionRequest) => {
@@ -64,7 +66,8 @@ function AllSessions({ binding, activeSessionId, actionsEnabled, searchRequest, 
   return <div ref={ref} className="paged-sessions">
     {binding
       ? <PagedSessionsSurface key={binding.fenceToken} binding={binding} initialQuery={initialQuery}
-        searchRequest={searchRequest} initialSelectedId={activeSessionId}
+        searchRequest={searchRequest} onSearchRequestHandled={onSearchRequestHandled}
+        initialSelectedId={activeSessionId}
         viewportHeight={listHeight} onOpenSession={onOpenSession} confirmAction={confirmAction}
         executeAction={actionsEnabled && onSessionAction ? runAction : undefined}
         executeResume={actionsEnabled ? resume : undefined} />
@@ -73,7 +76,7 @@ function AllSessions({ binding, activeSessionId, actionsEnabled, searchRequest, 
 }
 
 /** The sessions of a workspace that keeps them in SQLite: running ones, or all as pages. */
-export default function PagedWorkspaceSessions({ children, workspaceIdentity, openAllRequest = null, ...props }: Readonly<PagedWorkspaceSessionsProps>) {
+export default function PagedWorkspaceSessions({ children, workspaceIdentity, openAllRequest = null, onConsumeOpenAllRequest, ...props }: Readonly<PagedWorkspaceSessionsProps>) {
   const [view, setView] = useState<"running" | "all">(() => openAllRequest ? "all" : "running");
   const [searchRequest, setSearchRequest] = useState<PagedSearchRequest | null>(openAllRequest);
   const lastSequenceRef = useRef<number | null>(openAllRequest?.sequence ?? null);
@@ -83,13 +86,23 @@ export default function PagedWorkspaceSessions({ children, workspaceIdentity, op
     setSearchRequest(openAllRequest);
     setView("all");
   }, [openAllRequest]);
+  const consumeSearchRequest = (sequence: number) => {
+    setSearchRequest(previous => previous?.sequence === sequence ? null : previous);
+    onConsumeOpenAllRequest?.(sequence);
+  };
+  const selectManualView = (nextView: "running" | "all") => {
+    const pendingSequence = searchRequest?.sequence ?? openAllRequest?.sequence ?? null;
+    setSearchRequest(null);
+    if (pendingSequence !== null) onConsumeOpenAllRequest?.(pendingSequence);
+    setView(nextView);
+  };
   const binding = useSessionReadBinding(workspaceIdentity);
   return <>
     {binding && <StorageNotices key={binding.fenceToken} backendUrl={binding.backendUrl} />}
     <div className="session-view-switch" role="group" aria-label="Sessions shown">
-      <button type="button" aria-pressed={view === "running"} onClick={() => { setSearchRequest(null); setView("running"); }}>Running</button>
-      <button type="button" aria-pressed={view === "all"} onClick={() => { setSearchRequest(null); setView("all"); }}>All sessions</button>
+      <button type="button" aria-pressed={view === "running"} onClick={() => selectManualView("running")}>Running</button>
+      <button type="button" aria-pressed={view === "all"} onClick={() => selectManualView("all")}>All sessions</button>
     </div>
-    {view === "running" ? children : <AllSessions binding={binding} searchRequest={searchRequest} {...props} />}
+    {view === "running" ? children : <AllSessions binding={binding} searchRequest={searchRequest} onSearchRequestHandled={consumeSearchRequest} {...props} />}
   </>;
 }

@@ -1333,6 +1333,7 @@ export default function ApplicationShell(props: Readonly<Props>) {
     sequence: number;
     query: string;
   } | null>(null);
+  const pagedAllSessionsSequenceRef = useRef(0);
   const commandRef = useRef<(command: ShellCommand, reveal?: boolean, toggleSessions?: boolean, directRoundTrip?: boolean) => void>(() => {});
   const jump = useShellJumpPicker({
     workspaceGeneration, jumpWorkspaceKey, isSwitchingWorkspace, hasWorkspace: Boolean(workspace.info),
@@ -1424,12 +1425,16 @@ export default function ApplicationShell(props: Readonly<Props>) {
         preferences.onChange({ ...preferences.value, sessionsVisible: true });
       }
     }
-    setPagedAllSessionsRequest(previous => ({
+    const sequence = ++pagedAllSessionsSequenceRef.current;
+    setPagedAllSessionsRequest({
       workspaceGeneration,
-      sequence: (previous?.sequence ?? 0) + 1,
+      sequence,
       query,
-    }));
+    });
   };
+  const consumePagedOpenAllRequest = useCallback((sequence: number) => {
+    setPagedAllSessionsRequest(previous => previous?.sequence === sequence ? null : previous);
+  }, []);
   const pagedOpenAllRequest = pagedAllSessionsRequest?.workspaceGeneration === workspaceGeneration
     ? { sequence: pagedAllSessionsRequest.sequence, query: pagedAllSessionsRequest.query }
     : null;
@@ -1480,6 +1485,7 @@ export default function ApplicationShell(props: Readonly<Props>) {
         {isPaged && workspace.info
           ? <PagedWorkspaceSessions key={workspaceGeneration} workspaceIdentity={workspace.info.workspaceIdentity} activeSessionId={sessions.activeId}
             actionsEnabled={backendStatus === "connected" && !isSwitchingWorkspace} openAllRequest={pagedOpenAllRequest}
+            onConsumeOpenAllRequest={consumePagedOpenAllRequest}
             onOpenSession={selectSession} onSessionAction={sessions.onAction} onResumeSession={id => sessions.onResume(id, "exact")}>
             {sessionList}
           </PagedWorkspaceSessions>

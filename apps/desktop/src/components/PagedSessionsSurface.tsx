@@ -756,6 +756,7 @@ export interface PagedSessionsSurfaceProps {
   binding: SessionReadBinding | null;
   initialQuery?: PagedHistoryQueryInput;
   searchRequest?: PagedSearchRequest | null;
+  onSearchRequestHandled?: (sequence: number) => void;
   initialSelectedId?: string | null;
   rowHeight?: number;
   viewportHeight?: number;
@@ -1042,6 +1043,7 @@ export function PagedSessionsSurface({
   binding,
   initialQuery,
   searchRequest = null,
+  onSearchRequestHandled,
   initialSelectedId = null,
   rowHeight = DEFAULT_PAGED_ROW_HEIGHT,
   viewportHeight = DEFAULT_VIEWPORT_HEIGHT,
@@ -1128,6 +1130,8 @@ export function PagedSessionsSurface({
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const handledSearchSequenceRef = useRef<number | null>(null);
+  const onSearchRequestHandledRef = useRef(onSearchRequestHandled);
+  onSearchRequestHandledRef.current = onSearchRequestHandled;
   const hasView = Boolean(bindingKey && snapshot && listView);
 
   useEffect(() => {
@@ -1135,11 +1139,12 @@ export function PagedSessionsSurface({
     handledSearchSequenceRef.current = searchRequest.sequence;
     setSearchText(searchRequest.query);
     const desiredQuery = searchRequest.query.length > 0 ? searchRequest.query : undefined;
-    if (queryRef.current.q !== desiredQuery) {
-      handleSearchSubmit(searchRequest.query);
+    if (queryRef.current.state !== "all" || queryRef.current.q !== desiredQuery) {
+      applyQuery(desiredQuery ? { state: "all", q: desiredQuery } : { state: "all" });
     }
     searchInputRef.current?.focus();
-  }, [searchRequest, hasView, handleSearchSubmit, queryRef]);
+    onSearchRequestHandledRef.current?.(searchRequest.sequence);
+  }, [searchRequest, hasView, applyQuery, queryRef]);
 
   const handleLoadOlder = useCallback(() => {
     void controllerRef.current?.loadOlder();
