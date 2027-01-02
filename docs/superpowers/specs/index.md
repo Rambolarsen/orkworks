@@ -8,6 +8,8 @@ Dated design records; these do not establish current product behavior.
 
 ## Documents
 
+- [Prove macOS ownership and recovery for one research child](2027-01-02-macos-pair-design.md) — Proposed for #610. Compare lost replies and stale restores on a disposable macOS arm64 candidate.
+
 - [Save and recover one-file preparation across two stores](2027-01-02-one-file-storage-design.md) — Accepted for offline checks under #610. Keep the challenge out of startup and distinguish a joint save from a rollback or an uncertain outcome.
 
 - [Prepare one ordinary research child and recover its assignment](2027-01-02-one-file-preparation-design.md) — Accepted for #610. Distinguish a committed save, a rollback and an unresolved attempt.

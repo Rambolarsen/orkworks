@@ -250,3 +250,4 @@ Decision records and their original rationale and consequences.
 - [Prove one-file preparation without restoring launch authority](0174-one-file-preparation.md) — Accepted for private Rust checks in #4398. A recovered assignment cannot authorize a start.
 - [Scoped CLI access to the owning session](0175-scoped-agent-access.md) — Accepted for phase 1. Workspace access and MCP remain deferred.
 - [Save one-file preparation in a fresh linked pair](0176-one-file-storage.md) — Accepted for offline checks in #4410. Require the original commit and evidence that both stores remain current.
+- [Qualify one-file research on macOS with a single storage owner](0177-macos-pair.md) — Proposed for #610. Preserve one worker and keep restart evidence separate from launch authority.
