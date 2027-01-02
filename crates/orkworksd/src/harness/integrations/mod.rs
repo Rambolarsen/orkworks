@@ -296,7 +296,7 @@ impl JsonHookHandler {
                 vec![IntegrationDiagnostic {
                     code: "owned_fragment_drifted".into(),
                     message:
-                        "An OrkWorks-owned integration fragment differs from the supported shape."
+                        "An orkwork-owned integration fragment differs from the supported shape."
                             .into(),
                     action: Some("reconcile".into()),
                 }],
@@ -306,7 +306,7 @@ impl JsonHookHandler {
                 IntegrationOwnership::Ambiguous,
                 vec![IntegrationDiagnostic {
                     code: "ownership_ambiguous".into(),
-                    message: "A different OrkWorks integration marker occupies this hook location."
+                    message: "A different orkwork integration marker occupies this hook location."
                         .into(),
                     action: None,
                 }],
@@ -429,7 +429,7 @@ impl IntegrationHandler for JsonHookHandler {
                 status.confirmation = None;
                 status.diagnostics.push(IntegrationDiagnostic {
                     code: "reporter_asset_drifted".into(),
-                    message: "The installed OrkWorks reporter differs from the supported version."
+                    message: "The installed orkwork reporter differs from the supported version."
                         .into(),
                     action: Some("reconcile".into()),
                 });

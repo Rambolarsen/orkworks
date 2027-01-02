@@ -36,7 +36,7 @@ function legacyFilesNotice(files: StorageOpening["legacyFiles"]): StorageNotice 
   if (files.status === "unavailable") {
     return {
       key: "legacy-files",
-      message: "OrkWorks couldn't check the old session files for changes made after the switch to the database.",
+      message: "orkwork couldn't check the old session files for changes made after the switch to the database.",
       items: [],
     };
   }
@@ -47,20 +47,20 @@ function legacyFilesNotice(files: StorageOpening["legacyFiles"]): StorageNotice 
   ];
   return {
     key: "legacy-files",
-    message: `Old session files differ from when this workspace switched to the database: ${parts.join(", ")}. OrkWorks doesn't use them, so those changes aren't shown.`,
+    message: `Old session files differ from when this workspace switched to the database: ${parts.join(", ")}. orkwork doesn't use them, so those changes aren't shown.`,
     items: files.examples,
   };
 }
 
 function deletionsNotice(cleanup: StorageOpening["cleanup"]): StorageNotice | null {
   if (cleanup.status === "unavailable") {
-    return { key: "deletions", message: "OrkWorks couldn't check for unfinished session deletions.", items: [] };
+    return { key: "deletions", message: "orkwork couldn't check for unfinished session deletions.", items: [] };
   }
   if (cleanup.status !== "finished" || cleanup.pendingDeletions === 0) return null;
   const deletions = counted(cleanup.pendingDeletions, "session deletion isn't", "session deletions aren't");
   return {
     key: "deletions",
-    message: `${deletions} finished; some of their files are still on disk. OrkWorks tries again when this workspace is next opened.`,
+    message: `${deletions} finished; some of their files are still on disk. orkwork tries again when this workspace is next opened.`,
     items: [],
   };
 }
@@ -70,7 +70,7 @@ export function storageNotices(opening: StorageOpening | null): StorageNotice[] 
   const kept = opening.keptWorktrees;
   const worktrees: StorageNotice | null = kept.length === 0 ? null : {
     key: "worktrees",
-    message: `${counted(kept.length, "worktree of a deleted session was", "worktrees of deleted sessions were")} kept. OrkWorks won't remove ${kept.length === 1 ? "it" : "them"}.`,
+    message: `${counted(kept.length, "worktree of a deleted session was", "worktrees of deleted sessions were")} kept. orkwork won't remove ${kept.length === 1 ? "it" : "them"}.`,
     items: kept.map(worktree => `${worktree.preservedWorktreePath}: ${worktree.reason}`),
   };
   return [legacyFilesNotice(opening.legacyFiles), deletionsNotice(opening.cleanup), worktrees]

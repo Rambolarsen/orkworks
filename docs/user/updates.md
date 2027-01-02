@@ -1,32 +1,32 @@
 ---
 type: "User Guide"
-title: "Update OrkWorks"
-description: "User guide to update OrkWorks in OrkWorks."
+title: "Update orkwork"
+description: "User guide to update orkwork in orkwork."
 tags: ["orkworks", "user-guide"]
 ---
 
-# Update OrkWorks
+# Update orkwork
 
-Packaged OrkWorks builds check a fixed GitHub release feed for this repository.
+Packaged orkwork builds check a fixed GitHub release feed for this repository.
 Stable builds use stable releases. Nightly builds use only exact `nightly`
 prereleases and do not fall back to the stable channel. Development builds do
 not install updates and show updates as unavailable.
 
 In current source builds, **Help → Learn More** opens the
-[public OrkWorks site](https://rambolarsen.github.io/orkworks/) in your default
+[public orkwork site](https://rambolarsen.github.io/orkworks/) in your default
 browser. Published installers may not yet include this menu behavior.
 
 ## Check, download, and install manually
 
 Open **Settings** and select **Updates**, or choose **Check for updates** from
-the application menu. OrkWorks checks only when you ask it to. When an update
+the application menu. orkwork checks only when you ask it to. When an update
 is available, downloading is also a manual action.
 
 In-app installation is currently unavailable on both Windows and macOS, so
 Settings does not offer a restart-and-install action. Download and install the
 signed installer manually from the
-[OrkWorks releases page](https://github.com/Rambolarsen/orkworks/releases).
-Downloading an update in Settings does not install it. OrkWorks never installs
+[orkwork releases page](https://github.com/Rambolarsen/orkworks/releases).
+Downloading an update in Settings does not install it. orkwork never installs
 an update automatically when you quit. Failed checks and downloads can be
 retried.
 

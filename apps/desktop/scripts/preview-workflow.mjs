@@ -14,7 +14,7 @@ const result = await build({
   platform: "browser", jsx: "automatic", define: { "process.env.NODE_ENV": '"development"' },
 });
 const artifacts = new Map(result.outputFiles.map(file => ["/" + file.path.split(/[\\/]/).pop(), file.contents]));
-artifacts.set("/", Buffer.from('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>OrkWorks · Workflow preview</title><link rel="stylesheet" href="/preview.css"></head><body><div id="root"></div><script src="/preview.js"></script></body></html>'));
+artifacts.set("/", Buffer.from('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>orkwork · Workflow preview</title><link rel="stylesheet" href="/preview.css"></head><body><div id="root"></div><script src="/preview.js"></script></body></html>'));
 const server = createServer((request, response) => {
   response.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
   response.setHeader("X-Content-Type-Options", "nosniff");

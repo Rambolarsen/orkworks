@@ -62,7 +62,7 @@ was verified against the signed manifest with the existing pin. Removing the
 archive-owned version, sequence and publication time yields the exact reviewed
 public candidate in every field. Offline Electron and Rust tests exercise the
 actual generated starter. This publication does not establish model score quality
-or availability in a published OrkWorks installer.
+or availability in a published orkwork installer.
 
 ## Improvement guidance publication
 
@@ -93,7 +93,7 @@ Pages artifact immediately after upload. A single fresh run at the same source
 merge deployed the existing immutable bytes. No new version or key was created.
 Publication and offline starter verification establish guidance availability;
 paired usefulness qualification separately determines recommendation activation.
-Neither establishes availability in a published OrkWorks installer.
+Neither establishes availability in a published orkwork installer.
 
 ## Promotion and publishing ownership
 
@@ -115,7 +115,7 @@ Do not rerun historical workflows predating the current-main freshness gate.
 
 The owner-provisioned repository secret is `TASKMASTER_KNOWLEDGE_SIGNING_KEY`.
 The replacement private key is retained in encrypted macOS Keychain under service
-`OrkWorks Taskmaster knowledge signing`, account
+`orkwork Taskmaster knowledge signing`, account
 `Rambolarsen/brain:rotation-2026-10-16`. Private bytes are never printed, committed,
 attached to issues, or included in application resources. Keychain custody is an
 encrypted local copy; the owner maintains a separate encrypted offline backup.

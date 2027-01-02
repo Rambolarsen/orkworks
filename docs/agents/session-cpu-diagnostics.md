@@ -8,7 +8,7 @@ status: stable
 
 # Session CPU diagnostics
 
-Use this when OrkWorks stays busy after most coding sessions stop producing
+Use this when orkwork stays busy after most coding sessions stop producing
 output. A working-session count alone does not predict CPU: session-list
 refreshes can inspect Git and branch documents for other remembered sessions.
 
@@ -60,7 +60,7 @@ and must not be summed into CPU percentages. Repeated `query_sessions` /
 Peon inference requires separate evidence. Ollama's `100% GPU` describes model
 placement, not measured utilization; a loaded model can be idle.
 
-Do not stop sessions, unload models, replace binaries or restart OrkWorks merely
+Do not stop sessions, unload models, replace binaries or restart orkwork merely
 to obtain a cleaner measurement. Those changes require an owner-controlled
 experiment. Active HTTP list probes also add projection work, so keep passive
 CPU sampling separate from request-latency experiments.

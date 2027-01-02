@@ -105,7 +105,7 @@ export async function submitManagedWorktreeSession(
       fetchImpl,
     });
     if (!capabilityResponse.ok) {
-      throw new Error("This sidecar does not support image context. Restart or update OrkWorks.");
+      throw new Error("This sidecar does not support image context. Restart or update orkwork.");
     }
     const capability = await capabilityResponse.json() as { version?: unknown; supportedHarnesses?: unknown };
     if (

@@ -41,7 +41,7 @@ import DownloadLinks from "./DownloadLinks.vue";
     >
       <div class="preview-toolbar">
         <span class="preview-logo">o<span>↗</span></span
-        ><strong>OrkWorks</strong
+        ><strong>orkwork</strong
         ><span class="preview-workspace">workspace / storefront</span
         ><span class="preview-live">● LOCAL WORKSPACE</span>
       </div>
@@ -168,7 +168,7 @@ import DownloadLinks from "./DownloadLinks.vue";
       <h2>Stay in control of the work.</h2>
       <div>
         <p>
-          OrkWorks hosts your sessions and helps you follow them. You choose the
+          orkwork hosts your sessions and helps you follow them. You choose the
           coding tool, decide what runs, and keep control of your Git workflow.
         </p>
         <p>
@@ -192,18 +192,18 @@ import DownloadLinks from "./DownloadLinks.vue";
       </div>
       <div>
         <p>
-          OrkWorks is in early alpha. Try it on a project, connect a coding
+          orkwork is in early alpha. Try it on a project, connect a coding
           tool, and tell us what gets in your way.
         </p>
         <DownloadLinks /><a
           class="site-button primary"
           :href="withBase('/docs/user/getting-started')"
-          >Set up OrkWorks <span aria-hidden="true">↗</span></a
+          >Set up orkwork <span aria-hidden="true">↗</span></a
         >
       </div>
     </section>
     <footer class="site-footer">
-      <span>OrkWorks — local-first mission control.</span
+      <span>orkwork — local-first mission control.</span
       ><a href="https://github.com/Rambolarsen/orkworks/issues"
         >Feedback &amp; issues ↗</a
       ><a :href="withBase('/docs/developers')">Developer documentation ↗</a>

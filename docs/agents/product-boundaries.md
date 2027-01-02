@@ -10,9 +10,9 @@ status: stable
 
 ## Product scope
 
-OrkWorks is local-first mission control for AI coding sessions. Peons observe
+orkwork is local-first mission control for AI coding sessions. Peons observe
 individual sessions; Taskmaster recommends what should happen next across
-harnesses, models, reviews, capacity, and Git context. OrkWorks observes and
+harnesses, models, reviews, capacity, and Git context. orkwork observes and
 recommends before it controls: it does not replace Claude Code, Codex,
 OpenCode, GitHub Copilot CLI, or Antigravity CLI.
 
@@ -34,7 +34,7 @@ is a specified non-goal, decline it and identify that non-goal; do not implement
 it partially. The proposed exception provides no native confinement or new
 independent-instance cleanup/replacement authority.
 
-Harness voice support is pass-through only. OrkWorks never captures, proxies,
+Harness voice support is pass-through only. orkwork never captures, proxies,
 or stores native-voice audio. Preserve metadata source and confidence wherever
 possible. Capacity states are `healthy`, `degraded`, `capped`, `unknown`, and
 `disabled`; cost tiers are `local`, `low`, `medium`, `high`, and `premium`.
@@ -48,11 +48,18 @@ scope.
 
 | Term | Meaning |
 | ---- | ------- |
-| OrkWorks | Product |
-| `orkworksd` | Rust backend sidecar |
+| `orkwork` | Desktop mission-control product (plain all-lowercase, including at sentence starts) |
+| `orklore` | Research and verification-sharing product family member (plain all-lowercase) |
+| `orkworksd` | Rust backend sidecar (internal identifier retained) |
 | Peon | Low-cost session/repo metadata observer |
 | Taskmaster | Workspace-level next-step coordinator |
 | `.orkworks/` | Global metadata directory under `~/.orkworks/` (`workspaces/<hash>/`, `harnesses.json`, `hook-scripts/`) |
+
+Internal contracts and infrastructure identifiers (`orkworksd`, `~/.orkworks/`,
+`ai.orkworks.desktop`, `ORKWORKS_*`, `X-OrkWorks-*`, `window.orkworks`, and
+the `Rambolarsen/orkworks` repository URL) remain unchanged. OS-level app
+bundle and installer packaging names (`OrkWorks.app`, `OrkWorks.exe`, release
+artifacts) transition separately in Phase 2 of the rebrand.
 
 In user-facing UI, call CLI coding applications a **Coding tool**. Internal
 code and metadata use **harness** for that integration abstraction. Reserve

@@ -1,4 +1,4 @@
-# Evidence for an OrkLore verification study
+# Evidence for an orklore verification study
 
 > Historical first-attempt exercise. Follow the [reported workflow outcomes](orklore-research.md#reported-workflow-outcomes)
 > for new development. Existing restrictions on live use and runner execution remain in place.

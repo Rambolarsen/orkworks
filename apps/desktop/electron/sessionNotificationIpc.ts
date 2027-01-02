@@ -26,8 +26,8 @@ export function installSessionNotificationIpc(
     if (kind !== "attention" && kind !== "auto_archive_warning") return false;
 
     const copy = kind === "auto_archive_warning"
-      ? { title: "Idle session scheduled to archive", body: "Open OrkWorks to favorite or archive it now." }
-      : { title: "A session needs you", body: "Open OrkWorks to respond." };
+      ? { title: "Idle session scheduled to archive", body: "Open orkwork to favorite or archive it now." }
+      : { title: "A session needs you", body: "Open orkwork to respond." };
 
     return new Promise<boolean>((resolve) => {
       const notification = create({

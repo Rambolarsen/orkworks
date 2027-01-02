@@ -1,12 +1,12 @@
-# OrkWorks
+# orkwork
 
-**New here?** [Explore OrkWorks](https://rambolarsen.github.io/orkworks/) or
+**New here?** [Explore orkwork](https://rambolarsen.github.io/orkworks/) or
 [get started](https://rambolarsen.github.io/orkworks/docs/user/getting-started).
 The public site refreshes coding-tool and release facts automatically;
 [site maintenance](docs/agents/site-maintenance.md) describes publishing and
 reviewed documentation updates.
 
-Local-first mission control for AI coding sessions. Peons observe individual sessions; Taskmaster recommends what should happen next across harnesses, models, reviews, capacity, and Git context. OrkWorks observes and recommends before it controls — it does not replace Claude Code, Codex, OpenCode, GitHub Copilot CLI, or Antigravity CLI.
+Local-first mission control for AI coding sessions. Peons observe individual sessions; Taskmaster recommends what should happen next across harnesses, models, reviews, capacity, and Git context. orkwork observes and recommends before it controls — it does not replace Claude Code, Codex, OpenCode, GitHub Copilot CLI, or Antigravity CLI.
 
 **Documentation:** https://rambolarsen.github.io/orkworks/
 
@@ -16,7 +16,7 @@ keep guides, decisions, plans, and design history in that format.
 
 ## State
 
-APM project bootstrapped — agent skills, hooks, and plugins are installed via [APM](https://github.com/microsoft/apm) at the repo root. M1 (Electron app shell + Rust sidecar scaffold) is implemented, and the alpha release pipeline now packages desktop artifacts through GitHub Actions + electron-builder. Subsequent milestones are tracked as GitHub issues. The standalone Capacity dashboard is deferred. OrkWorks shows detected usage limits on sessions. The [planned coding tool allowance overview](specs/orkworks-mvp.md#coding-tool-allowance-overview) adds on-demand refresh in Settings.
+APM project bootstrapped — agent skills, hooks, and plugins are installed via [APM](https://github.com/microsoft/apm) at the repo root. M1 (Electron app shell + Rust sidecar scaffold) is implemented, and the alpha release pipeline now packages desktop artifacts through GitHub Actions + electron-builder. Subsequent milestones are tracked as GitHub issues. The standalone Capacity dashboard is deferred. orkwork shows detected usage limits on sessions. The [planned coding tool allowance overview](specs/orkworks-mvp.md#coding-tool-allowance-overview) adds on-demand refresh in Settings.
 
 ## Architecture
 
@@ -141,9 +141,9 @@ orkworks/
 - The retained session plan/spec Review component and explicit review-prompt API remain defined by [ADR 0025](docs/adr/0025-authenticated-session-plan-handoff.md) and [ADR 0034](docs/adr/0034-user-approved-session-review-prompt.md). Current source builds expose no Review tab, plan-opening controls, or terminal plan links until [#780](https://github.com/Rambolarsen/orkworks/issues/780) supplies the destination; published installers may retain the earlier Review tab.
 - Harness capabilities and workspace integration status resolve from one immutable registry; custom JSON controls declarative capabilities while a sidecar-owned allowlisted compatibility profile may preserve an existing compiled binding during duplication; Settings exposes revision-aware custom/override editing without exposing hook or profile authority to editable JSON, and the existing Electron-main confirmation boundary still owns integration mutations (see [ADR 0026](docs/adr/0026-resolved-harness-capability-registry.md))
 - Harness version-probe results use bounded TTL caching with generation-aware invalidation; integration actions still revalidate identity after a probe (see [ADR 0028](docs/adr/0028-generation-aware-harness-version-probe-cache.md))
-- Codex sessions capture their native session ID through the generated/local six-event hook bundle (`SessionStart`, `UserPromptSubmit`, `PermissionRequest`, capture-only `PreToolUse` and `PostToolUse`, and `Stop`), enabling exact resume and deterministic turn attention. Any owned event can provide the first ID if `SessionStart` was missed; replacing it still requires a recorded `/clear` and an authenticated root `SessionStart`. Internal Codex CLI subagents remain under their parent OrkWorks session and get no separate OrkWorks ID. Resume requires the exact thread's saved local rollout; OrkWorks never falls back to the latest conversation. `SessionStart` itself remains identity-only; `UserPromptSubmit` reports `working`, `PermissionRequest` reports `waiting_for_input`, and `Stop` reports `idle` for the matching live session until terminal program status activates. After activation, terminal status replaces attention hooks; identity reporting continues. `PreToolUse` and `PostToolUse` capture bounded, redacted diagnostic records only and do not change attention behavior. The capture-only events change the bundle fingerprint, so users re-approve through `/hooks` after the integration updates (see [ADR 0051](docs/adr/0051-codex-deterministic-attention-hooks.md) and [ADR 0068](docs/adr/0068-codex-subagents-share-owning-session-identity.md))
+- Codex sessions capture their native session ID through the generated/local six-event hook bundle (`SessionStart`, `UserPromptSubmit`, `PermissionRequest`, capture-only `PreToolUse` and `PostToolUse`, and `Stop`), enabling exact resume and deterministic turn attention. Any owned event can provide the first ID if `SessionStart` was missed; replacing it still requires a recorded `/clear` and an authenticated root `SessionStart`. Internal Codex CLI subagents remain under their parent orkwork session and get no separate orkwork ID. Resume requires the exact thread's saved local rollout; orkwork never falls back to the latest conversation. `SessionStart` itself remains identity-only; `UserPromptSubmit` reports `working`, `PermissionRequest` reports `waiting_for_input`, and `Stop` reports `idle` for the matching live session until terminal program status activates. After activation, terminal status replaces attention hooks; identity reporting continues. `PreToolUse` and `PostToolUse` capture bounded, redacted diagnostic records only and do not change attention behavior. The capture-only events change the bundle fingerprint, so users re-approve through `/hooks` after the integration updates (see [ADR 0051](docs/adr/0051-codex-deterministic-attention-hooks.md) and [ADR 0068](docs/adr/0068-codex-subagents-share-owning-session-identity.md))
 - Codex launch and exact resume use `--no-daemon` when the configured CLI advertises it, keeping each session's reporting environment independent of Codex's shared background server. Existing sessions need relaunch after this change (see [ADR 0072](docs/adr/0072-codex-session-process-isolation.md)).
-- Harness hook configuration is machine-local and gitignored. OrkWorks installs its reporter entries into each coding tool's workspace-local configuration, while the shared `scripts/doc-check.sh` source remains committed and harness-neutral.
+- Harness hook configuration is machine-local and gitignored. orkwork installs its reporter entries into each coding tool's workspace-local configuration, while the shared `scripts/doc-check.sh` source remains committed and harness-neutral.
 - Plan/spec path reporting uses a dedicated path-only sidecar route (`POST /sessions/:id/plan-path`) that canonicalizes the file and stores its workspace-relative form without changing session attention, superseding terminal-text inference when a harness reports a canonical file path; Codex remains on the conservative terminal fallback because its hook payload provides patch text (see [ADR 0037](docs/adr/0037-hook-reported-plan-paths.md))
 - Claude Code's owned integration installs a synchronous `PostToolUse` `Write|Edit` hook whose shared reporter passes `--report-plan-path`, forwarding the hook payload's `tool_input.file_path` to `/sessions/:id/plan-path` and skipping the generic attention + harness-session POSTs. `ToolHookContract::reports_plan_path` declares the opt-in so the framework stays open to non-Claude harnesses (see [ADR 0038](docs/adr/0038-claude-plan-path-post-tool-use-hook.md))
 - Session `label` (title) carries `labelSource` provenance: Peon and authenticated Codex native names may refine automatic labels, while explicit user labels win; it remains decoupled from the turn-by-turn summary/checkpoint log (see [ADR 0063](docs/adr/0063-codex-native-session-labels.md))
@@ -277,7 +277,7 @@ A third workflow, `.github/workflows/quality-audit.yml`, runs weekly on a schedu
 
 ## Containerized dev environment (optional)
 
-A Podman/OCI toolchain container lets you build, type-check, and test OrkWorks without installing Node, Rust, or the Electron toolchain on the host. It's an **alternative** to the native pnpm flow above, not a replacement — GUI runs still use the native flow (see [issue #80](https://github.com/Rambolarsen/orkworks/issues/80) Tier 2). Toolchain versions are pinned in `rust-toolchain.toml`, `.nvmrc`, and `packageManager` so the container and host agree.
+A Podman/OCI toolchain container lets you build, type-check, and test orkwork without installing Node, Rust, or the Electron toolchain on the host. It's an **alternative** to the native pnpm flow above, not a replacement — GUI runs still use the native flow (see [issue #80](https://github.com/Rambolarsen/orkworks/issues/80) Tier 2). Toolchain versions are pinned in `rust-toolchain.toml`, `.nvmrc`, and `packageManager` so the container and host agree.
 
 Requires only Podman (or Docker) — no host Node/Rust install. Substitute `docker compose` for `podman compose` if you use Docker.
 
@@ -325,7 +325,7 @@ opencode /Users/froomiebot/workspace/orkworks
 | [leonardomso/rust-skills](https://github.com/leonardomso/rust-skills) | Rust coding rules for work under `crates/` |
 
 Claude Mem has been retired from the default workspace manifest; it is not an
-OrkWorks dependency. See the [APM guide](docs/agents/apm.md#claude-mem).
+orkwork dependency. See the [APM guide](docs/agents/apm.md#claude-mem).
 
 ## MCP servers
 
@@ -383,8 +383,9 @@ The `skills/` directory contains repo-level agent skills that are committed with
 
 | Term | Meaning |
 | ---- | ------- |
-| OrkWorks | Product |
-| `orkworksd` | Rust backend sidecar |
+| `orkwork` | Desktop mission-control product (all-lowercase) |
+| `orklore` | Research and verification-sharing product family member (all-lowercase) |
+| `orkworksd` | Rust backend sidecar (internal identifier retained) |
 | Peon | Low-cost session/repo metadata observer |
 | Taskmaster | Workspace-level next-step coordinator |
 | `.orkworks/` | Global metadata directory under `~/.orkworks/` |

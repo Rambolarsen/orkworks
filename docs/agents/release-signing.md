@@ -563,8 +563,8 @@ app under a fresh user profile.
    the exact DMG filename in the manifest. Stop if provenance is missing or
    the digest differs.
 2. Use a disposable Apple Silicon Mac or macOS account with no previous
-   OrkWorks installation or state available to that account and no running
-   OrkWorks or sidecar processes. Download through the normal macOS browser
+   orkwork installation or state available to that account and no running
+   orkwork or sidecar processes. Download through the normal macOS browser
    flow so the downloaded candidate receives quarantine. Keep quarantine and
    Gatekeeper enabled. Mount the DMG in Finder, copy `OrkWorks.app` into an
    Applications folder, and eject the DMG. Run the macOS commands above
@@ -581,7 +581,7 @@ app under a fresh user profile.
    executable paths and confirm that the sidecar's parent PID is the app's
    PID. The sidecar executable must be
    `Contents/Resources/orkworksd` inside the installed bundle. Record the
-   observation before quitting OrkWorks normally.
+   observation before quitting orkwork normally.
 
 Attach a receipt to [the qualification issue](https://github.com/Rambolarsen/orkworks/issues/3357).
 Record the observation date, macOS version/build and architecture, clean

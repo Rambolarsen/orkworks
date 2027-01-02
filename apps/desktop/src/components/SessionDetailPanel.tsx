@@ -607,7 +607,7 @@ function SessionDetailPanel({ sessions, visibleSessionId, captureSelectionId, ha
               {active.finalObservedStatus && <DetailField className="detail-fact" label="Final attention">
                 {attentionLabel(active.finalObservedStatus)}
               </DetailField>}
-              <DetailField className="detail-fact detail-fact--id" label="OrkWorks session ID">
+              <DetailField className="detail-fact detail-fact--id" label="orkwork session ID">
                 {active.id}
               </DetailField>
               <DetailField className="detail-fact detail-fact--id" label="Harness session ID">

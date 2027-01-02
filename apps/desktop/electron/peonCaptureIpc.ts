@@ -92,7 +92,7 @@ function confirmation(session: Record<string, unknown>, target: Target): Message
   const label = typeof session.label === "string" ? session.label.replace(/[\p{Cc}\p{Cf}]/gu, " ").slice(0, 160) : "Session";
   return {
     type: "question", title: "Capture next Peon observation", message: "Capture one ordinary Peon observation?",
-    detail: `${label}\nSession: ${target.sessionId}\nCreated: ${target.createdAt}\n\nThe exact terminal rows and parsed candidates may contain sensitive text. Capture is local only and automatic screening is incomplete. A saved file would be outside OrkWorks history deletion. No additional inference will be requested.`,
+    detail: `${label}\nSession: ${target.sessionId}\nCreated: ${target.createdAt}\n\nThe exact terminal rows and parsed candidates may contain sensitive text. Capture is local only and automatic screening is incomplete. A saved file would be outside orkwork history deletion. No additional inference will be requested.`,
     buttons: ["Cancel", "Capture next observation"], defaultId: 0, cancelId: 0, noLink: true,
   };
 }

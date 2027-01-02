@@ -175,7 +175,7 @@ async fn delete(
 
 /// What to tell the user about a deletion whose files are not all gone.
 pub(crate) fn pending_deletion_message(kept: Option<&PreservedWorktreeNotice>) -> String {
-    let message = "The session was deleted, but some of its files could not be removed yet. OrkWorks tries again when this workspace is next opened.";
+    let message = "The session was deleted, but some of its files could not be removed yet. orkwork tries again when this workspace is next opened.";
     match kept {
         Some(kept) => format!(
             "{message} Managed worktree kept at {}: {}",

@@ -1,4 +1,4 @@
-# First local verification producer for OrkLore
+# First local verification producer for orklore
 
 > Historical first-attempt exercise. Follow the [reported workflow outcomes](orklore-research.md#reported-workflow-outcomes)
 > for new development. Existing restrictions on live use and runner execution remain in place.
@@ -75,9 +75,9 @@ empty checkout selector. Keep **No thanks** available throughout.
 > We keep your choice, a local identifier for your selected checkout,
 > verification profile, study times, temporary task and submission
 > references, check order and outcomes.
-> We count only tasks you explicitly start for this study. OrkLore never reads
+> We count only tasks you explicitly start for this study. orklore never reads
 > your old sessions, prompts, code, commands or logs. Your separate runner
-> still needs the code to run your checks. Nothing goes to OrkLore online.
+> still needs the code to run your checks. Nothing goes to orklore online.
 >
 > **When does it end?**
 >
@@ -188,7 +188,7 @@ reservation against it. This exercise supplies no live runner authority.
 
 The runner must freeze its first submission in a read-only snapshot with
 the exact test manifest, dependencies, interpreter and runner version.
-Use an opaque local reference. OrkWorks must never inspect source to infer
+Use an opaque local reference. orkwork must never inspect source to infer
 a snapshot. Isolate writable test output and exclude candidate-controlled
 configuration that could alter the suite or falsify results. A changed suite,
 hidden retry policy, unverified model version or uncertain input identity

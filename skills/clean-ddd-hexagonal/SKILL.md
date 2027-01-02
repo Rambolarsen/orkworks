@@ -5,7 +5,7 @@ description: Use when designing or reviewing backend domain models, aggregate co
 
 # Clean Architecture, DDD, and Hexagonal Architecture
 
-Choose patterns to solve a concrete domain or dependency problem, not to impose a new folder structure. For OrkWorks, follow the [root agent guide](../../AGENTS.md), [architecture guide](../../docs/agents/architecture.md), scoped component guides, and authoritative specs. Preserve existing component boundaries, preparation sizing, and approval requirements. A skill does not authorize an architecture migration.
+Choose patterns to solve a concrete domain or dependency problem, not to impose a new folder structure. For orkwork, follow the [root agent guide](../../AGENTS.md), [architecture guide](../../docs/agents/architecture.md), scoped component guides, and authoritative specs. Preserve existing component boundaries, preparation sizing, and approval requirements. A skill does not authorize an architecture migration.
 
 ## Which problem are we solving?
 

@@ -35,7 +35,7 @@ credential, and only `/health` answers without one
 
 ## Recover the active provider
 
-1. If the sidecar is unavailable while OrkWorks is running, restart OrkWorks
+1. If the sidecar is unavailable while orkwork is running, restart orkwork
    once and rerun the helper. Do not loop restarts.
 2. Open Settings → Model providers and inspect the applied provider and model.
    Peon uses that applied pair for session inference.

@@ -21,7 +21,7 @@ const HANDOFF_IN_PROGRESS: SessionError = SessionError::ConflictWithMessage(
     "A recommendation is being sent to a session in this workspace. Try again when it has arrived.",
 );
 const STORAGE_STOPPED: SessionError = SessionError::Internal(
-    "workspace storage has stopped; open another workspace and come back, or restart OrkWorks",
+    "workspace storage has stopped; open another workspace and come back, or restart orkwork",
 );
 /// Minted only after the current-workspace checks in `recover_recommendations`.
 pub(crate) struct RecommendationRecoveryAdmission {

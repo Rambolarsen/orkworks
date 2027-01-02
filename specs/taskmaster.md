@@ -5,7 +5,7 @@ Date: 2026-06-19
 
 ## Summary
 
-Taskmaster is the workspace-level coordination layer in OrkWorks.
+Taskmaster is the workspace-level coordination layer in orkwork.
 
 Peons observe individual sessions and normalize what is happening. Taskmaster consumes those reports together with Git context, capacity, harness configuration, recommendation history, and user preferences, then proposes the best next action.
 
@@ -20,13 +20,13 @@ Taskmaster
     ↓ evidence-backed next-step recommendation
 User
     ↓ explicit approval
-OrkWorks
+orkwork
     ↓ starts, focuses, or resumes a session
 ```
 
 Taskmaster does not perform implementation or review work itself. It decides what kind of work should happen next, recommends the most suitable harness/model, and prepares the handoff for user approval.
 
-This spec introduces **Taskmaster** as an approved OrkWorks product term. It supersedes the earlier naming restriction in `specs/orkworks-mvp.md` that Peon must be the only fantasy-themed product term. Normal engineering terminology should still be used for all other concepts.
+This spec introduces **Taskmaster** as an approved orkwork product term. It supersedes the earlier naming restriction in `specs/orkworks-mvp.md` that Peon must be the only fantasy-themed product term. Normal engineering terminology should still be used for all other concepts.
 
 ## Motivation
 
@@ -94,9 +94,9 @@ The user:
 - controls merges and destructive actions
 - may override model, harness, prompt, or working directory before starting a recommended session
 
-### OrkWorks runtime
+### orkwork runtime
 
-The OrkWorks runtime performs approved actions using existing session-management capabilities.
+The orkwork runtime performs approved actions using existing session-management capabilities.
 
 It may:
 
@@ -326,13 +326,13 @@ cleanup rules below. This milestone grants no native run or production authority
    fixed reason and event categories, with an unknown fallback. Keep strict
    rejection and omit raw frames, identifiers and message content.
 2. In a separately approved trial, the parent proposes one read-only research
-   task. After exact-plan approval, OrkWorks launches one ordinary child with
+   task. After exact-plan approval, orkwork launches one ordinary child with
    a live-child ceiling of one. Ask it to read a fresh value from a fixture file
    in its assigned worktree. Keep the value out of both prompts.
 3. Verify the child report belongs to that assignment and the same parent
    receives it through the verified event channel. Require the parent to return
    the value in its version-bound result. Compare it with the fixture and check
-   that the worktree is unchanged. Show the child under its parent in OrkWorks
+   that the worktree is unchanged. Show the child under its parent in orkwork
    with the matching result state. Finish through the research-only UI action.
 4. Repeat in a fresh approved run with a different value. Require both runs to
    succeed with one child each. In offline controls, deny approval and verify
@@ -1115,7 +1115,7 @@ worst-case multibyte or `\uXXXX`-escaped text across proposals and eight
 clusters can exceed it; that is an oversized response, which remains a
 whole-response failure. The implementation plan must size real provider
 responses against the cap before relying on it. `verification` is prose describing a check, never a command for
-OrkWorks or the sidecar to run. All text fields, including `path`, use the same
+orkwork or the sidecar to run. All text fields, including `path`, use the same
 generated-text validation as `title` and `summary` and additionally reject `<`,
 `>`, Unicode bidirectional control characters (`U+061C`, `U+200E`–`U+200F`,
 `U+202A`–`U+202E`, `U+2066`–`U+2069`), and zero-width format characters
@@ -1583,7 +1583,7 @@ Valid statuses:
 - `rolled_up` — retained as an internal exact-family record under a rollup parent
 - `superseded` — replaced by newer workspace state
 - `expired` — no longer relevant after a configured time or state change
-- `failed` — OrkWorks could not execute the accepted action
+- `failed` — orkwork could not execute the accepted action
 
 Typical flow:
 
@@ -1951,7 +1951,7 @@ Status: accepted 2026-10-17 with [ADR 0085](../docs/adr/0085-taskmaster-assessme
 
 Recommendations offers a separate, user-triggered **Assess workflow** action
 beside **Analyze now**. It assesses only the workspace selected by the current
-OrkWorks instance, using the configured Taskmaster provider/model, current
+orkwork instance, using the configured Taskmaster provider/model, current
 context level and exclusions, permitted workflow observations, and the active
 verified Brain knowledge bundle. It shares the existing installation-wide
 single-analysis lease and manual-run admission gate. It does not change Peon's
@@ -2339,11 +2339,11 @@ The action overview continues to answer what needs attention now. Taskmaster rec
 
 ## Non-goals reaffirmed
 
-Taskmaster does not turn OrkWorks into an autonomous coding harness, task-board product, Git workflow manager, or automatic merge system.
+Taskmaster does not turn orkwork into an autonomous coding harness, task-board product, Git workflow manager, or automatic merge system.
 
-It extends the core OrkWorks principle:
+It extends the core orkwork principle:
 
-> Peons tell OrkWorks what is happening. Taskmaster recommends what should happen next. The user decides whether it happens.
+> Peons tell orkwork what is happening. Taskmaster recommends what should happen next. The user decides whether it happens.
 
 ## Workspace update transport (approved 2026-10-24)
 

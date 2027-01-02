@@ -123,7 +123,7 @@ export default function HarnessCommandPathControl({
         />
       </label>
       <p className="settings-section-copy">
-        This also becomes the command OrkWorks launches {harnessName} sessions with —
+        This also becomes the command orkwork launches {harnessName} sessions with —
         make sure it points at the real binary.
       </p>
       <div className="settings-config-custom-path-actions">

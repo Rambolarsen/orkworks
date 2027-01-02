@@ -219,7 +219,7 @@ export function createSidecarLifecycle(options: SidecarLifecycleOptions): Sideca
   function launch(cwd: string): Promise<number> {
     if (disposed) return Promise.reject(new Error("Sidecar lifecycle has been disposed"));
     if (stoppingGeneration?.process && !stoppingGeneration.exited) {
-      return Promise.reject(new Error("Sidecar exit has not been confirmed. Restart OrkWorks to recover."));
+      return Promise.reject(new Error("Sidecar exit has not been confirmed. Restart orkwork to recover."));
     }
 
     generation += 1;

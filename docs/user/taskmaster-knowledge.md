@@ -1,7 +1,7 @@
 ---
 type: "User Guide"
 title: "Recommendation knowledge and background analysis"
-description: "User guide to recommendation knowledge and background analysis in OrkWorks."
+description: "User guide to recommendation knowledge and background analysis in orkwork."
 tags: ["orkworks", "user-guide"]
 ---
 
@@ -33,7 +33,7 @@ unrecognized versions and failed checks do not run inference. Brain analysis
 never falls back to Peon's selection.
 CLI providers reuse existing logins; no separate API credentials are required.
 Native and custom inference use a preparation-time copy of the login/configuration
-environment with OrkWorks capability variables and shell startup variables
+environment with orkwork capability variables and shell startup variables
 removed. Native version checks use that same filtered copy.
 Custom executable wrappers and custom Codex user-configured backends are not
 supported by these profiles.
@@ -41,7 +41,7 @@ supported by these profiles.
 Administrator-managed CLI policies remain active. They may run required hooks,
 add instructions/context, or control request routing. Taskmaster requests only
 recommendations and disables optional tools/integrations where supported; it does
-not bypass administrator controls. The context settings below limit OrkWorks'
+not bypass administrator controls. The context settings below limit orkwork's
 own collection, not additional effects of the CLI's managed policy. A policy
 conflict fails the request without retrying with weaker permissions.
 Taskmaster has its own capability list, independent of Peon. Providers need a
@@ -72,7 +72,7 @@ bounded local lookup (for example, an inaccessible, network, or redirected
 location), Taskmaster refuses that analysis or model refresh rather than
 retrying an uncertain bare command. Older installers may need to be
 reopened after a CLI installation or update; wait for active coding sessions to
-finish before restarting OrkWorks.
+finish before restarting orkwork.
 
 Background discovery is read-only. Choose **Session observations**, **Workflow
 context**, or **Relevant source code** to control what may be sent to the model

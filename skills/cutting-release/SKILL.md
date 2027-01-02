@@ -1,6 +1,6 @@
 ---
 name: cutting-release
-description: Use when the user asks to prepare or publish a stable OrkWorks release, or operate its nightly release workflow.
+description: Use when the user asks to prepare or publish a stable orkwork release, or operate its nightly release workflow.
 ---
 
 # Cutting a Release

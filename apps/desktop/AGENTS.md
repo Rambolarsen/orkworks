@@ -112,7 +112,7 @@ for supported-profile evidence, frozen image preparation, artifacts, resource
 limits, caller ownership and exact-CID cleanup. This does not qualify the
 ordinary dev Compose bind mounts or production sidecar/PTY flows.
 
-## OrkLore development preview
+## orklore development preview
 
 Run `pnpm --dir apps/desktop dev` from the repository root and open
 **Settings → Sharing demo**. Leaving the demo resets the simulated choices.

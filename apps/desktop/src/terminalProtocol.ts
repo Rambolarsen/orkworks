@@ -8,7 +8,7 @@ const TERMINAL_COLOR_REPLY_PALETTE = "phosphor-v1";
  * program can enable (X10 1000, button-event 1002, any-event 1003, UTF-8 1005,
  * SGR 1006, urxvt 1015, SGR-pixels 1016). Fed directly into xterm.js's local
  * parser (never sent over the wire) to clear its internal tracking state when
- * OrkWorks ends a session's terminal, in case the terminated process enabled
+ * orkwork ends a session's terminal, in case the terminated process enabled
  * mouse tracking for its own TUI and never got to turn it back off.
  */
 export const MOUSE_TRACKING_RESET_SEQUENCE =

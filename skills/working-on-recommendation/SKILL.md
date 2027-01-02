@@ -1,6 +1,6 @@
 ---
 name: working-on-recommendation
-description: Use when work starts from an OrkWorks Taskmaster recommendation or a prompt contains a recommendation ID.
+description: Use when work starts from an orkwork Taskmaster recommendation or a prompt contains a recommendation ID.
 ---
 
 # Working on a Taskmaster recommendation

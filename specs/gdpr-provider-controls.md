@@ -31,14 +31,14 @@ signed-knowledge trust model, or custom adapter approval. Route approval and
 native capability gates remain necessary, but neither is the privacy grant.
 The selected-session [review handoff](session-plan-review.md) sends a fixed
 prompt into a user-selected existing native session; it is an intentional
-user-directed native handoff, not a new OrkWorks inference call. Preserve its
+user-directed native handoff, not a new orkwork inference call. Preserve its
 existing approval and disclose that the native tool decides its own destination.
 
 ## User-facing contract
 
 On a fresh install or an upgrade with no valid recorded grant, users may inspect
 sessions, configure providers, and use deterministic local observations; no
-OrkWorks model request containing workspace content can start. Existing enabled
+orkwork model request containing workspace content can start. Existing enabled
 settings, model choices and per-workspace overrides are preserved as
 preferences. Do not transform preferences into grants. On upgrade, show the
 existing route and disclosure before its first affected dispatch; do not
@@ -78,7 +78,7 @@ grant Peon/Taskmaster authority.
 ## Authority and persistence
 
 The Rust sidecar owns a separate versioned authorization store under the
-OrkWorks-owned user data root, apart from Electron settings and Taskmaster
+orkwork-owned user data root, apart from Electron settings and Taskmaster
 preferences. Start with one small bounded document and the repository's
 cross-process owned file/atomic publication primitives; no schema change to
 session metadata and no SQLite activation. Design a stable per-workspace key
@@ -692,7 +692,7 @@ dispatch. An unsuccessful launch never lowers the recorded version.
 Read-only checks may report eligibility but cannot advance the stored floor.
 
 Older strict readers reject version 2. Explain this before opting in.
-Before downgrading OrkWorks, revoke or replace all update grants in a
+Before downgrading orkwork, revoke or replace all update grants in a
 supporting build to publish version 1. Verify that rollback preserves
 unrelated exact grants. Never advise resetting all permissions to downgrade.
 Interrupted publication and unreadable state retain existing recovery rules.
@@ -752,7 +752,7 @@ also establish resource lookup and actual sandbox behavior before activation.
 
 ### Authenticated release list
 
-The owner approved an automatically refreshed OrkWorks-signed list for
+The owner approved an automatically refreshed orkwork-signed list for
 [#3467](https://github.com/Rambolarsen/orkworks/issues/3467). See
 [ADR 0142](../docs/adr/0142-signed-codex-catalog.md). Cover the main tool,
 execution server, code-mode host, packaged search tool and package manifest

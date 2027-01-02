@@ -1,7 +1,7 @@
-# OrkWorks — Agent Guide
+# orkwork — Agent Guide
 
 Local-first mission control for AI coding sessions. Peons observe sessions;
-Taskmaster recommends next steps. OrkWorks observes and recommends before it
+Taskmaster recommends next steps. orkwork observes and recommends before it
 controls; it does not replace the coding tools it integrates with.
 
 ## Working approach

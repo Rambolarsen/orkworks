@@ -154,7 +154,7 @@ function validateTopLevelFields(
     if (DERIVED_HARNESS_FIELDS.has(field)) {
       diagnostics.push({
         code: "custom_authority_binding",
-        message: `${field} is derived by OrkWorks and cannot be edited here.`,
+        message: `${field} is derived by orkwork and cannot be edited here.`,
         path: `$.${field}`,
       });
     } else if (!allowedFields.has(field)) {

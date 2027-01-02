@@ -1,6 +1,6 @@
 ---
 name: adding-harness
-description: Use before adding or changing an OrkWorks harness adapter so launch, resume, native session ID capture, hooks, status probes, voice, capacity, tests, and docs are reviewed consistently.
+description: Use before adding or changing an orkwork harness adapter so launch, resume, native session ID capture, hooks, status probes, voice, capacity, tests, and docs are reviewed consistently.
 ---
 
 # Adding Harnesses
@@ -20,9 +20,9 @@ Use this skill before adding a new harness or changing an existing harness adapt
 For a new adapter, work through the full list. For a fix, check the affected
 behavior and any contracts that depend on it. Keep required safety checks.
 
-1. Confirm the harness is covered by an authoritative OrkWorks spec or create/update the spec first.
-2. Record the launch command, required working directory behavior, model argument syntax, and whether OrkWorks must preserve the selected model string exactly.
-3. Prefer launching the harness binary directly in `command-template` definitions. Do not wrap it in a login shell (`bash -lc`, `sh -l`): login-shell profile output (nvm/rbenv init, MOTDs) arrives before the harness's first render and, for hookless harnesses, confounds first-turn work-signal inference. OrkWorks tolerates roughly the 2-second startup attention grace of banner output (issue #390), but a direct spawn avoids the class entirely.
+1. Confirm the harness is covered by an authoritative orkwork spec or create/update the spec first.
+2. Record the launch command, required working directory behavior, model argument syntax, and whether orkwork must preserve the selected model string exactly.
+3. Prefer launching the harness binary directly in `command-template` definitions. Do not wrap it in a login shell (`bash -lc`, `sh -l`): login-shell profile output (nvm/rbenv init, MOTDs) arrives before the harness's first render and, for hookless harnesses, confounds first-turn work-signal inference. orkwork tolerates roughly the 2-second startup attention grace of banner output (issue #390), but a direct spawn avoids the class entirely.
 4. Verify exact resume support from primary documentation or a local CLI help command. Record the command shape.
 5. Verify latest-session fallback semantics. If undocumented, do not invent fallback behavior.
 6. Identify native session ID capture sources in reliability order:

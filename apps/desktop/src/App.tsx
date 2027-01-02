@@ -105,8 +105,8 @@ function backendRecoveryCopy(
     return { heading, message: workspaceSwitchDiagnostic };
   }
   const message = backendStatus === "exhausted"
-    ? "OrkWorks could not start its sidecar after several attempts."
-    : "OrkWorks lost its connection to the sidecar.";
+    ? "orkwork could not start its sidecar after several attempts."
+    : "orkwork lost its connection to the sidecar.";
   return { heading, message };
 }
 
@@ -993,7 +993,7 @@ function App() {
       <div className="titlebar">
         <div className="titlebar-left">
           <img className="titlebar-icon" src={orkworksIcon} alt="" draggable={false} />
-          <span className="titlebar-text">OrkWorks</span>
+          <span className="titlebar-text">orkwork</span>
         </div>
         {trial?.indicator}
         {workspace && workspaceHistoryDiagnostic && (

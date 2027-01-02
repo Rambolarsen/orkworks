@@ -7,7 +7,7 @@ tags: ["orkworks", "agents"]
 
 # Site maintenance
 
-The public site helps prospective users try OrkWorks. It uses VitePress and
+The public site helps prospective users try orkwork. It uses VitePress and
 GitHub Pages; repository Markdown remains the source of truth. The homepage
 lives in `docs/home.md` and its presentation in `docs/.vitepress/theme/`.
 User guides live in `docs/user/`. Technical material is linked from

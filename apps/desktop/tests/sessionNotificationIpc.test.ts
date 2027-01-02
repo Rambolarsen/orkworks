@@ -49,7 +49,7 @@ function fixture() {
 test("desktop alert activation restores and focuses the requesting window", async () => {
   const native = fixture();
   const result = native.show();
-  assert.deepEqual(native.alerts, [{ title: "A session needs you", body: "Open OrkWorks to respond.", silent: true }]);
+  assert.deepEqual(native.alerts, [{ title: "A session needs you", body: "Open orkwork to respond.", silent: true }]);
   native.signal.emit("click");
   assert.equal(await result, true);
   assert.deepEqual(native.windowActions, ["restore", "show", "focus"]);
@@ -60,7 +60,7 @@ test("auto-archive warning notifications use idle-archive copy and focus the win
   const result = native.show(undefined, "auto_archive_warning");
   assert.deepEqual(native.alerts, [{
     title: "Idle session scheduled to archive",
-    body: "Open OrkWorks to favorite or archive it now.",
+    body: "Open orkwork to favorite or archive it now.",
     silent: true,
   }]);
   native.signal.emit("click");

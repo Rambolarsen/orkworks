@@ -839,7 +839,7 @@ impl std::fmt::Display for IntegrationError {
             Self::InvalidConfig(message) => write!(f, "{message}"),
             Self::OwnershipAmbiguous => write!(
                 f,
-                "This integration's config entry doesn't match what OrkWorks installed; resolve it manually."
+                "This integration's config entry doesn't match what orkwork installed; resolve it manually."
             ),
             Self::LaunchConflict => write!(f, "Unexpected launch conflict."),
             Self::RevisionChanged => write!(f, "Configuration changed; retry the request."),

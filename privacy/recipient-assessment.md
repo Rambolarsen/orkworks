@@ -1,4 +1,4 @@
-# Who receives OrkWorks data?
+# Who receives orkwork data?
 
 Public evidence reviewed 2026-12-14 against [source d821ab0e](https://github.com/Rambolarsen/orkworks/tree/d821ab0e).
 Scope covers the [processing register](processing-register.json) for the
@@ -17,7 +17,7 @@ a supplier changes its terms, locations or onward recipients.
   purposes and lawful bases under [#2177](https://github.com/Rambolarsen/orkworks/issues/2177).
 - **Workspace operator** — identify who selects and contracts with each tool,
   service and model. A customer using its own account may have a direct
-  relationship with that supplier. Assess a managed OrkWorks service separately
+  relationship with that supplier. Assess a managed orkwork service separately
   before offering one. A workspace grant records dispatch permission only.
 - **Contract owner** — determine who decides each purpose and essential
   means, who processes under instructions and whether any party uses data
@@ -197,7 +197,7 @@ and macOS still need tracing.
 
 ### Local Claude Code report (`claude-quota`)
 
-During active turns an installed OrkWorks status line filters the input
+During active turns an installed orkwork status line filters the input
 locally. The session route and report credential accompany the five-hour
 and seven-day percentages and optional reset values. The sidecar validates
 the report and keeps one workspace-scoped snapshot in process memory and

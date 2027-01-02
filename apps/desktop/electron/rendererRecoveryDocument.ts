@@ -5,7 +5,7 @@ export function recoveryDocumentUrl(originalUrl: string): string {
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>OrkWorks unavailable</title>
+    <title>orkwork unavailable</title>
     <style>
       :root { color-scheme: dark; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
       body { min-height: 100vh; margin: 0; display: grid; place-items: center; background: #0c0d10; color: #eceef1; }
@@ -16,7 +16,7 @@ export function recoveryDocumentUrl(originalUrl: string): string {
       button:hover { background: #b4dd33; }
     </style>
   </head>
-  <body><main><h1>OrkWorks is unavailable</h1><p>The application window could not load. Retry to open the application again.</p><button type="button" onclick="location.replace(originalUrl)">Retry</button></main><script>const originalUrl = ${serializedOriginalUrl};</script></body>
+  <body><main><h1>orkwork is unavailable</h1><p>The application window could not load. Retry to open the application again.</p><button type="button" onclick="location.replace(originalUrl)">Retry</button></main><script>const originalUrl = ${serializedOriginalUrl};</script></body>
 </html>`;
   return `data:text/html;charset=utf-8,${encodeURIComponent(recoveryHtml)}`;
 }

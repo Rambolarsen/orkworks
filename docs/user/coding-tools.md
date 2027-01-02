@@ -1,7 +1,7 @@
 ---
 type: "User Guide"
 title: "Bring your coding tools"
-description: "User guide to bring your coding tools in OrkWorks."
+description: "User guide to bring your coding tools in orkwork."
 tags: ["orkworks", "user-guide"]
 ---
 
@@ -11,7 +11,7 @@ import { data } from '../.vitepress/site.data.mts'
 
 # Bring your coding tools
 
-OrkWorks runs the command-line coding tools you install and authenticate on
+orkwork runs the command-line coding tools you install and authenticate on
 your machine. Your existing tool accounts and model-provider terms still apply.
 
 ## Built-in tools
@@ -26,7 +26,7 @@ native voice, or integrations.
 
 Current source builds have retired Aider. You can still read saved sessions,
 but you cannot launch or resume them with Aider. If you used Aider for Peon,
-choose another provider and model in **Settings**. OrkWorks leaves your
+choose another provider and model in **Settings**. orkwork leaves your
 Aider installation and configuration alone.
 
 If your saved provider list includes Aider, even as an unused default,
@@ -37,7 +37,7 @@ workspace. Review Peon permissions again before using Peon.
 
 1. Install and sign in to your chosen coding tool using its own instructions.
 2. Confirm it starts from your normal terminal.
-3. Open OrkWorks Settings and review the available coding tools.
+3. Open orkwork Settings and review the available coding tools.
 4. Select the tool when creating a session in your workspace.
 
 Official installation and sign-in guides:
@@ -49,32 +49,32 @@ Official installation and sign-in guides:
 - [Antigravity CLI](https://www.antigravity.google/docs/cli/install/)
 
 Integrations are optional and installed explicitly from Settings where
-supported. They can give OrkWorks more direct session signals. Check the
+supported. They can give orkwork more direct session signals. Check the
 reported detection, registration, and activation state; an installed
 integration is not necessarily active in an already-running session.
 
 Current source builds show a workspace notice when an enabled coding tool
-needs an OrkWorks hook installed, updated, or trusted. An outdated hook can
-cause OrkWorks to miss session attention updates. Select **Review hook** to
+needs an orkwork hook installed, updated, or trusted. An outdated hook can
+cause orkwork to miss session attention updates. Select **Review hook** to
 open **Coding tools**. For Codex trust, run `/hooks` inside Codex and approve
-the current OrkWorks hooks.
+the current orkwork hooks.
 
 Codex resume uses the exact conversation ID captured by its hook. If the
 session-start hook report is missed, a later owned Codex hook can supply the
-initial ID. OrkWorks checks that Codex still has the thread and its local
+initial ID. orkwork checks that Codex still has the thread and its local
 rollout saved before resuming; it will not switch to Codex's latest
 conversation. A newly started Codex thread may not be resumable until Codex
 has saved its rollout.
-Codex CLI subagents remain part of their parent OrkWorks session and do not
-appear as separate OrkWorks sessions.
+Codex CLI subagents remain part of their parent orkwork session and do not
+appear as separate orkwork sessions.
 
 ### Codex session isolation
 
-OrkWorks checks whether the installed Codex supports `--no-daemon` and uses it
+orkwork checks whether the installed Codex supports `--no-daemon` and uses it
 for new sessions and exact resume. Each session then has its own reporting
 environment. Codex 0.159.2's default shared background server can retain the
-first session's environment, leaving later OrkWorks sessions without a native
-ID. After updating OrkWorks, end and relaunch affected sessions. Older Codex
+first session's environment, leaving later orkwork sessions without a native
+ID. After updating orkwork, end and relaunch affected sessions. Older Codex
 versions without the option keep their existing launch arguments. If the
 compatibility check fails, the app shows its generic session startup error.
 Check the configured executable and retry; the detailed compatibility
@@ -87,11 +87,11 @@ running version emits it. This does not require hook network access or a new
 hook approval. The networking guidance below remains relevant to other hook
 reports and attention fallback on older, non-emitting versions.
 
-Codex hook trust and command network access are separate. Approving OrkWorks'
+Codex hook trust and command network access are separate. Approving orkwork's
 hooks with `/hooks` allows them to run; it does not let their commands reach
-OrkWorks' local sidecar. If Codex's `workspace-write` network access is off,
+orkwork's local sidecar. If Codex's `workspace-write` network access is off,
 the hook cannot post attention state to `127.0.0.1`. Native session IDs use a
-private local mailbox when OrkWorks supplies one, so their delivery does not
+private local mailbox when orkwork supplies one, so their delivery does not
 require network access.
 
 For a loopback-only network proxy, add these settings to `~/.codex/config.toml`
@@ -106,7 +106,7 @@ enabled = true
 domains = { "127.0.0.1" = "allow" }
 ```
 
-The allow rule is for the loopback host on any port; OrkWorks chooses its local
+The allow rule is for the loopback host on any port; orkwork chooses its local
 sidecar port at runtime. Restart Codex after changing its configuration. See
 the [Codex configuration reference](https://developers.openai.com/codex/config-reference/)
 for the network proxy settings.
@@ -196,7 +196,7 @@ PATH detection. An unavailable explicit path shows an error without falling
 back to a different executable. Skill browsing works without APM.
 
 In current source builds, APM version and help checks receive only launch,
-profile, temporary folder and language settings from OrkWorks. If a wrapper
+profile, temporary folder and language settings from orkwork. If a wrapper
 needs other variables, try the APM executable directly.
 
 **Before you preview**, check that you trust the selected executable.
@@ -212,7 +212,7 @@ confirmation names the destination and affected paths. Existing broader package
 configuration, remote sources and missing install capabilities show an explanation
 and a terminal command instead. A failed installation can leave partial changes;
 inspect the destination before retrying. Refresh or start a new coding-tool
-session if needed. OrkWorks never restarts a running session for a skill install.
+session if needed. orkwork never restarts a running session for a skill install.
 
 This describes current source, not availability in every published installer.
 
@@ -220,7 +220,7 @@ This describes current source, not availability in every published installer.
 
 In current source builds, open **Settings → Coding tools → Usage** and select
 **Refresh** to check your enabled coding tools. When a tool exposes quota
-data, OrkWorks shows the remaining allowance, the reported reset time, and
+data, orkwork shows the remaining allowance, the reported reset time, and
 when it last checked. Tools without a verified reading show **Usage unavailable**.
 
 From **New session**, select **Check tool usage** while choosing a coding tool.
@@ -233,11 +233,11 @@ absolute executable path override). Codex confirms that
 the usage belongs to the signed-in ChatGPT billing workspace, Antigravity reads its
 account quota through `agy usage --json`, Copilot reads its account quota
 through headless `copilot` JSON-RPC, and Claude Code passively captures rate
-limits from active turns when its OrkWorks `statusLine` integration is active
+limits from active turns when its orkwork `statusLine` integration is active
 (custom `statusLine` commands in project `.claude/settings.json` or user
 `~/.claude/settings.json` are chained so their output still renders; a custom
 `statusLine` in `.claude/settings.local.json` itself is preserved untouched).
-OrkWorks remembers the last unexpired Claude Code reading per workspace across
+orkwork remembers the last unexpired Claude Code reading per workspace across
 restarts for the same configured command until a newer turn updates it or its
 reported windows expire.
 Signed-in accounts stay managed by each tool. A reset time describes the reported window.
@@ -259,5 +259,5 @@ only and is not used as a Peon inference provider.
 
 Try the experimental Freehand fixture as a custom coding tool on Apple Silicon. [Offline Freehand setup](freehand-offline.md)
 
-Native voice, where supported, belongs to the coding tool. OrkWorks does not
+Native voice, where supported, belongs to the coding tool. orkwork does not
 record or route its microphone audio.
