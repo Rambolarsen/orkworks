@@ -4330,6 +4330,17 @@ struct StatusScanOutcome {
     antigravity_work_end: Option<usize>,
 }
 
+struct WorkingBoundary {
+    rows: usize,
+    bytes: usize,
+    /// When a read has no newline before the Working OSC frame (e.g. a
+    /// CR-overwritten TUI row `<old quota>\r<Working OSC>All done.\n`), split
+    /// the straddling row for live `output_buffer` publishing so pre-Working
+    /// text lands behind `antigravity_progress` while terminal history keeps
+    /// the original combined `TerminalOutputRecord` untouched.
+    straddling: Option<(String, String, String)>,
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn ingest_driver_output_chunk(
     state: &Arc<AppState>,
@@ -4373,17 +4384,43 @@ async fn ingest_driver_output_chunk(
                 (text, len)
             };
             let mut working_rows = data[..raw_end].iter().filter(|&&b| b == b'\n').count();
+            let mut straddling = None;
             if data[raw_end..].starts_with(b"\r\n") {
                 working_rows += 1;
                 working_text_end += 2;
             } else if data[raw_end..].starts_with(b"\n") {
                 working_rows += 1;
                 working_text_end += 1;
+            } else if working_rows < raw_persist_lines.len() {
+                if let Some(rel_nl) = data[raw_end..].iter().position(|&b| b == b'\n') {
+                    let line_end = raw_end + rel_nl;
+                    let trimmed_end = if line_end > raw_end && data[line_end - 1] == b'\r' {
+                        line_end - 1
+                    } else {
+                        line_end
+                    };
+                    let post_work =
+                        String::from_utf8_lossy(&data[raw_end..trimmed_end]).into_owned();
+                    let row = &raw_persist_lines[working_rows];
+                    let delimiter = match row {
+                        crate::metadata::TerminalOutputRecord::Raw { delimiter, .. } => {
+                            delimiter.clone()
+                        }
+                        _ => "\n".to_string(),
+                    };
+                    if let Some(pre_work) = row.text().strip_suffix(&post_work) {
+                        straddling = Some((pre_work.to_owned(), post_work, delimiter));
+                    }
+                }
             }
             let working_text_end = working_text_end.min(text.len());
             (
                 text,
-                Some((working_rows.min(raw_persist_lines.len()), working_text_end)),
+                Some(WorkingBoundary {
+                    rows: working_rows.min(raw_persist_lines.len()),
+                    bytes: working_text_end,
+                    straddling,
+                }),
             )
         }
         _ => (decode_output_chunk(pending_utf8, data), None),
@@ -4827,7 +4864,7 @@ impl SessionDriver {
         stripped: &str,
         raw_persist_lines: &[crate::metadata::TerminalOutputRecord],
         command_row: Option<usize>,
-        working_boundary: Option<(usize, usize)>,
+        working_boundary: Option<WorkingBoundary>,
         output_at: Option<String>,
     ) -> OutputSessionUpdate {
         let mut update = OutputSessionUpdate {
@@ -4873,22 +4910,51 @@ impl SessionDriver {
                 .map(|(offset, _)| (index + 1, offset + 1))
         });
         let mut published = 0usize;
-        let mut publish_up_to = |handle: &mut crate::SessionHandle, end: usize| {
-            let end = end.min(raw_persist_lines.len());
-            if end > published {
-                publish_peon_records(handle, &raw_persist_lines[published..end]);
-                published = end;
+        let apply_working =
+            |handle: &mut crate::SessionHandle, published: &mut usize, working: WorkingBoundary| {
+                let end = working.rows.min(raw_persist_lines.len());
+                if end > *published {
+                    publish_peon_records(handle, &raw_persist_lines[*published..end]);
+                    *published = end;
+                }
+                if let Some((pre_work, post_work, delimiter)) = working.straddling {
+                    if !pre_work.is_empty() && !peon::strip_ansi(&pre_work).trim().is_empty() {
+                        publish_peon_records(
+                            handle,
+                            &[crate::metadata::TerminalOutputRecord::raw(pre_work, "")],
+                        );
+                    }
+                    flush_pending_wrap(handle);
+                    handle.capacity.rearm_session_only_work_recheck_at(
+                        handle.output_buffer.revision(),
+                        base_lines + working.rows as u64,
+                        base_bytes + working.bytes as u64,
+                    );
+                    publish_peon_records(
+                        handle,
+                        &[crate::metadata::TerminalOutputRecord::raw(
+                            post_work, delimiter,
+                        )],
+                    );
+                    *published = (*published).max((working.rows + 1).min(raw_persist_lines.len()));
+                } else {
+                    flush_pending_wrap(handle);
+                    handle.capacity.rearm_session_only_work_recheck_at(
+                        handle.output_buffer.revision(),
+                        base_lines + working.rows as u64,
+                        base_bytes + working.bytes as u64,
+                    );
+                }
+            };
+        let apply_command = |handle: &mut crate::SessionHandle,
+                             published: &mut usize,
+                             rows: usize,
+                             bytes: usize| {
+            let end = rows.min(raw_persist_lines.len());
+            if end > *published {
+                publish_peon_records(handle, &raw_persist_lines[*published..end]);
+                *published = end;
             }
-        };
-        let apply_working = |handle: &mut crate::SessionHandle, rows: usize, bytes: usize| {
-            flush_pending_wrap(handle);
-            handle.capacity.rearm_session_only_work_recheck_at(
-                handle.output_buffer.revision(),
-                base_lines + rows as u64,
-                base_bytes + bytes as u64,
-            );
-        };
-        let apply_command = |handle: &mut crate::SessionHandle, bytes: usize| {
             // A narrow terminal can hold the quota and command together.
             // Finish that line so a later short row cannot revive the warning.
             flush_pending_wrap(handle);
@@ -4898,25 +4964,21 @@ impl SessionDriver {
             );
         };
         match (working_boundary, command_boundary) {
-            (Some((w_rows, w_bytes)), Some((c_rows, c_bytes))) if w_rows <= c_rows => {
-                publish_up_to(handle, w_rows);
-                apply_working(handle, w_rows, w_bytes);
-                publish_up_to(handle, c_rows);
-                apply_command(handle, c_bytes);
+            (Some(working), Some((c_rows, c_bytes)))
+                if (working.rows, working.bytes) <= (c_rows, c_bytes) =>
+            {
+                apply_working(handle, &mut published, working);
+                apply_command(handle, &mut published, c_rows, c_bytes);
             }
-            (Some((w_rows, w_bytes)), Some((c_rows, c_bytes))) => {
-                publish_up_to(handle, c_rows);
-                apply_command(handle, c_bytes);
-                publish_up_to(handle, w_rows);
-                apply_working(handle, w_rows, w_bytes);
+            (Some(working), Some((c_rows, c_bytes))) => {
+                apply_command(handle, &mut published, c_rows, c_bytes);
+                apply_working(handle, &mut published, working);
             }
-            (Some((w_rows, w_bytes)), None) => {
-                publish_up_to(handle, w_rows);
-                apply_working(handle, w_rows, w_bytes);
+            (Some(working), None) => {
+                apply_working(handle, &mut published, working);
             }
             (None, Some((c_rows, c_bytes))) => {
-                publish_up_to(handle, c_rows);
-                apply_command(handle, c_bytes);
+                apply_command(handle, &mut published, c_rows, c_bytes);
             }
             (None, None) => {}
         }
@@ -7513,6 +7575,7 @@ mod tests {
             handle.info.harness = Some("antigravity".into());
             handle.info.lifecycle = "alive".into();
             handle.info.lifecycle_phase = "active".into();
+            handle.runtime.last_cols = 200;
             handle.runtime.terminal_status_profile =
                 Some(crate::runtime::terminal_status::Profile::Antigravity);
             let initial = "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h.\n";
@@ -7600,6 +7663,89 @@ mod tests {
             "new quota warning after Working in the same read must keep Capped latched"
         );
         assert_eq!(info.usage_limit_reset_hint.as_deref(), Some("Resets in 3h"));
+
+        // No newline before Working (CR-overwritten TUI row): capacity must
+        // honor the Working offset inside the combined row without altering
+        // the persisted terminal-history record or dropping a post-Working
+        // quota warning on the same row.
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let handle = sessions.get_mut(id).unwrap();
+            handle.capacity.at_usage_limit_latched = true;
+            handle.capacity.session_only_latch = true;
+            handle.capacity.resume_scan_origin = None;
+        }
+        let cr_recovery = concat!(
+            "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h.\r",
+            "\x1b]7501;state=working:app=antigravity\x07",
+            "All done.\n",
+        )
+        .as_bytes();
+        let (history_rows, _) = ingest_driver_output_chunk(
+            &state,
+            id,
+            generation,
+            tokio::time::Instant::now(),
+            &mut persist_buffer,
+            &mut pending_utf8,
+            &mut reader,
+            &mut initial_editor,
+            cr_recovery,
+        )
+        .await;
+        assert_eq!(
+            history_rows.len(),
+            1,
+            "terminal history must retain the single combined physical record unchanged"
+        );
+        assert!(history_rows[0].text().contains("Individual quota reached"));
+        assert!(history_rows[0].text().ends_with("All done."));
+
+        let infos = crate::session_projection::SessionProjection::new(state.clone())
+            .list()
+            .unwrap();
+        let info = infos.iter().find(|s| s.id == id).unwrap();
+        assert_eq!(
+            info.at_usage_limit,
+            Some(false),
+            "CR-separated old quota before Working + clean output after Working must clear Capped"
+        );
+
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let handle = sessions.get_mut(id).unwrap();
+            handle.capacity.at_usage_limit_latched = true;
+            handle.capacity.session_only_latch = true;
+            handle.capacity.resume_scan_origin = None;
+        }
+        let cr_still_capped = concat!(
+            "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h.\r",
+            "\x1b]7501;state=working:app=antigravity\x07",
+            "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 4h.\n",
+        )
+        .as_bytes();
+        let _ = ingest_driver_output_chunk(
+            &state,
+            id,
+            generation,
+            tokio::time::Instant::now(),
+            &mut persist_buffer,
+            &mut pending_utf8,
+            &mut reader,
+            &mut initial_editor,
+            cr_still_capped,
+        )
+        .await;
+        let infos = crate::session_projection::SessionProjection::new(state.clone())
+            .list()
+            .unwrap();
+        let info = infos.iter().find(|s| s.id == id).unwrap();
+        assert_eq!(
+            info.at_usage_limit,
+            Some(true),
+            "new quota warning after Working on a CR-separated row must keep Capped latched"
+        );
+        assert_eq!(info.usage_limit_reset_hint.as_deref(), Some("Resets in 4h"));
     }
 
     pub(super) fn test_state_with_runtime_session(id: &str) -> Arc<crate::AppState> {
