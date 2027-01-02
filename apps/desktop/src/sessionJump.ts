@@ -198,3 +198,7 @@ export function emptyJumpMessage(
   if (totalSessionCount === 0) return "No sessions in this workspace.";
   return "No matching sessions in this workspace. Try another search.";
 }
+
+export function openAllSessionsActionLabel(query: string): string {
+  return query.trim().length > 0 ? "Search in All sessions" : "Open All sessions";
+}

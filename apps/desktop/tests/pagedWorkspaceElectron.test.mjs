@@ -61,13 +61,38 @@ if (process.versions.electron) {
       assert.match(sqlJumpScope, /Running sessions/);
       assert.match(sqlJumpScope, /All sessions/);
       assert.doesNotMatch(sqlJumpScope, /All workspace states/);
+      assert.equal(await run("return document.querySelector('[data-jump-open-all-sessions]')?.textContent"), "Open All sessions");
       await run(`const input = document.querySelector('#session-jump-input');
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "Needle task");
         input.dispatchEvent(new Event("input", { bubbles: true }));`);
       await waitFor("document.querySelector('.session-jump-empty')", "unloaded history search shows no-match copy");
       assert.match(await run("return document.querySelector('.session-jump-empty').textContent"), /No matching running sessions/);
-      await click('[aria-label="Close Jump to Session"]');
-      await waitFor("!document.querySelector('.session-jump-dialog')", "Jump to Session closes");
+      assert.equal(await run("return document.querySelector('[data-jump-open-all-sessions]')?.textContent"), "Search in All sessions");
+      await click('[data-jump-open-all-sessions]');
+      await waitFor("!document.querySelector('.session-jump-dialog')", "Jump to Session closes on All sessions handoff");
+      await waitFor(`document.querySelector('.session-view-switch button:last-child')?.getAttribute('aria-pressed') === 'true'`, "handoff switches to All sessions");
+      await waitFor(`document.querySelector('${id("paged-search-input")}')?.value === 'Needle task'`, "handoff carries query to All sessions search");
+      assert.equal(await run(`return document.activeElement === document.querySelector('${id("paged-search-input")}')`), true, "handoff focuses All sessions search input");
+      await waitFor(`document.querySelector('${pageRow("past-55")}')`, "handoff runs search and finds unloaded past session");
+      // When All sessions is already mounted on a narrower filter (Active), a new Jump handoff resets to All.
+      await click('[data-filter="active"]');
+      await waitFor(`document.querySelector('[data-filter="active"]')?.getAttribute('aria-pressed') === 'true'`, "Active filter selected in All sessions");
+      await click('[data-shell-command="jump-to-session"]');
+      await waitFor("document.querySelector('#session-jump-input')", "Jump reopens from All sessions");
+      await run(`const input = document.querySelector('#session-jump-input');
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "Needle task");
+        input.dispatchEvent(new Event("input", { bubbles: true }));`);
+      await click('[data-jump-open-all-sessions]');
+      await waitFor(`document.querySelector('[data-filter="all"]')?.getAttribute('aria-pressed') === 'true'`, "handoff resets Active filter to All");
+      await waitFor(`document.querySelector('${pageRow("past-55")}')`, "handoff finds unloaded past session after resetting filter");
+      await click(".session-view-switch button:first-child");
+      await waitFor(`${liveRows} === "live-1"`, "returns to Running view after handoff check");
+      // Collapsing and reopening Sessions must not replay the already-consumed Jump handoff.
+      await click('[aria-label="Collapse sidebar"]');
+      await waitFor(`!document.querySelector('[data-shell-region="sessions"]')`, "sidebar collapses");
+      await click('[aria-label="Expand sidebar"]');
+      await waitFor(`${liveRows} === "live-1"`, "reopening sidebar keeps Running active without replaying handoff");
+      assert.equal(await run("return document.querySelector('.session-view-switch button:first-child')?.getAttribute('aria-pressed')"), "true");
       await waitFor("document.querySelectorAll('[data-storage-notice]').length === 3", "leftovers are shown");
       await capture("running");
       for (const left of [2, 1, 0]) {
@@ -129,8 +154,9 @@ if (process.versions.electron) {
       await run("await fetch('/fixture/end?id=live-1')");
       await waitFor("document.querySelector('[data-testid=\"paged-active-count\"]').textContent === 'Active: 0'", "the running session ended");
       assert.match(await run("return document.querySelector('.shell-main').innerText"), /Needle task/);
+      const wsBeforeDrop = (await requests()).filter(request => request.method === "WS").length;
       await run("await fetch('/fixture/drop')");
-      await waitFor("(await (await fetch('/fixture/requests')).json()).filter(request => request.method === 'WS').length >= 5", "both streams reconnect");
+      await waitFor(`(await (await fetch('/fixture/requests')).json()).filter(request => request.method === 'WS').length >= ${wsBeforeDrop + 2}`, "both streams reconnect");
       assert.match(await run("return document.querySelector('.shell-main').innerText"), /Needle task/);
 
       progress("evaluate: archive, restore and delete");
@@ -190,6 +216,7 @@ if (process.versions.electron) {
       await waitFor(loadedRow("past-1"), "the revised menu target is back in the list");
       const key = (name, shiftKey = false) => run(`document.querySelector('${list}').dispatchEvent(new KeyboardEvent("keydown", { key: "${name}", shiftKey: ${shiftKey}, bubbles: true, cancelable: true }))`);
       await key("ArrowDown");
+      await waitFor(`document.querySelector('${pageRow("past-1")}')?.dataset.focused === "true"`, "ArrowDown focuses Past task 1");
       await key("F10", true);
       await waitFor(`document.querySelector('${menu} button:enabled')`, "keyboard actions for the focused row");
       await run(`[...document.querySelectorAll('${menu} button')].find(b => b.textContent === "Archive").click()`);
@@ -209,6 +236,7 @@ if (process.versions.electron) {
       const jsonJumpScope = await run("return document.querySelector('.session-jump-scope').textContent");
       assert.match(jsonJumpScope, /All loaded sessions/);
       assert.match(jsonJumpScope, /All workspace states/);
+      assert.equal(await run("return document.querySelector('[data-jump-open-all-sessions]')"), null);
       await click('[aria-label="Close Jump to Session"]');
       await waitFor("!document.querySelector('.session-jump-dialog')", "Jump to Session closes on JSON workspace");
       const seen = await requests();

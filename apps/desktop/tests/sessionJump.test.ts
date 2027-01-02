@@ -6,6 +6,7 @@ import {
   jumpCandidates,
   jumpSearchTerms,
   jumpMatchRanges,
+  openAllSessionsActionLabel,
   sessionJumpScopeCopy,
   sessionJumpStatusMetadata,
   orderedAllLoadedSessions,
@@ -194,4 +195,9 @@ test("Jump scope and empty copy distinguish SQLite running-only lists from full 
   assert.equal(emptyJumpMessage("loading", 0, true), "Session list is loading.");
   assert.equal(emptyJumpMessage("unavailable", 0, true), "Session list is unavailable.");
   assert.equal(emptyJumpMessage("partial", 0, true), "No matching loaded sessions in this workspace.");
+
+  assert.equal(openAllSessionsActionLabel(""), "Open All sessions");
+  assert.equal(openAllSessionsActionLabel("  \t "), "Open All sessions");
+  assert.equal(openAllSessionsActionLabel("Needle task"), "Search in All sessions");
+  assert.equal(openAllSessionsActionLabel("  needle  "), "Search in All sessions");
 });
