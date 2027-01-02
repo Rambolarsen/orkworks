@@ -76,5 +76,63 @@ class TypingWorksTests(unittest.TestCase):
             self.typing_works(FakeTerminal([21, None]), "busy")
 
 
+class FakeSidecar:
+    def __init__(self, *answers):
+        self.answers = list(answers)
+        self.calls = 0
+
+    def call(self, method, path, body=None):
+        self.calls += 1
+        status, raw = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        return status, raw, 0
+
+
+class FakeClock:
+    """A clock that only moves when the proof sleeps, so no test waits."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+RUNNING = (409, b"Session is currently running")
+
+
+class ResumeWhenEndedTests(unittest.TestCase):
+    def setUp(self):
+        self.resume = proof["resume_when_ended"]
+        patcher = patch.dict(self.resume.__globals__, {"time": FakeClock()})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_resume_is_accepted_after_the_session_stops_running(self):
+        sidecar = FakeSidecar(RUNNING, RUNNING, (200, b'{"id": "s1"}'))
+        self.assertEqual(self.resume(sidecar, "s1", "exact"), {"id": "s1"})
+        self.assertEqual(sidecar.calls, 3)
+
+    def test_a_session_that_keeps_running_fails_after_the_deadline(self):
+        sidecar = FakeSidecar(RUNNING)
+        with self.assertRaisesRegex(RuntimeError, "answered 409.*currently running"):
+            self.resume(sidecar, "s1", "exact", seconds=1)
+        self.assertGreater(sidecar.calls, 1)
+
+    def test_another_conflict_fails_at_once(self):
+        sidecar = FakeSidecar((409, b"Session is archived"))
+        with self.assertRaisesRegex(RuntimeError, "answered 409.*archived"):
+            self.resume(sidecar, "s1", "exact")
+        self.assertEqual(sidecar.calls, 1)
+
+    def test_a_server_error_fails_at_once(self):
+        sidecar = FakeSidecar((500, b"boom"))
+        with self.assertRaisesRegex(RuntimeError, "answered 500"):
+            self.resume(sidecar, "s1", "exact")
+        self.assertEqual(sidecar.calls, 1)
+
+
 if __name__ == "__main__":
     unittest.main()
