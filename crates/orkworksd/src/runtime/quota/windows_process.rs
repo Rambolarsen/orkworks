@@ -1,5 +1,4 @@
 //! Invocation-owned Windows stdio quota exchanges.
-use super::QuotaWindow;
 use crate::probe_process::windows_pipe::{capture_pipe, input_pipe};
 use crate::process_job::ProcessJob;
 use std::future::Future;
@@ -53,14 +52,14 @@ pub(crate) fn inherit_windows_environment(command: &mut Command) {
     }
 }
 
-pub(crate) async fn exchange<F, Fut>(
+pub(crate) async fn exchange<F, Fut, T>(
     mut command: Command,
     timeout: Duration,
     read: F,
-) -> Option<Vec<QuotaWindow>>
+) -> Option<T>
 where
     F: FnOnce(NamedPipeServer, NamedPipeServer) -> Fut,
-    Fut: Future<Output = Option<Vec<QuotaWindow>>>,
+    Fut: Future<Output = Option<T>>,
 {
     let (input, child_input) = input_pipe().ok()?;
     let (output, child_output) = capture_pipe().ok()?;
