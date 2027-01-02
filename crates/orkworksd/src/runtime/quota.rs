@@ -1,6 +1,6 @@
 //! Shared quota window representation and Antigravity CLI usage reader.
-//! Quota observations contain only validated numeric windows and timestamps,
-//! never account identifiers or raw CLI responses.
+//! Published observations contain only validated windows and timestamps;
+//! verified probes may carry a private process-local comparison key.
 use serde::Serialize;
 use serde_json::Value;
 use std::path::Path;
@@ -25,6 +25,82 @@ pub(crate) struct QuotaWindow {
     pub(crate) resets_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) unlimited: Option<bool>,
+}
+
+/// Local-only equality proof, never serialized, formatted, logged or persisted.
+/// A process-random key prevents the digest from being a stable account identifier.
+#[derive(PartialEq, Eq)]
+pub(crate) struct AccountKey([u8; 32]);
+
+impl AccountKey {
+    pub(crate) fn derive(provider: &str, parts: &[&str]) -> Option<Self> {
+        use sha2::{Digest, Sha256};
+        use std::sync::OnceLock;
+
+        static SECRET: OnceLock<Option<[u8; 32]>> = OnceLock::new();
+        let secret = SECRET
+            .get_or_init(|| {
+                let mut bytes = [0; 32];
+                getrandom::fill(&mut bytes).ok().map(|()| bytes)
+            })
+            .as_ref()?;
+        // Hash the unambiguous, length-delimited tuple before keying the
+        // fixed-size digest. The secret and output stay inside this process.
+        let mut fields = Sha256::new();
+        for part in std::iter::once(&provider).chain(parts.iter()) {
+            fields.update((part.len() as u64).to_be_bytes());
+            fields.update(part.as_bytes());
+        }
+        let mut keyed = Sha256::new();
+        keyed.update(secret);
+        keyed.update(fields.finalize());
+        Some(Self(keyed.finalize().into()))
+    }
+
+    fn bind_executable(self, executable: &Path, identity: &str) -> Self {
+        use sha2::{Digest, Sha256};
+
+        let mut hash = Sha256::new();
+        hash.update(self.0);
+        for part in [
+            executable.as_os_str().as_encoded_bytes(),
+            identity.as_bytes(),
+        ] {
+            hash.update((part.len() as u64).to_be_bytes());
+            hash.update(part);
+        }
+        Self(hash.finalize().into())
+    }
+}
+
+/// A successful read, or an explicit quota failure with verified account scope.
+/// None at the probe boundary means uncertainty and must invalidate retention.
+pub(crate) struct QuotaObservation {
+    pub(crate) account: Option<AccountKey>,
+    pub(crate) windows: Option<Vec<QuotaWindow>>,
+}
+
+impl QuotaObservation {
+    pub(crate) fn fresh(account: Option<AccountKey>, windows: Vec<QuotaWindow>) -> Self {
+        Self {
+            account,
+            windows: Some(windows),
+        }
+    }
+
+    pub(crate) fn bind_executable(mut self, executable: &Path, identity: &str) -> Self {
+        self.account = self
+            .account
+            .map(|key| key.bind_executable(executable, identity));
+        self
+    }
+
+    pub(crate) fn verified_failure(account: Option<AccountKey>) -> Option<Self> {
+        Some(Self {
+            account: Some(account?),
+            windows: None,
+        })
+    }
 }
 
 fn parse_window_minutes(window: &str) -> Option<u64> {
@@ -196,6 +272,21 @@ pub(crate) async fn read_antigravity_allowance() -> Option<Vec<QuotaWindow>> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn comparison_keys_are_scoped_to_provider_account_and_executable() {
+        let key = || AccountKey::derive("codex", &["account-a", "login-a"]).unwrap();
+        assert!(key() == key());
+        assert!(Some(key()) != AccountKey::derive("copilot", &["account-a", "login-a"]));
+        assert!(Some(key()) != AccountKey::derive("codex", &["account-a", "login-b"]));
+        assert!(
+            AccountKey::derive("codex", &["a", "bc"]) != AccountKey::derive("codex", &["ab", "c"])
+        );
+        let first = key().bind_executable(Path::new("codex"), "identity-a");
+        assert!(first == key().bind_executable(Path::new("codex"), "identity-a"));
+        assert!(first != key().bind_executable(Path::new("codex"), "identity-b"));
+        assert!(first != key().bind_executable(Path::new("other-codex"), "identity-a"));
+    }
 
     #[tokio::test]
     async fn antigravity_usage_does_not_receive_sidecar_tokens() {

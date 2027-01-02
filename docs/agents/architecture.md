@@ -2000,10 +2000,18 @@ and a SHA-256 digest of the configured launch command, returned by
 once all windows expire), and
 chains the original stdin payload to any custom `statusLine` in project
 `.claude/settings.json` or user `${CLAUDE_CONFIG_DIR:-~/.claude}/settings.json`
-with OrkWorks auth tokens stripped. Enabled probes run concurrently. The response exposes only validated quota windows and
-the time of observation. The Settings component drops results after a failed
-refresh and discards them when the workspace or configuration changes. The
-route does not update session-level capacity or Taskmaster selection.
+with OrkWorks auth tokens stripped. Enabled probes run concurrently. The response exposes only validated quota windows,
+the time of observation, and a stale flag for retained Codex and Copilot
+readings. See the [account quota contract](harness-integration-contracts.md#coding-tool-account-quota).
+The sidecar keeps at most one previous verified reading per eligible tool
+for the last workspace/configuration scope, with an opaque process-local
+comparison key. Only an explicit RPC internal error with matching pre/post
+account proof and executable identity can reuse it. Unknown or changed scope
+and cancelled or conflicting probes discard the previous reading. The
+Settings component accepts a stale result only when this mounted panel
+already displayed that exact reading; a failed HTTP/IPC request clears the
+panel and a workspace or configuration change remounts it. The route does
+not update session-level capacity or Taskmaster selection.
 
 ## Fixed desktop shell
 

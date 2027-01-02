@@ -69,6 +69,16 @@ matching workspace and configured command. Closing the panel clears the
 display. Remove `~/.orkworks/workspaces/<hash>/claude-quota.json` and restart
 the sidecar to clear the stored reading immediately.
 
+In **Settings → Coding tools → Usage**, a manual refresh may retain the
+last reading for Codex or modern GitHub Copilot when the tool confirms the
+same account before and after an internal quota error. OrkWorks keeps the
+reading, original observation time and a process-local account comparison key
+in sidecar memory only, not in saved settings, files or logs. Raw account
+IDs, credentials and responses are not retained. The cache is bounded to the
+last checked workspace and configuration; a sidecar restart removes it.
+The panel drops readings when it cannot verify scope or reach the sidecar
+and does not restore a reading after the panel has been reopened.
+
 In **Settings → Session retention**, the source defaults archive inactive
 sessions after seven days and delete eligible sessions after 30 days in the
 archive. Idle active sessions get a warning. You can change or disable both
