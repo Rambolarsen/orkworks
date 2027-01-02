@@ -82,6 +82,19 @@ class SessionCliTests(unittest.TestCase):
         self.assertEqual(payload.pop("protocolVersion"), 1)
         return result.returncode, payload
 
+    def test_capabilities_is_offline_and_never_claims_live_access(self):
+        expected = {"scope": "session", "accessChecked": False,
+                    "reads": ["status", "session show", "metadata get"],
+                    "writes": ["worktree report --path <directory>"]}
+        with endpoint([]) as (port, requests):
+            self.assertEqual(self.cli(port, "capabilities", "--json"), (0, expected))
+            self.assertEqual(self.cli(port, "capabilities", marker=None,
+                                      ORKWORKS_REPORT_TOKEN="", ORKWORKS_SESSION_ID="",
+                                      ORKWORKS_PORT=""), (0, expected))
+            self.assertEqual(self.cli(port, "capabilities", "--id", "other"),
+                             (2, {"error": "invalid_arguments"}))
+            self.assertEqual(requests, [])
+
     def test_reads_are_single_scoped_gets_and_project_only_public_fields(self):
         with endpoint([ok(self.record)] * 3) as (port, requests):
             code, status = self.cli(port, "status", "--json")
