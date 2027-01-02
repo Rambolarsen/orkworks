@@ -9,6 +9,7 @@ import {
   jumpCandidates,
   jumpMatchRanges,
   jumpSearchTerms,
+  openAllSessionsActionLabel,
   sessionJumpLocation,
   sessionJumpScopeCopy,
   sessionJumpStatusMetadata,
@@ -26,6 +27,7 @@ interface Props {
   shortcut?: ReturnType<typeof formatHotkeyLabel> | null;
   sourceStatus?: ActionsSourceStatus;
   runningOnly?: boolean;
+  onOpenAllSessions?: (query: string) => void;
   onPick: (id: string) => void;
   onClose: () => void;
 }
@@ -151,6 +153,7 @@ export default function SessionJumpPicker({
   shortcut,
   sourceStatus,
   runningOnly = false,
+  onOpenAllSessions,
   onPick,
   onClose,
 }: Readonly<Props>) {
@@ -275,6 +278,15 @@ export default function SessionJumpPicker({
         <div id="session-jump-scope" className="session-jump-scope">
           <div className="session-jump-scope-heading">
             <strong>{scopeCopy.heading}</strong>
+            {runningOnly && onOpenAllSessions && (
+              <button
+                type="button"
+                data-jump-open-all-sessions
+                onClick={() => onOpenAllSessions(query.trim())}
+              >
+                {openAllSessionsActionLabel(query)}
+              </button>
+            )}
             {locationDisplay !== "unavailable" && (
               <button
                 ref={fullNamesRef}

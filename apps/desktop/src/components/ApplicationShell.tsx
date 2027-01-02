@@ -1328,6 +1328,11 @@ export default function ApplicationShell(props: Readonly<Props>) {
     sessions.onSelect(id);
   }, [sessions.onSelect, roundTrip.endRoundTrip]);
 
+  const [pagedAllSessionsRequest, setPagedAllSessionsRequest] = useState<{
+    workspaceGeneration: number;
+    sequence: number;
+    query: string;
+  } | null>(null);
   const commandRef = useRef<(command: ShellCommand, reveal?: boolean, toggleSessions?: boolean, directRoundTrip?: boolean) => void>(() => {});
   const jump = useShellJumpPicker({
     workspaceGeneration, jumpWorkspaceKey, isSwitchingWorkspace, hasWorkspace: Boolean(workspace.info),
@@ -1364,6 +1369,7 @@ export default function ApplicationShell(props: Readonly<Props>) {
   }, [controller, navigation.onRegisterCommand]);
   useEffect(() => {
     jump.clearJump();
+    setPagedAllSessionsRequest(null);
     setSessionFilter("all");
     setSessionsPage(false);
     creationReturn.current = null;
@@ -1408,6 +1414,25 @@ export default function ApplicationShell(props: Readonly<Props>) {
   </>;
   // A SQLite workspace lists running sessions, plus the past one that is open.
   const isPaged = workspace.info?.sessionReadProtocol === 2;
+  const openPagedAllSessions = (query: string) => {
+    jump.closeJump(false);
+    if (!showSessions) {
+      if (compact) {
+        setSessionsPage(true);
+        navigation.onInspect(null);
+      } else {
+        preferences.onChange({ ...preferences.value, sessionsVisible: true });
+      }
+    }
+    setPagedAllSessionsRequest(previous => ({
+      workspaceGeneration,
+      sequence: (previous?.sequence ?? 0) + 1,
+      query,
+    }));
+  };
+  const pagedOpenAllRequest = pagedAllSessionsRequest?.workspaceGeneration === workspaceGeneration
+    ? { sequence: pagedAllSessionsRequest.sequence, query: pagedAllSessionsRequest.query }
+    : null;
   const knownSessionIds = resolveKnownSessionIds(sourcesReady, sessions.sourceStatus, sessions.items, isPaged);
   const utilityContent = <ShellUtilityContent shell={props} session={session} knownSessionIds={knownSessionIds}
     actionsScope={actionsScope} actionsModel={actionsModel} actionFocusRequest={actionFocusRequest} actionInspection={actionInspection}
@@ -1454,8 +1479,8 @@ export default function ApplicationShell(props: Readonly<Props>) {
         </header>
         {isPaged && workspace.info
           ? <PagedWorkspaceSessions key={workspaceGeneration} workspaceIdentity={workspace.info.workspaceIdentity} activeSessionId={sessions.activeId}
-            actionsEnabled={backendStatus === "connected" && !isSwitchingWorkspace} onOpenSession={selectSession}
-            onSessionAction={sessions.onAction} onResumeSession={id => sessions.onResume(id, "exact")}>
+            actionsEnabled={backendStatus === "connected" && !isSwitchingWorkspace} openAllRequest={pagedOpenAllRequest}
+            onOpenSession={selectSession} onSessionAction={sessions.onAction} onResumeSession={id => sessions.onResume(id, "exact")}>
             {sessionList}
           </PagedWorkspaceSessions>
           : sessionList}
@@ -1518,6 +1543,8 @@ export default function ApplicationShell(props: Readonly<Props>) {
     </div>
     {jump.visible && <SessionJumpPicker sessions={orderedAllLoadedSessions(sessions.items)} recentIds={jump.recentIds}
       harnesses={sessions.harnesses} shortcut={jumpToSessionShortcut === null ? null : jumpShortcutLabel}
-      sourceStatus={sessions.sourceStatus} runningOnly={isPaged} onPick={jump.pickJump} onClose={() => jump.closeJump(true)} />}
+      sourceStatus={sessions.sourceStatus} runningOnly={isPaged}
+      onOpenAllSessions={isPaged ? openPagedAllSessions : undefined}
+      onPick={jump.pickJump} onClose={() => jump.closeJump(true)} />}
   </div>;
 }

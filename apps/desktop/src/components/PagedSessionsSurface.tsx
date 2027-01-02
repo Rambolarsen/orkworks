@@ -183,6 +183,7 @@ interface PagedSessionsHeaderProps {
   isReconnecting: boolean;
   activeStateFilter: PagedHistoryStateFilter;
   searchText: string;
+  searchInputRef?: RefObject<HTMLInputElement | null>;
   onQueryStateChange: (state: PagedHistoryStateFilter) => void;
   onSearchTextChange: (value: string) => void;
   onSearchSubmit: (value: string) => void;
@@ -193,6 +194,7 @@ function PagedSessionsHeader({
   isReconnecting,
   activeStateFilter,
   searchText,
+  searchInputRef,
   onQueryStateChange,
   onSearchTextChange,
   onSearchSubmit,
@@ -222,6 +224,7 @@ function PagedSessionsHeader({
       </div>
       <form onSubmit={handleSubmit}>
         <input
+          ref={searchInputRef}
           type="search"
           aria-label="Search sessions"
           data-testid="paged-search-input"
@@ -539,6 +542,7 @@ export interface PagedSessionsViewProps {
   rowHeight: number;
   overscan: number;
   focusedSessionId: string | null;
+  searchInputRef?: RefObject<HTMLInputElement | null>;
   scrollerRef?: RefObject<HTMLDivElement | null>;
   onQueryStateChange: (state: PagedHistoryStateFilter) => void;
   onSearchTextChange: (value: string) => void;
@@ -569,6 +573,7 @@ export function PagedSessionsView({
   rowHeight,
   overscan,
   focusedSessionId,
+  searchInputRef,
   scrollerRef,
   onQueryStateChange,
   onSearchTextChange,
@@ -632,6 +637,7 @@ export function PagedSessionsView({
         isReconnecting={listView.isReconnecting}
         activeStateFilter={query.state}
         searchText={searchText}
+        searchInputRef={searchInputRef}
         onQueryStateChange={onQueryStateChange}
         onSearchTextChange={onSearchTextChange}
         onSearchSubmit={onSearchSubmit}
@@ -741,9 +747,15 @@ export function PagedSessionsView({
   );
 }
 
+export interface PagedSearchRequest {
+  sequence: number;
+  query: string;
+}
+
 export interface PagedSessionsSurfaceProps {
   binding: SessionReadBinding | null;
   initialQuery?: PagedHistoryQueryInput;
+  searchRequest?: PagedSearchRequest | null;
   initialSelectedId?: string | null;
   rowHeight?: number;
   viewportHeight?: number;
@@ -1029,6 +1041,7 @@ function usePagedListNavigation(
 export function PagedSessionsSurface({
   binding,
   initialQuery,
+  searchRequest = null,
   initialSelectedId = null,
   rowHeight = DEFAULT_PAGED_ROW_HEIGHT,
   viewportHeight = DEFAULT_VIEWPORT_HEIGHT,
@@ -1113,6 +1126,21 @@ export function PagedSessionsSurface({
     applyQuery(nextQuery);
   }, [applyQuery, queryRef]);
 
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const handledSearchSequenceRef = useRef<number | null>(null);
+  const hasView = Boolean(bindingKey && snapshot && listView);
+
+  useEffect(() => {
+    if (!searchRequest || !hasView || handledSearchSequenceRef.current === searchRequest.sequence) return;
+    handledSearchSequenceRef.current = searchRequest.sequence;
+    setSearchText(searchRequest.query);
+    const desiredQuery = searchRequest.query.length > 0 ? searchRequest.query : undefined;
+    if (queryRef.current.q !== desiredQuery) {
+      handleSearchSubmit(searchRequest.query);
+    }
+    searchInputRef.current?.focus();
+  }, [searchRequest, hasView, handleSearchSubmit, queryRef]);
+
   const handleLoadOlder = useCallback(() => {
     void controllerRef.current?.loadOlder();
   }, [controllerRef]);
@@ -1177,6 +1205,7 @@ export function PagedSessionsSurface({
       mutationError={localError ?? listView.mutationError}
       query={snapshot.query}
       searchText={searchText}
+      searchInputRef={searchInputRef}
       scrollTop={scrollTop}
       viewportHeight={viewportHeight}
       rowHeight={rowHeight}
