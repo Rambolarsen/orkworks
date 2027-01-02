@@ -1534,21 +1534,29 @@ not identify a shared quota bucket. Reject prose, quoted examples and prompt
 echoes. Use the existing session-only latch and recheck rules. While this
 own cap is displayed, use its valid detection time for session recency so
 redraws and repeated idle observations do not move the row. Terminal focus
-reports alone do not count as user input for quota rechecks. For a session-only
-cap, a fresh Working frame accepted from the live Antigravity terminal profile
-also arms a recheck ([#3719](https://github.com/Rambolarsen/orkworks/issues/3719)).
+reports and unsubmitted draft keystrokes or bracketed pastes do not count as
+user input for quota rechecks; only submitted lines (outside-paste
+Enter/Return) arm the input recheck ([#4395](https://github.com/Rambolarsen/orkworks/issues/4395)).
+For a session-only cap, a fresh Working frame accepted from the live Antigravity
+terminal profile also arms (or advances, past any pre-work TUI repaint) a
+recheck ([#3719](https://github.com/Rambolarsen/orkworks/issues/3719),
+[#4395](https://github.com/Rambolarsen/orkworks/issues/4395)).
 An authenticated Antigravity `PreInvocation` observed strictly after the
-session's quota detection also arms a recheck, even when the terminal already
-owns attention and stays Working ([#3831](https://github.com/Rambolarsen/orkworks/issues/3831)).
+session's quota detection (or when no detection timestamp was recorded) also
+arms or advances the recheck, even when the terminal already owns attention and
+stays Working ([#3831](https://github.com/Rambolarsen/orkworks/issues/3831),
+[#4395](https://github.com/Rambolarsen/orkworks/issues/4395)).
 The hook leaves native attention unchanged. Scan from the frame or hook
 onward. A repeated quota row keeps the cap, while clean
 output clears it. While the native Antigravity profile reports Working,
-a completed command row in the CLI's green-dot, styled `Ran` format
-supersedes earlier individual quota rows in both terminal scans, including
-within a single redraw. A subsequent quota warning still wins. This rule
-applies only to the built-in individual quota pattern. It changes no attention
-authority and does not verify provider availability
-([#3982](https://github.com/Rambolarsen/orkworks/issues/3982)).
+a completed tool/command row in the CLI's native styled completion format
+(green-dot styled completed tool verbs or in-place cursor-rewritten styled
+`Ran`, terminated by a newline) supersedes earlier individual quota rows in
+both terminal scans, including within a single redraw. A subsequent quota
+warning still wins. This rule applies only to the built-in individual quota
+pattern. It changes no attention authority and does not verify provider
+availability ([#3982](https://github.com/Rambolarsen/orkworks/issues/3982),
+[#4395](https://github.com/Rambolarsen/orkworks/issues/4395)).
 Idle redraws and Peon summaries do not arm this check. Preserve raw
 output telemetry and normal recency when the latch clears or lacks a time
 ([#3685](https://github.com/Rambolarsen/orkworks/issues/3685)).

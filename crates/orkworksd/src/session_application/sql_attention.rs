@@ -417,14 +417,22 @@ impl SessionApplication {
         let prompt_input_revision = position.runtime.next_prompt.input_revision();
         let ticket = writes.submit(&id, position.runtime.identity(), move |view| {
             // The view only shows live sessions.
-            let admit = move |handle: &mut SessionHandle, signal: &AttentionMergeSignal| {
-                match admit_attention_signal(Some(handle), signal, accepted_input_at, |_| Ok(())) {
+            let admit = move |handle: &mut SessionHandle,
+                              signal: &AttentionMergeSignal,
+                              rearm_capacity: bool| {
+                match admit_attention_signal(
+                    Some(handle),
+                    signal,
+                    accepted_input_at,
+                    rearm_capacity,
+                    |_| Ok(()),
+                ) {
                     Ok(None) => Ok(()),
                     Ok(Some(stop)) => Err(Ok(stop)),
                     Err(error) => Err(Err(error)),
                 }
             };
-            if let Err(stop) = admit(view.handle, &signal) {
+            if let Err(stop) = admit(view.handle, &signal, true) {
                 return Step::Done(stop);
             }
             let report = AgentAttention {
@@ -441,7 +449,7 @@ impl SessionApplication {
             Step::Write(Write {
                 intent: attention(AttentionMutation::Agent(report.clone())),
                 admitted: None,
-                recheck: Box::new(move |view| admit(view.handle, &checked)),
+                recheck: Box::new(move |view| admit(view.handle, &checked, false)),
                 publish: Box::new(move |view, stored, disposition| {
                     if stored.is_none() {
                         return Ok(Ignored);

@@ -4882,6 +4882,144 @@ mod tests {
     }
 
     #[test]
+    fn antigravity_draft_keystrokes_do_not_clear_capped_until_enter_is_submitted() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        {
+            let mut meta = test_session_metadata(
+                "agy",
+                "Known",
+                dir.path().display().to_string(),
+                "running",
+                "now",
+                "now",
+            );
+            meta.harness = "antigravity".into();
+            state
+                .workspace
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .metadata
+                .write_session(&meta);
+        }
+        let _receiver = insert_live_session(&state, dir.path(), "agy", "antigravity");
+        let projection = SessionProjection::new(state.clone());
+        let quota =
+            "⚠ Individual quota reached. Please upgrade your subscription to increase your limits.";
+        let append = |text: &str| {
+            let mut sessions = state.sessions.lock().unwrap();
+            let h = sessions.get_mut("agy").unwrap();
+            h.info.last_output_at = Some("2027-01-02T07:29:00Z".into());
+            h.output_buffer.push(text.into());
+            h.scan_buf.push_str(text);
+            h.scan_buf.push('\n');
+            h.capacity.record_output(1, text.len() as u64 + 1);
+        };
+        append(quota);
+        assert_eq!(projection.list().unwrap()[0].at_usage_limit, Some(true));
+
+        // Unsubmitted draft characters, backspace, cursor keys, and bracketed pastes
+        // must not arm a recheck or clear Capped on echoed bytes.
+        for draft in [
+            "w",
+            "hy?",
+            "\x7f",
+            "\x1b[D",
+            "\x1b[200~pasted line 1\npasted line 2\x1b[201~",
+        ] {
+            crate::runtime::terminal_runtime::record_terminal_input(&state, "agy", draft);
+            append("echoed draft");
+            assert_eq!(
+                projection.list().unwrap()[0].at_usage_limit,
+                Some(true),
+                "unsubmitted input {draft:?} must not clear Capped"
+            );
+        }
+
+        // Submitting Enter arms the recheck; subsequent clean output clears Capped.
+        crate::runtime::terminal_runtime::record_terminal_input(&state, "agy", "\r");
+        append("working again");
+        assert_eq!(projection.list().unwrap()[0].at_usage_limit, Some(false));
+    }
+
+    #[test]
+    fn antigravity_work_signal_advances_recheck_past_pre_work_tui_repaint() {
+        use crate::runtime::terminal_status::{Profile, Status};
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        {
+            let mut meta = test_session_metadata(
+                "agy",
+                "Known",
+                dir.path().display().to_string(),
+                "running",
+                "now",
+                "now",
+            );
+            meta.harness = "antigravity".into();
+            meta.lifecycle = "alive".into();
+            meta.lifecycle_phase = "active".into();
+            state
+                .workspace
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .metadata
+                .write_session(&meta);
+        }
+        let _receiver = insert_live_session(&state, dir.path(), "agy", "antigravity");
+        let generation = {
+            let mut sessions = state.sessions.lock().unwrap();
+            let h = sessions.get_mut("agy").unwrap();
+            h.info.lifecycle = "alive".into();
+            h.info.lifecycle_phase = "active".into();
+            h.runtime.terminal_status_profile = Some(Profile::Antigravity);
+            h.runtime.run_generation()
+        };
+        let app = crate::session_application::SessionApplication::new(state.clone());
+        let projection = SessionProjection::new(state.clone());
+        let quota =
+            "⚠ Individual quota reached. Please upgrade your subscription to increase your limits.";
+        let append = |text: &str| {
+            let mut sessions = state.sessions.lock().unwrap();
+            let h = sessions.get_mut("agy").unwrap();
+            h.info.last_output_at = Some("2027-01-02T07:29:00Z".into());
+            h.output_buffer.push(text.into());
+            h.scan_buf.push_str(text);
+            h.scan_buf.push('\n');
+            h.capacity.record_output(1, text.len() as u64 + 1);
+        };
+
+        append(quota);
+        assert_eq!(projection.list().unwrap()[0].at_usage_limit, Some(true));
+
+        // User submits Enter (arms recheck at rev1), then the TUI repaints the old quota
+        // banner at rev2 before Antigravity emits native Working at rev3.
+        crate::runtime::terminal_runtime::record_terminal_input(&state, "agy", "retry\r");
+        append(quota);
+        assert!(app.apply_terminal_status("agy", generation, Status::Working));
+        append("clean turn response");
+        assert!(app.apply_terminal_status("agy", generation, Status::Idle));
+
+        let cleared = projection.list().unwrap().remove(0);
+        assert_eq!(cleared.at_usage_limit, Some(false));
+        assert_eq!(cleared.attention.as_deref(), Some("idle"));
+        assert!(cleared.usage_limit_evidence.is_none());
+        assert!(cleared.usage_limit_latched_at.is_none());
+
+        // A new quota banner emitted after a subsequent Working signal still latches Capped.
+        assert!(app.apply_terminal_status("agy", generation, Status::Working));
+        append(quota);
+        let relatch = projection.list().unwrap().remove(0);
+        assert_eq!(relatch.at_usage_limit, Some(true));
+        assert_eq!(relatch.attention.as_deref(), Some("capped"));
+    }
+
+    #[test]
     fn antigravity_individual_quota_survives_idle_redraw_without_capping_siblings() {
         let dir = tempfile::tempdir().unwrap();
         let state = crate::test_support::test_app_state_with_workspace(dir.path());

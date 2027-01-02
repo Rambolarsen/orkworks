@@ -2101,16 +2101,24 @@ impl SessionApplication {
             .map_err(WorkflowObservationPersistenceError::Record)
     }
 
-    /// Arms the first capacity recheck after a usage-limit-latched session
-    /// receives accepted input. This is live runtime bookkeeping only.
-    pub(crate) fn arm_usage_limit_recheck(&self, id: &str) {
+    /// Records live capacity-state bookkeeping for accepted non-focus terminal
+    /// input: always invalidates any in-flight capacity projection fence, and
+    /// arms the usage-limit recheck only when the input submitted a line.
+    pub(crate) fn record_terminal_input_capacity(&self, id: &str, submitted_line: bool) {
         let mut sessions = self.state.sessions.lock().unwrap();
         let Some(handle) = sessions.get_mut(id) else {
             return;
         };
         handle
             .capacity
-            .accepted_input(handle.output_buffer.revision());
+            .note_terminal_input(handle.output_buffer.revision(), submitted_line);
+    }
+
+    /// Arms the first capacity recheck after a usage-limit-latched session
+    /// receives a submitted line. This is live runtime bookkeeping only.
+    #[cfg(test)]
+    pub(crate) fn arm_usage_limit_recheck(&self, id: &str) {
+        self.record_terminal_input_capacity(id, true);
     }
 
     /// Records accepted, non-sensitive user input and seeds the session topic
@@ -4372,9 +4380,11 @@ impl SessionApplication {
         let accepted_input_at = session
             .as_ref()
             .and_then(|handle| handle.runtime.accepted_input_at);
-        if let Some(stop) = admit_attention_signal(session, &signal, accepted_input_at, |handle| {
-            require_alive_session(workspace, handle, &signal)
-        })? {
+        if let Some(stop) =
+            admit_attention_signal(session, &signal, accepted_input_at, true, |handle| {
+                require_alive_session(workspace, handle, &signal)
+            })?
+        {
             return Ok(stop);
         }
         let (result, plan_changed) = workspace.metadata.merge_agent_attention_with_plan_effect(
@@ -4614,34 +4624,45 @@ impl SessionApplication {
 
     /// Apply best-effort UI status only to this live, admitted runtime. Terminal
     /// evidence can replace its hooks, never separate user/agent attention.
+    #[cfg(test)]
     pub(crate) fn apply_terminal_status(
         &self,
         id: &str,
         generation: u64,
         status: crate::runtime::terminal_status::Status,
     ) -> bool {
+        self.apply_terminal_status_for_output(id, generation, status)
+            .0
+    }
+
+    pub(crate) fn apply_terminal_status_for_output(
+        &self,
+        id: &str,
+        generation: u64,
+        status: crate::runtime::terminal_status::Status,
+    ) -> (bool, bool) {
         use crate::runtime::terminal_status::Status;
         if let Some(writes) = self.sql_writes() {
             return self.apply_terminal_status_sql(writes, id, generation, status);
         }
         let workspace = self.state.workspace.lock().unwrap();
         let Some(workspace) = workspace.as_ref() else {
-            return false;
+            return (false, false);
         };
         let mut sessions = self.state.sessions.lock().unwrap();
         let Some(handle) = sessions.get_mut(id) else {
-            return false;
+            return (false, false);
         };
         let Some(profile) = handle.runtime.terminal_status_profile else {
-            return false;
+            return (false, false);
         };
         if handle.runtime.run_generation() != generation
             || !sql_runtime::accepts_terminal_status(handle, profile)
         {
-            return false;
+            return (false, false);
         }
         if status == Status::Unknown && !handle.runtime.terminal_status_active {
-            return false;
+            return (false, false);
         }
         let codex_done = status == Status::CodexDone
             && profile == crate::runtime::terminal_status::Profile::Codex
@@ -4650,7 +4671,7 @@ impl SessionApplication {
             && handle.info.observed_status.as_deref() == Some("working");
         handle.runtime.terminal_status_active = true;
         if !sql_runtime::shows_replaceable_status(handle, profile, status) {
-            return false;
+            return (false, false);
         }
         let result = workspace
             .metadata
@@ -4660,10 +4681,10 @@ impl SessionApplication {
             });
         let stored = match result {
             Ok((Some(record), _)) => record.metadata,
-            Ok((None, _)) => return false,
+            Ok((None, _)) => return (false, false),
             Err(error) => {
                 tracing::warn!(session_id = id, %error, "could not persist native terminal status");
-                return false;
+                return (false, false);
             }
         };
         crate::runtime::observed_status::mirror_committed_attention(
@@ -4684,9 +4705,9 @@ impl SessionApplication {
         } else {
             None
         };
-        sql_runtime::recheck_capacity(handle, profile, status);
+        let rearmed = sql_runtime::recheck_capacity(handle, profile, status);
         self.state.updates.output_changed();
-        true
+        (true, rearmed)
     }
 
     /// Commits a runtime-observed process transition before publishing its live
@@ -6498,10 +6519,13 @@ fn terminal_status_active_for(
 }
 
 /// Every live check before an attention merge. `Some` ends it without a write.
+/// Pass `rearm_capacity = false` on SQL `Write::recheck` so a single hook
+/// report only advances the Antigravity capacity boundary once (at admission).
 fn admit_attention_signal(
     mut session: Option<&mut SessionHandle>,
     signal: &AttentionMergeSignal,
     accepted_input_at: Option<chrono::DateTime<chrono::Utc>>,
+    rearm_capacity: bool,
     require_alive: impl FnOnce(Option<&SessionHandle>) -> Result<(), SessionError>,
 ) -> Result<Option<metadata::AttentionMergeResult>, SessionError> {
     let handle = session.as_deref();
@@ -6521,16 +6545,19 @@ fn admit_attention_signal(
         if let Some(handle) = session.as_deref_mut() {
             // Only authenticated PreInvocation can report Working. A new
             // invocation can occur without another native Working frame.
-            if signal.observed_status == "working"
+            if rearm_capacity
+                && signal.observed_status == "working"
                 && handle.capacity.session_only_latch
-                && signal
-                    .observed_at
-                    .zip(handle.runtime.usage_limit_latched_at)
-                    .is_some_and(|(observed, capped)| observed > capped)
+                && signal.observed_at.is_some_and(|observed| {
+                    handle
+                        .runtime
+                        .usage_limit_latched_at
+                        .is_none_or(|capped| observed > capped)
+                })
             {
                 handle
                     .capacity
-                    .arm_recheck_at(handle.output_buffer.revision());
+                    .rearm_session_only_work_recheck(handle.output_buffer.revision());
             }
             if terminal_status_active_for(
                 Some(handle),
@@ -16073,6 +16100,95 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             Some("antigravity_terminal")
         );
         crate::runtime::terminal_runtime::clear_workflow_report_token(id);
+    }
+
+    #[tokio::test]
+    async fn antigravity_pre_invocation_advances_recheck_past_repaint_and_handles_missing_latch_time(
+    ) {
+        let id = "agy-preinv-rearm";
+        let (_root, state, _generation) = antigravity_terminal_fixture(id);
+        let app = SessionApplication::new(state.clone());
+        struct ClearToken<'a>(&'a str);
+        impl Drop for ClearToken<'_> {
+            fn drop(&mut self) {
+                crate::runtime::terminal_runtime::clear_workflow_report_token(self.0);
+            }
+        }
+        let _clear = ClearToken(id);
+        crate::runtime::terminal_runtime::set_workflow_report_token(
+            id,
+            "antigravity-test-token".into(),
+        );
+
+        let quota =
+            "⚠ Individual quota reached. Please upgrade your subscription to increase your limits.";
+        let patterns = [quota.to_lowercase()];
+        let mut rows = Vec::new();
+        let push_row = |rows: &mut Vec<String>, row: &str| {
+            let mut sessions = state.sessions.lock().unwrap();
+            let h = sessions.get_mut(id).unwrap();
+            rows.push(row.to_owned());
+            h.output_buffer.push(row.into());
+            h.capacity.record_output(1, row.len() as u64);
+        };
+        let observe_now = |rows: &[String]| {
+            let mut sessions = state.sessions.lock().unwrap();
+            let cap = &mut sessions.get_mut(id).unwrap().capacity;
+            let obs = cap.observe(&patterns, rows, "");
+            cap.apply_observation(&obs);
+            obs.at_usage_limit
+        };
+
+        // Case 1: latched without a recorded usage_limit_latched_at still lets an
+        // authenticated PreInvocation arm a recheck.
+        push_row(&mut rows, quota);
+        assert!(observe_now(&rows));
+        assert!(state.sessions.lock().unwrap()[id]
+            .runtime
+            .usage_limit_latched_at
+            .is_none());
+        let mut first_hook = antigravity_attention_signal("PreInvocation", "working");
+        first_hook.observed_at = Some("2026-11-20T12:00:01.000000Z".into());
+        app.report_attention(id, first_hook).await.unwrap();
+        push_row(&mut rows, "clean response without latch timestamp");
+        assert!(!observe_now(&rows));
+
+        // Case 2: Enter armed an earlier origin, then a TUI repaint echoed quota before
+        // PreInvocation arrived; post-latch PreInvocation advances the recheck past the repaint.
+        push_row(&mut rows, quota);
+        assert!(observe_now(&rows));
+        let latch_time = "2026-11-20T12:00:02.000000Z"
+            .parse::<chrono::DateTime<chrono::Utc>>()
+            .unwrap();
+        state
+            .sessions
+            .lock()
+            .unwrap()
+            .get_mut(id)
+            .unwrap()
+            .runtime
+            .usage_limit_latched_at = Some(latch_time);
+        app.arm_usage_limit_recheck(id);
+        push_row(&mut rows, quota);
+        // Stale PreInvocation (observed <= latched) must not advance the origin.
+        let mut stale_hook = antigravity_attention_signal("PreInvocation", "working");
+        stale_hook.observed_at = Some("2026-11-20T12:00:02.000000Z".into());
+        app.report_attention(id, stale_hook).await.unwrap();
+        let origin_before = state.sessions.lock().unwrap()[id]
+            .capacity
+            .resume_scan_origin;
+        // Fresh PreInvocation (observed > latched) advances the origin past the repaint.
+        let mut fresh_hook = antigravity_attention_signal("PreInvocation", "working");
+        fresh_hook.observed_at = Some("2026-11-20T12:00:03.000000Z".into());
+        app.report_attention(id, fresh_hook).await.unwrap();
+        assert_ne!(
+            state.sessions.lock().unwrap()[id]
+                .capacity
+                .resume_scan_origin,
+            origin_before
+        );
+        push_row(&mut rows, "clean model response after PreInvocation");
+        assert!(!observe_now(&rows));
     }
 
     #[test]

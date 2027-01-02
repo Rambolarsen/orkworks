@@ -102,16 +102,20 @@ pub(super) fn shows_replaceable_status(
 }
 
 /// The driver delivers a status before it records the same PTY chunk. Rechecking
-/// that fresh window lets a renewed quota row still win.
-pub(super) fn recheck_capacity(handle: &mut SessionHandle, profile: Profile, status: Status) {
-    if profile == Profile::Antigravity
+/// that fresh window lets a renewed quota row still win, while returning
+/// `true` lets the driver refine the boundary to the exact Working frame inside
+/// the same read.
+pub(super) fn recheck_capacity(
+    handle: &mut SessionHandle,
+    profile: Profile,
+    status: Status,
+) -> bool {
+    profile == Profile::Antigravity
         && status == Status::Working
         && handle.capacity.session_only_latch
-    {
-        handle
+        && handle
             .capacity
-            .arm_recheck_at(handle.output_buffer.revision());
-    }
+            .rearm_session_only_work_recheck(handle.output_buffer.revision())
 }
 
 impl SessionApplication {
@@ -121,30 +125,31 @@ impl SessionApplication {
         id: &str,
         generation: u64,
         status: Status,
-    ) -> bool {
+    ) -> (bool, bool) {
         let mut sessions = self.state.sessions.lock().unwrap();
         let Some(handle) = sessions
             .get_mut(id)
             .filter(|handle| handle.runtime.run_generation() == generation)
         else {
-            return false;
+            return (false, false);
         };
         let Some(profile) = handle.runtime.terminal_status_profile else {
-            return false;
+            return (false, false);
         };
         if !accepts_terminal_status(handle, profile)
             || (status == Status::Unknown && !handle.runtime.terminal_status_active)
         {
-            return false;
+            return (false, false);
         }
         // Both belong to this moment in the output, not to the save.
         handle.runtime.terminal_status_active = true;
+        let mut rearmed = false;
         if shows_replaceable_status(handle, profile, status) {
             // Native output is newer than any previous completion, even while
             // the new status is waiting for the SQL writer.
             handle.runtime.next_prompt.clear();
             handle.runtime.next_prompt.codex_done = None;
-            recheck_capacity(handle, profile, status);
+            rearmed = recheck_capacity(handle, profile, status);
         }
         handle.runtime.terminal_status_sequence += 1;
         let sequence = handle.runtime.terminal_status_sequence;
@@ -217,7 +222,7 @@ impl SessionApplication {
             })
         };
         retry_until_saved(submit(false), move || submit(true));
-        true
+        (true, rearmed)
     }
 
     /// The promotion is inferred from output, so anything saved since then wins.

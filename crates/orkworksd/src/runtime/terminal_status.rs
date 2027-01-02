@@ -91,9 +91,17 @@ impl Reader {
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn feed(&mut self, bytes: &[u8]) -> Vec<Status> {
+        self.feed_with_ends(bytes)
+            .into_iter()
+            .map(|(status, _)| status)
+            .collect()
+    }
+
+    pub(crate) fn feed_with_ends(&mut self, bytes: &[u8]) -> Vec<(Status, usize)> {
         let mut statuses = Vec::new();
-        for &byte in bytes {
+        for (index, &byte) in bytes.iter().enumerate() {
             match self.mode {
                 Mode::Text => {
                     if byte == 0x1b {
@@ -127,7 +135,7 @@ impl Reader {
                             && !(self.profile == Profile::Antigravity && byte == 7 && self.escaped)
                         {
                             if let Some(status) = classify(&self.payload, self.profile) {
-                                statuses.push(status);
+                                statuses.push((status, index + 1));
                             }
                         }
                         self.mode = Mode::Text;

@@ -636,11 +636,14 @@ and redrawing the warning leaves that time unchanged. Once a clean recheck
 clears the cap, blank or wrapped terminal rows cannot bring back the old
 warning from scrollback. A new warning still counts.
 
-When Antigravity reports **Working** through its native terminal integration,
-orkwork ignores older individual quota warnings once it sees Antigravity’s
-green-dot **Ran** row for a completed command. A newer quota warning still
-shows **Capped**. This applies to the session only. It doesn’t tell you how
-much account quota remains.
+When Antigravity reports **Working** through its native terminal integration
+or emits a fresh post-cap hook invocation, orkwork rechecks past pre-work
+redraws and ignores older individual quota warnings once it sees a completed
+command or tool row (such as **Ran**, **Edited**, or **Read**). Unsubmitted
+draft typing does not clear **Capped** until a line is submitted or
+Antigravity reports new work. A newer quota warning still shows **Capped**.
+This applies to the session only. It doesn’t tell you how much account quota
+remains.
 
 In current source builds, open **Details** on a Capped session to find
 **Continue in fresh session** first in the session menu when available.
