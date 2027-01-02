@@ -4369,6 +4369,7 @@ async fn ingest_driver_output_chunk(
     run_generation: RuntimeGeneration,
     startup_grace_ends_at: tokio::time::Instant,
     persist_buffer: &mut Vec<u8>,
+    persist_working_split: &mut Option<usize>,
     pending_utf8: &mut Vec<u8>,
     terminal_status_reader: &mut Option<super::terminal_status::Reader>,
     initial_editor: &mut Option<InitialEditorPrompt>,
@@ -4377,7 +4378,33 @@ async fn ingest_driver_output_chunk(
     Vec<crate::metadata::TerminalOutputRecord>,
     OutputSessionUpdate,
 ) {
+    let prior_split = persist_working_split
+        .take()
+        .filter(|&offset| offset <= persist_buffer.len());
+    let prior_pre_work =
+        prior_split.map(|offset| String::from_utf8_lossy(&persist_buffer[..offset]).into_owned());
     let raw_persist_lines = drain_persist_records(persist_buffer, data);
+    let carried_row0 = if raw_persist_lines.is_empty() {
+        *persist_working_split = prior_split;
+        None
+    } else {
+        prior_pre_work.and_then(|prefix| {
+            let row0 = raw_persist_lines.first()?;
+            let post_work = row0.text().strip_prefix(&prefix)?;
+            let delimiter = match row0 {
+                crate::metadata::TerminalOutputRecord::Raw { delimiter, .. } => delimiter.clone(),
+                _ => "\n".to_string(),
+            };
+            if post_work.is_empty() {
+                Some(None)
+            } else {
+                Some(Some(crate::metadata::TerminalOutputRecord::raw(
+                    post_work.to_owned(),
+                    delimiter,
+                )))
+            }
+        })
+    };
     let status_scan = SessionDriver::apply_statuses_in_order(
         state,
         id,
@@ -4409,10 +4436,12 @@ async fn ingest_driver_output_chunk(
             if data[raw_end..].starts_with(b"\r\n") {
                 working_rows += 1;
                 working_text_end += 2;
+                *persist_working_split = None;
             } else if data[raw_end..].starts_with(b"\n") {
                 working_rows += 1;
                 working_text_end += 1;
-            } else if working_rows < raw_persist_lines.len() {
+                *persist_working_split = None;
+            } else if working_rows < raw_persist_lines.len() && data[raw_end..].contains(&b'\n') {
                 if let Some(rel_nl) = data[raw_end..].iter().position(|&b| b == b'\n') {
                     let line_end = raw_end + rel_nl;
                     let trimmed_end = if line_end > raw_end && data[line_end - 1] == b'\r' {
@@ -4433,6 +4462,17 @@ async fn ingest_driver_output_chunk(
                         straddling = Some((pre_work.to_owned(), post_work, delimiter));
                     }
                 }
+                *persist_working_split = None;
+            } else {
+                // No newline after the Working frame in this read: remember
+                // where Working ended inside `persist_buffer` so the later
+                // read that terminates this row splits live `output_buffer`
+                // publishing without changing terminal history.
+                let tail_after_work = data.len() - raw_end;
+                *persist_working_split = persist_buffer
+                    .len()
+                    .checked_sub(tail_after_work)
+                    .filter(|&offset| offset > 0);
             }
             let working_text_end = working_text_end.min(text.len());
             (
@@ -4446,6 +4486,14 @@ async fn ingest_driver_output_chunk(
         }
         _ => (decode_output_chunk(pending_utf8, data), None),
     };
+    let carried_row0 = if working_boundary
+        .as_ref()
+        .is_some_and(|working| working.rows == 0 && working.straddling.is_some())
+    {
+        None
+    } else {
+        carried_row0
+    };
     let stripped = peon::strip_ansi(&text);
     let output_at = output_recency_timestamp(data, crate::workspace_runtime::iso_now());
     let update = SessionDriver::apply_output_to_session_state(
@@ -4457,6 +4505,7 @@ async fn ingest_driver_output_chunk(
         &text,
         &stripped,
         &raw_persist_lines,
+        carried_row0,
         status_scan.command_row,
         working_boundary,
         output_at,
@@ -4498,6 +4547,7 @@ struct SessionDriver {
     color_reply_queue: super::terminal_color_write::ColorReplyQueue,
     pending_commands: VecDeque<RuntimeCommand>,
     persist_buffer: Vec<u8>,
+    persist_working_split: Option<usize>,
     pending_utf8: Vec<u8>,
     terminal_status_reader: Option<super::terminal_status::Reader>,
     pending_persist_batches: VecDeque<Vec<crate::metadata::TerminalOutputRecord>>,
@@ -4884,6 +4934,7 @@ impl SessionDriver {
         text: &str,
         stripped: &str,
         raw_persist_lines: &[crate::metadata::TerminalOutputRecord],
+        carried_row0: Option<Option<crate::metadata::TerminalOutputRecord>>,
         command_row: Option<usize>,
         working_boundary: Option<WorkingBoundary>,
         output_at: Option<String>,
@@ -4931,13 +4982,28 @@ impl SessionDriver {
                 .map(|(offset, _)| (index + 1, offset + 1))
         });
         let mut published = 0usize;
-        let apply_working =
-            |handle: &mut crate::SessionHandle, published: &mut usize, working: WorkingBoundary| {
-                let end = working.rows.min(raw_persist_lines.len());
+        let publish_live_range =
+            |handle: &mut crate::SessionHandle, published: &mut usize, end: usize| {
+                let end = end.min(raw_persist_lines.len());
+                if end <= *published {
+                    return;
+                }
+                if *published == 0 {
+                    if let Some(row0_override) = carried_row0.as_ref() {
+                        if let Some(record) = row0_override {
+                            publish_peon_records(handle, std::slice::from_ref(record));
+                        }
+                        *published = 1;
+                    }
+                }
                 if end > *published {
                     publish_peon_records(handle, &raw_persist_lines[*published..end]);
                     *published = end;
                 }
+            };
+        let apply_working =
+            |handle: &mut crate::SessionHandle, published: &mut usize, working: WorkingBoundary| {
+                publish_live_range(handle, published, working.rows);
                 if let Some((pre_work, post_work, delimiter)) = working.straddling {
                     if !pre_work.is_empty() && !peon::strip_ansi(&pre_work).trim().is_empty() {
                         publish_peon_records(
@@ -4971,11 +5037,7 @@ impl SessionDriver {
                              published: &mut usize,
                              rows: usize,
                              bytes: usize| {
-            let end = rows.min(raw_persist_lines.len());
-            if end > *published {
-                publish_peon_records(handle, &raw_persist_lines[*published..end]);
-                *published = end;
-            }
+            publish_live_range(handle, published, rows);
             // A narrow terminal can hold the quota and command together.
             // Finish that line so a later short row cannot revive the warning.
             flush_pending_wrap(handle);
@@ -5003,7 +5065,7 @@ impl SessionDriver {
             }
             (None, None) => {}
         }
-        publish_peon_records(handle, &raw_persist_lines[published..]);
+        publish_live_range(handle, &mut published, raw_persist_lines.len());
         // Deliberately physical: `output_lines_seen` counts persisted rows,
         // not the fewer logical lines pushed into `output_buffer` above
         // (ADR 0065 Consequences).
@@ -5235,6 +5297,7 @@ impl SessionDriver {
             self.run_generation,
             self.startup_grace_ends_at,
             &mut self.persist_buffer,
+            &mut self.persist_working_split,
             &mut self.pending_utf8,
             &mut self.terminal_status_reader,
             &mut self.initial_editor,
@@ -5709,6 +5772,7 @@ async fn run_session_runtime(
         color_reply_queue: super::terminal_color_write::ColorReplyQueue::default(),
         pending_commands,
         persist_buffer: Vec::new(),
+        persist_working_split: None,
         pending_utf8: Vec::new(),
         terminal_status_reader: terminal_status_profile.map(super::terminal_status::Reader::new),
         pending_persist_batches: VecDeque::new(),
@@ -7609,6 +7673,7 @@ mod tests {
         };
 
         let mut persist_buffer = Vec::new();
+        let mut persist_working_split = None;
         let mut pending_utf8 = Vec::new();
         let mut reader = Some(crate::runtime::terminal_status::Reader::new(
             crate::runtime::terminal_status::Profile::Antigravity,
@@ -7629,6 +7694,7 @@ mod tests {
             generation,
             tokio::time::Instant::now(),
             &mut persist_buffer,
+            &mut persist_working_split,
             &mut pending_utf8,
             &mut reader,
             &mut initial_editor,
@@ -7667,6 +7733,7 @@ mod tests {
             generation,
             tokio::time::Instant::now(),
             &mut persist_buffer,
+            &mut persist_working_split,
             &mut pending_utf8,
             &mut reader,
             &mut initial_editor,
@@ -7708,6 +7775,7 @@ mod tests {
             generation,
             tokio::time::Instant::now(),
             &mut persist_buffer,
+            &mut persist_working_split,
             &mut pending_utf8,
             &mut reader,
             &mut initial_editor,
@@ -7751,6 +7819,7 @@ mod tests {
             generation,
             tokio::time::Instant::now(),
             &mut persist_buffer,
+            &mut persist_working_split,
             &mut pending_utf8,
             &mut reader,
             &mut initial_editor,
@@ -7767,6 +7836,177 @@ mod tests {
             "new quota warning after Working on a CR-separated row must keep Capped latched"
         );
         assert_eq!(info.usage_limit_reset_hint.as_deref(), Some("Resets in 4h"));
+
+        // Two-read split across `persist_buffer`: Read 1 ends right after the
+        // Working OSC frame with no newline; Read 2 terminates the row with
+        // clean output. Capacity must preserve the Working split across reads
+        // without changing the combined terminal-history record.
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let handle = sessions.get_mut(id).unwrap();
+            handle.capacity.at_usage_limit_latched = true;
+            handle.capacity.session_only_latch = true;
+            handle.capacity.resume_scan_origin = None;
+        }
+        let split_read_1 = concat!(
+            "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h.\r",
+            "\x1b]7501;state=working:app=antigravity\x07",
+        )
+        .as_bytes();
+        let (rows_1, _) = ingest_driver_output_chunk(
+            &state,
+            id,
+            generation,
+            tokio::time::Instant::now(),
+            &mut persist_buffer,
+            &mut persist_working_split,
+            &mut pending_utf8,
+            &mut reader,
+            &mut initial_editor,
+            split_read_1,
+        )
+        .await;
+        assert!(rows_1.is_empty(), "read 1 has no newline yet");
+
+        let (rows_2, _) = ingest_driver_output_chunk(
+            &state,
+            id,
+            generation,
+            tokio::time::Instant::now(),
+            &mut persist_buffer,
+            &mut persist_working_split,
+            &mut pending_utf8,
+            &mut reader,
+            &mut initial_editor,
+            b"All done.\n",
+        )
+        .await;
+        assert_eq!(
+            rows_2.len(),
+            1,
+            "terminal history must retain the single combined physical record across reads"
+        );
+        assert!(rows_2[0].text().contains("Individual quota reached"));
+        assert!(rows_2[0].text().ends_with("All done."));
+
+        let infos = crate::session_projection::SessionProjection::new(state.clone())
+            .list()
+            .unwrap();
+        let info = infos.iter().find(|s| s.id == id).unwrap();
+        assert_eq!(
+            info.at_usage_limit,
+            Some(false),
+            "two-read persist_buffer split with Working then clean output must clear Capped"
+        );
+
+        // Two-read split where Read 2 carries a NEW quota warning after Working
+        // must keep Capped latched with the new reset hint.
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let handle = sessions.get_mut(id).unwrap();
+            handle.capacity.at_usage_limit_latched = true;
+            handle.capacity.session_only_latch = true;
+            handle.capacity.resume_scan_origin = None;
+        }
+        let _ = ingest_driver_output_chunk(
+            &state,
+            id,
+            generation,
+            tokio::time::Instant::now(),
+            &mut persist_buffer,
+            &mut persist_working_split,
+            &mut pending_utf8,
+            &mut reader,
+            &mut initial_editor,
+            split_read_1,
+        )
+        .await;
+        let _ = ingest_driver_output_chunk(
+            &state,
+            id,
+            generation,
+            tokio::time::Instant::now(),
+            &mut persist_buffer,
+            &mut persist_working_split,
+            &mut pending_utf8,
+            &mut reader,
+            &mut initial_editor,
+            b"\xe2\x9a\xa0 Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 5h.\n",
+        )
+        .await;
+        let infos = crate::session_projection::SessionProjection::new(state.clone())
+            .list()
+            .unwrap();
+        let info = infos.iter().find(|s| s.id == id).unwrap();
+        assert_eq!(
+            info.at_usage_limit,
+            Some(true),
+            "two-read persist_buffer split with a new post-Working quota warning must keep Capped latched"
+        );
+        assert_eq!(info.usage_limit_reset_hint.as_deref(), Some("Resets in 5h"));
+
+        // Three-read split where an intermediate read has no newline preserves
+        // the Working boundary until the row finally terminates.
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let handle = sessions.get_mut(id).unwrap();
+            handle.capacity.at_usage_limit_latched = true;
+            handle.capacity.session_only_latch = true;
+            handle.capacity.resume_scan_origin = None;
+        }
+        let split_three_1 = concat!(
+            "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h.\r",
+            "\x1b]7501;state=working:app=antigravity\x07All ",
+        )
+        .as_bytes();
+        let _ = ingest_driver_output_chunk(
+            &state,
+            id,
+            generation,
+            tokio::time::Instant::now(),
+            &mut persist_buffer,
+            &mut persist_working_split,
+            &mut pending_utf8,
+            &mut reader,
+            &mut initial_editor,
+            split_three_1,
+        )
+        .await;
+        let _ = ingest_driver_output_chunk(
+            &state,
+            id,
+            generation,
+            tokio::time::Instant::now(),
+            &mut persist_buffer,
+            &mut persist_working_split,
+            &mut pending_utf8,
+            &mut reader,
+            &mut initial_editor,
+            b"still ",
+        )
+        .await;
+        let _ = ingest_driver_output_chunk(
+            &state,
+            id,
+            generation,
+            tokio::time::Instant::now(),
+            &mut persist_buffer,
+            &mut persist_working_split,
+            &mut pending_utf8,
+            &mut reader,
+            &mut initial_editor,
+            b"done.\n",
+        )
+        .await;
+        let infos = crate::session_projection::SessionProjection::new(state.clone())
+            .list()
+            .unwrap();
+        let info = infos.iter().find(|s| s.id == id).unwrap();
+        assert_eq!(
+            info.at_usage_limit,
+            Some(false),
+            "three-read persist_buffer split must preserve the Working boundary until row termination"
+        );
     }
 
     pub(super) fn test_state_with_runtime_session(id: &str) -> Arc<crate::AppState> {
