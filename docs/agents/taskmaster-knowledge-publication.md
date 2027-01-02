@@ -115,7 +115,7 @@ Do not rerun historical workflows predating the current-main freshness gate.
 
 The owner-provisioned repository secret is `TASKMASTER_KNOWLEDGE_SIGNING_KEY`.
 The replacement private key is retained in encrypted macOS Keychain under service
-`orkwork Taskmaster knowledge signing`, account
+`OrkWorks Taskmaster knowledge signing`, account
 `Rambolarsen/brain:rotation-2026-10-16`. Private bytes are never printed, committed,
 attached to issues, or included in application resources. Keychain custody is an
 encrypted local copy; the owner maintains a separate encrypted offline backup.

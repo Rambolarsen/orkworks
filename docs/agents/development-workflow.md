@@ -399,7 +399,7 @@ existing review gate before merging.
 
 Reporting an owned task worktree via `session-metadata.py worktree` is
 cooperative and optional; see
-[starting-work](https://github.com/Rambolarsen/orkworks/blob/main/skills/starting-work/SKILL.md#report-the-task-worktree-to-orkworks)
+[starting-work](https://github.com/Rambolarsen/orkworks/blob/main/skills/starting-work/SKILL.md#report-the-task-worktree-to-orkwork)
 and [explicit task-worktree reporting](runtime-contracts.md#explicit-task-worktree-reporting).
 When reporting fails, keep three independent states separate:
 
