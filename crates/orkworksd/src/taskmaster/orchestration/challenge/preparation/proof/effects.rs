@@ -95,6 +95,8 @@ impl Effects {
         let body = &auth["body"];
         exact(body, "schemaVersion permit intent reads")?;
         let intent = &body["intent"];
+        let ordinary = &intent["ordinary"];
+        exact(ordinary, "databaseEpoch historyGeneration createdAt")?;
         ensure(
             body["schemaVersion"] == 1
                 && auth["digest"] == domain("orkworks.one-file.authorization.v1", body)?
@@ -103,8 +105,9 @@ impl Effects {
                 "sequence":capture.permit.sequence.to_string()})
                 && intent["assignmentIdentity"] == *p
                 && intent["expectedCommit"] == *h
-                && intent["ordinary"]["createdAt"] == recipe.created_at
-                && intent["ordinary"]["historyGeneration"] == capture.before.generation.to_string()
+                && ordinary["databaseEpoch"] == capture.before.ordinary_epoch.to_string()
+                && ordinary["historyGeneration"] == capture.before.generation.to_string()
+                && ordinary["createdAt"] == recipe.created_at
                 && intent["producerSource"]["key"] == object
                 && intent["producerSource"]["digest"] == digest
                 && intent["attachment"]["childSessionId"] == p["childSessionId"]

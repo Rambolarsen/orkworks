@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 pub const CREATED: &str = "2027-01-02T00:00:00Z";
+pub const CAPTURED_EPOCH: uuid::Uuid = uuid::uuid!("a13705af-a66b-4012-ad67-559e75c71b38");
 
 pub struct Packet {
     pub expected: Recipe,
@@ -47,12 +48,18 @@ fn item(table: Table, key: &Value, before: Option<Value>, after: Value) -> Proje
     }
 }
 
+pub fn ordinary() -> Value {
+    json!({"databaseEpoch":"a13705af-a66b-4012-ad67-559e75c71b38",
+        "createdAt":CREATED,"historyGeneration":"81"})
+}
+
 pub fn recipe(
     run: &str,
     parent: &str,
     child: &str,
     attachment: &str,
     initialized: bool,
+    ordinary: &Value,
     edit_material: impl FnOnce(&mut Value),
 ) -> Recipe {
     let p = json!({"kind":"child","workspaceId":"workspace","runId":run,"planId":"plan",
@@ -68,7 +75,7 @@ pub fn recipe(
         "assignmentSourceDigest":hex::encode(source_digest.0)});
     let auth = json!({"schemaVersion":1,"permit":{"sidecarGeneration":hex_id(4),"sequence":"8"},
         "intent":{"expectedCommit":predecessor(),"assignmentIdentity":p,
-            "ordinary":{"createdAt":CREATED,"historyGeneration":"81"},
+            "ordinary":ordinary,
             "producerSource":{"key":object,"digest":hex::encode(source_digest.0)},
             "attachment":{"childSessionId":child,"attachmentId":attachment}},
         "reads":{"origin":predecessor()}});

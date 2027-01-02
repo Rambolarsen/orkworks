@@ -9,7 +9,7 @@ pub(super) mod proof;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Pair {
     pub hierarchy_epoch: Id,
-    pub ordinary_epoch: Id,
+    pub ordinary_epoch: uuid::Uuid,
     pub revision: u64,
     pub header: Id,
     pub generation: i64,

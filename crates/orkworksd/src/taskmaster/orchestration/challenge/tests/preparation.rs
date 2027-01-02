@@ -5,7 +5,7 @@ use proof::fixture::{recipe, Packet, CREATED};
 fn before() -> Pair {
     Pair {
         hierarchy_epoch: id(31),
-        ordinary_epoch: id(32),
+        ordinary_epoch: proof::fixture::CAPTURED_EPOCH,
         revision: 14,
         header: id(33),
         generation: 81,
@@ -151,6 +151,10 @@ impl Fixture {
 
 impl Fixture {
     fn packet(&self) -> Packet {
+        self.packet_with_ordinary(&proof::fixture::ordinary())
+    }
+
+    fn packet_with_ordinary(&self, ordinary: &Value) -> Packet {
         let inputs = || {
             recipe(
                 &self.run_id,
@@ -158,6 +162,7 @@ impl Fixture {
                 &self.child_id,
                 &self.attachment_id,
                 true,
+                ordinary,
                 |_| {},
             )
         };
@@ -189,6 +194,40 @@ impl Packet {
             at: self.at(),
             ..published()
         }
+    }
+}
+
+#[test]
+fn a_resealed_authorization_must_identify_the_original_ordinary_database() {
+    let f = Fixture::fresh();
+    let resolve = |ordinary: &Value| {
+        // Recompute the authorization, both byte charges, C and every outer link.
+        let packet = f.packet_with_ordinary(ordinary);
+        let saved = packet.saved(&f);
+        packet.request(&f).resolve(
+            f.reader(saved.current),
+            saved.view(),
+            Some(packet.proof(saved.current)),
+        )
+    };
+    let original = proof::fixture::ordinary();
+    assert_eq!(resolve(&original), Disposition::Prepared(f.packet().at()));
+    for change in ["different", "missing", "noncanonical", "extra"] {
+        let mut ordinary = original.clone();
+        match change {
+            "different" => {
+                ordinary["databaseEpoch"] = json!("a13705af-a66b-4012-ad67-559e75c71b39")
+            }
+            "missing" => {
+                ordinary.as_object_mut().unwrap().remove("databaseEpoch");
+            }
+            "noncanonical" => {
+                ordinary["databaseEpoch"] =
+                    json!(original["databaseEpoch"].as_str().unwrap().to_uppercase())
+            }
+            _ => ordinary["otherEpoch"] = original["databaseEpoch"].clone(),
+        }
+        assert_eq!(resolve(&ordinary), Disposition::Unavailable, "{change}");
     }
 }
 
@@ -414,7 +453,7 @@ fn reject_a_different_original_even_when_the_commit_and_current_view_match() {
     let expected = packet.request(&f);
     let changes: &[fn(&mut Saved)] = &[
         |s| s.lineage.at.generation += 1,
-        |s| s.lineage.at.ordinary_epoch = id(80),
+        |s| s.lineage.at.ordinary_epoch = uuid::Uuid::from_u128(80),
         |s| s.lineage.effect = id(80),
         |s| s.lineage.body.child = id(80),
         |s| s.lineage.body.creation = id(80),
@@ -451,6 +490,53 @@ fn reject_a_different_original_even_when_the_commit_and_current_view_match() {
 }
 
 #[test]
+fn restored_files_cannot_replace_the_owners_last_known_pair() {
+    let f = Fixture::fresh();
+    let packet = f.packet();
+    let expected = packet.request(&f);
+    let mut saved = packet.saved(&f);
+    let commit = packet.at();
+    saved.later();
+    let latest = saved.current;
+
+    // An ordinary-only deletion advances generation without changing lineage.
+    // A subsequent hierarchy write advances the other side independently.
+    let after_delete = Pair {
+        generation: latest.generation,
+        ..commit
+    };
+    let old_ordinary = Pair {
+        generation: commit.generation,
+        ..latest
+    };
+    for (known, restored) in [
+        (after_delete, commit),
+        (latest, old_ordinary),
+        (latest, after_delete),
+        (latest, commit),
+    ] {
+        // Even the retained members and proof agree with the restored files.
+        saved.current = restored;
+        saved.lineage.retained_at = restored;
+        saved.authorization.retained_at = restored;
+        assert_eq!(
+            expected.resolve(f.reader(known), saved.view(), Some(packet.proof(restored))),
+            Disposition::Unavailable
+        );
+
+        // After restart the files alone cannot supply the lost owner outcome.
+        let reopened = Observation {
+            owner: OwnerOutcome::Unknown,
+            ..saved.view()
+        };
+        assert_eq!(
+            expected.resolve(f.reader(restored), reopened, Some(packet.proof(restored))),
+            Disposition::Unavailable
+        );
+    }
+}
+
+#[test]
 fn a_later_view_needs_continuity_in_both_stores() {
     let f = Fixture::fresh();
     let packet = f.packet();
@@ -458,7 +544,7 @@ fn a_later_view_needs_continuity_in_both_stores() {
     let mut s = packet.saved(&f);
     for divergent in [
         Pair {
-            ordinary_epoch: id(90),
+            ordinary_epoch: uuid::Uuid::from_u128(90),
             ..packet.at()
         },
         Pair {
