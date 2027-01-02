@@ -15,11 +15,11 @@ function nativeDestination(session: SessionInfo, builtin: boolean): { label: str
     return unavailable("The exact native session ID has not been captured.");
   }
   if (!builtin) return unavailable("Desktop opening is not verified for this coding-tool configuration.");
-  if (!apps) return unavailable("Restart OrkWorks to enable desktop application detection.");
+  if (!apps) return unavailable("Restart orkwork to enable desktop application detection.");
   if (claude && !apps.claudeSupported) return unavailable("Claude desktop handoff requires macOS or x64 Windows.");
-  if (claude && session.lifecycle !== "dead") return unavailable("Close this session in OrkWorks first to open it in Claude.");
+  if (claude && session.lifecycle !== "dead") return unavailable("Close this session in orkwork first to open it in Claude.");
   if (claude && !session.cwd) return unavailable("The session directory is unavailable.");
-  if (!(claude ? apps.claude : apps.codex)) return unavailable(`${label} has no registered application link handler. Restart OrkWorks after installation.`);
+  if (!(claude ? apps.claude : apps.codex)) return unavailable(`${label} has no registered application link handler. Restart orkwork after installation.`);
   return { label, available: true };
 }
 

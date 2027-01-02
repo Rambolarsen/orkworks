@@ -1,6 +1,6 @@
 ---
 type: Architecture Reference
-title: OrkWorks architecture
+title: orkwork architecture
 description: Electron, Rust sidecar, runtime, API, and metadata-protocol architecture.
 tags: [architecture, electron, rust, sidecar, metadata, api]
 status: stable
@@ -180,7 +180,7 @@ See [knowledge publication operations](taskmaster-knowledge-publication.md) for
 public artifact identities, promotion and trust rotation.
 CLI analysis reuses installed logins through fixed recommendation profiles and
 honors administrator-managed policies; required hooks/context/routing are not
-bypassed. OrkWorks' context limits constrain its own collection and request.
+bypassed. orkwork's context limits constrain its own collection and request.
 
 `GET/POST /settings/taskmaster` and `POST /settings/taskmaster/knowledge` use
 the existing Electron-only sidecar authority. Taskmaster settings and durable
@@ -394,7 +394,7 @@ This does not replace custom adapter trust.
 
 `providers/custom_inference.rs` implements the isolated command transport:
 single-pass literal argv expansion, private stdin/file input ownership, inherited
-CLI login configuration with OrkWorks capabilities stripped, and strict bounded
+CLI login configuration with orkwork capabilities stripped, and strict bounded
 UTF-8/JSON response validation. It reuses the existing process runner with opt-in
 strict stdout decoding; existing Peon and native transports retain their decoding.
 The runtime's captured-identity invocation now calls this transport, but the
@@ -470,7 +470,7 @@ displayed as an analysis error. Both UI surfaces call the narrow
 `getAdviceRunStatus(workspacePath)` preload method, backed by Electron-authenticated
 `GET /taskmaster/run-status`; Settings polls every five seconds and on window
 focus, and Recommendations polls alongside its recommendation list. The status
-does not enumerate or coordinate other OrkWorks instances.
+does not enumerate or coordinate other orkwork instances.
 New ordinary success outcomes include fixed-category created/suppressed proposal
 counts. A separate `latestManualRequest` records confirmed cache hits or
 pre-dispatch skips without overwriting the last actual outcome; background work
@@ -587,9 +587,9 @@ harness → persistence/runtime-data boundary and retains it through the write.
 
 `HarnessStore::with_locked_snapshot` and mutations share a retained
 `harnesses.json.lock` OS file lease, not just an instance-local mutex, so a
-second OrkWorks store/process cannot edit the definition during a guarded action.
+second orkwork store/process cannot edit the definition during a guarded action.
 Lock order is store mutex → harness file lease → Taskmaster process/file locks
-→ runtime data. The lease coordinates cooperating OrkWorks mutations; it does
+→ runtime data. The lease coordinates cooperating orkwork mutations; it does
 not freeze arbitrary direct filesystem edits or updates to an installed executable.
 Do not wait for model completion inside this guard: revocation must remain able
 to proceed while a model call is running.
@@ -684,7 +684,7 @@ the fixed shell.
 
 
 The separate `workspace-interest` request lets the main frame read or
-change the OrkLore preference for the ready checkout. Electron serializes
+change the orklore preference for the ready checkout. Electron serializes
 requests with settings writes. `electron/orklorePreference.ts` compares
 the current path, runtime generation and checkout metadata before saving.
 The marker stays in `userData` outside the general settings projection.
@@ -717,7 +717,7 @@ Electron checks ChatGPT, Claude and VS Code protocol registrations once at
 startup. Preload exposes the flags and Claude platform support as `sessionApps`.
 The Open in… menu uses these hints and existing session and coding-tool data.
 Selecting a session or opening the menu requires no sidecar reads or CLI probes.
-Restart OrkWorks to refresh the menu after installing an application.
+Restart orkwork to refresh the menu after installing an application.
 
 Only a click invokes `openSessionApp(workspacePath, sessionId, destination?)` for desktop
 opening with a fixed `native` (default) or `vscode` selector. VS Code is a
@@ -970,7 +970,7 @@ Codex runtime startup probes the configured executable's `--help` with bounded
 output and a three-second deadline. When it advertises `--no-daemon`, both new
 launches and exact resume receive that flag before their existing arguments.
 This avoids Codex 0.159.2's shared app-server retaining the first launch's
-OrkWorks environment across conversations. Successful older help output without
+orkwork environment across conversations. Successful older help output without
 the option preserves the original arguments; failed or oversized probes abort
 startup. Existing sessions require relaunch. Global Codex configuration and
 its shared daemon are untouched. See [ADR 0072](../adr/0072-codex-session-process-isolation.md).
@@ -1020,12 +1020,12 @@ owns Codex producer migration and handshake verification. See the
 [approved mediated metadata design](../superpowers/specs/2026-10-08-codex-native-attention-layer-design.md)
 and [verification record](../superpowers/verification/2026-10-05-codex-native-approval-status.md).
 
-Codex session identity stays bound to the conversation OrkWorks launched:
+Codex session identity stays bound to the conversation orkwork launched:
 differing Codex hook IDs are ignored, except for an authenticated root
-`SessionStart` with `source=clear` after OrkWorks records that explicit reset.
-Internal Codex CLI subagents remain within their parent OrkWorks session and
-receive no separate OrkWorks session ID. The report token authenticates the
-OrkWorks session but is inherited by child processes, so it does not verify
+`SessionStart` with `source=clear` after orkwork records that explicit reset.
+Internal Codex CLI subagents remain within their parent orkwork session and
+receive no separate orkwork session ID. The report token authenticates the
+orkwork session but is inherited by child processes, so it does not verify
 operating-system process identity. Resume requires the exact ID and a matching
 `threads` row whose `rollout_path` exists in the supported local Codex store.
 Missing or unsaved IDs never fall back to `codex resume --last`; see
@@ -2013,7 +2013,7 @@ and a SHA-256 digest of the configured launch command, returned by
 once all windows expire), and
 chains the original stdin payload to any custom `statusLine` in project
 `.claude/settings.json` or user `${CLAUDE_CONFIG_DIR:-~/.claude}/settings.json`
-with OrkWorks auth tokens stripped. Enabled probes run concurrently. The response exposes only validated quota windows,
+with orkwork auth tokens stripped. Enabled probes run concurrently. The response exposes only validated quota windows,
 the time of observation, and a stale flag for retained Codex and Copilot
 readings. See the [account quota contract](harness-integration-contracts.md#coding-tool-account-quota).
 The sidecar keeps at most one previous verified reading per eligible tool
@@ -2161,7 +2161,7 @@ auto-archiving inactive Closed sessions and (after an in-memory advance warning
 with sleep-safe deadline renewal) idle Active sessions, then deleting aged
 non-favorited Archived sessions unless protected by a non-removed managed
 worktree. Archive and Restore preserve activity timestamps and native tool
-identity. This is OrkWorks organization only; native archive synchronization is
+identity. This is orkwork organization only; native archive synchronization is
 outside this increment.
 
 Archive publication syncs the staged file and, on Unix, the metadata parent and

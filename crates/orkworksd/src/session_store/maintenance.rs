@@ -41,7 +41,7 @@ Usage: orkworksd workspace-storage <command> <workspace folder> [options]
 
   --backup-dir <folder>               Where switch, upgrade, backup and restore write their backups.
 
-Close OrkWorks and stop all processes started by its sessions first.
+Close orkwork and stop all processes started by its sessions first.
 Commands that change something ask you to confirm in a terminal.
 ";
 
@@ -222,7 +222,7 @@ impl Console<'_> {
     fn confirm(&mut self, words: &str) -> Outcome<()> {
         if !self.interactive {
             return Err(
-                "Nothing was changed. This needs a person to confirm it in a terminal outside OrkWorks."
+                "Nothing was changed. This needs a person to confirm it in a terminal outside orkwork."
                     .into(),
             );
         }
@@ -307,7 +307,7 @@ impl Target {
     }
 
     fn no_data(&self) -> String {
-        format!("OrkWorks has no saved data for {}.", self.path.display())
+        format!("orkwork has no saved data for {}.", self.path.display())
     }
 
     fn lease(&self) -> Outcome<Arc<WorkspaceLease>> {
@@ -315,7 +315,7 @@ impl Target {
             .map(Arc::new)
             .map_err(|error| match error.kind() {
                 io::ErrorKind::WouldBlock => {
-                    "OrkWorks has this workspace open. Close OrkWorks completely, then try again."
+                    "orkwork has this workspace open. Close orkwork completely, then try again."
                         .into()
                 }
                 _ => unreadable(&self.root, &error),
@@ -374,7 +374,7 @@ fn inspect(host: &Host, console: &mut Console, folder: &Path) -> Outcome<()> {
             if !changed.is_clean() {
                 let paths = [changed.changed_or_added_paths, changed.missing_paths].concat();
                 console.say(format!(
-                    "\nThe old JSON files changed after the switch. OrkWorks ignores these changes:\n{}",
+                    "\nThe old JSON files changed after the switch. orkwork ignores these changes:\n{}",
                     list(paths)
                 ))?;
             }
@@ -447,7 +447,7 @@ fn switch(
     let leftovers = leftovers(&target)?;
     if leftovers.app_will_import {
         return Err(format!(
-            "OrkWorks has not brought in the sessions from {} yet. Open this workspace in OrkWorks once, close it, then try again.",
+            "orkwork has not brought in the sessions from {} yet. Open this workspace in orkwork once, close it, then try again.",
             leftovers.folder.display()
         ));
     }
@@ -467,9 +467,9 @@ fn switch(
         "Switch {} to SQLite.\n\n\
          1. Copy all saved data ({}) to {}\n   and check the copy.\n\
          2. Import {} sessions into a new database.\n\
-         3. Make that database the only place OrkWorks reads and writes sessions.\n\n\
+         3. Make that database the only place orkwork reads and writes sessions.\n\n\
          The JSON files stay where they are, but are no longer used.\n\
-         Only a build of OrkWorks with SQLite storage can open the workspace afterwards.\n\
+         Only a build of orkwork with SQLite storage can open the workspace afterwards.\n\
          The only way back is to restore the backup, which loses everything written after it.",
         target.path.display(),
         bytes(size),
@@ -764,7 +764,7 @@ fn recover(
         | (State::ImportOnlyRecoverable { .. }, Some(Resolution::Discard)) => {
             console.say(format!(
                 "Undo the interrupted switch of {}.\n\
-                 The unfinished database is deleted. OrkWorks keeps using the JSON files, which have not changed.",
+                 The unfinished database is deleted. orkwork keeps using the JSON files, which have not changed.",
                 target.path.display()
             ))?;
             console.confirm("discard")?;
@@ -880,7 +880,7 @@ fn restore(
         "Replace all saved data of {} with a backup.\n\n\
          Now:    {} ({})\n\
          Backup: {}, made {} ({})\n\n\
-         Everything saved after that backup disappears from OrkWorks.\n\
+         Everything saved after that backup disappears from orkwork.\n\
          A copy of the current data is kept in {}.",
         target.path.display(),
         now,
@@ -953,7 +953,7 @@ fn require_no_agents(host: &Host) -> Outcome<()> {
         return Ok(());
     }
     Err(format!(
-        "Agents started by OrkWorks are still running. Stop them, then try again. Nothing was changed.\n{}",
+        "Agents started by orkwork are still running. Stop them, then try again. Nothing was changed.\n{}",
         list(agents.iter().map(describe_agent))
     ))
 }
@@ -961,8 +961,8 @@ fn require_no_agents(host: &Host) -> Outcome<()> {
 /// An ended session can leave child processes that the scan cannot see.
 fn confirm_agents_stopped(console: &mut Console, unfinished: &[String]) -> Outcome<()> {
     console.say(
-        "\nOrkWorks cannot see every process. Check that all agents, shells and background\n\
-         jobs started by OrkWorks sessions have stopped, even if the sessions ended.",
+        "\norkwork cannot see every process. Check that all agents, shells and background\n\
+         jobs started by orkwork sessions have stopped, even if the sessions ended.",
     )?;
     if !unfinished.is_empty() {
         console.say(format!(
@@ -1207,7 +1207,7 @@ fn next_step(target: &Target, state: &MaintenanceRecoveryAssessment) -> String {
             "The workspace uses SQLite schema 3 and needs a closed-app schema 4 upgrade. Run `workspace-storage upgrade`.".into()
         }
         State::RecoverableByOpening { .. } => {
-            "OrkWorks stopped during a write. Open the workspace in OrkWorks once to repair it. Do not restore a backup for this: that would lose saved work.".into()
+            "orkwork stopped during a write. Open the workspace in orkwork once to repair it. Do not restore a backup for this: that would lose saved work.".into()
         }
         State::DiscardableOwnedStaging { .. } => {
             "A switch was interrupted early. The JSON files are unchanged and still current. Run recover with --discard, then switch again.".into()

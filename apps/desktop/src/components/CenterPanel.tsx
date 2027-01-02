@@ -344,7 +344,7 @@ function CenterPanel({ codingTool, promptEnabled, promptIdleStamp, suggestion, b
   if (backendStatus !== "connected") {
     const unavailable = backendStatus === "unreachable" || backendStatus === "exhausted";
     return <EmptyState
-      message={unavailable ? "OrkWorks is unavailable." : "Connecting to OrkWorks…"}
+      message={unavailable ? "orkwork is unavailable." : "Connecting to orkwork…"}
       action={unavailable ? { label: "Retry", onClick: onRetryBackend } : undefined}
     />;
   }

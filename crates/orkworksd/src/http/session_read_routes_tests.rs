@@ -140,7 +140,7 @@ async fn each_workspace_answers_its_own_protocol_across_switches() {
     // A client that cannot read pages must not end up in such a workspace.
     let (status, message) = app.open(&ws.path, Capability::LegacyOnly).await;
     assert_eq!(status, 500);
-    assert!(message.as_str().unwrap().contains("compatible OrkWorks"));
+    assert!(message.as_str().unwrap().contains("compatible orkwork"));
     in_json(&app);
 
     let (status, opened) = app.open(&ws.path, Capability::V1AndV2).await;

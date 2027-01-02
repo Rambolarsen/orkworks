@@ -1,7 +1,7 @@
 ---
 type: "User Guide"
 title: "Follow your sessions"
-description: "User guide to follow your sessions in OrkWorks."
+description: "User guide to follow your sessions in orkwork."
 tags: ["orkworks", "user-guide"]
 ---
 
@@ -35,7 +35,7 @@ the **Base branch** picker after “from” in the same sentence and identify th
 selected workspace as the base workspace. The picker starts at the repository’s
 default branch when available,
 falling back to the current branch. Hover over **Base branch** to reveal the full
-name when the selection is shortened to fit. OrkWorks uses locally available refs and
+name when the selection is shortened to fit. orkwork uses locally available refs and
 leaves your primary checkout on its current branch. Non-Git and bare
 workspaces omit the location picker. The sentence says “working in the current
 workspace” as plain text whenever the picker is unavailable. Repositories with
@@ -135,7 +135,7 @@ shared coding-tool daemon or guarantee cleanup of deliberately escaped processes
 Older installers may predate this behavior.
 
 After fixing the cause, use the existing explicit start or resume controls.
-OrkWorks does not retry automatically. A new admitted attempt clears the previous
+orkwork does not retry automatically. A new admitted attempt clears the previous
 explanation. The message does not include coding-tool output, tokens or paths.
 If saving session state fails, a visible explanation may not survive a restart.
 
@@ -273,7 +273,7 @@ for saved ending/history to finish before archiving. **Delete… (close first)**
 asks for confirmation before stopping anything (and explicitly calls out when
 you are deleting a Favorited session), then permanently deletes the record,
 events, and saved terminal scrollback only after Close finishes. If Close fails
-or is still finishing, OrkWorks skips the second step.
+or is still finishing, orkwork skips the second step.
 
 In current source builds, if closing takes longer than expected, the Sessions
 list names the session and updates automatically. **Dismiss** hides the warning
@@ -320,7 +320,7 @@ In current source builds, archiving or deleting a session created with **New
 worktree** removes its managed worktree only when the worktree is clean and no
 other live session is using it; its Git branch is always preserved in the
 repository. If the managed worktree has uncommitted changes (including untracked
-files, `.env` files, or edited hook files) or removal fails, OrkWorks keeps the
+files, `.env` files, or edited hook files) or removal fails, orkwork keeps the
 worktree on disk, flags the session row as **Dirty worktree** or **Worktree
 cleanup failed**, and offers **Open in VS Code**, **Changes**, **Restore to
 Closed**, and **Remove worktree** retry actions in Details (for Delete, a toast
@@ -335,7 +335,7 @@ Only deleting the selected session record clears the selection. If later
 evidence cleanup fails after record removal, the missing row is reconciled
 while the cleanup error remains visible.
 
-Archive and Favorites are organization in OrkWorks; they do not archive the
+Archive and Favorites are organization in orkwork; they do not archive the
 conversation in the coding tool or accept its work. Older published installers
 may still use manual-only archive and legacy `maxSessions` / `maxAgeDays`
 retention settings. Downgrading to an older binary leaves v2 session-state
@@ -391,19 +391,19 @@ executable and database settings before trying again.
 
 ## Open a session in its desktop app
 
-In current source builds, OrkWorks checks which desktop apps are installed
-when it starts. Restart OrkWorks after installing an app to refresh **Open in…**.
-The menu uses the selected session’s details. OrkWorks verifies the destination
+In current source builds, orkwork checks which desktop apps are installed
+when it starts. Restart orkwork after installing an app to refresh **Open in…**.
+The menu uses the selected session’s details. orkwork verifies the destination
 when you choose it.
 
 Built-in Codex sessions can open the same conversation in **ChatGPT**.
 Built-in Claude Code sessions can open in **Claude** after you explicitly
-**Close** the session in OrkWorks. Opening never closes a running session for you.
+**Close** the session in orkwork. Opening never closes a running session for you.
 
 The exact native conversation ID must have been captured. The menu explains
 missing IDs, unsupported tools or custom configurations, and missing desktop
 apps. Claude also requires a supported CLI version, platform and subscription
-login. If opening fails, the error stays in the menu. OrkWorks never substitutes
+login. If opening fails, the error stays in the menu. orkwork never substitutes
 the most recent conversation or starts a new one. Published installers may not
 yet include this action.
 
@@ -459,7 +459,7 @@ events), current source builds show **Needs approval** or **Question** in the
 sessions list and **Actions** overview (and **Needs you · Approval** or **Needs
 you · Question** in **Details**). When only the wait state is known — including
 auth prompts, mixed waits, legacy Codex hooks, Peon inference, or
-remembered sessions — OrkWorks keeps the generic **Needs you** label. Switching
+remembered sessions — orkwork keeps the generic **Needs you** label. Switching
 to the live terminal focuses it without sending any input or answering the
 prompt. Published installers may not include this overview or wait-reason
 display yet.
@@ -480,9 +480,9 @@ installers may not include manual status overrides yet.
 ## Get alerted when a session needs you
 
 In current source builds, a new **Needs You** wait shows an **Open session**
-toast when you are elsewhere in OrkWorks. In **Settings → Notifications**, turn
+toast when you are elsewhere in orkwork. In **Settings → Notifications**, turn
 on **Desktop session alerts** to get an operating-system notification while
-OrkWorks is in the background. Select the notification to return to the session.
+orkwork is in the background. Select the notification to return to the session.
 Desktop alerts use a generic message.
 
 Alerts wait until an open dialog closes. Check **Actions** for waits that were
@@ -538,7 +538,7 @@ Published installers may still use the earlier panel layout.
 
 ## Read the signals
 
-Peon is OrkWorks’ AI observer. With a provider configured, it reads recent
+Peon is orkwork’s AI observer. With a provider configured, it reads recent
 terminal output and produces summaries and attention signals. Some coding
 tools can also report events through an explicitly installed integration.
 In current source builds, the OpenCode integration follows the main conversation.
@@ -599,17 +599,17 @@ Settings to add submission reporting. Notification coverage remains limited;
 published installers may have earlier behavior.
 
 In current source builds, installing or updating the Claude integration also
-adds a local check for `/clear`. OrkWorks compares Claude’s session end and
+adds a local check for `/clear`. orkwork compares Claude’s session end and
 start reports for up to ten seconds. On Apple silicon with a verified
-Homebrew Claude Code 2.1.352 build, OrkWorks may run `claude agents --json`
+Homebrew Claude Code 2.1.352 build, orkwork may run `claude agents --json`
 locally with network and writes blocked. The listing can briefly include
-names and paths from other sessions. OrkWorks discards it and logs only
+names and paths from other sessions. orkwork discards it and logs only
 whether the checks matched at debug level. This check leaves the session status and
 resume target unchanged. An older integration may show that it needs an
 update while its existing notification hook continues to work.
 
 In current macOS source builds, installing or updating the Claude
-integration adds a local check for delegated work. OrkWorks compares
+integration adds a local check for delegated work. orkwork compares
 subagent events and background task activity with the displayed status.
 Only the comparison flags go to debug logs. The check leaves status and
 automatic cleanup unchanged. Published installers may have earlier behavior.
@@ -637,7 +637,7 @@ clears the cap, blank or wrapped terminal rows cannot bring back the old
 warning from scrollback. A new warning still counts.
 
 When Antigravity reports **Working** through its native terminal integration,
-OrkWorks ignores older individual quota warnings once it sees Antigravity’s
+orkwork ignores older individual quota warnings once it sees Antigravity’s
 green-dot **Ran** row for a completed command. A newer quota warning still
 shows **Capped**. This applies to the session only. It doesn’t tell you how
 much account quota remains.
@@ -651,7 +651,7 @@ This leaves your saved tool choice alone. The shortcut appears while Codex is
 selected, Claude is detected without a known cap, and the draft has no images.
 To choose a model first, use **Switch to Claude Code** and then **Start session**.
 
-When OrkWorks detects another coding tool without a known cap, select
+When orkwork detects another coding tool without a known cap, select
 **Switch to** to use its model defaults and keep your edited handover.
 Remaining quota is unknown. The dialog shows when the cap was detected and
 the checkpoint age when available. If the cap clears, the suggestion goes
@@ -667,7 +667,7 @@ for plain shells and sessions with a managed or bound worktree.
 For a live capped Codex session with a recorded worktree and branch, open
 **Details** and select **Transfer worktree to Claude Code**. Check the path,
 branch and handover note. **Stop Codex** closes the session and waits for
-OrkWorks to confirm exit. Cancelling after this step leaves Codex stopped.
+orkwork to confirm exit. Cancelling after this step leaves Codex stopped.
 
 Check for background jobs such as builds or file watchers. Stop any that could
 write to this directory. Only then tick the confirmation and choose **Transfer
@@ -675,18 +675,18 @@ and start Claude Code**. Claude uses the same linked checkout, including staged,
 unstaged and untracked files. No commit, stash, checkout or cleanup is required.
 
 Once reserved, the old Codex session cannot resume or remove the worktree.
-Claude inherits cleanup duties only for an OrkWorks-managed checkout. If the
-launch fails or OrkWorks restarts during transfer, inspect the session list and
-the directory before recovery. OrkWorks keeps the files and blocks automatic
+Claude inherits cleanup duties only for an orkwork-managed checkout. If the
+launch fails or orkwork restarts during transfer, inspect the session list and
+the directory before recovery. orkwork keeps the files and blocks automatic
 retries and cleanup. Keep a copy of your edits and note. Do not remove
 ownership records to force a retry.
 
 Agents that receive session instructions can report successful tests or commits
 with a fresh summary. These reports refresh automatic checkpoints while preserving
 explicit notes. The draft highlights issue and PR numbers from the note. Test
-success is agent-reported. OrkWorks does not monitor every shell command.
+success is agent-reported. orkwork does not monitor every shell command.
 
-When the agent reports a failed command or test, OrkWorks keeps up to three
+When the agent reports a failed command or test, orkwork keeps up to three
 distinct failure reports. A debugging report with a blocker and a fresh summary
 can also record an unsuccessful approach. Only supported test commands and
 filtered file paths are copied from the failure fields. Reports survive later
@@ -697,7 +697,7 @@ The capped draft includes recent reports when space permits. Review them before
 Start because an earlier failure may already be fixed.
 
 For these reports and explicit notes at an ordinary Git workspace root,
-OrkWorks records the commit ID and up to three filtered source or Markdown paths.
+orkwork records the commit ID and up to three filtered source or Markdown paths.
 Commit reports sample HEAD against its first parent. Other notes sample tracked
 edits. Missing paths do not imply a clean workspace. A capped handover warns if HEAD changed,
 even on the same branch. A match only covers the last check. Review
@@ -714,7 +714,7 @@ An inferred summary can be wrong; it is not proof that tests passed or work
 is complete. Integration coverage varies by coding tool.
 
 The session details keep its working directory and Git context near the
-conversation. OrkWorks shows context; your existing tools still create
+conversation. orkwork shows context; your existing tools still create
 branches, manage worktrees, and merge changes.
 
 In current source builds, expand **Session info** in Details to see the Git row
@@ -824,7 +824,7 @@ document to read it in the main work area. The section starts collapsed and
 matches the Changes and Activity rows. Sessions using the same repository
 and branch share the pair. The sharing count includes active and closed
 sessions, not archived sessions. Archived documents remain readable when
-available. OrkWorks can recover documents from local branch history and
+available. orkwork can recover documents from local branch history and
 uncommitted changes when an agent report was missed; unchanged
 documents inherited from the base branch are not automatically attached.
 
@@ -858,7 +858,7 @@ Review actions pause while a workspace selection is pending.
 Use **Refresh plan** to read the current document again. If it has moved or is
 unreadable, Review clears the old content and offers Retry, including when the
 first read fails. If a saved Review cannot be revalidated when opening a
-workspace, OrkWorks stays on Terminal and explains why. Opening, refreshing,
+workspace, orkwork stays on Terminal and explains why. Opening, refreshing,
 closing or restoring Review sends no prompt. For a live session, the separate
 **Request independent review** button explicitly asks its coding tool to review
 the plan, delegating when supported.

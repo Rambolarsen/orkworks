@@ -219,13 +219,13 @@ test("deriveIntegrationDisplayState returns neutral for enabled unsupported inte
       ownership: "none",
       activation: "not_applicable",
       coverage: "none",
-      diagnostics: [{ code: "no_deterministic_integration", message: "No deterministic OrkWorks integration exists for this coding tool." }],
+      diagnostics: [{ code: "no_deterministic_integration", message: "No deterministic orkwork integration exists for this coding tool." }],
     }),
   });
 
   assert.equal(display.appearance, "neutral");
   assert.equal(display.glyph, "neutral");
-  assert.match(display.description, /No OrkWorks hook support/);
+  assert.match(display.description, /No orkwork hook support/);
 });
 
 test("deriveIntegrationDisplayState returns error when status is unavailable", () => {
@@ -350,7 +350,7 @@ test("workspace hook notice names the enabled consumers of an outdated hook", ()
   assert.deepEqual(workspaceHookNotices([group]), [
     {
       key: "hook:codex/workspace",
-      text: "The OrkWorks hook for Codex, Local Codex is outdated. OrkWorks may miss session attention updates.",
+      text: "The orkwork hook for Codex, Local Codex is outdated. orkwork may miss session attention updates.",
     },
   ]);
 });

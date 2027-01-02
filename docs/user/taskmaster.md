@@ -1,7 +1,7 @@
 ---
 type: "User Guide"
 title: "Turn workflow friction into a next step"
-description: "User guide to turn workflow friction into a next step in OrkWorks."
+description: "User guide to turn workflow friction into a next step in orkwork."
 tags: ["orkworks", "user-guide"]
 ---
 
@@ -123,7 +123,7 @@ Older installers may not have these controls.
 
 Current source builds also separate **To review**, **In progress**, **Needs
 attention**, and **History**. In progress means the record is accepted or
-executing, not that OrkWorks proved a coding tool is running. Failed records
+executing, not that orkwork proved a coding tool is running. Failed records
 need attention; completed, dismissed, superseded, and expired records appear
 in History. History loads up to 50 of the most recent accessible records;
 the loaded/total notice explains when older records are not loaded, and the
@@ -177,7 +177,7 @@ shows Peon, Taskmaster on request and automatic Taskmaster separately.
 While Taskmaster refreshes permissions in the background, **Last checked**
 shows the time and results of the previous check for this workspace, when
 available. Wait for the refresh to finish to see current permissions.
-OrkWorks checks permissions independently before sending data.
+orkwork checks permissions independently before sending data.
 **Approval needed** means there is no permission for this workspace and use.
 **Review changed setup** means a permission exists but no longer matches.
 A tool update can cause this even if the model name stays the same. If the
@@ -378,7 +378,7 @@ into another workspace or model selection.
 
 **What to improve next** exposes the lowest-rated or unassessed areas and their
 evidence limits beside the score. These are investigation needs, not confirmed
-fixes. The model-profile note describes retained qualification limits; OrkWorks
+fixes. The model-profile note describes retained qualification limits; orkwork
 does not change your model automatically. Historical assessments keep their own
 model and evidence identity. Source delivery does not establish availability in
 your installed release.

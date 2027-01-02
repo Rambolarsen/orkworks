@@ -10,7 +10,7 @@ Let users see the skills available in their workspace and personal coding-tool
 setup, understand where each comes from, and add skills through APM without
 manually managing generated files. The user requested both scopes and a clear
 distinction between them. Personal means the current OS user's existing skills,
-not a new OrkWorks-only library.
+not a new orkwork-only library.
 
 The proposed first release includes read-only discovery and explicit APM adds
 for both scopes. Searchable marketplaces, updates/removal, skill authoring,
@@ -82,7 +82,7 @@ companion resources, prove manual edits, or establish package authenticity.
 Unreadable, malformed or oversized locks leave ownership unknown with diagnostics.
 Missing provenance is Unknown, never an inferred package URL. A detail view can
 show SKILL.md as text and its source; skill instructions are untrusted content,
-not instructions to OrkWorks. Discovery never runs skill scripts.
+not instructions to orkwork. Discovery never runs skill scripts.
 
 Skills installed without APM remain visible and read-only. Invalid metadata and
 unreadable roots produce specific diagnostics; partial discovery is not an empty
@@ -168,7 +168,7 @@ a particular source/destination qualifies. No enable/disable toggle is needed.
    selection, targets, affected configuration categories/known paths, and gaps.
    APM dry-run is not a complete exact file diff. If resolution or mutation
    coverage is incomplete, explain why installation is unavailable and offer
-   the equivalent reviewed terminal command to use outside OrkWorks. Do not
+   the equivalent reviewed terminal command to use outside orkwork. Do not
    silently install the full package as a fallback.
 4. For a qualified operation, ask for confirmation of the concrete reviewed
    scope and changes. Revalidate destination, executable/version, source/ref,
@@ -181,7 +181,7 @@ a particular source/destination qualifies. No enable/disable toggle is needed.
    changes. Explain when the coding tool needs a new session/reload; never restart
    or resume a running session automatically.
 
-APM owns its manifests, locks, deployment and recorded ownership. OrkWorks does
+APM owns its manifests, locks, deployment and recorded ownership. orkwork does
 not hand-edit generated skill trees, adopt foreign files, force conflicts, bypass
 policy/security checks, grant lifecycle trust, or install/upgrade APM itself.
 No automatic compile, MCP installation, executable deployment, hooks or plugin
@@ -225,7 +225,7 @@ CLI help is capability discovery, not behavioral qualification. Disposable real
 APM fixtures exercise workspace/personal destinations, pre-existing manifests and
 preview behavior in scheduled/manual CI against latest stable APM and relevant
 pull requests. Runtime checks perform no test installs. New versions with the
-required capabilities can operate without an OrkWorks release; this accepts the
+required capabilities can operate without an orkwork release; this accepts the
 risk of semantic changes between automated checks. CI failures require
 investigation, not automatic remote policy changes. Preview incompleteness must
 not become a false safety or reproducibility guarantee.
@@ -241,14 +241,14 @@ Record this choice in an ADR before implementation after owner review.
 
 Main serializes installs per destination, rejects duplicate submissions, fences
 stale previews/results, bounds process time/output, and retains no inherited
-OrkWorks report/API credentials in the APM child environment. Standard Git/APM
+orkwork report/API credentials in the APM child environment. Standard Git/APM
 credential mechanisms remain user-owned; output is redacted before display.
 No raw command execution or arbitrary cwd/flag endpoint is exposed.
 
 APM installs are not assumed atomic. On failure, cancellation or app shutdown,
 report that partial changes may remain; refresh affected inventories and direct
 the user to inspect local changes. No automatic rollback, deletion, trust change
-or retry. Serialize OrkWorks-owned operations without claiming to lock external
+or retry. Serialize orkwork-owned operations without claiming to lock external
 APM editors/processes; invalidate on observed input drift and surface conflicts.
 
 Installing in one worktree does not install in another. Personal installations

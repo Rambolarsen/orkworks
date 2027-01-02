@@ -1,7 +1,7 @@
 ---
 type: Implementation Reference
 title: Runtime state machines
-description: State transitions and invariants for OrkWorks desktop and sidecar workflows, with reproducible audit findings.
+description: State transitions and invariants for orkwork desktop and sidecar workflows, with reproducible audit findings.
 tags: [orkworks, runtime, state-machines, verification]
 ---
 

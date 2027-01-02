@@ -143,7 +143,7 @@ failure, following the GitHub connectivity skill.
 
 Recheck the affected capability after a failure or a change to the execution
 environment, sandbox/network policy, tool configuration, credentials/identity,
-or target. An OrkWorks app-startup check or another session's result does not
+or target. An orkwork app-startup check or another session's result does not
 establish access inside this agent's execution environment. Keep only
 non-secret results in session context; no persistent availability cache or
 startup hook is required by this policy.
@@ -155,7 +155,7 @@ verification remain in force.
 ## Searching optional paths
 
 Relative search paths resolve in the command's actual working directory, not
-necessarily the workspace root reported by OrkWorks. A compound command that
+necessarily the workspace root reported by orkwork. A compound command that
 first changes into a fixture, temporary directory or subdirectory can make
 `docs/agents` and `docs/validation` look missing even when both exist in the
 owned task checkout. If ripgrep reports a missing path, check `pwd -P` in that
@@ -319,7 +319,7 @@ gh pr merge <PR_NUMBER> --squash --admin --match-head-commit <HEAD_SHA>
 
 The preflight reuses `scripts/pr-check-evidence.py` for a head-bound check snapshot, compares reported checks against the base branch's configured required contexts (`protection/required_status_checks`), and checks that applicable `## Code review` evidence covers the current code diff (`apps/desktop/` or `crates/orkworksd/`). It exits `0` only when all checked evidence is satisfied for an open, non-draft PR on an unchanged full 40-character head SHA, `2` when any evidence is missing, stale, non-passing, or unavailable (reporting `unresolved` explicitly), and `1` when the head-bound snapshot cannot be confirmed. Passing `--match-head-commit <HEAD_SHA>` with that preflight `pr.headSha` ensures GitHub refuses the merge if a newer commit landed on the PR after preflight returned; if refused, re-run checks, applicable review, and preflight for the new head. The preflight never merges or approves, and it leaves comment inventory and the merge decision (`mergeDecision: "maintainer-required"`) with the maintainer.
 
-The admin override is the documented recovery for the impossible self-approval case; it is not permission to merge failing or unreviewed work, and it does not make OrkWorks or an agent the approver. The contract is checked by `scripts/branch-protection-policy-check.sh` in PR CI.
+The admin override is the documented recovery for the impossible self-approval case; it is not permission to merge failing or unreviewed work, and it does not make orkwork or an agent the approver. The contract is checked by `scripts/branch-protection-policy-check.sh` in PR CI.
 
 **One PR per logical unit of work.** A burst of 5–10 small commits in a few minutes that share a feature name is one PR, not ten commits on main. Squash or rebase locally before opening it.
 
@@ -343,7 +343,7 @@ bash scripts/finish-pr.sh <PR_NUMBER_OR_URL>
 ```
 
 If `gh` is missing or cannot identify the repository, the helper uses Python 3
-and the public GitHub API for the OrkWorks origin. It needs no token. A rate
+and the public GitHub API for the orkwork origin. It needs no token. A rate
 limit, incomplete response, or open PR on the same branch stops cleanup.
 When publishing through a connector, use the actual published commit locally.
 Matching file contents alone do not prove branch ownership.
@@ -399,7 +399,7 @@ existing review gate before merging.
 
 Reporting an owned task worktree via `session-metadata.py worktree` is
 cooperative and optional; see
-[starting-work](https://github.com/Rambolarsen/orkworks/blob/main/skills/starting-work/SKILL.md#report-the-task-worktree-to-orkworks)
+[starting-work](https://github.com/Rambolarsen/orkworks/blob/main/skills/starting-work/SKILL.md#report-the-task-worktree-to-orkwork)
 and [explicit task-worktree reporting](runtime-contracts.md#explicit-task-worktree-reporting).
 When reporting fails, keep three independent states separate:
 
@@ -408,11 +408,11 @@ When reporting fails, keep three independent states separate:
   the resolved working path). A reporting failure never implies the session is
   in a different checkout or invalidates the owned worktree.
 - **Cooperative reporting:** an unsuccessful helper run establishes only that
-  OrkWorks did not record an update from that attempt. Repeated failures across
+  orkwork did not record an update from that attempt. Repeated failures across
   sessions are a shared symptom, not proof of a single root cause or an active
   runtime defect.
 - **Authoritative session binding:** sidecar-owned `worktreeBinding` (including
-  an active OrkWorks-managed worktree pin), session identity, authorization,
+  an active orkwork-managed worktree pin), session identity, authorization,
   and transport rules remain unchanged and fail-closed.
 
 Retain the exact exit code and sanitized helper error before deciding how to
@@ -426,7 +426,7 @@ proceed, and avoid conflating distinct failure categories:
   in that context rather than inferring a checkout mismatch or runtime bug.
 - **Revision conflict or pinned managed binding** (HTTP `409`, exit 3
   `metadata revision conflict`): do not retry blindly. Check whether an
-  OrkWorks-managed worktree (`ORKWORKS_MANAGED_WORKTREE=1`) intentionally pins
+  orkwork-managed worktree (`ORKWORKS_MANAGED_WORKTREE=1`) intentionally pins
   `worktreeBinding`; otherwise reread and reconsider before retrying.
 - **Transport, proxy, or unspecified registration failure** (exit 2 such as
   `metadata API transport or response failed`, `invalid HTTP proxy`,
@@ -435,8 +435,8 @@ proceed, and avoid conflating distinct failure categories:
   transport and sandbox constraints. Record the observed symptom as unresolved
   without inferring a common cause.
 
-Confirm the owned checkout locally, report that OrkWorks could not be updated
-(never claim OrkWorks follows the worktree), and continue the authorized task.
+Confirm the owned checkout locally, report that orkwork could not be updated
+(never claim orkwork follows the worktree), and continue the authorized task.
 Never print or persist inherited credentials, edit session metadata files
 directly, modify another session, fall back to unqualified ambient proxies, or
 weaken sandbox or transport policy to force reporting to succeed. Do not change
@@ -546,7 +546,7 @@ permissions, or expected behavior explicit. Investigate first, then decide:
 read the authoritative sources before committing to an interpretation or an
 action — never decide first and search for supporting evidence afterward.
 Treat missing context as unknown, not as permission to guess. Validate
-material assumptions against the task, live OrkWorks recommendation or API
+material assumptions against the task, live orkwork recommendation or API
 when applicable, authoritative specs, and scoped repository instructions.
 
 Separate facts, inferences, and open questions in the working update or plan.

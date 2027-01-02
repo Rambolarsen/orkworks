@@ -10,9 +10,9 @@ status: stable
 
 ## Identity
 
-OrkWorks is local-first mission control for AI coding sessions. Peons observe
+orkwork is local-first mission control for AI coding sessions. Peons observe
 individual sessions; Taskmaster recommends what should happen next across
-harnesses, models, reviews, capacity, and Git context. OrkWorks observes and
+harnesses, models, reviews, capacity, and Git context. orkwork observes and
 recommends before it controls — it does not replace Claude Code, Codex,
 OpenCode, GitHub Copilot CLI, or Antigravity CLI.
 
@@ -48,7 +48,7 @@ ambiguous ID even when only one copy is running.
    If you cannot identify the running target, stop before interacting with a
    window. Keep other apps and their caches in place.
 3. Pass the full `.app` path to the inspection tool. In Codex computer use,
-   pass it to `cua.getApp(path)`. Check that the returned OrkWorks window's
+   pass it to `cua.getApp(path)`. Check that the returned orkwork window's
    renderer URL matches the Vite URL printed by your dev launcher, including
    the port when using `ORKWORKS_DEV_PORT`.
 

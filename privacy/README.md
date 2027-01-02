@@ -193,7 +193,7 @@ Privacy decision: approved 0123456789abcdef0123456789abcdef01234567 | Evidence: 
   digit. Keep private links and evidence out of the PR.
 - There is no pre-existing public registry of record IDs in this repository:
   the reviewer mints the ID to match their private review record outside the
-  repository. By convention, OrkWorks PRs use `<TOPIC>-<ISSUE>-<short-sha>`
+  repository. By convention, orkwork PRs use `<TOPIC>-<ISSUE>-<short-sha>`
   (for example, `QUOTA-2172-c65af78b`, `DISC-2172-dc9bbc94`, or
   `QUOTA-4356-50311f4d`).
 

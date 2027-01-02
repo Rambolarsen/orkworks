@@ -1,6 +1,6 @@
 ---
 name: starting-work
-description: Use when starting a new piece of work in OrkWorks — picks the right branching strategy (main vs branch vs worktree), creates the working environment, and primes the per-checkout setup so parallel agents do not collide.
+description: Use when starting a new piece of work in orkwork — picks the right branching strategy (main vs branch vs worktree), creates the working environment, and primes the per-checkout setup so parallel agents do not collide.
 ---
 
 # Starting Work
@@ -147,15 +147,15 @@ that describes the change.
 
 ## Preflight: establish checkout ownership
 
-### OrkWorks-managed worktree check
+### orkwork-managed worktree check
 
-Before checking the primary checkout for residue or creating a sibling worktree, check whether OrkWorks already provisioned an isolated managed worktree for this session:
+Before checking the primary checkout for residue or creating a sibling worktree, check whether orkwork already provisioned an isolated managed worktree for this session:
 
 - If `ORKWORKS_MANAGED_WORKTREE=1` is set and `$(pwd -P)` matches (or sits inside) `ORKWORKS_MANAGED_WORKTREE_ROOT` in a linked worktree on a non-`main` branch:
   1. **Skip primary-checkout residue checks and worktree creation.** This session already owns an isolated worktree on its own branch; do not create a second nested or sibling worktree.
   2. **Keep repo-specific bootstrapping.** Run offline skill sync (`node scripts/sync-repo-skills.mjs`) and scoped dependency installs (`pnpm install --frozen-lockfile`) as needed for the task.
-  3. **Skip worktree self-removal at close-out.** After the PR merges, do not run `scripts/finish-pr.sh` or `git worktree remove` against the managed worktree (which `finish-pr.sh` already refuses for the current worktree). OrkWorks owns removing the worktree cleanly when the session is archived.
-  4. **Branch naming:** You may rename the auto-generated `orkworks/...` branch (e.g. `git branch -m <descriptive-slug>`) before pushing; OrkWorks tracks the worktree by path, not branch name.
+  3. **Skip worktree self-removal at close-out.** After the PR merges, do not run `scripts/finish-pr.sh` or `git worktree remove` against the managed worktree (which `finish-pr.sh` already refuses for the current worktree). orkwork owns removing the worktree cleanly when the session is archived.
+  4. **Branch naming:** You may rename the auto-generated `orkworks/...` branch (e.g. `git branch -m <descriptive-slug>`) before pushing; orkwork tracks the worktree by path, not branch name.
 - When `ORKWORKS_MANAGED_WORKTREE` is absent, continue with the standard agent-owned workflow below.
 
 Run `git worktree list --porcelain` before selecting a checkout. The local `main` branch may be checked out only in the primary checkout; linked worktrees must be attached to an explicitly agent-owned or owner-authorized feature or fix branch.
@@ -232,9 +232,9 @@ Notes:
 - If the branch already exists and its owner has explicitly authorized your work (for example, review fixes), drop `-b <branch-slug>` and use `git worktree add ../orkworks-<branch-slug> <branch-slug>`.
 - Run any agent (Claude Code, Codex, OpenCode, Copilot) from inside the worktree directory, not the primary checkout. Treat the worktree as the project root for that task.
 
-## Report the task worktree to OrkWorks
+## Report the task worktree to orkwork
 
-When running inside an OrkWorks session with its installed worktree-reporting
+When running inside an orkwork session with its installed worktree-reporting
 helper and inherited reporting capability, report the owned task worktree after
 selecting it and before editing there:
 
@@ -249,7 +249,7 @@ replace their owning session's binding. `worktree --clear` explicitly withdraws
 the binding when appropriate. Do not change another session, print inherited
 credentials, edit metadata files, or weaken sandbox policy if reporting fails.
 If the helper or capability is unavailable, report that limitation and continue
-the authorized development work; do not claim OrkWorks has followed the worktree.
+the authorized development work; do not claim orkwork has followed the worktree.
 When reporting fails, follow the [worktree reporting failure guidance](../../docs/agents/development-workflow.md#when-worktree-reporting-fails) to separate actual checkout location, cooperative reporting, and authoritative session binding.
 The current helper automatically selects Codex's runtime `HTTP_PROXY` for
 `worktree` only when `CODEX_NETWORK_PROXY_ACTIVE=1` qualifies it and the strict

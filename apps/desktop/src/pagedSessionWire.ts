@@ -530,13 +530,13 @@ const STORAGE_ERROR_RULES: readonly StorageErrorRule[] = [
     status: 426,
     category: "upgrade-required",
     retryable: false,
-    message: "This workspace requires an updated OrkWorks client to read session history. Restart or update OrkWorks to continue.",
+    message: "This workspace requires an updated orkwork client to read session history. Restart or update orkwork to continue.",
   },
   {
     reasons: [SESSION_READ_PROTOCOL_MISMATCH_REASON],
     category: "protocol-mismatch",
     retryable: false,
-    message: "Session read protocol does not match this workspace's storage format. Reopen the workspace or update OrkWorks.",
+    message: "Session read protocol does not match this workspace's storage format. Reopen the workspace or update orkwork.",
   },
   {
     reasons: ["storage_corrupt", "database_corrupt", "corrupt"],

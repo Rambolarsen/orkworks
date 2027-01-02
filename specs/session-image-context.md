@@ -83,7 +83,7 @@ before creating a session or writing files. Never log image payloads or put byte
 in session-list responses, task summaries, or Peon inference inputs.
 
 The sidecar is the sole owner of an image bundle under the selected workspace's
-private OrkWorks storage, scoped by generated session ID. Generate storage names
+private orkwork storage, scoped by generated session ID. Generate storage names
 and extensions from validated content; display names are inert labels. Use private
 permissions (0700 directory/0600 files on Unix, equivalent owner-only access on
 Windows), exclusive file creation, and no-follow/contained operations. Decode
@@ -115,7 +115,7 @@ shell default to unsupported. Installed-tool version/feature evidence must gate
 support; names alone are insufficient. Do not widen filesystem access, override
 permissions, alter global configuration, or automate trust/approval dialogs.
 
-Qualify each route with an OrkWorks-launched fixture before enabling it. The
+Qualify each route with an orkwork-launched fixture before enabling it. The
 fixture checks that the model can distinguish the image content on routes
 without platform-specific criteria below.
 

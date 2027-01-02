@@ -11,7 +11,7 @@ test("SessionDetailPanel distinguishes coding tool from model provider", () => {
   // Field labels are DetailField props now, not inline element text.
   assert.match(text, /label="Coding tool"/);
   assert.match(text, /label="Provider state"/);
-  assert.match(text, /OrkWorks session ID/);
+  assert.match(text, /orkwork session ID/);
   assert.match(text, /Harness session ID/);
   assert.match(text, /Not captured/);
   assert.doesNotMatch(text, />Provider</);

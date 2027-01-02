@@ -60,7 +60,7 @@ test("updateStatusText and updateChannelLabel keep their wording for every state
     [{ state: "unavailable", reason: "unsupported-version", sequence: 1 }, "Updates are unavailable for this version."],
     [{ state: "never-checked", channel: "latest", currentVersion: "1", sequence: 1 }, "Updates have not been checked yet."],
     [{ state: "checking", channel: "latest", currentVersion: "1", sequence: 1 }, "Checking for updates..."],
-    [{ state: "up-to-date", channel: "latest", currentVersion: "1", checkedAt: "t", sequence: 1 }, "OrkWorks is up-to-date."],
+    [{ state: "up-to-date", channel: "latest", currentVersion: "1", checkedAt: "t", sequence: 1 }, "orkwork is up-to-date."],
     [{ state: "available", currentVersion: "1", candidate, sequence: 1 }, "An update is available."],
     [{ state: "downloading", currentVersion: "1", candidate, progress, sequence: 1 }, "Downloading update..."],
     [{ state: "downloaded", currentVersion: "1", candidate, sequence: 1 }, "Update downloaded. Install the signed release manually."],

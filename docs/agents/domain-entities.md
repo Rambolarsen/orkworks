@@ -603,7 +603,7 @@ Archived session resets `archivedAt = now`. Favorited records, non-removed
 managed worktrees, and unreadable records are exempt from automatic retention
 and startup workspace GC. Idle-Active warning state (`autoArchiveWarning`) and
 interactive activity (`last_interactive_at`) live in memory on `SessionHandle`.
-This is OrkWorks organization only; native archive synchronization is outside
+This is orkwork organization only; native archive synchronization is outside
 this increment.
 
 In `ActivatedSql` schema v4 workspaces ([ADR 0103](../adr/0103-sqlite-session-storage.md#amendment--2026-12-28-ordinary-schema-4-worktree-transfer-fences)),

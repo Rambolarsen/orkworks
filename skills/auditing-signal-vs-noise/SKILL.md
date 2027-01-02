@@ -9,7 +9,7 @@ description: Use when asked to audit UI truthfulness or generate situational-awa
 
 **Core question: on this UI surface, what does the user see that isn't true — and what's true that they can't see?**
 
-OrkWorks' product principles make the sessions list and detail panel the situational-awareness surfaces: attention state, activity, and agent progress live there, not in parallel terminal views. That only works if the displayed state is *truthful*. This audit traces each displayed field back through the data flow to its source and files issues where the surface lies (stale, flickering, overconfident) or withholds (state exists in metadata but never reaches the user).
+orkwork's product principles make the sessions list and detail panel the situational-awareness surfaces: attention state, activity, and agent progress live there, not in parallel terminal views. That only works if the displayed state is *truthful*. This audit traces each displayed field back through the data flow to its source and files issues where the surface lies (stale, flickering, overconfident) or withholds (state exists in metadata but never reaches the user).
 
 **A suspicion you did not trace to the source is not a finding.** The finding names the field, its source (`file:line` on both sides of the API), and the specific sequence that makes the display diverge from reality.
 

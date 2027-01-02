@@ -58,11 +58,11 @@ test("getWorkspacePickerConnectingCopy personalizes the headline when a pending 
     subtitle: "Starting local sidecar and restoring workspace…",
   });
   assert.deepEqual(getWorkspacePickerConnectingCopy(null), {
-    headline: "Connecting to OrkWorks…",
+    headline: "Connecting to orkwork…",
     subtitle: "Starting local sidecar and restoring workspace…",
   });
   assert.deepEqual(getWorkspacePickerConnectingCopy("   "), {
-    headline: "Connecting to OrkWorks…",
+    headline: "Connecting to orkwork…",
     subtitle: "Starting local sidecar and restoring workspace…",
   });
 });
@@ -107,7 +107,7 @@ test("WorkspacePickerConnecting renders accessible connecting markup with bar, s
   const genericHtml = renderToStaticMarkup(
     React.createElement(WorkspacePickerConnecting, { pendingWorkspacePath: null }),
   );
-  assert.match(genericHtml, /Connecting to OrkWorks…/);
+  assert.match(genericHtml, /Connecting to orkwork…/);
   assert.match(genericHtml, /Starting local sidecar and restoring workspace…/);
 });
 

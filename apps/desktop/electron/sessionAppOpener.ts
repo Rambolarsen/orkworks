@@ -64,7 +64,7 @@ async function resolveSessionApp(sessionId: unknown, deps: SessionAppDependencie
   if (entry.origin !== "builtin") return unavailable("Desktop opening is not verified for this custom coding-tool configuration.");
   if (harnessId === "claude-code") {
     if (deps.platform !== "darwin" && !(deps.platform === "win32" && deps.arch === "x64")) return unavailable("Claude desktop handoff requires macOS or x64 Windows.");
-    if (session.lifecycle !== "dead") return unavailable("Close this session in OrkWorks first to open it in Claude.");
+    if (session.lifecycle !== "dead") return unavailable("Close this session in orkwork first to open it in Claude.");
   }
   const scheme = harnessId === "codex" ? "codex" : "claude";
   const application = await deps.applicationForProtocol(`${scheme}://`).catch(() => "");

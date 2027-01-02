@@ -515,7 +515,7 @@ mod tests {
             (
                 IntegrationApplicationError::Configuration(IntegrationError::OwnershipAmbiguous),
                 StatusCode::CONFLICT,
-                serde_json::json!({"error": "This integration's config entry doesn't match what OrkWorks installed; resolve it manually."}),
+                serde_json::json!({"error": "This integration's config entry doesn't match what orkwork installed; resolve it manually."}),
             ),
             (
                 IntegrationApplicationError::Configuration(IntegrationError::UnsafeTarget {
@@ -644,7 +644,7 @@ mod tests {
                 "coverage": "none",
                 "diagnostics": [{
                     "code": "ownership_ambiguous",
-                    "message": "This integration's config entry doesn't match what OrkWorks installed; resolve it manually.",
+                    "message": "This integration's config entry doesn't match what orkwork installed; resolve it manually.",
                     "action": "cleanup-needed"
                 }],
                 "confirmation": null

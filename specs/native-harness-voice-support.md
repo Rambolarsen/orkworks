@@ -2,30 +2,30 @@
 
 ## Purpose
 
-Some AI terminal harnesses may support voice input directly. OrkWorks should support this by making sure the harness process can access the operating system microphone, while keeping the voice feature owned by the harness itself.
+Some AI terminal harnesses may support voice input directly. orkwork should support this by making sure the harness process can access the operating system microphone, while keeping the voice feature owned by the harness itself.
 
-Native harness voice is not OrkWorks dictation.
+Native harness voice is not orkwork dictation.
 
 ```text
 Native harness voice = the harness uses the OS microphone directly
-OrkWorks dictation = OrkWorks captures speech, transcribes it, and sends text to a terminal
+orkwork dictation = orkwork captures speech, transcribes it, and sends text to a terminal
 ```
 
 For the MVP, native harness voice should be handled as a pass-through capability.
 
 ## Product Boundary
 
-OrkWorks hosts and supervises AI terminal sessions. It should not become a voice proxy, audio router, or replacement for harness-native voice features.
+orkwork hosts and supervises AI terminal sessions. It should not become a voice proxy, audio router, or replacement for harness-native voice features.
 
-When a harness supports voice, OrkWorks should:
+When a harness supports voice, orkwork should:
 
 - display that the current session is voice-capable
 - launch the harness process in an environment where OS microphone access can work
 - surface microphone permission problems in the UI
 - avoid intercepting, recording, storing, or forwarding audio by default
-- treat native voice as a harness capability, not as an OrkWorks-owned feature
+- treat native voice as a harness capability, not as an orkwork-owned feature
 
-OrkWorks should not:
+orkwork should not:
 
 - capture microphone audio for native harness voice
 - proxy audio through xterm.js or the PTY
@@ -49,7 +49,7 @@ Instead, the harness process must access the microphone through the operating sy
 Harness process -> OS microphone API
 ```
 
-Because OrkWorks launches the harness process, microphone permission may apply to the OrkWorks desktop app, the Rust sidecar, or the spawned child process depending on the operating system.
+Because orkwork launches the harness process, microphone permission may apply to the orkwork desktop app, the Rust sidecar, or the spawned child process depending on the operating system.
 
 ## Runtime Model
 
@@ -65,7 +65,7 @@ OrkWorks.app
 The terminal remains responsible for text input/output:
 
 ```text
-OrkWorks frontend
+orkwork frontend
 └── xterm.js
     └── WebSocket
         └── orkworksd
@@ -111,8 +111,8 @@ Suggested capability fields:
 | --- | --- |
 | `nativeVoice` | The harness has its own voice mode. |
 | `requiresMicrophonePermission` | The harness needs OS microphone access. |
-| `orkworksDictation` | OrkWorks may offer its own dictation layer for this harness. Separate from native voice. |
-| `orkworksVoiceCommands` | OrkWorks may interpret voice commands for OrkWorks itself. Separate from native voice. |
+| `orkworksDictation` | orkwork may offer its own dictation layer for this harness. Separate from native voice. |
+| `orkworksVoiceCommands` | orkwork may interpret voice commands for orkwork itself. Separate from native voice. |
 
 ## Session Metadata
 
@@ -178,14 +178,14 @@ Voice: not supported by harness
 
 ## Microphone Health Check
 
-OrkWorks should provide a lightweight voice readiness check per session or harness.
+orkwork should provide a lightweight voice readiness check per session or harness.
 
 The check should answer:
 
 ```text
 Does this harness declare native voice support?
 Does this OS require app-level microphone permission?
-Does OrkWorks appear to have microphone permission?
+Does orkwork appear to have microphone permission?
 Can the child process likely access the microphone?
 ```
 
@@ -199,7 +199,7 @@ The Electron app may need a microphone usage description in `Info.plist`:
 
 ```xml
 <key>NSMicrophoneUsageDescription</key>
-<string>Allow AI terminal harnesses launched by OrkWorks to use voice input.</string>
+<string>Allow AI terminal harnesses launched by orkwork to use voice input.</string>
 ```
 
 Depending on packaging and process structure, microphone permission may be associated with the app bundle that launches the sidecar and child process.
@@ -208,25 +208,25 @@ Depending on packaging and process structure, microphone permission may be assoc
 
 The user may need to allow microphone access for desktop apps in Windows privacy settings.
 
-OrkWorks should show a clear hint when microphone access appears blocked.
+orkwork should show a clear hint when microphone access appears blocked.
 
 ### Linux
 
 Voice access depends on the desktop environment, PipeWire/PulseAudio configuration, sandboxing, and package format.
 
-If OrkWorks is packaged as Flatpak, Snap, or another sandboxed format, explicit microphone permissions may be required.
+If orkwork is packaged as Flatpak, Snap, or another sandboxed format, explicit microphone permissions may be required.
 
-## Native Voice vs OrkWorks Voice
+## Native Voice vs orkwork Voice
 
-Native harness voice and OrkWorks voice should remain separate concepts.
+Native harness voice and orkwork voice should remain separate concepts.
 
-| Feature | Owner | Audio captured by OrkWorks? | Sends text to terminal? |
+| Feature | Owner | Audio captured by orkwork? | Sends text to terminal? |
 | --- | --- | --- | --- |
 | Native harness voice | Harness | No | No, unless the harness itself does it |
-| OrkWorks dictation | OrkWorks | Yes | Only after user confirmation |
-| OrkWorks voice commands | OrkWorks | Yes | Not by default; acts on OrkWorks UI/actions |
+| orkwork dictation | orkwork | Yes | Only after user confirmation |
+| orkwork voice commands | orkwork | Yes | Not by default; acts on orkwork UI/actions |
 
-For MVP native voice support, OrkWorks should only support the first row.
+For MVP native voice support, orkwork should only support the first row.
 
 ## MVP Scope
 
@@ -249,8 +249,8 @@ For MVP native voice support, OrkWorks should only support the first row.
 
 - Harness-specific voice detection.
 - Automated child-process microphone probe.
-- OrkWorks dictation mode.
-- OrkWorks voice commands.
+- orkwork dictation mode.
+- orkwork voice commands.
 - Push-to-talk overlay.
 - Voice transcript drafts.
 
@@ -278,8 +278,8 @@ When microphone access appears blocked:
 
 ## Design Principle
 
-OrkWorks should make native harness voice visible and debuggable without owning the voice interaction.
+orkwork should make native harness voice visible and debuggable without owning the voice interaction.
 
 The harness owns voice.
 
-OrkWorks owns session visibility, process hosting, permissions awareness, and user-facing status.
+orkwork owns session visibility, process hosting, permissions awareness, and user-facing status.

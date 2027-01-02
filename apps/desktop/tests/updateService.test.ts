@@ -603,7 +603,7 @@ test("installer failure attempts sidecar recovery and reports restart guidance i
 
   assert.equal(restarted, 1);
   assert.equal(status.state, "error");
-  assert.match(status.message, /restart OrkWorks/i);
+  assert.match(status.message, /restart orkwork/i);
 });
 
 test("each candidate identity field is revalidated before verification or shutdown", async () => {
@@ -752,7 +752,7 @@ test("shutdown failure skips installation and reports successful sidecar recover
   assert.equal(restarted, 1);
   assert.equal(status.state, "error");
   assert.match(status.message, /backend was restarted/i);
-  assert.doesNotMatch(status.message, /restart OrkWorks/i);
+  assert.doesNotMatch(status.message, /restart orkwork/i);
   assert.deepEqual(engine.calls, []);
 });
 
@@ -770,7 +770,7 @@ test("installer failure reports successful sidecar recovery without restart guid
   assert.equal(restarted, 1);
   assert.equal(status.state, "error");
   assert.match(status.message, /backend was restarted/i);
-  assert.doesNotMatch(status.message, /restart OrkWorks/i);
+  assert.doesNotMatch(status.message, /restart orkwork/i);
 });
 
 test("a retryable install error starts a new verification and install transaction", async () => {

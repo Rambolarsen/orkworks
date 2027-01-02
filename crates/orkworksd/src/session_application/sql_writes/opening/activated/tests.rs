@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 const CREATED: &str = "2026-01-01T00:00:00Z";
 const REFUSED: SessionError =
-    SessionError::Internal("workspace storage requires a compatible OrkWorks version or recovery");
+    SessionError::Internal("workspace storage requires a compatible orkwork version or recovery");
 
 /// A repository plus its metadata directory, switched to SQLite by the real
 /// importer from JSON records.

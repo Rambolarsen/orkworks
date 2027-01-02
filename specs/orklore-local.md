@@ -1,4 +1,4 @@
-# Local measurement and consent for OrkLore
+# Local measurement and consent for orklore
 
 > Historical first-attempt exercise. Follow the [reported workflow outcomes](orklore-research.md#reported-workflow-outcomes)
 > for new development. Existing restrictions on live use and runner execution remain in place.

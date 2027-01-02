@@ -48,7 +48,7 @@ defect, check whether the observation is self-referential noise.
 ## Known self-referential observation noise
 
 Peon's inference prompt contains worked examples, and sessions that work on
-OrkWorks itself make that vocabulary appear in terminal output (source code,
+orkwork itself make that vocabulary appear in terminal output (source code,
 test fixtures, prompt-example labels such as "Fixing peon model detection").
 An observing Peon can then report the session's own work topic as an
 obstacle. The descriptions vary in how much of the "Peon" qualifier they
@@ -56,7 +56,7 @@ keep — from "Peon model detection", "model detection issue", or "fixing peon
 model detection" down to bare statements such as "Model detection is blocked"
 that name no observer at all — and the evidence can be a generic string
 ("Terminal output") or a plausible-looking error excerpt ("Error message:
-Model detection failed") that no current OrkWorks code path emits. The label
+Model detection failed") that no current orkwork code path emits. The label
 side of this contamination is guarded (#558); the workflow-observation side
 relies on the model obeying the prompt, and the rollup design names this
 exact fingerprint cluster as motivating noise.
@@ -152,7 +152,7 @@ Signals that an observation is this noise, not a verified defect:
   agent observation legitimately cites evidence from repository inspection
   or another non-terminal source. Do not apply the grounding test to it.
 - The obstacle description names "signal capacity" or describes capacity
-  being "traced" from one harness to another. OrkWorks has no cross-harness
+  being "traced" from one harness to another. orkwork has no cross-harness
   capacity propagation: capacity is per-session, per-harness usage-limit
   detection via harness `capacity_patterns()` scans held in session and
   provider state, and Peon `capacityHints` are strings attached to the
@@ -200,7 +200,7 @@ recommendation or observation files directly.
 ## Rate-limit obstacle observations
 
 Another fingerprint family reports a "rate limit reached" obstacle that names
-no OrkWorks failure path. Verified example (September 2026): two peon-sourced
+no orkwork failure path. Verified example (September 2026): two peon-sourced
 observations across two OpenCode sessions working in this repository — one
 labeled "Invalid Peon inference JSON", one "Fixing peon model detection" —
 each recorded a high-impact obstacle described as "rate limit reached". Both
@@ -223,14 +223,14 @@ The persisted evidence supports the noise reading rather than a defect:
   since a genuine limit that resets allows later output just the same, and
   the evicted replay cannot date when output resumed.
 
-The vocabulary is ordinary OrkWorks work output. Peon's inference prompt asks
+The vocabulary is ordinary orkwork work output. Peon's inference prompt asks
 for "cap/rate-limit related strings" (`capacityHints`), provider and Peon
 tests pin banner shapes such as "usage limit reached, resets in 2h", and the
 harness usage-limit design docs discuss rate limits. A session developing
-OrkWorks can put any of that into its own captured output, and an observing
+orkwork can put any of that into its own captured output, and an observing
 Peon model asked to find friction can lift the phrase as an obstacle.
 
-No OrkWorks detection path keys on the phrase "rate limit reached". Among the
+No orkwork detection path keys on the phrase "rate limit reached". Among the
 active built-ins, OpenCode ("usage limit reached"), Codex ("you've hit
 your usage limit"), Claude Code ("you've hit your session limit") and
 Antigravity ("individual quota reached") declare terminal capacity patterns.
@@ -392,12 +392,12 @@ When Peon reports a workflow observation or a Taskmaster recommendation about
 reached", or a recommendation asks you to remove or document a
 capacity-related obstacle such as "Tracing signal capacity in Claude harness
 to OpenCode", verify whether it is self-referential noise before
-treating it as a product defect: sessions working on OrkWorks itself put Peon's
+treating it as a product defect: sessions working on orkwork itself put Peon's
 own prompt-example vocabulary into terminal output, generic evidence such
 as "Terminal output" is low-specificity — it grounds only when those words
 literally appear in the captured output, which says nothing about cause — and
 specific-looking error excerpts such as "Error message: Model detection
-failed" ground the same way while matching no OrkWorks code path.
+failed" ground the same way while matching no orkwork code path.
 Follow
 [`docs/agents/peon-model-detection-troubleshooting.md`](peon-model-detection-troubleshooting.md).
 The applied provider/model in Settings is authoritative for inference; the

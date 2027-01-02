@@ -216,7 +216,7 @@ export function installTerminalMouseGuards(
   const onMouseDownCapture = (event: MouseEvent): void => {
     if (redispatched.has(event)) return;
 
-    // Right-click opens OrkWorks' terminal context menu; stop xterm's mouse
+    // Right-click opens orkwork's terminal context menu; stop xterm's mouse
     // tracker from forwarding spurious button-2 escape sequences to the PTY.
     if (event.button === 2) {
       event.stopPropagation();

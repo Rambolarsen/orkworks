@@ -2822,7 +2822,7 @@ if (process.versions.electron) {
         assert.equal(await evaluate('!!document.querySelector(".workspace-alert")'), false);
         return;
       } else if (scenario === 'app-workspace-hook-notice') {
-        await waitFor('document.querySelector(".workspace-alert")?.textContent.includes("The OrkWorks hook for Codex is outdated. OrkWorks may miss session attention updates.")');
+        await waitFor('document.querySelector(".workspace-alert")?.textContent.includes("The orkwork hook for Codex is outdated. orkwork may miss session attention updates.")');
         assert.equal(await evaluate('document.querySelector(".workspace-alert button").textContent'), 'Review hook');
         assert.equal(await evaluate('document.querySelectorAll(".workspace-alerts .workspace-alert").length'), 4);
         await win.setContentSize(360, 700);
@@ -3178,7 +3178,7 @@ if (process.versions.electron) {
         await evaluate('delete window.orkworks.sessionApps;fixture.advanceWorkspace()');
         await waitFor('!document.querySelector(".session-app-popover")');
         await evaluate('fixture.setSessionState({resume:{harnessSessionId:"12345678-1234-1234-1234-123456789abc"}});document.querySelector("[data-session-app-trigger]").click()');
-        await waitFor('document.querySelector(".session-app-menu").textContent.includes("Restart OrkWorks to enable")');
+        await waitFor('document.querySelector(".session-app-menu").textContent.includes("Restart orkwork to enable")');
         assert.equal(await evaluate('document.querySelector("[data-session-app-open]").disabled'), true);
         assert.equal(await evaluate('document.querySelector("[data-session-app-vscode]")'), null);
         await evaluate('fixture.setCreating(true)');

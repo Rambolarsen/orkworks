@@ -62,7 +62,7 @@ was verified against the signed manifest with the existing pin. Removing the
 archive-owned version, sequence and publication time yields the exact reviewed
 public candidate in every field. Offline Electron and Rust tests exercise the
 actual generated starter. This publication does not establish model score quality
-or availability in a published OrkWorks installer.
+or availability in a published orkwork installer.
 
 ## Improvement guidance publication
 
@@ -93,7 +93,7 @@ Pages artifact immediately after upload. A single fresh run at the same source
 merge deployed the existing immutable bytes. No new version or key was created.
 Publication and offline starter verification establish guidance availability;
 paired usefulness qualification separately determines recommendation activation.
-Neither establishes availability in a published OrkWorks installer.
+Neither establishes availability in a published orkwork installer.
 
 ## Promotion and publishing ownership
 

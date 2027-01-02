@@ -1,6 +1,6 @@
 ---
 name: surfacing-blind-spots
-description: Use for high-risk implementation or research planning before decomposition, when a material risk remains at close-out, when auditing OrkWorks for risks, hidden assumptions, and missed alternatives, or when asked to generate quality-improvement tasks.
+description: Use for high-risk implementation or research planning before decomposition, when a material risk remains at close-out, when auditing orkwork for risks, hidden assumptions, and missed alternatives, or when asked to generate quality-improvement tasks.
 ---
 
 # Surfacing Blind Spots
@@ -26,7 +26,7 @@ with the change. Use the issue process for verified follow-up work.
 | ---- | ------- | ---------------------- |
 | **Planning checkpoint** | High-risk implementation or research planning, after context review and before decomposing the work | The plan's assumptions, uncertainties, alternatives, dependencies, and outcome-changing edge cases |
 | **Session close-out** | A concrete, unresolved risk to correctness, safety, or recovery remains after implementation or review | The work just done in this session |
-| **Codebase audit** | Asked to "generate quality tasks", "audit X", or improve OrkWorks generally | A named area (e.g. `crates/orkworksd/src/runtime/`, the metadata protocol, PR CI) or the whole project |
+| **Codebase audit** | Asked to "generate quality tasks", "audit X", or improve orkwork generally | A named area (e.g. `crates/orkworksd/src/runtime/`, the metadata protocol, PR CI) or the whole project |
 
 For a **planning checkpoint**, ask both questions, investigate every answer that
 could change the outcome, and record the evidence, resolved assumptions,

@@ -25,7 +25,7 @@ Dependencies are managed by [APM](https://github.com/microsoft/apm) at the repo 
 | `.vscode/mcp.json` | VS Code MCP server config |
 | `.codex/config.toml` | Codex MCP server config (gitignored, local-only) |
 
-The committed `scripts/doc-check.sh` is the harness-neutral doc-diff detector. The committed `scripts/codex-doc-check-stop.sh` adapter wraps that output into valid Stop-hook JSON so Codex can surface the message without rejecting the hook output; the Codex hook configuration and its local adapter entry remain gitignored because OrkWorks installs machine-specific hook entries.
+The committed `scripts/doc-check.sh` is the harness-neutral doc-diff detector. The committed `scripts/codex-doc-check-stop.sh` adapter wraps that output into valid Stop-hook JSON so Codex can surface the message without rejecting the hook output; the Codex hook configuration and its local adapter entry remain gitignored because orkwork installs machine-specific hook entries.
 
 The APM lifecycle in `apm.yml` removes the incompatible Superpowers
 `SessionStart` registration from generated Codex hooks and materializes committed
@@ -129,7 +129,7 @@ discovery; an unavailable override never falls back silently. Saving checks the
 selected executable as the current user. Changing selection invalidates pending
 installation reviews, including during native confirmation. Local discovery is
 available without APM. Reviewed installation remains limited to local standalone
-skills targeting Codex when APM exposes the required install options; OrkWorks does not install or upgrade APM.
+skills targeting Codex when APM exposes the required install options; orkwork does not install or upgrade APM.
 Status and preview share capability discovery; version is informational. Missing
 install options or probe failures disable reviewed adds with a specific reason.
 The daily/manual [APM compatibility workflow](../../.github/workflows/apm-compatibility.yml)
@@ -260,7 +260,7 @@ subpath packages omits those hooks entirely rather than bypassing the check.
 The intended delivery is `.claude/skills` for Claude Code and `.agents/skills`
 for Codex, Copilot and OpenCode. The root `AGENTS.md` explicitly routes agents
 to `using-superpowers` at session start; automatic Superpowers bootstrap hook
-injection is deliberately absent for all four targets. The separate OrkWorks
+injection is deliberately absent for all four targets. The separate orkwork
 reporter and other integrations are unchanged. OpenCode uses the configured
 skill paths and bare skill IDs, such as `using-superpowers` and `brainstorming`.
 Although v7.0.2 includes V2 plugin implementation updates, the repository does
@@ -397,7 +397,7 @@ loose skills. APM 0.39.4 supports standalone skill directories and individual
 `agents/` directory is not a standalone APM package.
 
 To retain the same four review role IDs and responsibilities without native
-plugin delivery, OrkWorks owns the concise source definitions in
+plugin delivery, orkwork owns the concise source definitions in
 `.apm/agents/`. APM renders them for Claude, Codex, Copilot
 and OpenCode. These are local adaptations, not byte-identical upstream prompts;
 the owner session controls dispatch, scope and any test implementation.

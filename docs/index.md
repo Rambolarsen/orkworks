@@ -1,10 +1,10 @@
 ---
 okf_version: "0.3"
-title: OrkWorks Documentation
-description: Public guides, agent references, decisions, validation evidence, and design history for OrkWorks.
+title: orkwork Documentation
+description: Public guides, agent references, decisions, validation evidence, and design history for orkwork.
 ---
 
-# OrkWorks Documentation
+# orkwork Documentation
 
 Public guides, agent references, decisions, validation evidence, and design history in OKF 0.3.
 
@@ -18,5 +18,5 @@ Public guides, agent references, decisions, validation evidence, and design hist
 
 ## Documents
 
-- [Developer documentation](developers.md) — Product specifications, architecture decisions, and contribution context for OrkWorks developers.
-- [Keep your AI coding sessions in view](home.md) — Less tab chasing. Follow your AI coding sessions, work through evidence-backed workflow improvements with Taskmaster, and pick up the next step with OrkWorks, a local-first desktop app.
+- [Developer documentation](developers.md) — Product specifications, architecture decisions, and contribution context for orkwork developers.
+- [Keep your AI coding sessions in view](home.md) — Less tab chasing. Follow your AI coding sessions, work through evidence-backed workflow improvements with Taskmaster, and pick up the next step with orkwork, a local-first desktop app.

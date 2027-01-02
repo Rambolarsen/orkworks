@@ -1,11 +1,11 @@
-# OrkWorks — Updated MVP Direction
+# orkwork — Updated MVP Direction
 
 
 Mission Control for AI Agents
 
 ## Naming and Terminology
 
-Product name: **OrkWorks**.
+Product name: **orkwork**.
 
 Protocol directory: **`.orkworks/`** (under `~/.orkworks/`, see [ADR 0018](../docs/adr/0018-global-metadata-store.md)).
 
@@ -16,7 +16,7 @@ Use normal engineering terminology everywhere else: sessions, events, capacity, 
 
 ## Product Boundary
 
-OrkWorks is a local-first observability and recommendation layer for AI coding sessions.
+orkwork is a local-first observability and recommendation layer for AI coding sessions.
 
 The app should help the user understand:
 
@@ -28,7 +28,7 @@ The app should help the user understand:
 - which harness/model is recommended for the next task
 - what repo, branch, directory, or worktree each session is running in
 
-OrkWorks should not own the user’s development workflow by default.
+orkwork should not own the user’s development workflow by default.
 
 It should observe and recommend before it controls. It does not replace Claude Code, Codex, OpenCode, GitHub Copilot CLI, or Antigravity CLI.
 
@@ -51,7 +51,7 @@ The app should reduce cognitive load without taking over the repo workflow.
 
 ## Control Boundary
 
-OrkWorks should own:
+orkwork should own:
 
 - terminal visibility
 - session overview
@@ -63,7 +63,7 @@ OrkWorks should own:
 - optional repo-local metadata files
 - optional Peon metadata normalization
 
-OrkWorks should not own by default:
+orkwork should not own by default:
 
 - git workflow
 - branch strategy
@@ -91,7 +91,7 @@ Workflow actions may be added later as explicit opt-in conveniences, such as the
 
 Git worktree support should be context detection first, not workflow control.
 
-OrkWorks should detect and display Git context for each terminal session:
+orkwork should detect and display Git context for each terminal session:
 
 - current working directory
 - Git repository root
@@ -104,7 +104,7 @@ OrkWorks should detect and display Git context for each terminal session:
 - relationship between multiple sessions in the same repo
 - whether multiple sessions are sharing the same working directory
 
-OrkWorks may use this context for recommendations.
+orkwork may use this context for recommendations.
 
 The session Details Git row shows current uncommitted changes as, for example,
 `3 files · +124 −37`. Compare the working tree against `HEAD`, accounting for
@@ -146,7 +146,7 @@ This looks like a risky implementation task. A separate worktree may be safer.
 
 The user, repo skill, harness, or existing workflow decides whether to create a worktree.
 
-By default, OrkWorks observes Git context without mutating the repository or
+By default, orkwork observes Git context without mutating the repository or
 switching branches in the primary checkout. Two narrow opt-in exceptions exist:
 
 1. **Opt-in launch-time managed worktree for new agent sessions**
@@ -156,7 +156,7 @@ switching branches in the primary checkout. Two narrow opt-in exceptions exist:
    commit, the user may explicitly opt into **New worktree** (always defaulting
    to **Current workspace**) from the New Agent Session composer, choosing a
    strictly local or remote-tracking base branch without running `git fetch`.
-   OrkWorks provisions the worktree strictly under
+   orkwork provisions the worktree strictly under
    `~/.orkworks/worktrees/<workspace-hash>/<worktree-id>/`, reconciles enabled
    workspace hooks safely without editing tracked files or writing unignored
    files, exports `ORKWORKS_MANAGED_WORKTREE=1` with a pinned `worktreeBinding`,
@@ -175,7 +175,7 @@ switching branches in the primary checkout. Two narrow opt-in exceptions exist:
    use separate worktrees; sequential reuse within one plan requires an ended
    predecessor and the user's explicit quiescence acknowledgement.
 
-Each child task has one attempt. OrkWorks does not transfer code, commit, merge,
+Each child task has one attempt. orkwork does not transfer code, commit, merge,
 rebase, push, change existing branches or delete branches. Child edits remain
 for manual integration. The initial slice has no automated worktree cleanup;
 any later separately reviewed removal requires a clean, quiescent, plan-owned
@@ -185,16 +185,16 @@ native confinement is not claimed or required by this proposed slice.
 
 ## Repo Skills Boundary
 
-Repo skills and OrkWorks may overlap, but they should have different responsibilities.
+Repo skills and orkwork may overlap, but they should have different responsibilities.
 
-OrkWorks is the runtime observability layer.
+orkwork is the runtime observability layer.
 
 Repo skills describe how agents should behave inside a repository.
 
 The split should be:
 
 ```text
-OrkWorks = observe sessions, detect state, show overview, recommend next action
+orkwork = observe sessions, detect state, show overview, recommend next action
 Repo skills = tell agents how to work in this repo and how to report status
 Peon = fallback metadata normalizer when agents do not report well
 ```
@@ -205,7 +205,7 @@ Repo skills may instruct agents to:
   reporting helper, when the launch advertises
   `ORKWORKS_SESSION_STORAGE_PROTOCOL=sidecar-v1` or
   `ORKWORKS_SESSION_METADATA_API_VERSION=1`. Agents never write session JSON
-  files. Without either marker they do not report metadata, and OrkWorks observes
+  files. Without either marker they do not report metadata, and orkwork observes
   the terminal instead
 - append events to `.orkworks/events/<session-id>.ndjson`
 - summarize current work
@@ -215,9 +215,9 @@ Repo skills may instruct agents to:
 - avoid merging unless explicitly asked
 - follow the repo’s preferred branch/worktree workflow
 
-Repo skills should not redefine the OrkWorks protocol.
+Repo skills should not redefine the orkwork protocol.
 
-OrkWorks should treat repo skills as instructions for agents, not as the source of application lifecycle logic.
+orkwork should treat repo skills as instructions for agents, not as the source of application lifecycle logic.
 
 ### Skill inventory and installation
 
@@ -357,7 +357,7 @@ unchanged. Native startup/clearing gates remain independent and closed.
 
 ### Resolved harness capabilities and integrations
 
-OrkWorks resolves versioned, embedded built-in harness definitions together
+orkwork resolves versioned, embedded built-in harness definitions together
 with sparse version-2 user overrides into one immutable registry. Launch,
 resume, models, Peon, capacity, native signals, voice projection, and workspace
 integration status all read that one snapshot. A definition expresses support
@@ -380,7 +380,7 @@ local store before dispatch. The path lookup uses the common discovery
 environment plus only the [approved path settings](../docs/superpowers/specs/2026-11-07-probe-process-ownership-design.md#authority-and-caller-compatibility).
 Keep interactive launch separate. Missing or unverifiable data fails explicitly without
 selecting latest. This is a read-only availability check, not an atomic lock against
-independent native-store deletion, an OrkWorks storage migration, or authority to
+independent native-store deletion, an orkwork storage migration, or authority to
 resume live sessions.
 
 OpenCode adapter repair (#1331): the built-in `opencode` harness and
@@ -414,7 +414,7 @@ install, repair, and uninstall are explicit, idempotent actions only. They
 require Electron-main confirmation and sidecar mutation authority; the
 renderer and child processes never receive that authority. Mutations are
 workspace-only, canonical/no-follow contained, ownership-aware, and durable
-write-before-publish. OrkWorks never edits tracked/shareable configuration,
+write-before-publish. orkwork never edits tracked/shareable configuration,
 `.gitignore`, or arbitrary user hook commands. See
 [ADR 0026](../docs/adr/0026-resolved-harness-capability-registry.md).
 
@@ -587,14 +587,14 @@ attention, native identity and activity timestamps. Legacy unknown title provena
 remains protected from native replacement. See [ADR 0098](../docs/adr/0098-contextual-session-titles.md)
 and [#1203](https://github.com/Rambolarsen/orkworks/issues/1203).
 
-Alongside Peon's LLM-based inference, some harnesses expose deterministic, higher-confidence signals that OrkWorks can consume directly instead of inferring them from terminal output:
+Alongside Peon's LLM-based inference, some harnesses expose deterministic, higher-confidence signals that orkwork can consume directly instead of inferring them from terminal output:
 
 - **Attention state** (`waiting_for_input` and related statuses): a harness's own notification mechanism — e.g. Claude Code's `Notification` hook — can call `POST /sessions/:id/attention` on the sidecar. Today, writes use `metadataSource: "agent"` with `metadataConfidence: 1.0` and respect the same priority/staleness rule Peon already respects: they cannot overwrite fresh `user` or fresh `agent` metadata, but always outrank `peon`/`backend_inference`/`process`/`unknown`. The proposed native-enabled path uses separate attention provenance as described above.
-- **Session plan/spec association**: a harness may report an optional workspace-relative Markdown `planPath` independently of attention state; JSON `null` clears it and omission preserves it. When no harness path exists, OrkWorks may conservatively associate a valid printed path below `docs/superpowers/plans/` or `specs/`. The renderer receives availability and validated document content, never a filesystem path. **Review plan** opens the single central Review surface for the selected session and records a bounded return destination to Terminal or the originating Workflow; it does not create a document tab. Electron main may request the one user-approved fixed review prompt through its per-sidecar secret; the sidecar revalidates the artifact before PTY input. See [ADR 0025](../docs/adr/0025-authenticated-session-plan-handoff.md) and [ADR 0034](../docs/adr/0034-user-approved-session-review-prompt.md).
+- **Session plan/spec association**: a harness may report an optional workspace-relative Markdown `planPath` independently of attention state; JSON `null` clears it and omission preserves it. When no harness path exists, orkwork may conservatively associate a valid printed path below `docs/superpowers/plans/` or `specs/`. The renderer receives availability and validated document content, never a filesystem path. **Review plan** opens the single central Review surface for the selected session and records a bounded return destination to Terminal or the originating Workflow; it does not create a document tab. Electron main may request the one user-approved fixed review prompt through its per-sidecar secret; the sidecar revalidates the artifact before PTY input. See [ADR 0025](../docs/adr/0025-authenticated-session-plan-handoff.md) and [ADR 0034](../docs/adr/0034-user-approved-session-review-prompt.md).
 - **Harness-native session ID and Codex label enrichment**: a harness-specific mechanism (env var, hook JSON, structured JSONL event) reports the session's native ID via `POST /sessions/:id/harness-session`, tagged with a source string and confidence. This is the same generic capture endpoint used for OpenCode's `OPENCODE_SESSION_ID`, Claude Code's hook `session_id`, and Codex's hook `session_id`; when a Codex report also authenticates with `ORKWORKS_REPORT_TOKEN`, the sidecar may read the exact native thread from the supported local `state_5.sqlite` store and use `threads.name`, then `threads.title`, as the automatic session label. Unsupported or unavailable data preserves the existing label; prompt and rollout JSONL parsing is out of scope. See `skills/adding-harness/`.
-- **Codex hook report transport under network sandboxing**: Codex hooks may be unable to POST to OrkWorks' loopback sidecar when command networking is sandboxed. For Codex only, the sidecar may give the session a private, temporary report mailbox and consume native harness-session reports from that mailbox. The mailbox relays identity reports only; it does not grant loopback or outbound network access to ordinary Codex commands. The sidecar applies the same in-memory reporting-token authentication, hook fingerprint/provenance checks, and Codex identity-reset rules as the HTTP route. The reporting token is never written to a mailbox file. Attention and other reports retain their existing transport. The mailbox path is a session reporting capability, not proof of which child process wrote a report; see [ADR 0069](../docs/adr/0069-codex-session-id-hook-report-mailbox.md).
-- **Codex identity and resume integrity**: Codex CLI subagents are internal to their owning CLI session; they do not create OrkWorks sessions or receive independent OrkWorks session IDs. Retain the first accepted native Codex session ID; a different ID may replace it only on an authenticated root `SessionStart` with `source=clear` after OrkWorks recorded the explicit reset. Resume only with that exact ID and only when the corresponding thread row and rollout file exist in the supported local Codex store. Missing or unsaved IDs never fall back to another Codex conversation. See [ADR 0068](../docs/adr/0068-codex-subagents-share-owning-session-identity.md).
-- **Claude/Copilot native identity across explicit resets**: Keep the OrkWorks
+- **Codex hook report transport under network sandboxing**: Codex hooks may be unable to POST to orkwork's loopback sidecar when command networking is sandboxed. For Codex only, the sidecar may give the session a private, temporary report mailbox and consume native harness-session reports from that mailbox. The mailbox relays identity reports only; it does not grant loopback or outbound network access to ordinary Codex commands. The sidecar applies the same in-memory reporting-token authentication, hook fingerprint/provenance checks, and Codex identity-reset rules as the HTTP route. The reporting token is never written to a mailbox file. Attention and other reports retain their existing transport. The mailbox path is a session reporting capability, not proof of which child process wrote a report; see [ADR 0069](../docs/adr/0069-codex-session-id-hook-report-mailbox.md).
+- **Codex identity and resume integrity**: Codex CLI subagents are internal to their owning CLI session; they do not create orkwork sessions or receive independent orkwork session IDs. Retain the first accepted native Codex session ID; a different ID may replace it only on an authenticated root `SessionStart` with `source=clear` after orkwork recorded the explicit reset. Resume only with that exact ID and only when the corresponding thread row and rollout file exist in the supported local Codex store. Missing or unsaved IDs never fall back to another Codex conversation. See [ADR 0068](../docs/adr/0068-codex-subagents-share-owning-session-identity.md).
+- **Claude/Copilot native identity across explicit resets**: Keep the orkwork
 launch generation immutable. Rebind a native ID only for an exact reset
 declared in the persisted harness definition. Reserve before PTY dispatch;
 queue an early lifecycle report until successful delivery acknowledgement,
@@ -640,7 +640,7 @@ prompt-clear events mapped for that harness may update or clear attention;
 they do not activate authority. Unknown or malformed notifications do not
 change state. Each Claude/Copilot report must include
 the native ID carried by that event (`session_id` for Claude, `sessionId` for
-Copilot), the OrkWorks session's valid report token, and the immutable
+Copilot), the orkwork session's valid report token, and the immutable
 generation inherited from that session's launch environment. Before
 the reporter sends an attention report, it must register that event's native
 ID through `POST /sessions/:id/harness-session` with the same token and
@@ -664,7 +664,7 @@ launch generation. The first successful registration binds the current
 conversation epoch to one native ID. A different ID can rebind only for an
 exact reset command declared in the persisted harness definition: Claude
 `SessionStart(source=clear)` or Copilot `sessionStart(source=new)`. Before
-dispatching that command to the PTY, OrkWorks opens a single-use reservation
+dispatching that command to the PTY, orkwork opens a single-use reservation
 for the current epoch. A matching lifecycle registration for a replacement ID
 that arrives before the PTY write acknowledgement is held as a candidate,
 along with any following reports for that ID; it does not change the binding,
@@ -703,7 +703,7 @@ reporters capture and forward that exact
 value for both requests; they do not fetch a replacement generation while
 submitting. Disable, uninstall, or detected drift revokes it. Re-enabling does
 not update an already-running harness: that session remains on fallback until
-it is relaunched under a new OrkWorks live session with a fresh generation.
+it is relaunched under a new orkwork live session with a fresh generation.
 Missing, invalid, stale,
 unregistered, or mismatched values are rejected without changing authority or
 attention. Codex and OpenCode
@@ -752,7 +752,7 @@ generation before clearing the prompt tuple under the record-wide source rule
 above, and reports from a revoked generation cannot restore authority.
 Re-enabling does not change the
 environment of an already-running harness; that session remains on
-Peon/terminal fallback until it is relaunched under a new OrkWorks live session
+Peon/terminal fallback until it is relaunched under a new orkwork live session
 with a fresh generation. Reports without a generation are rejected. This fences
 lifecycle races without claiming to authenticate the sending process.
 
@@ -761,7 +761,7 @@ The proposed signal contract is harness-specific:
 | Harness | Direct prompt signal | Turn and prompt-clear signals | Authority and tradeoff |
 | --- | --- | --- | --- |
 | Claude Code | `Notification` with `notification_type` `permission_prompt`, `elicitation_dialog`, or `elicitation_url_dialog` means an explicit prompt is awaiting the user. Do not treat `PermissionRequest` alone as proof that a user-facing prompt appeared; it runs before the permission flow and may end without a visible prompt. | After authority activates, `UserPromptSubmit` clears an earlier wait and reports `working`. Do not clear permission waits from generic successful `PostToolUse`: its `tool_use_id` cannot be matched to `PermissionRequest`, which has no such ID. `Stop` is not a completion signal: another configured Stop hook can block stopping, so it must not report `idle` or clear a wait ([Claude Stop contract](https://code.claude.com/docs/en/hooks#stop-decision-control)). `idle_prompt` may report `idle` after its documented delay but does not clear an elicitation. `elicitation_response` and `elicitation_complete` clear an unambiguous outstanding elicitation after activation; without a request ID they must not clear a permission wait or an ambiguous parallel elicitation. `PreToolUse` must not write attention or clear a prompt. Before authority activates, turn events do not write attention. | Only an accepted prompt `Notification` report for the captured native session activates authority; turn events before activation are attention no-ops. A different native ID can bind only for an exact declared reset. The sidecar reserves before PTY dispatch, holds an early lifecycle report, and binds only after successful delivery acknowledgement. Claude has no event timestamp, so a delayed report from an earlier clear may arrive during a later reservation. The launch generation is unchanged. The report does not prove root-process origin. Reconcile detected removal or drift of the owned notification hook by revoking its report generation, demoting, and clearing its fields. Permission notifications may be delayed about six seconds and have no timestamp or turn ID; a late event may reopen stale Needs You. `idle_prompt` arrives about 60 seconds after a response only if the user has not typed. |
-| GitHub Copilot CLI | `notification` with `notification_type` `permission_prompt` or `elicitation_dialog` means an explicit user prompt. `agent_idle`, `agent_completed`, and shell-completion notifications describe background work, not a prompt for the owning OrkWorks session. | After authority activates, `userPromptSubmitted` clears prior waits and reports `working`. Do not clear permission waits from generic successful `postToolUse`, whose payload has no invocation ID to correlate with the prompt. `agentStop` can be blocked by another configured hook and force continuation, so it does not report `idle` or clear a wait. Elicitation clears on accepted input or session end. The documented contract has no matching notification for a rejected permission decision. Before authority activates, turn events do not write attention. | Only a recognized prompt `notification` report for the matching native session activates authority; turn events before activation are attention no-ops. A different native ID can bind only for an exact declared reset. The sidecar reserves before PTY dispatch, holds an early lifecycle report, and binds only after successful delivery acknowledgement; Copilot's timestamp must be later than reservation creation. Only bare `/clear` and `/new` are declared; prompt-bearing forms and `/reset` remain outside the accepted scope in ADR 0040 and issue #326. The launch generation is unchanged. The report does not prove root-process origin. `agent_idle` and `agent_completed` are background-subagent notifications; with `agentStop` non-final, the documented hooks provide no safe root-turn idle signal. After `userPromptSubmitted`, `working` may persist until another authorized status event or session end. Treat reliable root-idle reporting as a separate signal-design gap. Reconcile detected removal or drift of the owned notification hook by revoking its report generation, demoting, and clearing its fields. Order timestamped reports against accepted reports and committed terminal input; reject older or invalid/missing timestamps. |
+| GitHub Copilot CLI | `notification` with `notification_type` `permission_prompt` or `elicitation_dialog` means an explicit user prompt. `agent_idle`, `agent_completed`, and shell-completion notifications describe background work, not a prompt for the owning orkwork session. | After authority activates, `userPromptSubmitted` clears prior waits and reports `working`. Do not clear permission waits from generic successful `postToolUse`, whose payload has no invocation ID to correlate with the prompt. `agentStop` can be blocked by another configured hook and force continuation, so it does not report `idle` or clear a wait. Elicitation clears on accepted input or session end. The documented contract has no matching notification for a rejected permission decision. Before authority activates, turn events do not write attention. | Only a recognized prompt `notification` report for the matching native session activates authority; turn events before activation are attention no-ops. A different native ID can bind only for an exact declared reset. The sidecar reserves before PTY dispatch, holds an early lifecycle report, and binds only after successful delivery acknowledgement; Copilot's timestamp must be later than reservation creation. Only bare `/clear` and `/new` are declared; prompt-bearing forms and `/reset` remain outside the accepted scope in ADR 0040 and issue #326. The launch generation is unchanged. The report does not prove root-process origin. `agent_idle` and `agent_completed` are background-subagent notifications; with `agentStop` non-final, the documented hooks provide no safe root-turn idle signal. After `userPromptSubmitted`, `working` may persist until another authorized status event or session end. Treat reliable root-idle reporting as a separate signal-design gap. Reconcile detected removal or drift of the owned notification hook by revoking its report generation, demoting, and clearing its fields. Order timestamped reports against accepted reports and committed terminal input; reject older or invalid/missing timestamps. |
 
 **Accepted Codex approval design (#690; implementation and version-specific rollout gated).** The serial
 ADR 0051 capture gate passed, and live OSC 7501 terminal status ([ADR 0093](../docs/adr/0093-codex-terminal-program-status.md)) now supersedes hook attention for emitting Codex runtimes, while legacy non-emitting runtimes retain the PermissionRequest automatic-review false-positive gap. The
@@ -771,7 +771,7 @@ add a two-second grace and runtime-owned passive native confirmation/resolution,
 with isolated execution, native terminal approval control, and conservative
 fallback. The documented signal, configuration, and platform gates remain
 required before runtime rollout. This design does not weaken hook authority or
-authorize OrkWorks to answer approvals.
+authorize orkwork to answer approvals.
 
 The hook-capable integrations report `waiting_for_input` only for the explicit
 prompt events above. Unknown events, malformed payloads, reports for another
@@ -783,7 +783,7 @@ diagnostic inference stays independent of attention authority.
 
 For Claude/Copilot prompt reports, the session-bound report token and
 unrevoked launch generation are required on both native-ID registration and
-attention submission. They bind accepted reports to the live OrkWorks session
+attention submission. They bind accepted reports to the live orkwork session
 and fence disabled or stale integrations, but do not authenticate the sending
 process: spawned children inherit the token, and a process with access to the
 same session environment can submit matching values. This protocol does not
@@ -964,7 +964,7 @@ Peon and coding agents also produce a second, independent output: `WorkflowObser
 WorkflowObservation
   id                  stable occurrence identity
   sequence            durable monotonic workspace append order
-  sessionId           originating OrkWorks session
+  sessionId           originating orkwork session
   observedAt          accepted timestamp
   kind                repetition | obstacle | missing_context | assumption |
                       correction | workaround | verification_gap
@@ -1060,7 +1060,7 @@ The first useful MVP should include:
 
 - Electron app shell
 - On Windows, one integrated 38px header replaces the separate native title bar:
-  the OrkWorks icon and product name appear at the left, with native
+  the orkwork icon and product name appear at the left, with native
   minimize/maximize/close controls at the right. Preserve dragging, resizing,
   and keyboard menu access (Alt reveals the auto-hidden application menu).
   macOS and Linux retain their existing window chrome.
@@ -1215,7 +1215,7 @@ The first useful MVP should include:
   fallback captures the conversation actually opened using fresh-run reporting;
   an unobserved identity remains unknown. Preserve existing pre-spawn rollback,
   including prior native-ID provenance, and Codex exact-only identity rules.
-- **Help → Learn More** opens the public OrkWorks homepage
+- **Help → Learn More** opens the public orkwork homepage
   (`https://rambolarsen.github.io/orkworks/`) in the default browser.
 - The selected-session top bar offers an **Open in…** dropdown for the
   corresponding native application, initially Codex → ChatGPT and Claude Code
@@ -1478,7 +1478,7 @@ Sessions should be prioritized:
 ##### Experimental offline Freehand starter kit
 
 Apple Silicon users can opt into a source-built Freehand fixture from a
-disposable OrkWorks profile. The starter kit uses the existing custom
+disposable orkwork profile. The starter kit uses the existing custom
 command template and includes a reproducible image recipe, a launcher, an
 example configuration and setup and removal instructions. It exercises
 Freehand against a synthetic Git repo and a loopback provider fixture.
@@ -1494,7 +1494,7 @@ The custom definition supports launch and terminal label resets. Resume,
 native observation, capacity and model-provider features remain outside
 this kit. Real workspaces and live inference require separate scope approval.
 A clean setup must reproduce the exact fixture edit and verify guest exit
-after OrkWorks Close. [Freehand scope and evidence](https://github.com/Rambolarsen/orkworks/issues/3216#issuecomment-7668925995)
+after orkwork Close. [Freehand scope and evidence](https://github.com/Rambolarsen/orkworks/issues/3216#issuecomment-7668925995)
 
 An opt-in preview path creates a disposable checkout of the same fixture.
 The operator opens that checkout and starts the pinned coding tool from it.
@@ -1873,7 +1873,7 @@ leave it and user files untouched. Do not redirect old sessions to another tool.
 
 Gemini CLI is retired for new sessions because its individual Code Assist tier
 is no longer supported. Its legacy `gemini` harness definition remains readable
-only to preserve existing session history and settings; OrkWorks does not launch
+only to preserve existing session history and settings; orkwork does not launch
 or select it for new sessions. Antigravity CLI (`agy`) is the supported
 replacement: it has compiled static model selection, compiled workspace hook
 integration (`.agents/hooks.json` for conversation ID capture and Working/Idle

@@ -384,7 +384,7 @@ test("SessionDetailPanel surfaces lifecycle, work phase, and frozen final attent
 
   assert.match(
     source,
-    /showDebugMetadata[\s\S]*label="Work phase"[\s\S]*label="Lifecycle"[\s\S]*label="OrkWorks session ID"/,
+    /showDebugMetadata[\s\S]*label="Work phase"[\s\S]*label="Lifecycle"[\s\S]*label="orkwork session ID"/,
   );
   assert.match(source, /finalObservedStatus/);
 });

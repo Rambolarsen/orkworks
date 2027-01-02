@@ -1,16 +1,16 @@
 ---
 type: "User Guide"
-title: "Try OrkWorks"
-description: "User guide to try OrkWorks in OrkWorks."
+title: "Try orkwork"
+description: "User guide to try orkwork."
 tags: ["orkworks", "user-guide"]
 ---
 
-# Try OrkWorks
+# Try orkwork
 
-Bring one project and one coding tool. OrkWorks gives you a place to run the
+Bring one project and one coding tool. orkwork gives you a place to run the
 session, follow its progress, and see when it needs you.
 
-OrkWorks is in early alpha. These guides follow current source; an older
+orkwork is in early alpha. These guides follow current source; an older
 installer may not include every feature described here.
 
 The source desktop app starts in the workspace picker. If you need a coding
@@ -26,7 +26,7 @@ opens, clearing workspace history won’t bring the guide back.
 If **New session** only offers Shell, select **Open Coding tools** to check
 which tools are enabled in this workspace. After installing an enabled tool,
 or if a check fails, select **Retry detection**. A message lists the tools
-OrkWorks found. Select a name in the message to return to your draft with
+orkwork found. Select a name in the message to return to your draft with
 that tool selected. The session only starts when you launch it. You can
 also choose a tool from the menu or keep using Shell.
 If no tools are enabled, enable one in Settings first.
@@ -39,7 +39,7 @@ On later visits, select a pinned or recent workspace to reopen it, or choose
 **Open other folder…** to browse. Pinned and Recent show full paths for
 workspaces with the same folder name. You can browse while history loads or
 choose **Retry history** if the list fails to load. If history is corrupt,
-OrkWorks reports the problem and preserves the original file.
+orkwork reports the problem and preserves the original file.
 
 ## Get the app
 
@@ -79,7 +79,7 @@ while using the app.
 
 ## Windows window controls
 
-In current source builds, the OrkWorks icon and workspace name share one top
+In current source builds, the orkwork icon and workspace name share one top
 bar with the native minimize, maximize, and close buttons. Drag an empty part
 of that bar to move the window, including while a dialog is open. Press **Alt** to reveal the application menu;
 menu keyboard shortcuts remain available while it is hidden.
@@ -103,7 +103,7 @@ disclosure for approval**, read what Peon can send, then choose **Confirm
 Peon approval** if you agree. **Authorized** means the permission matches
 the current setup. It does not confirm that a model request succeeded.
 
-In current source builds, **Restoring Peon configuration…** means OrkWorks
+In current source builds, **Restoring Peon configuration…** means orkwork
 is checking the saved selection. If **No provider applied** appears, choose
 a Peon provider and model below and click **Apply**. Checks with no applied
 provider do not count toward failed sessions or the repeated failure notice.
@@ -123,7 +123,7 @@ The provider timeout and two-minute health timer start when Peon dispatches
 the request. You can leave the sessions open without resending work.
 
 In current source builds, **Check Peon health** appears in the workspace
-when OrkWorks sees two failed attempts for the same live session within
+when orkwork sees two failed attempts for the same live session within
 ten minutes without an intervening success, or an attempt still running
 after two minutes. The notice clears on recovery. Idle time alone never
 triggers it. This notice stays in the app.
@@ -145,7 +145,7 @@ Select it to check the release against a signed list from GitHub. Confirm the
 new review separately for Peon, Taskmaster on request and automatic Taskmaster
 as needed. Existing approvals remain tied to the exact path. A changed model,
 a downgrade or an unverified build still needs review. Before downgrading
-OrkWorks, revoke each update permission or review it with the box unchecked.
+orkwork, revoke each update permission or review it with the box unchecked.
 Older builds cannot read a permission file containing update grants.
 
 If a notice says Claude Code could not be verified, check the installation
@@ -204,7 +204,7 @@ Updates and retention previews use their own explicit actions.
 
 ## Your data and model providers
 
-OrkWorks stores session metadata and recent terminal history locally under
+orkwork stores session metadata and recent terminal history locally under
 `~/.orkworks/`. App settings are stored in the operating system’s application
 data directory.
 

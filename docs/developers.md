@@ -1,14 +1,14 @@
 ---
 type: "Reference"
 title: "Developer documentation"
-description: "Product specifications, architecture decisions, and contribution context for OrkWorks developers."
+description: "Product specifications, architecture decisions, and contribution context for orkwork developers."
 tags: ["orkworks", "documentation"]
 ---
 
 # Developer documentation
 
 Looking to try the app? Start with [Getting started](/docs/user/getting-started).
-This section is for understanding or contributing to OrkWorks.
+This section is for understanding or contributing to orkwork.
 
 ## Product specifications
 

@@ -35,7 +35,7 @@ export default function WorkspaceInterest({ workspace }: Readonly<{ workspace: s
 
   return (
     <div className="settings-section">
-      <h3>Help improve OrkWorks</h3>
+      <h3>Help improve orkwork</h3>
       {!workspace ? <p className="settings-section-copy">Open a Git workspace to set your preference.</p> : (
         <>
           <p className="settings-section-copy" style={{ overflowWrap: "anywhere" }}>

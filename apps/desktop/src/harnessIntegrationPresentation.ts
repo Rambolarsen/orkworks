@@ -72,10 +72,10 @@ export function workspaceHookNotices(groups: readonly GroupedIntegrationStatus[]
     if (!status.enabled || !status.toolDetected || consumers.length === 0
       || !shouldShowInstalledConfirmation(status.diagnostics)) return [];
     const names = consumers.map(({ harnessName }) => harnessName).join(", ");
-    const hook = `The OrkWorks hook for ${names}`;
+    const hook = `The orkwork hook for ${names}`;
     let text: string;
     if (hasOwnedHookDriftReport(status) && !firstActionableDiagnostic(status)) {
-      text = `${hook} is outdated. OrkWorks may miss session attention updates.`;
+      text = `${hook} is outdated. orkwork may miss session attention updates.`;
     } else if (status.registration === "absent" && status.confirmation?.relativePaths.length) {
       text = `${hook} is missing.`;
     } else if (status.registration === "installed" && status.activation === "needs_trust") {
@@ -122,14 +122,14 @@ function disabledIntegrationState(harnessName: string, current: IntegrationStatu
     return displayState("off", "off", message, message, "neutral");
   }
   if (current.ownership === "ork_works" && current.registration !== "absent") {
-    const message = `${harnessName} is disabled, but OrkWorks-owned integration cleanup is still needed. Save your coding tool changes to retry cleanup.`;
+    const message = `${harnessName} is disabled, but orkwork-owned integration cleanup is still needed. Save your coding tool changes to retry cleanup.`;
     return displayState("needs-you", "cleanup needed", message, message, "warning");
   }
   return displayState(
     "off",
     "off",
-    "Disabled. No OrkWorks integration remains.",
-    `${harnessName} is disabled and no OrkWorks-owned integration remains in this workspace.`,
+    "Disabled. No orkwork integration remains.",
+    `${harnessName} is disabled and no orkwork-owned integration remains in this workspace.`,
     "neutral",
   );
 }
@@ -146,7 +146,7 @@ export function deriveIntegrationDisplayState({
       "in-progress",
       "updating",
       "Integration operation in progress.",
-      `OrkWorks is updating the ${harnessName} integration.`,
+      `orkwork is updating the ${harnessName} integration.`,
       "spinner",
     );
   }
@@ -185,12 +185,12 @@ export function deriveIntegrationDisplayState({
   if (!enabled) return disabledIntegrationState(harnessName, current);
 
   if (hasOwnedHookDriftReport(current)) {
-    const description = "Enabled, but the installed OrkWorks hook is out of date.";
+    const description = "Enabled, but the installed orkwork hook is out of date.";
     return displayState(
       "needs-you",
       "outdated hook",
       description,
-      `${harnessName} is enabled, but its installed OrkWorks hook differs from the current version. Toggle off, then on to update it.`,
+      `${harnessName} is enabled, but its installed orkwork hook differs from the current version. Toggle off, then on to update it.`,
       "neutral",
     );
   }
@@ -209,8 +209,8 @@ export function deriveIntegrationDisplayState({
     return displayState(
       "needs-you",
       "ownership unclear",
-      "Enabled, but OrkWorks cannot safely change the existing integration.",
-      `${harnessName} has an ambiguous workspace-local integration. Reconcile it outside OrkWorks, then retry.`,
+      "Enabled, but orkwork cannot safely change the existing integration.",
+      `${harnessName} has an ambiguous workspace-local integration. Reconcile it outside orkwork, then retry.`,
       "warning",
     );
   }
@@ -220,7 +220,7 @@ export function deriveIntegrationDisplayState({
       "needs-you",
       "install needed",
       "Enabled, but the integration needs installation. Toggle off, then on to install.",
-      `${harnessName} is enabled, but its OrkWorks integration needs installation. Toggle it off, then on again to install.`,
+      `${harnessName} is enabled, but its orkwork integration needs installation. Toggle it off, then on again to install.`,
       "warning",
     );
   }
@@ -230,7 +230,7 @@ export function deriveIntegrationDisplayState({
       "needs-you",
       "repair needed",
       "Enabled, but the integration needs repair. Toggle off, then on to repair.",
-      `${harnessName} is enabled, but its OrkWorks integration needs repair. Toggle it off, then on again to repair.`,
+      `${harnessName} is enabled, but its orkwork integration needs repair. Toggle it off, then on again to repair.`,
       "warning",
     );
   }
@@ -239,8 +239,8 @@ export function deriveIntegrationDisplayState({
     return displayState(
       "neutral",
       "no hook support",
-      "Enabled. No OrkWorks hook support for this coding tool.",
-      `${harnessName} is enabled, but this coding tool has no OrkWorks hook capability.`,
+      "Enabled. No orkwork hook support for this coding tool.",
+      `${harnessName} is enabled, but this coding tool has no orkwork hook capability.`,
       "neutral",
     );
   }
@@ -250,7 +250,7 @@ export function deriveIntegrationDisplayState({
     return displayState(
       "healthy",
       "limited coverage",
-      "Installed with limited OrkWorks coverage.",
+      "Installed with limited orkwork coverage.",
       `${harnessName} integration is installed with ${summary}.`,
       "healthy",
     );

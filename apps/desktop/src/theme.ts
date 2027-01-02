@@ -25,7 +25,7 @@ export const APPEARANCE_PALETTE_OPTIONS: readonly PaletteOption[] = [
   {
     id: "phosphor",
     label: "Phosphor",
-    description: "OrkWorks graphite and lime",
+    description: "orkwork graphite and lime",
     swatches: {
       dark: { surface: "#0c0d10", panel: "#181b22", accent: "#9dc520", ok: "#56d364", warn: "#e3b341" },
       light: { surface: "#ffffff", panel: "#eef0f3", accent: "#557900", ok: "#1a7f37", warn: "#9a6700" },

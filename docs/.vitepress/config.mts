@@ -22,7 +22,7 @@ function mdPages(relDir: string): { text: string; link: string }[] {
 }
 
 export default defineConfig({
-  title: 'OrkWorks',
+  title: 'orkwork',
   description: 'Local-first mission control for AI coding sessions',
   base: '/orkworks/',
   appearance: 'dark',
@@ -117,7 +117,7 @@ export default defineConfig({
         text: 'Specs',
         collapsed: true,
         items: [
-          { text: 'OrkWorks MVP', link: '/specs/orkworks-mvp' },
+          { text: 'orkwork MVP', link: '/specs/orkworks-mvp' },
           { text: 'Native harness voice support', link: '/specs/native-harness-voice-support' },
           { text: 'Release pipeline', link: '/specs/release-pipeline' },
           { text: 'Session plan review', link: '/specs/session-plan-review' },

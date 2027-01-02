@@ -2,7 +2,7 @@
 
 The [independent workspace instances proposal](multi-workspace.md) defines a
 future installation-scoped path history and one selected workspace per
-OrkWorks instance. Taskmaster analysis and diagnostics remain scoped to that
+orkwork instance. Taskmaster analysis and diagnostics remain scoped to that
 instance's selected workspace; instances do not coordinate focus, attention,
 or analysis with peers. It is pending written-spec review and does not describe
 implemented multi-workspace behavior.
@@ -91,7 +91,7 @@ gates scheduling, cache reuse, and atomic result acceptance; failures never
 change Peon or select another provider. Existing built-in safeguards remain.
 
 CLI adapters reuse the installed coding tool's existing login and credential
-storage. OrkWorks never copies credentials or requires separate API keys for
+storage. orkwork never copies credentials or requires separate API keys for
 Taskmaster. Fixed invocation-local profiles request recommendations only, disable
 optional tools, hooks, plugins, and project discovery where supported, and do not
 reuse interactive launch/resume arguments. Unsupported or incompatible profiles
@@ -99,8 +99,8 @@ fail without fallback or changing Peon.
 
 Administrator-managed CLI policies remain authoritative. Required hooks may run,
 managed instructions may add context, and managed routing/restrictions remain in
-force. OrkWorks does not modify managed configuration, bypass a policy conflict,
-or retry with weaker permissions. Its context limits govern what OrkWorks
+force. orkwork does not modify managed configuration, bypass a policy conflict,
+or retry with weaker permissions. Its context limits govern what orkwork
 collects and supplies, not additional effects imposed by the installed CLI's
 managed policy. Settings and documentation disclose this distinction.
 
@@ -347,7 +347,7 @@ immutable cited evidence snapshots and hashes, a concise state summary, and
 the single proposal or no-proposal reason. Do not persist the full prompt or
 uncited workspace files. Replace the report on a new assessment; do not expire
 it by age. Deleting that workspace's local metadata deletes its report. Reports
-never leave the local OrkWorks installation.
+never leave the local orkwork installation.
 
 Before returning or using an assessment-derived proposal, revalidate workspace
 identity, effective settings, provider/harness identity, bundle version, the

@@ -198,7 +198,7 @@ function renderPeonDisclosureFacts(disclosure: PeonDisclosurePreview | PeonDiscl
     <div><dt>Provider / model</dt><dd>{disclosure.provider} / {disclosure.model}</dd></div>
     <div><dt>Configured endpoint</dt><dd>{disclosure.endpoint ?? "Managed by CLI tool (no direct URL)"}</dd></div>
     <div><dt>Execution</dt><dd>{execution[disclosure.execution]}</dd></div>
-    <div><dt>Content scope</dt><dd>{contexts[disclosure.context]}. Terminal text and typed/pasted input may contain private content; OrkWorks does not promise secret detection.</dd></div>
+    <div><dt>Content scope</dt><dd>{contexts[disclosure.context]}. Terminal text and typed/pasted input may contain private content; orkwork does not promise secret detection.</dd></div>
     <div><dt>Outgoing text limits</dt><dd>Output/final-scan prefix: up to {disclosure.contextLimits.outputPrefixMaxScalars} Unicode scalars; title instruction prefix: up to {disclosure.contextLimits.titleInstructionPrefixMaxScalars} Unicode scalars; title recent-output suffix: up to {disclosure.contextLimits.titleRecentOutputSuffixMaxScalars} Unicode scalars (includes contextual refinement flag).</dd></div>
     <div><dt>Derived PR references</dt><dd>Up to {disclosure.contextLimits.derivedPrReferenceMaxCount} distinct positive IDs (up to {disclosure.contextLimits.derivedPrReferenceMaxDigits} digits each), scanned from full available terminal output (output/final scan) and full user instruction (title).</dd></div>
     <div><dt>Disclosure version</dt><dd>{disclosure.disclosureVersion}</dd></div>
@@ -284,7 +284,7 @@ function updateChoice(review: PeonDisclosureReview | TaskmasterDisclosureReview,
     <label><input type="checkbox" checked={!!release} disabled={disabled}
       onChange={event => change(event.currentTarget.checked && claude ? "claude-code" : event.currentTarget.checked)} /> Trust verified {claude ? "Claude Code" : "Codex"} updates</label>
     <p>{release
-      ? `Verified ${publisher} ${release}. This permission covers newer verified Homebrew releases for this workspace and purpose. OrkWorks periodically checks the signed list on GitHub while this permission is active. Revoke or replace all update permissions before downgrading OrkWorks. Older builds cannot read them.`
+      ? `Verified ${publisher} ${release}. This permission covers newer verified Homebrew releases for this workspace and purpose. orkwork periodically checks the signed list on GitHub while this permission is active. Revoke or replace all update permissions before downgrading orkwork. Older builds cannot read them.`
       : `New reviews start unchecked. Select this to keep approval across verified ${publisher} upgrades. Checking this downloads the signed release list from GitHub and starts a fresh review. Confirming unchecked replaces any existing approval for this use with one for the current path only.`}</p>
     {disabled && <p role="status">Preparing a new review…</p>}
   </div>;
@@ -413,7 +413,7 @@ function renderStoredGrantsDetails({ view, busy, onUpdate }: StoredGrantsDetails
         <div><dt>Execution</dt><dd>{execution[grant.execution]}</dd></div>
         <div><dt>Content scope</dt><dd>{contexts[grant.context]}</dd></div>
         <div><dt>Excluded paths</dt><dd>{renderExclusionList(grant.exclusions)}</dd></div>
-        {(grant.verifiedCodexVersion || grant.verifiedClaudeVersion) && <div><dt>Verified {grant.verifiedClaudeVersion ? "Anthropic Claude Code" : "OpenAI Codex"} updates</dt><dd>Newest accepted release {grant.verifiedClaudeVersion ?? grant.verifiedCodexVersion}. Revoke or replace with an exact review before downgrading OrkWorks.</dd></div>}
+        {(grant.verifiedCodexVersion || grant.verifiedClaudeVersion) && <div><dt>Verified {grant.verifiedClaudeVersion ? "Anthropic Claude Code" : "OpenAI Codex"} updates</dt><dd>Newest accepted release {grant.verifiedClaudeVersion ?? grant.verifiedCodexVersion}. Revoke or replace with an exact review before downgrading orkwork.</dd></div>}
         <div><dt>Disclosure version</dt><dd>{grant.disclosureVersion}</dd></div>
       </dl>
       <button type="button" aria-label={`Revoke stored grant: ${purposes[grant.purpose]} for ${grant.workspace}`} disabled={busy} onClick={() => onUpdate({ action: "revokeGrant", expectedRevision: view.revision, grantRevision: grant.grantRevision })}>Revoke stored grant</button>

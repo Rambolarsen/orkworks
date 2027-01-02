@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'">
-<title>OrkWorks · OrkLore privacy preview</title>
+<title>orkwork · orklore privacy preview</title>
 <!-- settings-tokens -->
 <style>
 /* Defaults keep the standalone file usable without the desktop stylesheet. */
@@ -60,7 +60,7 @@ select { color:inherit; border-color:var(--border-default,#2e333d); background:v
 </head>
 <body>
 <main>
-  <header>OrkWorks / Privacy</header>
+  <header>orkwork / Privacy</header>
   <aside id="recovery" hidden>
     <p>Restart demo · This device remembers your choice for each demo workspace. You can stop at any time.</p>
     <button id="resetDemo">Reset demo choices</button>
@@ -69,8 +69,8 @@ select { color:inherit; border-color:var(--border-default,#2e333d); background:v
   <section>
     <div class="row"><small>Optional sharing · Development preview</small><strong id="state" role="status">Sharing off</strong></div>
     <div id="invite">
-      <h1>Help improve OrkWorks?</h1>
-      <p>OrkWorks would send usage statistics to OrkLore, a research project studying which repository changes help AI coding agents.</p>
+      <h1>Help improve orkwork?</h1>
+      <p>orkwork would send usage statistics to orklore, a research project studying which repository changes help AI coding agents.</p>
       <p>Your code, prompts and repository names are never shared. You can turn sharing off at any time.</p>
       <button id="example" aria-controls="report" aria-expanded="false">Learn more</button>
       <div class="actions"><button id="decline">No thanks</button><button id="choose">Review sharing</button></div>
@@ -113,7 +113,7 @@ select { color:inherit; border-color:var(--border-default,#2e333d); background:v
     <p>Sharing is optional. You keep every feature if you decline. You could review the summary for 24 hours before automatic submission and stop sharing in Settings → Privacy.</p>
     <details>
       <summary>See the exact data</summary>
-      <p>OrkLore would receive the study name and three counts per window. Unknown outcomes count toward eligibility only. No repository names, paths, code, prompts or commands are included.</p>
+      <p>orklore would receive the study name and three counts per window. Unknown outcomes count toward eligibility only. No repository names, paths, code, prompts or commands are included.</p>
       <pre></pre>
     </details>
     <p>Unusual combinations of counts could still identify someone. <span class="temporary">This demo saves no choices.</span> Stopping sharing clears the selected demo data. The operator, retention period, privacy contact and process for requesting access or deletion must be confirmed before real participation.</p>
@@ -134,15 +134,15 @@ select { color:inherit; border-color:var(--border-default,#2e333d); background:v
   <small>Simulation only</small>
   <h2 id="title"></h2>
   <p><span id="rememberNote" hidden>This demo remembers your opt-in for this workspace across restarts. </span>Only your own agent tasks in this workspace would count. Sharing for other workspaces stays unchanged.</p>
-  <p>OrkLore would receive counts of eligible tasks, known results and first-try passes before and after an instruction change. You’d have 24 hours to review them before automatic sharing. This demo sends nothing.</p>
+  <p>orklore would receive counts of eligible tasks, known results and first-try passes before and after an instruction change. You’d have 24 hours to review them before automatic sharing. This demo sends nothing.</p>
   <div class="actions"><button id="cancel">Cancel</button><button id="join">Simulate opt-in</button></div>
 </dialog>
 <dialog id="confirmStop" aria-labelledby="stopTitle" aria-describedby="scope localEffect aggregates">
   <small>Simulation only</small>
   <h2 id="stopTitle">Stop sharing and delete local data?</h2>
   <p id="scope"></p>
-  <p id="localEffect">This would stop collection, cancel pending uploads and delete OrkLore data on this device. Your repositories, sessions and settings would stay intact.</p>
-  <p id="aggregates">OrkWorks would request deletion of any reports OrkLore can still link to you. Irreversibly anonymized statistics would stay in the totals.</p>
+  <p id="localEffect">This would stop collection, cancel pending uploads and delete orklore data on this device. Your repositories, sessions and settings would stay intact.</p>
+  <p id="aggregates">orkwork would request deletion of any reports orklore can still link to you. Irreversibly anonymized statistics would stay in the totals.</p>
   <p><strong>Nothing was sent.</strong> This demo clears simulated participation.<span id="stopNote" hidden> It remembers that you stopped sharing.</span></p>
   <div class="actions"><button id="keep" autofocus>Cancel</button><button id="confirm">Stop sharing and delete</button></div>
 </dialog>
