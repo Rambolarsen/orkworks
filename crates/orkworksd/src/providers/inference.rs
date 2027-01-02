@@ -53,6 +53,35 @@ pub(super) struct PreparedInference {
 }
 
 #[cfg(any(test, all(windows, target_arch = "x86_64")))]
+fn codex_auth_root_with(
+    codex_home: Option<std::ffi::OsString>,
+    user_home: Option<std::path::PathBuf>,
+) -> Option<std::path::PathBuf> {
+    codex_home
+        .map(std::path::PathBuf::from)
+        .or_else(|| user_home.map(|home| home.join(".codex")))
+}
+
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+fn codex_auth_root() -> Option<std::path::PathBuf> {
+    // On Windows `dirs::home_dir()` ignores `HOME`. Only an isolated test
+    // child can supply a synthetic Codex home; other tests must never read
+    // the real user's `~/.codex/config.toml` or ambient `CODEX_HOME`.
+    #[cfg(test)]
+    let (codex_home, user_home) =
+        match crate::test_support::isolated_git_fixture::installation_home() {
+            Some(home) => (None, Some(home.to_path_buf())),
+            None if std::env::var_os("INFERENCE_FIXTURE_PROVIDER").is_some() => {
+                (std::env::var_os("CODEX_HOME"), None)
+            }
+            None => (None, None),
+        };
+    #[cfg(not(test))]
+    let (codex_home, user_home) = (std::env::var_os("CODEX_HOME"), dirs::home_dir());
+    codex_auth_root_with(codex_home, user_home)
+}
+
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
 pub(super) fn prepare(
     definition: &ProviderDefinition,
     model: &str,
@@ -60,9 +89,7 @@ pub(super) fn prepare(
     prompt: String,
 ) -> Result<PreparedInference, ProviderOperationError> {
     let preferences = if matches!(profile(definition), Some(Profile::Codex)) {
-        let auth_root = std::env::var_os("CODEX_HOME")
-            .map(std::path::PathBuf::from)
-            .or_else(|| dirs::home_dir().map(|home| home.join(".codex")))
+        let auth_root = codex_auth_root()
             .ok_or_else(|| invalid("could not locate existing Codex configuration"))?;
         if !auth_root.is_absolute() {
             return Err(invalid("Codex authentication directory must be absolute"));
@@ -1475,7 +1502,8 @@ mod tests {
     #[ignore = "requires installed Codex; validates local configuration only, never runs inference"]
     fn installed_codex_accepts_inference_configuration_without_new_login() {
         let invocation =
-            super::prepare(&definition("codex"), "probe-model", None, "".into()).unwrap();
+            prepare_with_preferences(&definition("codex"), "probe-model", None, "".into(), &[])
+                .unwrap();
         let args: Vec<_> = invocation.command.get_args().collect();
         let mut command = Command::new("codex");
         command.args(["features", "list"]);
@@ -1530,5 +1558,89 @@ mod tests {
         );
         assert!(parse_codex_login_preferences("model_provider='custom'").is_err());
         assert!(parse_codex_login_preferences("cli_auth_credentials_store='unsupported'").is_err());
+    }
+
+    #[test]
+    fn codex_auth_root_with_prefers_codex_home_over_user_home() {
+        let custom_codex = std::path::PathBuf::from("synthetic-codex-home");
+        let user_home = std::path::PathBuf::from("synthetic-user-home");
+
+        assert_eq!(
+            codex_auth_root_with(
+                Some(custom_codex.clone().into_os_string()),
+                Some(user_home.clone()),
+            ),
+            Some(custom_codex)
+        );
+        assert_eq!(
+            codex_auth_root_with(None, Some(user_home.clone())),
+            Some(user_home.join(".codex"))
+        );
+        assert_eq!(codex_auth_root_with(None, None), None);
+    }
+
+    #[test]
+    fn codex_auth_root_fails_closed_in_unbound_tests_without_reading_user_profile() {
+        assert_eq!(codex_auth_root(), None);
+        let error = super::prepare(&definition("codex"), "chosen", None, "context".into())
+            .err()
+            .expect("unbound Codex prepare must fail closed");
+        assert!(
+            error
+                .message
+                .contains("could not locate existing Codex configuration"),
+            "unexpected error: {}",
+            error.message
+        );
+    }
+
+    #[tokio::test]
+    async fn prepare_uses_bound_isolated_fixture_home_without_native_profile() {
+        let Some(home) = crate::test_support::isolated_git_fixture::home(
+            "providers::inference::tests::prepare_uses_bound_isolated_fixture_home_without_native_profile",
+            "orkworks-inference-codex-home-",
+            "providers/inference.rs",
+        )
+        .await
+        else {
+            return;
+        };
+
+        // Even inside an isolated child whose HOME is synthetic, native profile
+        // lookup stays disabled until the child explicitly binds its synthetic root.
+        assert_eq!(codex_auth_root(), None);
+        assert!(super::prepare(&definition("codex"), "chosen", None, "context".into()).is_err());
+
+        crate::test_support::isolated_git_fixture::bind_installation_home(&home);
+        let expected_auth_root = home.join(".codex");
+        assert_eq!(
+            codex_auth_root().as_deref(),
+            Some(expected_auth_root.as_path())
+        );
+
+        std::fs::create_dir_all(&expected_auth_root).unwrap();
+        std::fs::write(
+            expected_auth_root.join("config.toml"),
+            "forced_login_method = 'chatgpt'\n",
+        )
+        .unwrap();
+
+        let invocation =
+            super::prepare(&definition("codex"), "chosen", None, "context".into()).unwrap();
+        let args: Vec<_> = invocation
+            .command
+            .get_args()
+            .map(|arg| arg.to_str().unwrap())
+            .collect();
+        assert!(args.contains(&"forced_login_method=\"chatgpt\""));
+        assert!(args.contains(&"features.request_permissions=false"));
+
+        // Negative control: invalid synthetic config fails closed instead of falling back.
+        std::fs::write(
+            expected_auth_root.join("config.toml"),
+            "model_provider = 'custom'\n",
+        )
+        .unwrap();
+        assert!(super::prepare(&definition("codex"), "chosen", None, "context".into()).is_err());
     }
 }
