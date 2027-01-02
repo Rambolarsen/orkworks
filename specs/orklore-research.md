@@ -1,4 +1,4 @@
-# OrkLore research on repository readiness
+# orklore research on repository readiness
 
 **Proposed for review in [#4076](https://github.com/Rambolarsen/orkworks/issues/4076).**
 This proposal authorizes no collection, upload, hosted service or experiment.
@@ -177,8 +177,8 @@ remain in force pending separate review.
 
 Does changing a repository help coding agents complete comparable work correctly?
 A maintainer might split a large root guide into instructions beside the code
-they cover. OrkWorks could compare verification outcomes locally before and
-after that change. OrkLore would pool those comparisons and report where the
+they cover. orkwork could compare verification outcomes locally before and
+after that change. orklore would pool those comparisons and report where the
 evidence supports the practice, where it suggests harm and where it falls short.
 
 Use the fourteen [readiness concepts](repository-agent-readiness.md) to name
@@ -201,9 +201,9 @@ upgrade. Give both choices equal prominence, with neither preselected.
 
 > **Help improve how repositories support coding agents?**
 >
-> OrkWorks can compare verification results before and after you change
+> orkwork can compare verification results before and after you change
 > repository instructions. With your permission it will send a summary for
-> the current workspace to OrkLore for this study. The report excludes
+> the current workspace to orklore for this study. The report excludes
 > code, prompts and repository names. You can use every feature if you decline
 > and stop sharing at any time in Settings → Privacy.
 >
@@ -357,4 +357,4 @@ and [Nkom guidance on device access](https://nkom.no/informasjonskapsler).
 | A send races with withdrawal | The service accepted the report but the reply was lost | Reconciliation resolves deletion without a duplicate upload |
 | A receipt holder requests erasure | An older backup is restored | The erased contribution stays unavailable |
 | A report contains a path or impossible count | Either endpoint validates it | The endpoint rejects it without logging the payload |
-| The score rises but checks are missing | OrkLore evaluates the intervention | The pair contributes no unsupported success claim |
+| The score rises but checks are missing | orklore evaluates the intervention | The pair contributes no unsupported success claim |

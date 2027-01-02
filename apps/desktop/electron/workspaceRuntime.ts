@@ -31,7 +31,7 @@ import {
   type WorkspaceSwitchResult,
 } from "./workspaceSwitchCoordinator.ts";
 
-export const BACKEND_UNAVAILABLE_MESSAGE = "The OrkWorks sidecar is unavailable.";
+export const BACKEND_UNAVAILABLE_MESSAGE = "The orkwork sidecar is unavailable.";
 export const STALE_BACKEND_GENERATION_MESSAGE =
   "The workspace changed before this request could run. Reload the current workspace and retry.";
 export const WORKSPACE_TRANSITION_IN_PROGRESS_MESSAGE = "Workspace transition is in progress";
@@ -692,7 +692,7 @@ const DEFAULT_RETENTION_RETRY_DELAYS_MS: readonly number[] = [250, 1000, 2500, 5
         await lifecycleReadiness;
         await restoration.getReadiness();
       } catch {
-        throw new Error("The sidecar could not be restarted. Restart OrkWorks to recover.");
+        throw new Error("The sidecar could not be restarted. Restart orkwork to recover.");
       }
     },
 

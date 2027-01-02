@@ -22,7 +22,7 @@ failing event before editing any file:
 | --- | --- | --- |
 | `repo-checked-in` | `.claude/settings.json` | `Stop` only (`scripts/doc-check.sh`, `.claude/hooks/worktree-check.sh --current`) |
 | `orkworks-managed` | `.claude/settings.local.json` (marker `orkworks:harness-integration:v2:claude-code`) | `SessionStart`, `SessionEnd` (clear observation only), `Notification`, `UserPromptSubmit`, `PostToolUse` (`Write\|Edit`), plus `statusLine`. Updated macOS integrations also install comparison-only `SubagentStart`, `SubagentStop` and `Stop` hooks. `PreToolUse` is legacy-only (removed on reconcile) |
-| `external` | Non-OrkWorks entries in `.claude/settings.local.json`, `~/.claude/settings.json`, `~/.claude/settings.local.json`, or enabled Claude plugins | User-configured or plugin-managed hooks (`UserPromptSubmit`, `PreToolUse`, etc.) |
+| `external` | Non-orkwork entries in `.claude/settings.local.json`, `~/.claude/settings.json`, `~/.claude/settings.local.json`, or enabled Claude plugins | User-configured or plugin-managed hooks (`UserPromptSubmit`, `PreToolUse`, etc.) |
 
 ## First response
 
@@ -36,7 +36,7 @@ python3 scripts/claude-hook-diagnostics.py --event UserPromptSubmit
 
 Replace `UserPromptSubmit` with the observed event (for example `PreToolUse`).
 To capture a bounded synthetic invocation outcome (5-second timeout, clean
-environment without OrkWorks tokens or API keys, synthetic JSON payload on
+environment without orkwork tokens or API keys, synthetic JSON payload on
 stdin), add `--probe`:
 
 ```bash
@@ -51,8 +51,8 @@ tokens, prompt text, or raw stdout/stderr.
 
 | Observed diagnostic | Meaning | Next action |
 | --- | --- | --- |
-| `matches: []` across all four scopes | No checked-in, local, or user settings hook matched the event | Check enabled Claude plugins (`enabledPlugins` in settings) or confirm the exact event name before changing OrkWorks files. |
-| `stage: "pre-startup"`, `exitCode: 127` or `126` | Command failed before the hook script started (missing binary/script, stale path, or non-executable file) | For `orkworks-managed`, reconcile the Claude integration in OrkWorks so the installed reporter path and permissions are refreshed. For `external`, repair or remove that external hook entry. |
+| `matches: []` across all four scopes | No checked-in, local, or user settings hook matched the event | Check enabled Claude plugins (`enabledPlugins` in settings) or confirm the exact event name before changing orkwork files. |
+| `stage: "pre-startup"`, `exitCode: 127` or `126` | Command failed before the hook script started (missing binary/script, stale path, or non-executable file) | For `orkworks-managed`, reconcile the Claude integration in orkwork so the installed reporter path and permissions are refreshed. For `external`, repair or remove that external hook entry. |
 | `stage: "processing"`, nonzero `exitCode` | Hook process started and exited nonzero during execution | Attribute the failure to the reported `owner` (`orkworks-managed`, `repo-checked-in`, or `external`). Only if `orkworks-managed` is confirmed responsible should a stage-specific diagnostic be added to `crates/orkworksd/scripts/report-harness-event.sh`. |
 | `stage: "timeout"`, `exitCode: null` | Hook exceeded the bounded probe timeout | Check whether the matched hook blocks on network I/O, stdin, or an unresponsive local service. |
 | `stage: "ok"`, `exitCode: 0` | Synthetic invocation succeeded in a clean environment | The failure depends on live session environment, payload shape, or a separate plugin hook not present in the four settings scopes. |

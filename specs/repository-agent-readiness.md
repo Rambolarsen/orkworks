@@ -50,7 +50,7 @@ usable, integrated and adaptive. The reviewed concept-specific descriptions,
 including progressive disclosure's principle mapping, govern the rating.
 Do not infer maturity 4 from a policy that merely promises future feedback.
 
-OrkWorks adds an equal-weight overall summary to the Brain's individual ratings.
+orkwork adds an equal-weight overall summary to the Brain's individual ratings.
 The sidecar computes `floor((100 * sum + 28) / 56)` only when all fourteen
 concepts are rated. Examples: fourteen zeroes = 0; fourteen twos = 50; fourteen
 threes = 75; fourteen fours = 100. Retain the integer raw total out of 56 so

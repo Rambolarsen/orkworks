@@ -6,9 +6,9 @@ Tracking: [issue #541](https://github.com/Rambolarsen/orkworks/issues/541)
 
 ## Purpose and authority
 
-Let an OrkWorks installation remember several workspace locations and let a
+Let an orkwork installation remember several workspace locations and let a
 user run separate workspaces concurrently without making one application
-process coordinate them. Each OrkWorks instance owns at most one workspace and
+process coordinate them. Each orkwork instance owns at most one workspace and
 one sidecar lifecycle. The shell shows one central context at a time under
 [ADR 0078](../docs/adr/0078-fixed-desktop-shell-and-central-navigation.md):
 Terminal, Review, or an eligible Workflow surface. One selected terminal and
@@ -22,7 +22,7 @@ Nothing in this proposal is implemented merely because it is documented here.
 
 ## Product model
 
-Concurrent workspaces use independent OrkWorks application instances. An
+Concurrent workspaces use independent orkwork application instances. An
 instance never discovers, registers, focuses, monitors, or controls another
 instance. It does not publish its port, process identity, active workspace,
 health, attention, or ownership into shared history.
@@ -43,7 +43,7 @@ workspace open, but neither instance knows or cares whether the other exists.
 
 ## Installation-scoped workspace history
 
-Recent workspace history belongs to the OrkWorks installation. It is stored in
+Recent workspace history belongs to the orkwork installation. It is stored in
 the installation's persistent application-data directory and survives process
 exit and restart. It is shared path data, not live instance state.
 
@@ -94,7 +94,7 @@ History follows these rules:
   terminates or rolls back a successfully opened workspace.
 
 Rendering or mutating history must not enumerate processes, probe ports, query
-workspace leases for status, or contact another OrkWorks instance.
+workspace leases for status, or contact another orkwork instance.
 
 ## Workspace identity and lease adoption
 

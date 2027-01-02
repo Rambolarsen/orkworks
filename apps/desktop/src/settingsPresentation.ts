@@ -48,7 +48,7 @@ export function updateStatusText(status: UpdateStatus | null): string {
     case "unavailable": return unavailableMessage(status.reason);
     case "never-checked": return "Updates have not been checked yet.";
     case "checking": return "Checking for updates...";
-    case "up-to-date": return "OrkWorks is up-to-date.";
+    case "up-to-date": return "orkwork is up-to-date.";
     case "available": return "An update is available.";
     case "downloading": return "Downloading update...";
     case "downloaded": return "Update downloaded. Install the signed release manually.";

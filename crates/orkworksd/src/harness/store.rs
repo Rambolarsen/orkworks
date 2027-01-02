@@ -194,7 +194,7 @@ impl HarnessStore {
                     .expect("default harness document must resolve")
                     .with_diagnostics(vec![HarnessDiagnostic::document(
                         "startup_harness_document_rejected",
-                        "The harness configuration file was unreadable or invalid, so OrkWorks is \
+                        "The harness configuration file was unreadable or invalid, so orkwork is \
                          running with built-in harnesses only. Stored harness changes are ignored \
                          until the file is fixed or removed.",
                         None,

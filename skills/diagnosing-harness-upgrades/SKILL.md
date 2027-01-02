@@ -1,13 +1,13 @@
 ---
 name: diagnosing-harness-upgrades
-description: Use when a coding tool upgrade, rollback, path change or version mismatch may have broken OrkWorks launch, hooks, resume, model discovery, Peon or Taskmaster authorization.
+description: Use when a coding tool upgrade, rollback, path change or version mismatch may have broken orkwork launch, hooks, resume, model discovery, Peon or Taskmaster authorization.
 ---
 
 # Diagnose a harness upgrade
 
 ## Locate the first difference
 
-1. Identify the failing operation and last successful time. Separate an OrkWorks-initiated provider call from the user's interactive tool. Determine whether dispatch was blocked before launch, launch failed, or an expected result never arrived. Use bounded diagnostic fields. Keep credentials, prompts, raw terminal output and private paths out of reports.
+1. Identify the failing operation and last successful time. Separate an orkwork-initiated provider call from the user's interactive tool. Determine whether dispatch was blocked before launch, launch failed, or an expected result never arrived. Use bounded diagnostic fields. Keep credentials, prompts, raw terminal output and private paths out of reports.
 2. Compare the app's **actual** launch definition and environment with the shell. Record command override, invocation path, symlink or shim target, package source and version for both known-good and failing runs when available. On macOS/Linux inspect symlinks and versioned install directories. On Windows distinguish a registered package, executable, alias and script wrapper. Preserve invocation spelling when testing a dispatcher. An unchanged shell lookup can point to a new target. If the desktop route is unknown, label shell results provisional.
 3. Check the affected contract in the repository and the installed version's supported behavior. Use the versioned official release notes when needed. Version output alone proves neither capability nor trust. Compare the smallest relevant evidence:
 

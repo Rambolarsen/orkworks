@@ -410,7 +410,7 @@ export function createUpdateService(dependencies: UpdateServiceDependencies): Up
       const detail = formatError(error);
       return installError(recovered
         ? `Update installation failed: ${detail}. The backend was restarted; retry the installation.`
-        : `Update installation failed: ${detail}. Restart OrkWorks to recover.`);
+        : `Update installation failed: ${detail}. Restart orkwork to recover.`);
     }
   }
 

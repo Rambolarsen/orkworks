@@ -4,6 +4,10 @@ Dated implementation plans; consult authoritative specs and issues for current s
 
 ## Documents
 
+- [Verify a one-file preparation commit offline](2027-01-02-one-file-storage.md) — Approved private proof checks for #4410 using supplied records. Physical storage and launch stay disabled.
+
+- [Check the original one-file preparation before spawn](2027-01-02-one-file-preparation.md) — Approved private Rust checks for #610. A lost save reply cannot lead to another start.
+
 - [Commit and recover one research report](2026-12-30-first-report-transaction.md) — Check the original outcome offline, then qualify the runtime and storage owners together under #610.
 
 - [SQLite schema v4 worktree transfer parity](2026-12-28-sqlite-worktree-transfer-v4.md) — Accepted four-slice schema v4 (`transfer_fences`), dual-version backup/import/GC/upgrade parity, read-only sibling SQLite inspection, and ActivatedSql manual worktree transfer plan for #3879.

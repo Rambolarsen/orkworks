@@ -22,13 +22,13 @@ import { data } from "../site.data.mts";
       </p>
     </template>
     <p v-else-if="data.checkedReleases">
-      Public installers aren’t available yet. You can try OrkWorks from source
+      Public installers aren’t available yet. You can try orkwork from source
       today.
     </p>
     <p v-else>
       <a href="https://github.com/Rambolarsen/orkworks/releases"
         >Check public releases for installers</a
-      >, or try OrkWorks from source.
+      >, or try orkwork from source.
     </p>
   </div>
 </template>

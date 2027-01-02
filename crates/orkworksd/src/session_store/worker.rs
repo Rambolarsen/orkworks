@@ -2056,9 +2056,19 @@ pub(crate) mod testing {
             matches!(self.entered.as_mut().unwrap().try_recv(), Ok(()))
         }
         pub(crate) async fn entered(&mut self) {
-            tokio::time::timeout(Duration::from_secs(5), self.entered.take().unwrap())
+            // Generous: a loaded hosted Windows runner has missed 5 s. Waiting longer costs
+            // nothing when the worker arrives at once.
+            self.entered_within(Duration::from_secs(30)).await;
+        }
+        pub(crate) async fn entered_within(&mut self, wait: Duration) {
+            tokio::time::timeout(wait, self.entered.take().unwrap())
                 .await
-                .expect("SQL worker did not reach the test gate within 5 seconds")
+                .unwrap_or_else(|_| {
+                    panic!(
+                        "SQL worker did not reach the test gate within {} seconds",
+                        wait.as_secs()
+                    )
+                })
                 .expect("SQL worker test gate closed before entry");
         }
     }
@@ -2229,7 +2239,8 @@ mod tests {
             .await
             .unwrap();
         let mut gate = testing::hold_next_internal(&store, "never-queued");
-        let waiting = tokio::spawn(async move { gate.entered().await });
+        let waiting =
+            tokio::spawn(async move { gate.entered_within(Duration::from_secs(2)).await });
         let failure = tokio::time::timeout(Duration::from_secs(7), waiting)
             .await
             .expect("test gate waited indefinitely for an operation that was never queued")
@@ -2237,7 +2248,7 @@ mod tests {
         assert!(failure.is_panic());
         let panic = failure.into_panic();
         let message = panic.downcast_ref::<String>().unwrap();
-        assert!(message.contains("SQL worker did not reach the test gate within 5 seconds"));
+        assert!(message.contains("SQL worker did not reach the test gate within 2 seconds"));
         store
             .create(document("after-unreached-gate"))
             .await

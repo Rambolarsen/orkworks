@@ -118,7 +118,7 @@ async fn exchanges_input_and_output_and_terminates_owned_tree() {
 async fn timeout_terminates_owned_tree() {
     let mut handles = Vec::new();
     let handles_ref = &mut handles;
-    let result = windows_process::exchange(
+    let result: Option<Vec<QuotaWindow>> = windows_process::exchange(
         command("roundtrip"),
         Duration::from_secs(3),
         |mut output, mut input| async move {
@@ -136,7 +136,7 @@ async fn timeout_terminates_owned_tree() {
 #[tokio::test]
 async fn cancellation_terminates_owned_tree() {
     let (ready, handles) = tokio::sync::oneshot::channel();
-    let task = tokio::spawn(windows_process::exchange(
+    let task = tokio::spawn(windows_process::exchange::<_, _, Vec<QuotaWindow>>(
         command("roundtrip"),
         Duration::from_secs(20),
         |mut output, mut input| async move {
@@ -164,10 +164,11 @@ async fn assignment_failure_does_not_resume_child() {
     let mut child = command("marker");
     child.env("ORKWORKS_QUOTA_MARKER", &marker);
     let _failure = crate::process_job::fail_assignment_for_test();
-    let result = windows_process::exchange(child, Duration::from_secs(5), |_, _| async {
-        panic!("unassigned process must not run the exchange")
-    })
-    .await;
+    let result: Option<Vec<QuotaWindow>> =
+        windows_process::exchange(child, Duration::from_secs(5), |_, _| async {
+            panic!("unassigned process must not run the exchange")
+        })
+        .await;
     assert_eq!(result, None);
     assert!(!marker.exists());
 }
@@ -177,6 +178,7 @@ async fn assignment_failure_does_not_resume_child() {
 async fn installed_codex_allowance() {
     assert!(crate::runtime::codex_native::read_installed_allowance()
         .await
+        .and_then(|observation| observation.windows)
         .is_some());
 }
 
@@ -185,5 +187,6 @@ async fn installed_codex_allowance() {
 async fn installed_copilot_allowance() {
     assert!(crate::runtime::copilot_quota::read_copilot_allowance()
         .await
+        .and_then(|observation| observation.windows)
         .is_some());
 }

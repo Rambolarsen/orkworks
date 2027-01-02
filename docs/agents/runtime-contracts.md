@@ -47,10 +47,10 @@ to their canonical reference when that reference gains the full explanation.
 - ADR 0025, 0026, 0031, 0032, 0042, 0072: prose lives in [`docs/agents/architecture.md`](architecture.md).
 - ADR 0038: prose lives in [`docs/agents/harness-integration-contracts.md`](harness-integration-contracts.md).
 - ADR 0052: one `orkworksd` process owns a workspace's metadata at a time through an OS advisory lease; workspace open/switch returns conflict before orphan reconciliation when another sidecar holds it. The Brain run guard retains the admitted lease through blocking publication, including retirement during that worker, under the [ADR 0052 amendment](../adr/0052-single-writer-workspace-lease.md#amendment-2026-12-12-for-brain-publication-custody).
-- ADR 0060: independent OrkWorks instances each own at most one workspace and sidecar; installation-scoped history is path-only, with no peer registry or cross-instance attention/focus authority. Crash-surviving cleanup and replacement adoption remain blocked on native ownership proof in #545.
+- ADR 0060: independent orkwork instances each own at most one workspace and sidecar; installation-scoped history is path-only, with no peer registry or cross-instance attention/focus authority. Crash-surviving cleanup and replacement adoption remain blocked on native ownership proof in #545.
 - ADR 0080: prose lives in [orchestration architecture](architecture.md#proposed-ordinary-child-orchestration).
 - ADR 0065: hard-wrapped terminal rows are reassembled into logical lines at PTY ingestion, before the shared `output_buffer` (row-local chaining on `SessionRuntime::last_cols`, one held pending row flushed at `handle_runtime_exit`); raw physical rows stay authoritative in terminal history, `scan_buf`, and evidence grounding on `raw_persist_lines`, and read-time snapshot rejoins share the same row-local rule.
-- ADR 0068: Codex CLI subagents remain within the owning OrkWorks session; identity replacement requires an authenticated root `SessionStart(source=clear)` after a recorded reset, and resume remains exact-ID-only.
+- ADR 0068: Codex CLI subagents remain within the owning orkwork session; identity replacement requires an authenticated root `SessionStart(source=clear)` after a recorded reset, and resume remains exact-ID-only.
 - ADR 0074: alternate-buffer pixel wheel input is accumulated per live terminal through xterm's public wheel handler; the first movement is immediate, later events require a rendered line of movement, and normal scrollback and line/page wheel input keep their existing behavior. The xterm 6.0.0 patch remains required in both shipped bundles.
 
 The approved Codex approval runtime extension is routed through
@@ -79,10 +79,24 @@ of published records does not prove complete upstream hook invocation.
 ## Metadata protocol
 
 The accepted [ordinary-session storage contract](../../specs/session-storage.md)
-changes authority only after qualified format-2 cutover; implementation is
-pending. [ADR 0103](../adr/0103-sqlite-session-storage.md) and its delivery plan
-preserve current native/hierarchy gates, content and retention settings. Existing
-format-1 paths below remain current until activation.
+describes an implemented SQLite (format 2) adapter behind the `sqlite-activation`
+Cargo feature. Storage authority is per workspace and per build:
+
+- **Default and signed builds:** the feature is off, so ordinary sessions stay on
+  format-1 JSON (`sessions/`, `session-state/`). A sidecar without the feature
+  refuses a workspace already switched to SQLite.
+- **Development and personal builds:** `pnpm dev:sqlite` and the personal
+  packaging channel enable the feature, which only makes SQLite *available*. An
+  untouched workspace stays on JSON.
+- **Switched workspace:** only the owner's offline `workspace-storage` command
+  moves a workspace to SQLite, under separate owner approval. Once switched, the
+  SQLite store is authoritative for that workspace.
+
+Signed-release activation is pending the
+[rollout gates](../superpowers/plans/2026-12-22-sqlite-activation.md#10-roll-out).
+[ADR 0103](../adr/0103-sqlite-session-storage.md) keeps the original approval
+history and native/hierarchy, content and retention gates. Format-1 paths below
+remain current for any workspace not switched.
 
 The detailed paths, bounds, lifecycle, authentication, and ADR reference are in the [architecture concept](architecture.md#metadata-protocol).
 
@@ -165,7 +179,7 @@ retry removal (`POST /sessions/:id/managed-worktree/remove`) require the
 Electron desktop token; managed worktrees live under
 `~/.orkworks/worktrees/<workspace-hash>/<worktree-id>/`, run clean-only removal
 without `--force` on Archive/Delete (preserving the branch), and fail closed on
-Resume/Changes/Review once removed. This is OrkWorks organization only; native
+Resume/Changes/Review once removed. This is orkwork organization only; native
 archive synchronization is outside this increment.
 
 ## Peon evaluation capture control
@@ -234,7 +248,7 @@ The owner-approved [worktree binding](../adr/0094-explicit-session-worktree-bind
 extends the authenticated revisioned metadata API with `agentMetadata.worktreePath`
 (absolute same-repository directory or null to clear). The sidecar persists the
 canonical binding and preserves it across legacy snapshot replacements. While a
-session owns an active OrkWorks-managed worktree ([ADR 0125](../adr/0125-opt-in-worktree-launch-for-new-sessions.md)),
+session owns an active orkwork-managed worktree ([ADR 0125](../adr/0125-opt-in-worktree-launch-for-new-sessions.md)),
 `worktreeBinding` is pinned to the managed worktree (agent `worktreePath` patches
 are rejected with `409 Conflict`, `ORKWORKS_MANAGED_WORKTREE=1` and
 `ORKWORKS_MANAGED_WORKTREE_ROOT` are exported to the PTY, and the sibling-worktree
@@ -280,7 +294,7 @@ to ordinary Codex sessions. Automated orchestration stays disabled.
    - **`LegacyJson`:** the workspace lock serializes admission, and exclusive
      local `session-state/<id>.handover` files fence the predecessor and block
      the successor during startup.
-   - **`ActivatedSql` (schema v4, [ADR 0103](../adr/0103-sqlite-session-storage.md#amendment--2026-12-28-ordinary-schema-4-worktree-transfer-fences); `sqlite-activation` remains disabled in packaged builds):**
+   - **`ActivatedSql` (schema v4, [ADR 0103](../adr/0103-sqlite-session-storage.md#amendment--2026-12-28-ordinary-schema-4-worktree-transfer-fences); `sqlite-activation` is on only in development and the owner's personal builds, off in signed releases):**
      admission holds `org.reserve` and dual session lanes before final
      re-inspection, revalidates runtime identity, live peers, and caller
      liveness inside `ExecutionRequest`/`ExecutionGrant` without holding

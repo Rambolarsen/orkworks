@@ -38,7 +38,7 @@ export const VOCAB = {
   newSession: "New session",
   resumeChooserTitle: "Ways to resume",
   resumeBestTag: "Best",
-  resumeNoteRemembered: "Not live · OrkWorks kept the memory, not the process.",
+  resumeNoteRemembered: "Not live · orkwork kept the memory, not the process.",
   cueReplyInTerminal: "Reply in the terminal to continue.",
   cueApproveInTerminal: "Approve or reject in the terminal to continue.",
   cueAnswerInTerminal: "Answer in the terminal to continue.",

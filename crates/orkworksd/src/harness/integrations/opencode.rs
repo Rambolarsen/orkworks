@@ -108,7 +108,7 @@ fn status_from_bytes(ctx: &IntegrationContext<'_>, bytes: &[u8]) -> IntegrationS
             IntegrationOwnership::OrkWorks,
             vec![IntegrationDiagnostic {
                 code: "owned_fragment_drifted".into(),
-                message: "The OrkWorks-installed OpenCode session reporter plugin differs from the supported shape.".into(),
+                message: "The orkwork-installed OpenCode session reporter plugin differs from the supported shape.".into(),
                 action: Some("reconcile".into()),
             }],
         ),
@@ -117,7 +117,7 @@ fn status_from_bytes(ctx: &IntegrationContext<'_>, bytes: &[u8]) -> IntegrationS
             IntegrationOwnership::Ambiguous,
             vec![IntegrationDiagnostic {
                 code: "ownership_ambiguous".into(),
-                message: "A plugin file already occupies this path and was not installed by OrkWorks.".into(),
+                message: "A plugin file already occupies this path and was not installed by orkwork.".into(),
                 action: None,
             }],
         ),

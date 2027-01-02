@@ -337,7 +337,7 @@ fn run_workspace_storage_command() -> Option<i32> {
     return Some(session_store::maintenance::run(args));
     #[cfg(not(any(test, feature = "sqlite-activation")))]
     {
-        eprintln!("This build of OrkWorks cannot manage workspace storage.");
+        eprintln!("This build of orkwork cannot manage workspace storage.");
         Some(2)
     }
 }

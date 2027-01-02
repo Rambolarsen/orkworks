@@ -1,4 +1,4 @@
-# OrkLore runner inventory and local recovery contract
+# orklore runner inventory and local recovery contract
 
 > Historical first-attempt exercise. Follow the [reported workflow outcomes](orklore-research.md#reported-workflow-outcomes)
 > for new development. Existing restrictions on live use and runner execution remain in place.
@@ -110,7 +110,7 @@ each build manifest before treating these proposed limits as tested.
 
 [#4153](https://github.com/Rambolarsen/orkworks/issues/4153) adds evidence
 to the original inventory. Both targets remain blocked. No guest was
-booted, converted, configured or connected to OrkWorks.
+booted, converted, configured or connected to orkwork.
 
 ### Guest source selection
 

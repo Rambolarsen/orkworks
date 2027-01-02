@@ -296,7 +296,7 @@ const WORKSPACE_OPEN_INTERRUPTED: SessionError =
 
 pub(crate) fn storage_unavailable() -> SessionError {
     tracing::error!("workspace storage cannot be opened");
-    SessionError::Internal("workspace storage requires a compatible OrkWorks version or recovery")
+    SessionError::Internal("workspace storage requires a compatible orkwork version or recovery")
 }
 
 struct NormalizedWorkspaceMemory {
@@ -13149,7 +13149,7 @@ mod tests {
                 matches!(
                     result,
                     Err(SessionError::Internal(
-                        "workspace storage requires a compatible OrkWorks version or recovery"
+                        "workspace storage requires a compatible orkwork version or recovery"
                     ))
                 ),
                 "{name}"

@@ -6,7 +6,7 @@ export async function choosePeonCaptureSavePath(
 ): Promise<string | null> {
   const result = await dialog.showSaveDialog(window, {
     title: "Export exact capture",
-    message: "Choose an existing private folder. An interrupted save can leave a temporary copy of the sensitive capture there. You manage these files outside OrkWorks history deletion.",
+    message: "Choose an existing private folder. An interrupted save can leave a temporary copy of the sensitive capture there. You manage these files outside orkwork history deletion.",
     buttonLabel: "Export",
     filters: [{ name: "JSON", extensions: ["json"] }],
   });

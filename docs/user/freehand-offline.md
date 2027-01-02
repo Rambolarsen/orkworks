@@ -1,13 +1,13 @@
 ---
 type: User Guide
 title: Try Freehand in an offline workspace
-description: Build and run the experimental Freehand fixture through OrkWorks on Apple Silicon.
+description: Build and run the experimental Freehand fixture through orkwork on Apple Silicon.
 tags: [orkworks, user, freehand]
 ---
 
 # Try Freehand in an offline workspace
 
-The experimental starter kit in OrkWorks source lets you try Microsoft
+The experimental starter kit in orkwork source lets you try Microsoft
 Freehand as a custom coding tool on Apple Silicon. It uses a synthetic Git
 repository and a local fixture provider. The fixture makes one predefined
 edit and needs no account or OpenAI model requests.
@@ -15,11 +15,11 @@ edit and needs no account or OpenAI model requests.
 ## Build the guest
 
 Use an Apple Silicon Mac with the Xcode Command Line Tools, Podman, and
-an OrkWorks desktop app built from source. Start the existing
+an orkwork desktop app built from source. Start the existing
 `podman-machine-default` machine in rootless mode. The build downloads
 the pinned Freehand commit, base images and locked Python dependencies.
 
-From the OrkWorks source checkout, copy the kit to a directory you control.
+From the orkwork source checkout, copy the kit to a directory you control.
 Use a fresh destination for the copy.
 
 ```sh
@@ -35,11 +35,11 @@ guest. When it succeeds, it reports the exact single-file Git diff and zero
 OpenAI requests. The kit records the image ID in `image.iid`. Launch requires
 that ID in the same rootless machine and uses the cached image.
 
-## Launch from OrkWorks
+## Launch from orkwork
 
-Quit OrkWorks if it is open. Open your local source build with a
+Quit orkwork if it is open. Open your local source build with a
 temporary profile and home. Replace the example app path with the path to
-your locally built OrkWorks app.
+your locally built orkwork app.
 
 ```sh
 pilot_profile="$(mktemp -d)"
@@ -77,7 +77,7 @@ fixture_workspace="$("$kit/launch.py" --prepare-preview)"
 printf '%s\n' "$fixture_workspace"
 ```
 
-1. In the disposable OrkWorks profile, choose **Open workspace…** under
+1. In the disposable orkwork profile, choose **Open workspace…** under
    **Getting Started**, or **Open other folder…** if you’ve opened a workspace before.
    Press **Command-Shift-G** in the folder picker, paste the printed checkout
    path, and press **Return**. Select the `workspace` folder and choose **Open**.
@@ -115,7 +115,7 @@ echo "$?"
 ```
 
 After **Close**, exit status `1` confirms the container is gone. Status `0`
-means it still exists. OrkWorks keeps the closed session in the temporary
+means it still exists. orkwork keeps the closed session in the temporary
 profile. Quit the disposable app and discard its temporary profile directory
 to remove the setup. For a preview run, discard the kit-created checkout's
 temporary parent directory when you are done reviewing the patch. To remove

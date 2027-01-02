@@ -9,7 +9,7 @@ description: Use when asked to audit robustness or generate resilience-improveme
 
 **Core question: pick a component; now kill its neighbor mid-operation — what does the user see?**
 
-OrkWorks lives on messy external state: hand-editable JSON metadata under `~/.orkworks/`, a sidecar that can die mid-write, harness binaries that may be missing or hang, local inference endpoints that may be down. This audit enumerates one component's external dependencies, breaks each one *on paper against the actual code*, and files issues where the traced outcome is silent corruption, a stuck UI, or a lie to the user.
+orkwork lives on messy external state: hand-editable JSON metadata under `~/.orkworks/`, a sidecar that can die mid-write, harness binaries that may be missing or hang, local inference endpoints that may be down. This audit enumerates one component's external dependencies, breaks each one *on paper against the actual code*, and files issues where the traced outcome is silent corruption, a stuck UI, or a lie to the user.
 
 **A failure you did not trace through the code is not a finding.** "What if the file is corrupt?" is a prompt; the finding is the specific code path that swallows the parse error and the specific wrong state the user then sees.
 

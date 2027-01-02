@@ -10,7 +10,7 @@ test("recovery document is self-contained and retries the exact original URL", (
 
   assert.equal((html.match(/<button/g) ?? []).length, 1);
   assert.match(html, /location\.replace\(originalUrl\)/);
-  assert.match(html, /OrkWorks is unavailable/);
+  assert.match(html, /orkwork is unavailable/);
   assert.doesNotMatch(html, /<script[^>]+src=|<link[^>]+href=/);
   assert.match(html, /file:\/\/\/Applications\/OrkWorks\.app/);
 });

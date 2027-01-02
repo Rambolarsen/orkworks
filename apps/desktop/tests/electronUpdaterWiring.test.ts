@@ -601,7 +601,7 @@ test("WorkspaceRuntime serializes update install and restarts the sidecar in the
     await runtime.stopSidecarForUpdate(10_000);
     await assert.rejects(
       runtime.restartSidecarAfterUpdate("/fallback-home"),
-      /Restart OrkWorks to recover/,
+      /Restart orkwork to recover/,
     );
   });
   runtime.dispose();

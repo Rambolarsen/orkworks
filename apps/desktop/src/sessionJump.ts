@@ -1,3 +1,4 @@
+import type { ActionsSourceStatus } from "./actionsOverview.ts";
 import type { SessionInfo } from "./api.ts";
 import { attentionRowLabel, liveAttentionReason } from "./labels.ts";
 import { groupSessionList } from "./sessionGroups.ts";
@@ -156,4 +157,48 @@ export function rememberJumpSelection(recentIds: string[], id: string, visible: 
   const ids = new Set(visible.map(session => session.id));
   if (!ids.has(id)) return recentIds.filter(previous => ids.has(previous));
   return [id, ...recentIds.filter(previous => previous !== id && ids.has(previous))];
+}
+
+export interface SessionJumpScopeCopy {
+  heading: string;
+  description: string;
+}
+
+export function sessionJumpScopeCopy(
+  runningOnly: boolean,
+  sourceHint: string,
+): SessionJumpScopeCopy {
+  const base = runningOnly
+    ? {
+      heading: "Running sessions",
+      description: "Running sessions (and any open past session). Use All sessions to browse or search history.",
+    }
+    : {
+      heading: "All loaded sessions",
+      description: "All workspace states (active, closed, archived).",
+    };
+  return {
+    heading: base.heading,
+    description: sourceHint ? `${base.description} ${sourceHint}` : base.description,
+  };
+}
+
+export function emptyJumpMessage(
+  sourceStatus: ActionsSourceStatus | undefined,
+  totalSessionCount: number,
+  runningOnly = false,
+): string {
+  if (sourceStatus === "loading") return "Session list is loading.";
+  if (sourceStatus === "unavailable") return "Session list is unavailable.";
+  if (sourceStatus === "partial") return "No matching loaded sessions in this workspace.";
+  if (runningOnly) {
+    if (totalSessionCount === 0) return "No running sessions in this workspace. Open All sessions to browse history.";
+    return "No matching running sessions. Try another search or open All sessions for history.";
+  }
+  if (totalSessionCount === 0) return "No sessions in this workspace.";
+  return "No matching sessions in this workspace. Try another search.";
+}
+
+export function openAllSessionsActionLabel(query: string): string {
+  return query.trim().length > 0 ? "Search in All sessions" : "Open All sessions";
 }

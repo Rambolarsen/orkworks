@@ -222,7 +222,7 @@ function createWindow(clearSessionNotifications: () => void, sessionApps: string
     height: 900,
     minWidth: 900,
     minHeight: 500,
-    title: "OrkWorks",
+    title: "orkwork",
     icon: windowIconPath(initialAppearance.resolvedTheme),
     ...getWindowChromeOptions(process.platform, chromeColors),
     webPreferences: {
@@ -385,7 +385,7 @@ function integrationOperationLabel(operation: PlannedIntegrationMutation["operat
 
 function updateConfirmDetail(liveSessionCount: number | null): string {
   if (liveSessionCount === null) {
-    return "OrkWorks could not confirm whether live terminal sessions are running. Restarting may interrupt them.";
+    return "orkwork could not confirm whether live terminal sessions are running. Restarting may interrupt them.";
   }
   if (liveSessionCount === 0) {
     return "No live terminal sessions were found.";
@@ -909,7 +909,7 @@ async function startDesktopApp(): Promise<void> {
       const response = await dialog.showMessageBox(mainWindow!, {
         type: "question", title: "Install skill", buttons: ["Cancel", "Install skill"], defaultId: 0, cancelId: 0,
         message: `Install this ${preview.scope} skill?`,
-        detail: `${preview.scope === "personal" ? "Personal skills may be available across projects." : "Only the selected workspace/worktree is targeted."}\n\nSource: ${preview.source}\nDestination: ${preview.destination}\nCoding tool target: Codex\n\n${preview.summary}\n\nAffected paths/categories:\n${preview.paths.join("\n")}\n\nAPM runs as your user and is not sandboxed by OrkWorks.`,
+        detail: `${preview.scope === "personal" ? "Personal skills may be available across projects." : "Only the selected workspace/worktree is targeted."}\n\nSource: ${preview.source}\nDestination: ${preview.destination}\nCoding tool target: Codex\n\n${preview.summary}\n\nAffected paths/categories:\n${preview.paths.join("\n")}\n\nAPM runs as your user and is not sandboxed by orkwork.`,
       });
       return response.response === 1;
     },
@@ -1374,7 +1374,7 @@ async function startDesktopApp(): Promise<void> {
       if (error instanceof StaleBackendGenerationError) {
         return { ok: false, error: STALE_WORKSPACE_FALLBACK_MESSAGE };
       }
-      return { ok: false, error: "Couldn't reach the OrkWorks sidecar." };
+      return { ok: false, error: "Couldn't reach the orkwork sidecar." };
     }
   }
 
@@ -1412,7 +1412,7 @@ async function startDesktopApp(): Promise<void> {
       if (error instanceof StaleBackendGenerationError) {
         return { ok: false, error: STALE_WORKSPACE_FALLBACK_MESSAGE, code: "workspace_changed" };
       }
-      return { ok: false, error: "Couldn't reach the OrkWorks sidecar." };
+      return { ok: false, error: "Couldn't reach the orkwork sidecar." };
     }
   }
 
@@ -1460,7 +1460,7 @@ async function startDesktopApp(): Promise<void> {
     const detail = [
       lines.join("\n"),
       hasExecutableCodeWarning
-        ? "\nOne or more of these integrations installs a hook file that OrkWorks executes automatically."
+        ? "\nOne or more of these integrations installs a hook file that orkwork executes automatically."
         : "",
     ].filter(Boolean).join("\n");
 
@@ -1470,7 +1470,7 @@ async function startDesktopApp(): Promise<void> {
       defaultId: 0,
       cancelId: 0,
       title: "Update coding tool integrations",
-      message: "OrkWorks will change hook files for the following coding tools:",
+      message: "orkwork will change hook files for the following coding tools:",
       detail,
     });
 
@@ -1575,7 +1575,7 @@ async function startDesktopApp(): Promise<void> {
       if (error instanceof StaleBackendGenerationError) {
         return { ok: false, error: STALE_WORKSPACE_FALLBACK_MESSAGE };
       }
-      return { ok: false, error: "Couldn't reach the OrkWorks sidecar." };
+      return { ok: false, error: "Couldn't reach the orkwork sidecar." };
     }
   }
 
@@ -1603,7 +1603,7 @@ async function startDesktopApp(): Promise<void> {
       if (error instanceof StaleBackendGenerationError) {
         return { ok: false, error: STALE_WORKSPACE_FALLBACK_MESSAGE };
       }
-      return { ok: false, error: "Couldn't reach the OrkWorks sidecar." };
+      return { ok: false, error: "Couldn't reach the orkwork sidecar." };
     }
   }
 
@@ -1709,7 +1709,7 @@ async function startDesktopApp(): Promise<void> {
         const options = {
           type: "warning" as const,
           title: "Restart and install update?",
-          message: "Restart OrkWorks and install the downloaded update?",
+          message: "Restart orkwork and install the downloaded update?",
           detail,
           buttons: ["Cancel", "Restart and install"],
           defaultId: 0,

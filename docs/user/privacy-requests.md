@@ -1,16 +1,16 @@
 ---
 type: "User Guide"
 title: "Inspect local data and handle privacy requests"
-description: "Supported local inspection, retrieval, deletion, and operator procedures for individual privacy requests in OrkWorks."
+description: "Supported local inspection, retrieval, deletion, and operator procedures for individual privacy requests in orkwork."
 tags: ["orkworks", "user-guide", "privacy"]
 ---
 
 # Inspect local data and handle privacy requests
 
-OrkWorks is local-first: session metadata, saved terminal replay, observations,
-recommendations, and attachments live on your machine under OrkWorks-owned
-directories rather than on an OrkWorks cloud service. This guide explains how
-to inspect, export, and remove OrkWorks-owned local data for a scoped privacy
+orkwork is local-first: session metadata, saved terminal replay, observations,
+recommendations, and attachments live on your machine under orkwork-owned
+directories rather than on an orkwork cloud service. This guide explains how
+to inspect, export, and remove orkwork-owned local data for a scoped privacy
 request, where custody boundaries sit with coding tools and model providers,
 and how an operator handles individual rights requests under GDPR Articles
 12–21.
@@ -31,19 +31,19 @@ Scope every privacy request by who controls the data:
 | Data domain | Typical custodian / controller | Notes for privacy requests |
 | --- | --- | --- |
 | Legacy Codex hook trace shared by the account | Device custodian and affected workspace owners | [Inspect account-level metadata](#legacy-codex-account-inventory) before any decision. |
-| OrkWorks-owned local workspace stores | App user or workspace operator | Inspectable and removable locally using the workflow below. |
-| Customer workspace files, Git history, branches, and commits | App user or workspace operator | Outside OrkWorks session deletion; OrkWorks does not delete Git branches or rewrite repository history. |
-| Native coding tools (Codex, Claude Code, OpenCode, Antigravity, GitHub Copilot) | Separate tool / provider under its own terms | Native transcripts, login state, and tool-side caches remain outside OrkWorks custody. |
+| orkwork-owned local workspace stores | App user or workspace operator | Inspectable and removable locally using the workflow below. |
+| Customer workspace files, Git history, branches, and commits | App user or workspace operator | Outside orkwork session deletion; orkwork does not delete Git branches or rewrite repository history. |
+| Native coding tools (Codex, Claude Code, OpenCode, Antigravity, GitHub Copilot) | Separate tool / provider under its own terms | Native transcripts, login state, and tool-side caches remain outside orkwork custody. |
 | Configured model providers (Ollama endpoints, CLI providers) | Provider or endpoint operator under its own terms | Current source builds gate Peon and Taskmaster Brain dispatch behind reviewed disclosure and privacy-authority grants; content already dispatched is governed by the receiving provider. |
-| OS backups, disk snapshots, and user-exported files | Device owner or IT operator | Outside OrkWorks session auto-deletion and manual Forget; handle under the applicable backup policy. |
-| Operator-held support records (when a user contacts OrkWorks support) | OrkWorks operator | Handled by the named operator under the restricted request procedure below. |
+| OS backups, disk snapshots, and user-exported files | Device owner or IT operator | Outside orkwork session auto-deletion and manual Forget; handle under the applicable backup policy. |
+| Operator-held support records (when a user contacts orkwork support) | orkwork operator | Handled by the named operator under the restricted request procedure below. |
 
 An individual whose personal data appears in a session (for example, a customer
 name, email address, or ticket excerpt pasted into terminal output) may be a
-**different person from the app user** and does not need an OrkWorks account to
+**different person from the app user** and does not need an orkwork account to
 make a request.
 
-## In-scope OrkWorks-owned local stores
+## In-scope orkwork-owned local stores
 
 Current Apple silicon source builds can retain an optional verified Codex
 or Claude Code permission, its Homebrew prefix, highest admitted version and package digest
@@ -54,12 +54,12 @@ Use **Settings → Model providers → Workspace permissions** to review or
 revoke each use. Private copies of the verified tools are temporary and
 abandoned copies are reclaimed on the next verification.
 
-In current source, **Settings → Privacy** remembers interest in OrkLore
+In current source, **Settings → Privacy** remembers interest in orklore
 for the open Git workspace. It starts off. Turning it on saves a small
 `orklore-interest-*` file under Electron `userData` using digests of the
 path and checkout metadata. This never starts collection or sharing.
 Turn it off in that workspace to remove the preference. If the checkout
-has moved or disappeared, quit OrkWorks and remove only the
+has moved or disappeared, quit orkwork and remove only the
 `orklore-interest-*` files to clear all such preferences. Check restored
 backups separately. Older installers may lack this control.
 
@@ -81,7 +81,7 @@ unrelated workspaces.
 | `~/.orkworks/workspaces/<hash>/session-images/<session-id>/` | Accepted image attachments and `owner.json` ownership manifest for the session | Image files + JSON manifest; removed with the owning session on Forget |
 | `~/.orkworks/workspaces/<hash>/workspace.json` | Workspace-level metadata and settings | JSON |
 | `~/.orkworks/workspaces/<hash>/claude-quota.json` | Latest workspace-scoped Claude Code usage snapshot (percentages, window durations, optional reset times, observation time, and SHA-256 digest of configured launch command; auto-removed on refresh once all windows expire) | JSON; in-app **Settings → Coding tools → Usage**; authenticated sidecar `POST /harnesses/usage/refresh` |
-| `~/.orkworks/worktrees/<hash>/<worktree-id>/` | Opt-in managed Git worktrees created by OrkWorks | Filesystem directory; clean worktrees are removed on Archive/Delete, while dirty/failed worktrees and Git branches remain preserved |
+| `~/.orkworks/worktrees/<hash>/<worktree-id>/` | Opt-in managed Git worktrees created by orkwork | Filesystem directory; clean worktrees are removed on Archive/Delete, while dirty/failed worktrees and Git branches remain preserved |
 | `~/.orkworks/hook-scripts/` | Legacy account-wide Codex trace, lock and possible temporary files | [Local JSON inventory](#legacy-codex-account-inventory) of aggregate metadata only. |
 | `~/.orkworks/taskmaster/` | Global Taskmaster settings, verified signed-knowledge activation metadata, and inference-trust records | JSON; in-app **Settings → Recommendations** |
 | Electron `userData` directory (`~/Library/Application Support/OrkWorks` on macOS, `%APPDATA%\OrkWorks` on Windows) | `privacy/` dispatch-authorization grants (`GET /settings/privacy/authority`), remembered workspace history, layout preferences, settings recovery, and cached signed knowledge (`knowledge/`) | JSON; in-app **Settings** |
@@ -151,7 +151,7 @@ in-scope records for the authorized workspace and subject—never export an
 entire workspace or home directory unreviewed.
 
 1. **Identify the exact workspace and session scope.** Open the target
-   workspace in OrkWorks (or verify the `canonical_path` field in
+   workspace in orkwork (or verify the `canonical_path` field in
    `~/.orkworks/workspaces/<hash>/origin.json` matches the authorized workspace
    path) and locate the relevant session IDs in **Sessions** (check **All
    unarchived**, **Closed**, and **Archived** filters as needed).
@@ -225,7 +225,7 @@ For an eligible whole local session:
 5. **Keep older copies isolated.** Files saved before Forget or automatic
    deletion can bring back session content or regenerate recommendations.
    Even a replay file alone may remain readable by session ID. Do not copy
-   older files into a live profile or open a backup in OrkWorks to check it.
+   older files into a live profile or open a backup in orkwork to check it.
    Have the backup owner compare the isolated copy against an independent
    record of completed erasures. If the owner cannot verify that erased
    records and their derivatives are excluded, keep the copy out of service
@@ -239,7 +239,7 @@ committing to an outcome.
 
 ## Operator procedure for individual rights requests
 
-Where OrkWorks acts as controller (such as operator-held support records), or
+Where orkwork acts as controller (such as operator-held support records), or
 when assisting an operator who controls local workspace records, follow these
 five steps:
 
@@ -256,7 +256,7 @@ five steps:
      first month.
 2. **Locate and review.**
    - Confirm controller/processor role per data flow using the processing
-     inventory. Follow the controller's instructions where OrkWorks acts as a
+     inventory. Follow the controller's instructions where orkwork acts as a
      processor.
    - Search all in-scope stores (local workspace stores where authorized,
      derived observations/reports, temporary files, and operator support
@@ -284,7 +284,7 @@ five steps:
      applicable, provide structured JSON/NDJSON output.
 4. **Route external and recipient copies.**
    - Identify any native coding-tool transcripts, model-provider records,
-     customer-held copies, or OS backups outside OrkWorks custody.
+     customer-held copies, or OS backups outside orkwork custody.
    - Where recipient notification (Art. 19) applies, notify the recipient via
      its private route with only the minimum necessary scope, and record
      dispatch and confirmation status.

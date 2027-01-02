@@ -58,7 +58,7 @@ shared repository unless explicitly requested.
 
 ## Transfer boundary
 
-For an active OrkWorks task, follow `starting-work` and, for an open PR,
+For an active orkwork task, follow `starting-work` and, for an open PR,
 `babysitting-pull-requests`. A note is not a claim release, user authorization,
 or proof of quiescence. The recipient must verify current ownership, exact
 branch/worktree/PR/head and current review/check state before editing or

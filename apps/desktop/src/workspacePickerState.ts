@@ -1,7 +1,7 @@
 import type { BackendStatus } from "./backendPollingGate";
 import type { BackendLifecycleEvent } from "./orkworksWindow";
 
-export const WORKSPACE_PICKER_DEFAULT_HEADLINE = "Connecting to OrkWorks…";
+export const WORKSPACE_PICKER_DEFAULT_HEADLINE = "Connecting to orkwork…";
 export const WORKSPACE_PICKER_CONNECTING_SUBTITLE = "Starting local sidecar and restoring workspace…";
 
 export interface WorkspacePickerConnectingCopy {

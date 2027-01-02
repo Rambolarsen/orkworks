@@ -96,7 +96,7 @@ export function normalizeLiveImageAttachment(value: unknown): LiveImageAttachmen
 
 export async function submitImageSession(port: number, token: string, request: ImageCreation, signal?: AbortSignal, fetchImpl?: SidecarFetchImpl): Promise<unknown> {
   const response = await sidecarSend(port,"session-image-context",{signal,timeoutMs:15000,fetchImpl});
-  if (!response.ok) throw new Error("This sidecar does not support image context. Restart or update OrkWorks.");
+  if (!response.ok) throw new Error("This sidecar does not support image context. Restart or update orkwork.");
   const capability = await response.json() as {version?:unknown; supportedHarnesses?:unknown};
   if (capability.version !== 1 || !Array.isArray(capability.supportedHarnesses) || !capability.supportedHarnesses.includes(request.harnessId)) throw new Error("Image context is not verified for this coding tool/version/platform.");
   signal?.throwIfAborted();
@@ -120,11 +120,11 @@ export async function submitLiveSessionImages(
 ): Promise<{ paths: string[] }> {
   const response = await sidecarSend(port, "session-image-context?scope=live", { signal, timeoutMs: 10000, fetchImpl });
   if (!response.ok) {
-    throw new Error("This sidecar does not support live terminal image attachments. Restart or update OrkWorks.");
+    throw new Error("This sidecar does not support live terminal image attachments. Restart or update orkwork.");
   }
   const capability = await response.json() as { version?: unknown; liveAttach?: unknown };
   if (capability.version !== 1 || typeof capability.liveAttach !== "boolean") {
-    throw new Error("This sidecar does not support live terminal image attachments. Restart or update OrkWorks.");
+    throw new Error("This sidecar does not support live terminal image attachments. Restart or update orkwork.");
   }
   if (!capability.liveAttach) {
     throw new Error("Live terminal image attachments are unavailable for this workspace storage.");

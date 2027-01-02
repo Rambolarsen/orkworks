@@ -738,7 +738,7 @@ export default function SettingsModal({ sessions, sessionsSourceStatus, initialS
           appearance: "in-progress",
           label: "updating",
           description: "Integration operation in progress.",
-          tooltip: `OrkWorks is updating the ${harness.name} tool settings.`,
+          tooltip: `orkwork is updating the ${harness.name} tool settings.`,
           glyph: "spinner",
         };
       }
@@ -746,15 +746,15 @@ export default function SettingsModal({ sessions, sessionsSourceStatus, initialS
         ? {
             appearance: "neutral",
             label: "no hook support",
-            description: "Enabled. No OrkWorks hook support for this coding tool.",
-            tooltip: `${harness.name} is enabled, but this coding tool has no OrkWorks hook capability.`,
+            description: "Enabled. No orkwork hook support for this coding tool.",
+            tooltip: `${harness.name} is enabled, but this coding tool has no orkwork hook capability.`,
             glyph: "neutral",
           }
         : {
             appearance: "off",
             label: "off",
-            description: "Disabled. No OrkWorks integration remains.",
-            tooltip: `${harness.name} is disabled and no OrkWorks-owned integration remains in this workspace.`,
+            description: "Disabled. No orkwork integration remains.",
+            tooltip: `${harness.name} is disabled and no orkwork-owned integration remains in this workspace.`,
             glyph: "neutral",
           };
     }
@@ -765,7 +765,7 @@ export default function SettingsModal({ sessions, sessionsSourceStatus, initialS
         appearance: "neutral",
         label: "checking status",
         description: "Checking integration status.",
-        tooltip: `OrkWorks is checking the ${harness.name} integration status.`,
+        tooltip: `orkwork is checking the ${harness.name} integration status.`,
         glyph: "neutral",
       };
     }
@@ -1077,7 +1077,7 @@ export default function SettingsModal({ sessions, sessionsSourceStatus, initialS
             )}
             {previewUrl && activeSection === "sharing-demo" && (
               <iframe
-                title="OrkLore development preview"
+                title="orklore development preview"
                 src={`${previewUrl}#${appearance.resolvedTheme}/${appearance.palette}`}
                 sandbox="allow-scripts"
                 referrerPolicy="no-referrer"
@@ -1513,7 +1513,7 @@ function renderNotificationsSection({
   return (
     <div className="settings-section">
       <h3>Notifications</h3>
-      <p className="settings-section-copy">Get a desktop alert when a session needs you while OrkWorks is in the background. The toggle saves immediately.</p>
+      <p className="settings-section-copy">Get a desktop alert when a session needs you while orkwork is in the background. The toggle saves immediately.</p>
       <Toggle
         checked={enabled}
         onChange={onToggle}
@@ -1670,7 +1670,7 @@ function renderProvidersSection({
           </select>
           {unavailablePeonProvider && (
             <div role="alert" className="provider-verify-status">
-              The previously selected provider “{unavailablePeonProvider}” is no longer available. Choose another provider; OrkWorks will not switch automatically.
+              The previously selected provider “{unavailablePeonProvider}” is no longer available. Choose another provider; orkwork will not switch automatically.
             </div>
           )}
           {peonSelection.provider === "ollama" && <Input aria-label="Peon Ollama base URL" value={peonSelection.ollamaBaseUrl ?? ""} onChange={(event) => onChangeOllamaBaseUrl(event.target.value)} placeholder="http://127.0.0.1:11434" />}
@@ -1882,7 +1882,7 @@ function UpdatesSection({ status, currentVersion, channel, onCheck, onDownload }
   return (
     <div className="settings-section">
       <h3>Updates</h3>
-      <p className="settings-section-copy">Check for and download signed OrkWorks updates when you choose.</p>
+      <p className="settings-section-copy">Check for and download signed orkwork updates when you choose.</p>
       <p className="updates-warning">In-app installation is currently unavailable on Windows and macOS. Install the signed release manually.</p>
 
       <dl className="updates-details">

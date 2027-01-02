@@ -28,8 +28,8 @@ if (process.versions.electron) {
       await win.loadURL(page.href);
       await off();
       const invitation = await read("document.body.innerText");
-      assert.match(invitation, /Help improve OrkWorks\?/);
-      assert.match(invitation, /OrkWorks would send usage statistics to OrkLore, a research project/);
+      assert.match(invitation, /Help improve orkwork\?/);
+      assert.match(invitation, /orkwork would send usage statistics to orklore, a research project/);
       assert.match(invitation, /code, prompts and repository names/);
       assert.doesNotMatch(invitation, /Study 01|first-pass|instruction-scoping-v1/i);
       assert.equal(await read('document.querySelector("#example").textContent'), "Learn more");

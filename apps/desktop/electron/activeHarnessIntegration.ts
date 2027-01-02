@@ -308,7 +308,7 @@ function noMutationResult(
     return resultForGroup(group, "skipped", "failed", status, {
       diagnosticCode: OWNERSHIP_AMBIGUOUS_CODE,
       message: status.diagnostics[0]?.message
-        ?? "OrkWorks cannot safely change the existing integration in this workspace.",
+        ?? "orkwork cannot safely change the existing integration in this workspace.",
     });
   }
 

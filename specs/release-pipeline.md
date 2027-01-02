@@ -56,7 +56,7 @@ nightly and an unchanged-SHA no-op run using the steps in the
 
 ### Purpose and distribution channels
 
-Everyday OrkWorks sessions should run an installed application whose frontend
+Everyday orkwork sessions should run an installed application whose frontend
 and bundled sidecar are independent of agent edits, branch switches, and builds
 in a development checkout. This removes a source of interference; it does not
 establish the cause of the reported blank windows or claim to fix all such bugs.
@@ -238,7 +238,7 @@ channels follow the approved requirements above. Track the scope decision in
   policy for automatic updates.
 - Use a dedicated app profile for Store settings and qualification on a
   disposable workspace. Keep existing sessions and configuration usable in
-  their original installation. The pilot starts with testers closing OrkWorks
+  their original installation. The pilot starts with testers closing orkwork
   after ending their sessions before applying an update. Record how a pending
   Store update behaves while a workspace and shell session are active before
   broadening participation. Recovery uses a corrected, higher-version
@@ -289,7 +289,7 @@ tracks the work. The workflow is implemented; it has not yet built a draft.
 
 ### Problem
 
-People outside the project cannot try current OrkWorks. The latest published
+People outside the project cannot try current orkwork. The latest published
 installer is v0.2.0 from 2026-09-11, and `main` was 2,201 commits ahead of it on
 2026-12-23. The `v0.3.0` release run failed on 2026-11-26 because
 [the signing credentials were missing](https://github.com/Rambolarsen/orkworks/actions/runs/45760320028),
@@ -375,7 +375,7 @@ The notes must say:
   v0.2.0, with the recorded result of going back;
 - the app will not offer updates, so testers must check the releases page and
   install the first signed build manually;
-- what OrkWorks stores and sends, including the signed-knowledge refresh, checked
+- what orkwork stores and sends, including the signed-knowledge refresh, checked
   against this build. Do not claim GDPR readiness, which
   [#2171](https://github.com/Rambolarsen/orkworks/issues/2171) tracks;
 - the [rollup upgrade note](https://github.com/Rambolarsen/orkworks/issues/717),
@@ -405,7 +405,7 @@ Electron + Rust sidecar cross-platform release pipeline for internal/alpha testi
 
 ## Motivation
 
-OrkWorks needs installable artifacts for early testers on macOS and Windows. There is currently no packaging tooling, no CI/CD, and no release process. This spec adds the minimum infrastructure to build, package, and publish alpha releases via GitHub Releases.
+orkwork needs installable artifacts for early testers on macOS and Windows. There is currently no packaging tooling, no CI/CD, and no release process. This spec adds the minimum infrastructure to build, package, and publish alpha releases via GitHub Releases.
 
 ## Scope & Non-Goals
 

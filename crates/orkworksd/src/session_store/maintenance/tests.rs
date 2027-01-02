@@ -341,7 +341,7 @@ fn an_old_folder_the_app_still_imports_is_not_left_behind() {
         .0
         .unwrap_err();
 
-    assert!(refusal.contains("Open this workspace in OrkWorks once"));
+    assert!(refusal.contains("Open this workspace in orkwork once"));
     assert!(fixture.uses_json());
 }
 
@@ -423,7 +423,7 @@ fn an_open_workspace_is_left_alone() {
         Request::Backup(fixture.path.clone(), None),
     ] {
         let refusal = fixture.run(request, CONFIRM_SWITCH).0.unwrap_err();
-        assert!(refusal.contains("Close OrkWorks"), "{refusal}");
+        assert!(refusal.contains("Close orkwork"), "{refusal}");
     }
 }
 

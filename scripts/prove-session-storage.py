@@ -29,6 +29,10 @@ HISTORY = 300
 KILLED_HISTORY = 3000
 PROTOCOL = "1,2"
 SLOWEST_KEY_MS = 100
+# A shared runner can delay one key, so 30 keys may hold one key over the limit. No
+# key may pass the ceiling: that is a stall in the sidecar, not a noisy runner.
+STALLED_KEY_MS = 250
+KEYS_PER_OUTLIER = 30
 MIB = 1024 * 1024
 
 
@@ -46,6 +50,18 @@ def legacy_tree(data):
             for name, content in ((f"{folder}/{k}", v) for k, v in files(data / folder).items())}
 
 
+def slow_key_problem(times):
+    """Why these key times fail the typing limit, or None. One key per 30 may be slow."""
+    if not times:
+        return "no key was timed"
+    if max(times) > STALLED_KEY_MS:
+        return f"a key took {max(times)} ms, over the {STALLED_KEY_MS} ms ceiling"
+    slow = sum(1 for elapsed in times if elapsed > SLOWEST_KEY_MS)
+    if slow > len(times) // KEYS_PER_OUTLIER:
+        return f"{slow} keys took more than {SLOWEST_KEY_MS} ms"
+    return None
+
+
 def typing_works(terminal, marker, keys=30, tool="claude-code"):
     times = []
     for index in range(keys):
@@ -53,8 +69,8 @@ def typing_works(terminal, marker, keys=30, tool="claude-code"):
         require(elapsed is not None, "a typed key was lost")
         times.append(round(elapsed))
         time.sleep(0.02)
-    require(max(times) <= SLOWEST_KEY_MS,
-            f"{tool}, {marker}: the slowest key took {max(times)} ms, all keys in order: {times}")
+    problem = slow_key_problem(times)
+    require(problem is None, f"{tool}, {marker}: {problem}, all keys in order: {times}")
 
 
 def until(check, text, seconds=15):

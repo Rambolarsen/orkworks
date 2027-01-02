@@ -1,4 +1,4 @@
-# OrkLore offline exercise
+# orklore offline exercise
 
 ## Compare reported workflow outcomes
 
@@ -53,7 +53,7 @@ python3 -B -S -m unittest discover -s scripts/orklore
 
 The script prints a synthetic preview to standard output. It takes no data
 arguments, reads no project history and never submits a report. It runs
-independently of OrkWorks. The fictional participant confirms one repository,
+independently of orkwork. The fictional participant confirms one repository,
 adopts scoped instructions on day 35 and previews the comparison on day 70.
 
 The example has 24 first passes among 40 known baseline outcomes and 30
@@ -160,7 +160,7 @@ The backup scenario restores only the JSON profile. The tests assume the SQLite 
 and stop marker stay current outside that backup. Restoring all files together
 can revive an old decision. The experiment cannot provide independent rollback
 protection, establish real clock or workspace continuity, or test power loss.
-It leaves the existing restart demo and OrkWorks settings unchanged.
+It leaves the existing restart demo and orkwork settings unchanged.
 
 ## Limits
 
@@ -171,7 +171,7 @@ It leaves the existing restart demo and OrkWorks settings unchanged.
   controls, independent app instances and secure erasure remain unverified.
 - The driver reconciles both windows together in memory. It does not implement
   per-window deletion, background expiry or a participant rights service.
-- No OrkWorks integration or upload is enabled. Before a live pilot, the
+- No orkwork integration or upload is enabled. Before a live pilot, the
   [research proposal](../../specs/orklore-research.md#conditions-for-a-pilot)
   requires separate approval and evidence for eligibility, capture authority,
   durable consent, recovery, retention and rights handling.
@@ -180,7 +180,7 @@ It leaves the existing restart demo and OrkWorks settings unchanged.
 
 Build and test the standalone Rust addition case from the repository root.
 These commands use a fresh temporary output directory on macOS. The
-OrkLore fixture workflow also runs the tests on Windows.
+orklore fixture workflow also runs the tests on Windows.
 
 ```sh
 out=$(mktemp -d)
