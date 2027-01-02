@@ -1,8 +1,10 @@
 """Only simulated App Server peers. No executable lookup or subprocess."""
 import asyncio
 import json
+from pathlib import Path
 from unittest.mock import patch
 import re
+import secrets
 import socket
 import unittest
 from urllib.parse import urlsplit
@@ -43,6 +45,8 @@ class Peers:
         self.endpoints = []
         self.waiting = asyncio.Event()
         self.report = self.replay = self.parent_result = None
+        self.event_delivered = False
+        self.receipts = {}
         self.prompts = []
 
     def inject(self, name):
@@ -244,12 +248,20 @@ class Peers:
                     send(id=seq + 1, method=method, params=params)
                 reply = json.loads(await reader.readline())
                 assert reply["id"] == seq and reply["result"]["success"] is True
+                if name == "wait_for_run_event":
+                    self.event_delivered = True
                 if name == "report_submit" and self.inject("retry"):
                     send(id=seq + 10, method=method, params=params)
                 content = reply["result"]["contentItems"]
                 assert len(content) == 1 and content[0]["type"] == "inputText"
                 text = content[0]["text"]
                 evidence.update(status="completed", success=True, contentItems=content, durationMs=1)
+                if name in ("report_submit", "receipt_read"):
+                    self.receipts[name] = text
+                    if self.inject("stale-completion-" + name):
+                        evidence["contentItems"] = [dict(type="inputText", text=self.replay)]
+                    if self.inject("stale-output-" + name):
+                        text = self.replay
                 if self.inject("tool-error"):
                     evidence["success"] = False
                 if self.inject("completion"):
@@ -330,6 +342,7 @@ class TestRunner(unittest.IsolatedAsyncioTestCase):
             if not fault:
                 self.assertEqual(peers.calls, ["wait_for_run_event", "context_read", "challenge_read",
                                                "report_submit", "receipt_read"])
+                self.assertTrue(peers.event_delivered)
                 self.assertTrue(peers.parent_result == dict(version=1, value=peers.report["value"]))
                 self.assertTrue(all(peers.report["value"] not in text for text in peers.prompts))
             return peers
@@ -363,13 +376,50 @@ class TestRunner(unittest.IsolatedAsyncioTestCase):
         second = await self.exercise()
         self.assertTrue(first.report["generation"] != second.report["generation"])
         self.assertTrue(first.report["value"] != second.report["value"])
+        for peer in (first, second):
+            receipt = peer.receipts["report_submit"]
+            self.assertTrue(peer.receipts["receipt_read"] == receipt)
+            self.assertTrue(peer.report["value"] not in receipt.lower())
+        self.assertTrue(first.receipts != second.receipts)
         stale = await self.exercise("previous-report", replay=first.report)
+        self.assertFalse(stale.event_delivered)
         self.assertTrue(stale.parent_result is None)
         self.assertNotIn("receipt_read", stale.calls)
+
+    async def test_receipt_matches_the_rust_and_node_vector_and_binds_the_generation(self):
+        fixtures = Path(__file__).resolve().parent.parent / "fixtures"
+        request = json.loads((fixtures / "research-file-request.json").read_bytes())
+        expected = (fixtures / "research-file-receipt.json").read_text().removesuffix("\n")
+        answer = request["report"]["findings"][0]["answer"]
+
+        async def with_generation(generation):
+            # Only this test uses the public fixture value. Keep call IDs random.
+            supplied = iter((generation, answer))
+            with patch("research.secrets") as entropy:
+                entropy.token_hex.side_effect = lambda n: next(supplied) if n == 16 else secrets.token_hex(n)
+                return await self.exercise()
+
+        original = await with_generation("1")
+        self.assertTrue(original.receipts == dict(report_submit=expected, receipt_read=expected))
+        fresh = await with_generation("2")
+        self.assertTrue(fresh.receipts["receipt_read"] != expected)
 
     async def test_turn_notification_can_precede_matching_reply(self):
         await self.exercise(notify_first=True)
         await self.exercise("turn-mismatch", notify_first=True)
+
+    async def test_another_childs_receipt_cannot_release_the_parent(self):
+        first = await self.exercise()
+        for tool in ("report_submit", "receipt_read"):
+            for channel in ("completion", "output"):
+                with self.subTest(tool=tool, channel=channel):
+                    stale = await self.exercise(f"stale-{channel}-{tool}", replay=first.receipts[tool])
+                    self.assertFalse(stale.event_delivered)
+                    self.assertTrue(stale.parent_result is None)
+                    if tool == "report_submit":
+                        # The provider may have issued a call while the session
+                        # was still checking the completion on its own stream.
+                        self.assertNotIn("receipt_read", stale.receipts.keys())
 
     async def test_fresh_threads_and_consistent_turns(self):
         for fault in ("prior-turn", "parent-thread", "persistent", "wrong-root",

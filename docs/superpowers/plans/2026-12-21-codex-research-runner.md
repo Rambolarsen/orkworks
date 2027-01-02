@@ -83,8 +83,24 @@ uses the following plain function names only in this fixture.
 | --- | --- |
 | `context_read` | Get the fresh assignment generation |
 | `challenge_read` | Read the pinned file with no arguments |
-| `report_submit` | Match generation and value, then stage version 1 |
-| `receipt_read` | Check that version 1 is staged |
+| `report_submit` | Match the generation and file value, stage the event and return the accepted report head |
+| `receipt_read` | Return the same canonical receipt bytes |
+
+A version number alone was identical across runs. The [script](../../validation/research-runner/research.py)
+now builds the one-file report descriptor from the checked value, the digest
+of the 33-byte file and the launch generation. The remaining labels come
+from the [synthetic assignment](../../validation/fixtures/research-file-request.json).
+Only the schema version, report ID, report version and content digest go
+into the [child receipt](../../validation/fixtures/research-file-receipt.json).
+The process owner's separate `receipt.json` records the trial outcome.
+
+The [peer tests](../../validation/research-runner/test_runner.py) compare
+both replies with the public example used by [Rust](2026-12-27-research-challenge.md#private-implementation)
+and [Node](../../validation/research-file.test.mjs). Changing only the
+generation changes the receipt. Substituting another run's receipt in
+either tool completion or either provider output stops the exchange
+before the waiting parent receives the event. The scripted tools still
+take synthetic inputs. They exercise no live report route or durable write.
 
 The helper releases the staged event only after all child tool completions and
 the completed turn match. The parent's provider input must contain the exact

@@ -13,8 +13,8 @@ def check(condition):
         raise ValueError("rejected")
 
 
-def encode(value):
-    return json.dumps(value, separators=(",", ":"), allow_nan=False)
+def encode(value, *, sort_keys=False):
+    return json.dumps(value, separators=(",", ":"), allow_nan=False, sort_keys=sort_keys)
 
 
 def decode(data):
@@ -42,6 +42,31 @@ PROMPTS = {"parent": "Wait for this assignment's event and return its version an
            "child": "Read context and challenge.txt, submit the value and check the receipt."}
 
 
+def report_receipt(generation, value, line_digest):
+    # The same synthetic assignment as research-file.test.mjs. The fixed label
+    # "fixture" keeps a host path out of the report. All fields are ASCII.
+    def digest(text):
+        return hashlib.sha256(text.encode("ascii")).hexdigest()
+
+    config = dict(root="fixture", digest=line_digest)
+    report = dict(
+        schemaVersion=1, reportId="original", reportVersion=1, author=dict(kind="child"),
+        runId="run", planId="plan", planRevision=1, taskId="challenge",
+        reservationId="reservation-1", childSessionId="child-1",
+        configurationDigest=digest(encode(config, sort_keys=True)),
+        sidecarGeneration=digest("sidecar"), launchGeneration=digest("launch-" + generation),
+        questionIds=["value"], uncertainties=[], blockers=[], limitations=[], recommendations=[],
+        findings=[dict(questionIds=["value"], answer=value, classification="established",
+                       evidenceReferenceIds=["challenge"])],
+        evidenceReferences=[dict(kind="file", id="challenge", path="challenge.txt",
+                                 revision="fixture-base", location="bytes:0-33", excerptDigest=line_digest)])
+    head = dict(reportId=report["reportId"], reportVersion=report["reportVersion"],
+                contentDigest=digest("orkworks.research-report.v1\n" + encode(report, sort_keys=True)))
+    body = encode(dict(schemaVersion=1, acceptedHead=head), sort_keys=True)
+    check(value not in body.lower())
+    return body
+
+
 class Assignment:
     # One ordered path, with no retry or second child. Only these constants
     # can cross the receipt boundary, never a role or tool from a peer.
@@ -58,6 +83,7 @@ class Assignment:
         self.finished = asyncio.Event()
         self.generation = secrets.token_hex(16)
         self.report = None
+        self.receipt = None
         self.root = root
         data = (secrets.token_hex(16) + "\n").encode()
         self.digest = hashlib.sha256(data).digest()
@@ -131,24 +157,25 @@ class Script:
             a.waiting.set()
             await a.finished.wait()
             check(a.last_verified == "child-completed")
-            result = a.report
+            text = encode(a.report)
         elif call["name"] == "context_read":
             a.advance("context-read")
-            result = dict(generation=a.generation)
+            text = encode(dict(generation=a.generation))
         elif call["name"] == "challenge_read":
-            result = dict(value=a.read())
+            text = encode(dict(value=a.read()))
             a.advance("challenge-read")
         elif call["name"] == "report_submit":
             check(a.report is None and args["generation"] == a.generation and args["value"] == a.read())
+            text = report_receipt(a.generation, args["value"], a.digest.hex())
             a.advance("report-staged")
             a.report = dict(version=1, **args)
-            result = dict(version=1)
+            a.receipt = text
         else:
-            check(call["name"] == "receipt_read" and a.report is not None)
+            check(call["name"] == "receipt_read" and a.report is not None and a.receipt is not None)
             a.advance("receipt-read")
-            result = dict(version=1)
-        call["text"] = encode(result)
-        return dict(success=True, contentItems=[dict(type="inputText", text=call["text"])])
+            text = a.receipt
+        call["text"] = text
+        return dict(success=True, contentItems=[dict(type="inputText", text=text)])
 
     def observe(self, item, started):
         call = self.calls[item["id"]]
